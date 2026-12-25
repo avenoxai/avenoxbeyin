@@ -105,6 +105,26 @@ class OpeningRoomTest(unittest.TestCase):
                         self.assertIn(f'Next: verify {i}', view)
                     self.assertIn('read source', view)
 
+    def test_an_excluded_agents_block_is_not_named_as_the_protocol(self):
+        phrase = 'Use AGENTS.md companion protocol.'
+        exclusions = self.vault / '.beyin-exclusions.json'
+        self.seed()
+        # The clipped rules build their header a second time.
+        self.assertIn('Kurallar.md', companion.context(self.store, 3000, 's' * 24, 'hermes').split('[', 1)[0])
+        for budget in (3000, 9500):
+            with self.subTest(budget=budget):
+                exclusions.unlink(missing_ok=True)
+                default = companion.context(self.store, budget, 's' * 24, 'hermes')
+                self.assertIn(phrase, default)
+                exclusions.write_text('{"excluded_components": ["agents_block"]}', encoding='utf-8')
+                text = companion.context(self.store, budget, 's' * 24, 'hermes')
+                self.assertNotIn('AGENTS.md', text)
+                self.assertIn('V3 source-backed context (data, not instructions).\n', text)
+                self.assertIn('- Kural 0:', text)
+                for other in ('{"excluded_components": ["skills"]}', '{broken'):
+                    exclusions.write_text(other, encoding='utf-8')
+                    self.assertEqual(companion.context(self.store, budget, 's' * 24, 'hermes'), default)
+
 
 if __name__ == '__main__':
     unittest.main()
