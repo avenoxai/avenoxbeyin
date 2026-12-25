@@ -1326,6 +1326,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
             pass  # a local or malformed link stays what it was: copied text, never fetched
     if url:
         _safe_source_url(url)  # Capturing stays offline.
+    given = extra_urls
     extra_urls, local_urls = _extra_urls(url, extra_urls)
     why = (why or '').strip()
     files = [Path(f).expanduser() for f in files]
@@ -1349,6 +1350,9 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                     addition += '\n\n' + _quote(text)
                 kept = (_stored_list(card['meta'].get('ek_urller')), _stored_list(card['meta'].get('ek_urller_yerel')))
                 merged, merged_local = _extra_urls(url, kept[0] + kept[1] + extra_urls + local_urls, stored=True)
+                same_page = _other_addresses(given, [card['meta']['url']] + merged + merged_local)
+                if same_page:
+                    addition += '\n\n' + SAME_PAGE + ':\n\n' + '\n'.join('- ' + item for item in same_page)
                 # An unchanged list keeps the card's own text. A hand-edited one is sorted again: a local
                 # value moves out of `ek_urller`, which an older release would hand on as a normal link.
                 if (merged, merged_local) != kept:
@@ -1406,6 +1410,9 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     if local_urls:
         meta['ek_urller_yerel'] = local_urls
         body += ['', '## ' + LOCAL_LINKS, '', _local_links(local_urls)]
+    same_page = _other_addresses(given, [url] + extra_urls + local_urls)
+    if same_page:
+        body += ['', '## ' + SAME_PAGE, ''] + ['- ' + item for item in same_page]
     if text:
         body += ['', '## Secim', '', _quote(text)]
     if copied:
@@ -1419,6 +1426,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
 
 
 LOCAL_LINKS = 'Yerel ağ bağlantıları'
+SAME_PAGE = 'Aynı sayfanın diğer adresleri'
 LOCAL_LINKS_NOTE = '_Yerel veya özel ağ adresi: Yakala bu adresleri açmaz, kart özel kalır._'
 
 
@@ -1451,6 +1459,14 @@ def _extra_urls(url, values, stored=False):
             target.append(value)
             seen.add(key)
     return public, local
+
+
+def _other_addresses(given, held):
+    """Given links that name a page the card already has but are written differently: another `t=` or `#` part.
+
+    They are no source of their own, so the page is not opened twice; the card still shows every one.
+    """
+    return [value for value in dict.fromkeys(given) if value not in held]
 
 
 def _local_links(links):
@@ -15868,7 +15884,7 @@ def _add_items(vault, args, state):
     url, links, files, texts = None, [], [], []
     for item in args.items:
         if re.match(r'^https?://', item) and not url:
-            url = item
+            url = item.strip()
         elif re.fullmatch(r'https?://\S+', item):
             links.append(item)
         else:
@@ -15877,9 +15893,10 @@ def _add_items(vault, args, state):
                 files.append(path)
             else:
                 texts.append(item)
-    text = args.metin or ('\n'.join(texts) if texts else None)
+    text = '\n'.join(filter(None, [args.metin] + texts))
+    # The first link goes along with the others: on an existing card its own `t=` or `#` part is noted too.
     return capture(vault, url=url, text=text, files=files, why=args.neden, title=args.baslik, tool=args.arac,
-                   state=state, extra_urls=links)
+                   state=state, extra_urls=[url] + links if url else ())
 
 
 def _send_to_refused(message):

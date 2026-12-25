@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import types
@@ -44,6 +45,44 @@ class AddItemsTest(unittest.TestCase):
         self.assertEqual((card['meta']['url'], card['meta']['ek_urller']), (first, [second, third]))
         self.assertEqual(yakala._section(card['body'], 'Secim'), '> Karşılaştır')
         self.assertEqual(len(yakala.cards(self.vault)), 1)
+
+    def test_another_address_of_the_same_page_stays_on_the_card(self):
+        """One page is one source, but its `#` part or a video's `t=` is what the user meant to keep."""
+        video, sheet = 'https://youtu.be/aaaaaaaaaaa', 'https://docs.google.com/spreadsheets/d/x/edit'
+        for items in ((video + '?t=60', video + '?t=900'), ('https://example.org/belge#kira', 'https://example.org/belge#depozito'),
+                      (sheet + '#gid=0', sheet + '#gid=77', 'iki sekmeyi karsilastir'),
+                      ('https://example.org/yazi', 'http://10.0.0.1/x#bir', 'http://10.0.0.1/x#iki')):
+            with self.subTest(items=items):
+                body = self.add(*items)['body']
+                for item in items:
+                    self.assertEqual(len(re.findall(r'(?m)^(?:- |> )?' + re.escape(item) + '$', body)), 1, body)
+
+    def test_another_address_added_to_an_existing_card_stays_too(self):
+        page, video = 'https://example.org/yazi', 'https://youtu.be/aaaaaaaaaaa'
+        first = self.add(video)
+        for items in ((video, video + '?t=1500'), (video + '?t=1600', video), (video + '?t=1700',)):
+            with self.subTest(items=items):
+                again = self.add(*items)
+                self.assertEqual(again['id'], first['id'])
+                for item in items:
+                    self.assertIn(item + '\n', again['body'] + '\n')
+        self.add(page, video + '?t=1')
+        card = self.add(page, video + '?t=2')
+        self.assertEqual(card['meta']['ek_urller'], [video + '?t=1'])
+        self.assertIn('- ' + video + '?t=2', card['body'])
+        card = self.add(page, video + '?t=1')  # nothing new to say about addresses
+        self.assertEqual(card['body'].count(video + '?t=1'), 1)
+
+    def test_a_later_link_does_not_erase_the_noted_address(self):
+        page, video = 'https://example.org/yazi', 'https://youtu.be/aaaaaaaaaaa'
+        self.add(page)
+        self.add(page, video + '?t=1', video + '?t=2')
+        card = self.add(page, 'https://example.org/ucuncu')
+        self.assertEqual(card['meta']['ek_urller'], [video + '?t=1', 'https://example.org/ucuncu'])
+        self.assertIn('- ' + video + '?t=2\n', card['body'])
+
+    def test_an_item_next_to_metin_is_not_dropped(self):
+        self.assertEqual(yakala._section(self.add('birinci', '--metin', 'ikinci')['body'], 'Secim'), '> ikinci\n> birinci')
 
     def test_a_folder_is_refused_not_stored_as_its_path(self):
         folder = self.root / 'Tez'
