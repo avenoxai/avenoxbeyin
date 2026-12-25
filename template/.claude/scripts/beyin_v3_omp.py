@@ -130,6 +130,8 @@ export default function (pi) {
   if (!state) return
   const pinned = new Map()
   const subagents = new Map()
+  const activeStarts = new Map()
+  const inFlightStarts = new Map()
   const inVaultOf = (ctx) => {
     if (!inVault(ctx)) return null
     const session = sessionOf(ctx)
@@ -140,7 +142,20 @@ export default function (pi) {
 
   const startSession = async (ctx) => {
     const session = inVaultOf(ctx)
-    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session }))
+    if (!session) return
+    const token = {}
+    activeStarts.set(session, token)
+    pinned.delete(session)
+    const pending = (async () => {
+      const opening = await send(state, "SessionStart", { session_id: session })
+      if (activeStarts.get(session) === token) pinned.set(session, opening)
+    })()
+    inFlightStarts.set(session, pending)
+    try {
+      await pending
+    } finally {
+      if (inFlightStarts.get(session) === pending) inFlightStarts.delete(session)
+    }
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -155,11 +170,18 @@ export default function (pi) {
     const session = inVaultOf(ctx)
     if (!session) return
     const prompt = typeof event?.prompt === "string" ? event.prompt : ""
-    let text = await send(state, "UserPromptSubmit", { prompt, session_id: session })
-    const opening = pinned.get(session)
-    if (opening !== undefined) {
-      pinned.delete(session)
-      if (opening && opening !== text) text = opening + (text ? "\n\n" + text : "")
+    const pendingStart = inFlightStarts.get(session)
+    const startToken = activeStarts.get(session)
+    const promptTask = send(state, "UserPromptSubmit", { prompt, session_id: session })
+    if (pendingStart) await pendingStart
+    let text = await promptTask
+    if (startToken && activeStarts.get(session) === startToken) {
+      const opening = pinned.get(session)
+      if (opening !== undefined) {
+        pinned.delete(session)
+        activeStarts.delete(session)
+        if (opening && opening !== text) text = opening + (text ? "\n\n" + text : "")
+      }
     }
     if (!text) return
     return {
@@ -196,6 +218,8 @@ export default function (pi) {
     // Forget the decision for sub-agents too: inVaultOf returns null for them.
     subagents.delete(id)
     pinned.delete(id)
+    activeStarts.delete(id)
+    inFlightStarts.delete(id)
     if (session) await send(state, "SessionEnd", { session_id: session })
   })
 }
