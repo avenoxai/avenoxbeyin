@@ -583,7 +583,7 @@ def rewrite_header(text, body, wanted):
             ] + [indent + name + ': ' + json.dumps(value[name], ensure_ascii=False) + newline
                  for name in value if name not in names]
         else:
-            lines[at:stop] = [_with_value(lines[at], value)]
+            lines[at:stop] = [_with_value(lines[at], value), *(line for line in block if line.lstrip().startswith('#'))]
     header = ''.join(lines)
     try:
         read, rest, said, clash = _parse_frontmatter(header + body)

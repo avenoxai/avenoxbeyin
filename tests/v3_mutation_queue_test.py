@@ -769,6 +769,22 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(path.read_bytes().decode('utf-8'),
                          header.replace('title: Plan ', 'title: "Yeni plan" ') + 'bir\r\niki\r\n')
 
+    def test_note_update_below_a_bare_header_and_with_windows_text_is_applied_once(self):
+        path = self.vault / 'notes/plan.md'
+        path.parent.mkdir(exist_ok=True)
+        for before, text, after in (('---\ntitle: Plan\n---', 'yeni\nmetin', '---\ntitle: Plan\n---\nyeni\nmetin\n'),
+                                    ('---\ntitle: Plan\n---\nönce\n', 'a\r\nb', '---\ntitle: Plan\n---\na\nb\n')):
+            with self.subTest(before=before):
+                path.write_bytes(before.encode('utf-8'))
+                self.sync.sync()
+                payload = {'text': text, 'metadata': {}, 'expected_hash': _hash(path.read_bytes())}
+                mutation.enqueue_mutation(self.state, 'note_update', 'notes/plan.md', payload)
+                result = mutation.replay_mutations(self.vault, self.state, self.sync)
+                self.assertEqual((result['applied'], result['failed']), (1, 0), result)
+                self.assertEqual(path.read_bytes().decode('utf-8'), after)
+                # After a crash the replay must see its own work in the note, not a conflict.
+                self.assertEqual(mutation._updated_note(self.sync, after, payload), after)
+
     def test_crash_after_note_create_with_retry_key_or_evidence_is_reconciled(self):
         # note_create drops a metadata idempotency_key and stores evidence_refs canonically (#443);
         # the replay's byte prediction must match, or an interrupted create becomes a conflict copy.

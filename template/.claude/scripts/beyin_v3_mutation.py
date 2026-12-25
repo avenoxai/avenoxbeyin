@@ -606,10 +606,10 @@ def _updated_note(engine, raw, payload):
     fields, _ = engine._protect_metadata(payload.get('metadata') or {})
     meta.update(fields)
     text, _ = engine._protect(payload.get('text', ''))
-    text = text.rstrip('\n') + '\n'
-    if '\r\n' in (body or raw):
-        text = text.replace('\r\n', '\n').replace('\n', '\r\n')
-    return rewrite_header(raw, body, meta) + text
+    newline = '\r\n' if '\r\n' in (body or raw) else '\n'
+    text = (text.replace('\r\n', '\n').rstrip('\n') + '\n').replace('\n', newline)
+    header = rewrite_header(raw, body, meta)
+    return header + (newline if header and not header.endswith('\n') else '') + text
 
 
 def _stored_task_fields(engine, fields):

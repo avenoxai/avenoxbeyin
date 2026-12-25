@@ -955,7 +955,7 @@ class SourceSyncTest(unittest.TestCase):
         self.engine.sync()
 
     def test_task_update_keeps_the_persons_comments_bom_and_line_endings(self):
-        header = ('---\n# belgeler Drive klasöründe\nid: teklif\nkind: task\nrevision: 1\nproject:\nstatus: active  # cuma sor\n'
+        header = ('---\n# belgeler Drive klasöründe\nid: teklif\nkind: task\nrevision: 1\nproject:\nstatus: active  # cuma sor\n  # ya da pazartesi\n'
                   "owner: 'ben # biz'  # Ayşe devralacak\ntags:\n  - iş\n  - teklif\nfacts:\n  kira: 5  # aylık\n  yer: Ankara\n---\n")
         body = '# Teklif\n\nMetin.\n'
         source = self.vault / 'teklif.md'
