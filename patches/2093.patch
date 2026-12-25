@@ -10,7 +10,7 @@ diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/
  
 -# A card's opening heading or closing line; the group is the owner.
 -_CARD_MARKER = re.compile(r"^(?:## [^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->"
-+# A card's opening heading or closing line; the group is the owner. A hand-written card has a date but no owner.
++# A card's opening heading or closing line. A hand-written card has only a date.
 +_CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->|\d{4}-\d{2}-\d{2}[^\r\n]*)"
                            r"|<!-- /beyin-checkpoint:([a-f0-9]{64}) -->)\r?$", re.MULTILINE)
  
@@ -20,17 +20,19 @@ diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/
      """(start, end, revision) of the live card this session wrote whole, or None."""
      # Only match at verified line starts, including the first heading after a BOM.
      pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
-@@ -251,6 +251,10 @@
+@@ -251,7 +251,11 @@
      # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
      # the other card's text, so it is left as it is and the new card goes on top.
      inside = content[opening.end():opening.end() + ending.start()]
+-    if any((found[1] or found[2]) != owner for found in _CARD_MARKER.finditer(inside)):
 +    # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
 +    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
 +    if label and opening.group(1) == _step_key(session, "card", label[1], inside.replace("\r\n", "\n").strip("\n")):
 +        return opening.start(), opening.end() + ending.end(), opening.group(1)
-     if any((found[1] or found[2]) != owner for found in _CARD_MARKER.finditer(inside)):
++    if _CARD_MARKER.search(inside):
          return None
      return opening.start(), opening.end() + ending.end(), opening.group(1)
+ 
 @@ -279,7 +283,7 @@
      local_now = now if now.tzinfo is None else now.astimezone()
      card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
@@ -52,7 +54,7 @@ diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/
 diff --git a/tests/v3_checkpoint_test.py b/tests/v3_checkpoint_test.py
 --- a/tests/v3_checkpoint_test.py
 +++ b/tests/v3_checkpoint_test.py
-@@ -148,6 +148,35 @@
+@@ -148,6 +148,43 @@
                  text = checkpoint(session, "Yayınlandı.", "2026-12-25T15:00:00")
                  self.assertNotIn("Bitti.", text)
                  self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
@@ -84,7 +86,15 @@ diff --git a/tests/v3_checkpoint_test.py b/tests/v3_checkpoint_test.py
 +        text = checkpoint("Bitti.", "2026-12-25T16:00:00")
 +        self.assertIn("Elle yazılan not.", text)
 +        self.assertLess(text.index("Bitti."), text.index("Elle yazılan not."))
-+        self.assertNotIn("Bitti.", checkpoint("Yayınlandı.", "2026-12-25T17:00:00"))
++        text = checkpoint("Yayınlandı.", "2026-12-25T17:00:00")
++        self.assertNotIn("Bitti.", text)
++        # It can also leave two opening lines of this session around somebody's text.
++        opening = next(line for line in text.splitlines(True) if line.startswith("## "))
++        path.write_text(text.replace(opening, opening + "\n## Fikir\nElle yazılan fikir.\n\n" + opening, 1), encoding="utf-8")
++        for hour in (18, 19):
++            text = checkpoint(f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
++            self.assertIn("Elle yazılan fikir.", text)
++        self.assertNotIn("Tur 18.", text)
  
      def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
          path = self.comp / "Last-Session.md"
