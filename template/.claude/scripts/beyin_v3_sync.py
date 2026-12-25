@@ -1,6 +1,7 @@
 """Explicit, in-process Markdown synchronization. No services or model calls."""
 from __future__ import annotations
 
+from collections import Counter
 from bisect import bisect_right
 import hashlib
 from contextlib import ExitStack
@@ -843,21 +844,30 @@ def _with_value(line, value):
 
 
 def _header_comments(text):
-    """True when a note's YAML header holds a # comment, which render() cannot write back."""
+    """The # comments of a note's YAML header, in order. A # in a list, a quoted value or a text block is text."""
     lines = text.splitlines()
     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), 0)
     if not lines or lines[0].lstrip('\ufeff').strip() != '---' or ''.join(lines[1:end]).lstrip().startswith('{'):
-        return False
-    for line in map(str.strip, lines[1:end]):
+        return []
+    found, block = [], None
+    for row in lines[1:end]:
+        line, indent = row.strip(), len(row) - len(row.lstrip())
+        if block is not None and (not line or indent > block):
+            continue
+        block = None
         if line.startswith('#'):
-            return True
+            found.append(line)
+            continue
         value = line.partition(':')[2].strip(' \t')  # as the reader does: a no-break space starts plain text
+        if _BLOCK_START.fullmatch(value):
+            block = indent
         if line.startswith('- ') or value.startswith(('[', '{')):
             continue  # a comment is refused there, so a # is text
         quoted = re.match(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value)
-        if re.search(r'\s#', value[quoted.end():] if quoted else value):
-            return True
-    return False
+        comment = re.search(r'\s#.*', value[quoted.end():] if quoted else value)
+        if comment:
+            found.append(comment[0].strip())
+    return found
 
 
 def rewrite_header(text, body, wanted):
@@ -865,8 +875,8 @@ def rewrite_header(text, body, wanted):
 
     In a YAML header only the lines of changed and new fields move, so the person's comments, quotes
     and order stay. It is used only if sync reads it exactly as the whole JSON header, with no warning
-    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written. JSON holds
-    no comments: a header that has some is refused then."""
+    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written. A change that
+    would delete a comment, also the one of a field that goes, is refused."""
     lines = text[:len(text) - len(body)].splitlines(keepends=True)
     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
     newline = '\r\n' if '\r\n' in (lines[0] if end else text) else '\n'
@@ -874,6 +884,7 @@ def rewrite_header(text, body, wanted):
     if not end or ''.join(lines[1:end]).lstrip().startswith('{'):
         return whole
     current, _, warnings, conflict = _parse_frontmatter(text)
+    comments = Counter(_header_comments(text))
     for key, value in wanted.items():
         if key in current and _json(current[key]) == _json(value):
             continue
@@ -894,17 +905,20 @@ def rewrite_header(text, body, wanted):
             ] + [indent + name + ': ' + json.dumps(value[name], ensure_ascii=False) + newline
                  for name in value if name not in names]
         else:
-            lines[at:stop] = [_with_value(lines[at], value), *(line for line in block if line.lstrip().startswith('#'))]
+            kept = [] if _BLOCK_START.fullmatch(lines[at].partition(':')[2].strip()) else [  # a text block holds no comment
+                line for line in block if line.lstrip().startswith('#')]
+            lines[at:stop] = [_with_value(lines[at], value), *kept]
     header = ''.join(lines)
     try:
         read, rest, said, clash = _parse_frontmatter(header + body)
         meant, _, whole_said, _ = _parse_frontmatter(whole + body)
         if (_json(read) == _json(meant) and rest == body and clash <= conflict
-                and set(said) <= {*warnings, *whole_said}):
+                and set(said) <= {*warnings, *whole_said}
+                and not comments - Counter(_header_comments(header + body))):
             return header
     except (ValueError, RecursionError):
         pass
-    if _header_comments(text):
+    if comments:
         raise ValueError('the header of this note has # comments and this change would delete them; '
                          'move them into the text below the header, run sync and try again')
     return whole

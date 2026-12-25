@@ -1041,6 +1041,14 @@ class SourceSyncTest(unittest.TestCase):
             metadata, body = self.module.parse(text)
             with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, '# comments'):
                 self.module.rewrite_header(text, body, dict(metadata, **changes))
+        text = '---\nfacts:\n  rent: 15 # aylık\n  city: Bursa # yeni\naçıklama: |\n  # Plan\n  bekle\n---\nmetin\n'
+        metadata, body = self.module.parse(text)
+        with self.assertRaisesRegex(ValueError, '# comments'):  # the comment of a field that goes
+            self.module.rewrite_header(text, body, dict(metadata, facts={'rent': 17}))
+        header = self.module.rewrite_header(text, body, dict(metadata, facts={'rent': 17, 'city': 'Bursa'}))
+        self.assertIn('  rent: 17 # aylık\n  city: Bursa # yeni\n', header)
+        header = self.module.rewrite_header(text, body, dict(metadata, **{'açıklama': 'kısa'}))  # its # is text
+        self.assertIn('  city: Bursa # yeni\naçıklama: "kısa"\n---\n', header)
         text = '---\n# sözleşme 2027\ntags:\n- a\n- b\ntitle: Kira\n---\nmetin\n'  # a list without indentation
         metadata, body = self.module.parse(text)
         self.assertEqual(self.module.rewrite_header(text, body, dict(metadata, tags=['c'])),

@@ -103,7 +103,8 @@ class MutationQueueTest(unittest.TestCase):
         result = mutation.replay_mutations(self.vault, self.state, self.sync)
         self.assertEqual((result['applied'], result['failed']), (3, 0), result)
         for source, (_, kept) in cases.items():
-            self.assertEqual((self.vault / source).read_bytes(), kept + b'new\n', source)
+            new = b'new\r\n' if b'\r\n' in kept else b'new\n'  # the note keeps its own line ends
+            self.assertEqual((self.vault / source).read_bytes(), kept + new, source)
 
     def test_note_update_text_behind_a_bom_never_becomes_frontmatter(self):
         from beyin_v3_sync import parse
