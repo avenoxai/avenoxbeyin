@@ -33,8 +33,8 @@ ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
-IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
-KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
+IPUCU = re.compile(r'\b(?:rm|shred|chmod|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
+KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred|chmod)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
 SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
@@ -520,6 +520,45 @@ def shred(args, d, giris):
     raise Durdu('kalıcı silme')
 
 
+def sahip_kilitleyen_kip(kip):
+    """chmod kipi sahibin okuma-yazma-çalıştırma erişimini tamamen kapatıyor mu (000, a-rwx, u= ...)."""
+    if re.fullmatch(r'0{1,4}|[0-7]?0[0-7]{2}', kip):
+        return True
+    for madde in kip.split(','):
+        m = re.fullmatch(r'([ugoa]*)([-=])([rwxXst]*)', madde)
+        if not m:
+            continue
+        kim, islec, izin = m.groups()
+        sahip_icinde = not kim or 'a' in kim or 'u' in kim
+        if sahip_icinde and (islec == '=' and not izin or islec == '-' and {'r', 'w', 'x'} <= set(izin)):
+            return True
+    return False
+
+
+def chmod(args, d, giris):
+    """Sahip erişimini kilitleyen chmod (/tmp ve bu komutta yaratılanlar hariç)."""
+    i = 0
+    while i < len(args):
+        a = args[i].yazi
+        if a in ('--help', '--version'):
+            return
+        if a == '--':
+            i += 1
+            break
+        if a.startswith('--reference='):
+            return
+        if a.startswith('-') and not re.fullmatch(r'-[rwxXst]+', a):
+            i += 1
+            continue
+        break
+    kalan = [s.yazi for s in args[i:]]
+    if len(kalan) < 2:
+        return
+    kip, hedefler = kalan[0], kalan[1:]
+    if sahip_kilitleyen_kip(kip) and not all(silinebilir(h, d) for h in hedefler):
+        raise Durdu('chmod (erişim kilitleme)')
+
+
 def find(args, d, giris):
     i, kokler = 0, []
     while i < len(args) and re.fullmatch(r'-[EHLPXdsx]+|-O\d*|-D|-f|--', args[i].yazi):  # find -O3 klasör, find -D tree klasör; -E, -f macOS'ta
@@ -707,7 +746,7 @@ def cp(args, d, giris):
 
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'shred': shred, 'chmod': chmod, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
