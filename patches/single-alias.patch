@@ -1,0 +1,44 @@
+Problem: "aliases: Ali" (liste değil, tek kelime) yazan notu arama o adla bulamıyor.
+Fix: başlık okuyucusu aliases altındaki tek metni bir öğelik liste sayıyor; dosya değişmiyor. Test: v3_decision_quality_test (düzeltme olmadan kalıyor).
+Untested: Obsidian ile birlikte kullanım; "aliases: 1984" gibi bir sayı hâlâ aranmaz.
+
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48..b713455f 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -809,6 +809,8 @@ def _yaml_header(header_lines, offset):
+                     items = [part.strip() for part in parsed.split(',') if part.strip()]
+                     if len(items) > 1:
+                         parsed = items
++                if key == 'aliases' and isinstance(parsed, str) and parsed.strip():
++                    parsed = [parsed]  # `aliases: Ali`: search reads a list only
+                 metadata[key] = parsed
+             properties.append((key, bool(spaced), fresh, block, number))
+     except UnsupportedYaml as exc:
+diff --git a/tests/v3_decision_quality_test.py b/tests/v3_decision_quality_test.py
+index 3c1baf84..0c09fdeb 100644
+--- a/tests/v3_decision_quality_test.py
++++ b/tests/v3_decision_quality_test.py
+@@ -17,6 +17,7 @@ import beyin_v3_continuity as continuity
+ import beyin_v3_jev as advisor
+ import beyin_v3_jev_client as client
+ from beyin_v3_memory_assessment import assess_memory
++from beyin_v3_sync import SyncEngine
+ 
+ 
+ class DecisionQualityTest(unittest.TestCase):
+@@ -67,6 +68,14 @@ class DecisionQualityTest(unittest.TestCase):
+         return dict(status='proposed', project='demo', claim=record['text'], evidence=[dict(
+             record_id=record['id'], source_sha256=record['source_sha256'], quote=record['text'])], **kw)
+ 
++    def test_one_alias_written_without_a_list_is_searched(self):
++        for name, line in (('duz', 'aliases: zurnapa'), ('tirnak', 'aliases: "Kar, buz"')):
++            (self.vault / f'{name}.md').write_text(f'---\nid: {name}\n{line}\n---\nBody.\n', encoding='utf-8')
++        SyncEngine(self.vault, self.state).sync()
++        for query, expected in (('zurnapa', 'duz'), ('buz', 'tirnak')):
++            found = self.store.retrieve(query)['records']
++            self.assertEqual([record['id'] for record in found], [expected])
++
+     def test_aliases_are_retrieved_and_private_aliases_stay_private(self):
+         self.note('target', 'Klipler aynı karede kesilir.', aliases=['audio offset', 'ses ofseti'])
+         self.note('hidden', 'Private.', aliases=['audio offset'], visibility='private')

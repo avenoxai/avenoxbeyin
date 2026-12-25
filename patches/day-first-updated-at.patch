@@ -1,0 +1,37 @@
+Problem: "updated_at: 20.12.2026" metin olarak bütün ISO tarihlerden önce sıralanıyor; yeni not, 2020 tarihli notun arkasında kalıyor. "updated" ve "due_at" aynı yazımı okuyor.
+Fix: indeks updated_at alanını da aynı iso_date_text ile çeviriyor; dosya değişmiyor. Test: v3_recency_test (düzeltme olmadan kalıyor).
+Untested: "20 Aralık 2026" gibi yazılar eskisi gibi kalır.
+
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd47492..56ec835e 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2669,6 +2669,8 @@ class MemoryStore:
+                 if (written := iso_date_text(record.get(alias))) is not None:
+                     record["updated_at"] = written
+                     break
++        elif (written := iso_date_text(current)) is not None:
++            record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
+         if (due := iso_date_text(record.get("due_at"))) is not None:
+             record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+         for field in ("project", "kind", "status", "updated_at"):
+diff --git a/tests/v3_recency_test.py b/tests/v3_recency_test.py
+index 3e40a15f..bfd15c65 100644
+--- a/tests/v3_recency_test.py
++++ b/tests/v3_recency_test.py
+@@ -73,6 +73,15 @@ class RecencyAliasTest(unittest.TestCase):
+         self.assertEqual(self.engine.sync()['status'], 'succeeded')
+         self.assertEqual(self.indexed('explicit-note')['updated_at'], '2026-01-02')
+ 
++    def test_a_day_first_updated_at_ranks_by_its_date(self):
++        path = self.write('notes/new.md', 'id: aaa-new-note\nproject: nebula\nupdated_at: 20.12.2026')
++        before = path.read_bytes()
++        self.write('notes/old.md', 'id: zzz-old-note\nproject: nebula\nupdated_at: 2020-01-01')
++        self.assertEqual(self.engine.sync()['status'], 'succeeded')
++        ranked = self.engine.store.retrieve('Nebula calibration toplanti kararlari', project='nebula')['records']
++        self.assertEqual([record['id'] for record in ranked], ['aaa-new-note', 'zzz-old-note'])
++        self.assertEqual(path.read_bytes(), before)
++
+     def test_alias_precedence_follows_the_declared_order(self):
+         self.write('notes/order.md', 'id: order-note\nproject: nebula\n'
+                                      'date_modified: 2011-01-01\nmodified: 2022-02-02\n'
