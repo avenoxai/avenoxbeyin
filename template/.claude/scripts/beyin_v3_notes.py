@@ -818,10 +818,13 @@ def _anchor_matches(text, old, crlf):
         # The whole note, the shape internal writers send, occurs once at 0 in either mode;
         # the lookahead scan below would grow with the square of a long repetitive note.
         return [(0, len(text))]
-    if not crlf or ('\n' not in old and not old.endswith('\r')):
+    if not crlf or '\n' not in old:
+        trailing_cr = crlf and old.endswith('\r')
         found, start = [], text.find(old)
         while start >= 0:
-            found.append((start, start + len(old)))
+            end = start + len(old)
+            if not (trailing_cr and text.startswith('\n', end)):
+                found.append((start, end))
             start = text.find(old, start + 1)
         return found
     pattern = _ANCHOR_LINE_BREAK.join(re.escape(piece) for piece in re.split(r'\r?\n', old))

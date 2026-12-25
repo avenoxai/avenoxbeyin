@@ -1885,6 +1885,17 @@ with locked(engine):
         self.assertEqual(result['status'], 'written')
         self.assertEqual(path.read_bytes(), replacement.encode('utf-8'))
 
+    def test_literal_cr_anchor_skips_the_line_ending_scan(self):
+        from beyin_v3_notes import _anchor_matches
+
+        old = 'x' * 2048 + '\r'
+        prefix = 'x' * 8192 + '\r\n'
+        text = prefix + old
+        with patch.object(re, 'finditer', side_effect=AssertionError('scanned')):
+            self.assertEqual(_anchor_matches(text, old, True), [(len(prefix), len(text))])
+            self.assertEqual(_anchor_matches('\r\r\r\n', '\r\r', True), [(0, 2)])
+            self.assertEqual(_anchor_matches('\r\r\r\n', '\r\r', False), [(0, 2), (1, 3)])
+
     def test_whole_note_anchor_in_long_crlf_note_skips_the_line_ending_scan(self):
         # The lookahead scan took seconds on a long repetitive CRLF note (20k equal lines); the
         # whole-note anchor of the internal writers is found directly, with the same result.
