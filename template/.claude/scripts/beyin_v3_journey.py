@@ -156,6 +156,19 @@ def _extract_inline_dates(text: str) -> list[date]:
     return [item[1] for item in found]
 
 
+def _is_link_or_reparse(path: Path) -> bool:
+    import stat
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, 'st_reparse_tag', 0))
+        or bool(getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+    )
+
+
 def _companion_dirs(vault: Path, state: Path | None, threads_source: Path | None) -> set[str]:
     dirs = set()
     if threads_source is not None:
@@ -165,11 +178,11 @@ def _companion_dirs(vault: Path, state: Path | None, threads_source: Path | None
             pass
     for name in companion_names(vault, state):
         cand = vault / name
-        if cand.is_dir() and not cand.is_symlink():
-            try:
+        try:
+            if cand.is_dir() and not _is_link_or_reparse(cand):
                 dirs.add(cand.relative_to(vault).as_posix())
-            except ValueError:
-                pass
+        except (OSError, ValueError):
+            pass
     return dirs
 
 
@@ -598,7 +611,7 @@ def collect_journey(
                 continue
             if filename not in present_names:
                 try:
-                    if not (vault / source).is_symlink() and _receipt_instant(event.get('created_at')) is not None:
+                    if not _is_link_or_reparse(vault / source) and _receipt_instant(event.get('created_at')) is not None:
                         missing_receipt_sources += 1
                 except OSError:
                     pass
