@@ -57,6 +57,42 @@ class Setup(unittest.TestCase):
             kur.install(self.vault, True)
             self.assertEqual(upgrade.files(mirror), upgrade.files(kur.HERE))
 
+    def test_broken_files_are_named_with_a_reason(self):
+        pin = self.vault/".beyin-runtime.json"
+        deep = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
+        for data, reason in ((b"", "boş"), (b'{"state":\n"gizli-metin', "satır 2"), (deep, "çok derin iç içe"),
+                             (b'["gizli-metin"]', "beklenen biçimde değil"), (b"{}", "'state' alanı eksik"),
+                             (b'{"state": 5}', "'state' alanı eksik"), (None, "klasör")):
+            with self.subTest(reason=reason):
+                pin.unlink(missing_ok=True)
+                pin.mkdir() if data is None else pin.write_bytes(data)
+                with self.assertRaises(kur.DosyaHatasi) as raised:
+                    kur.draft(self.vault, self.base/"home")
+                self.assertIn(str(pin), str(raised.exception))
+                self.assertIn(reason, str(raised.exception))
+                self.assertNotIn("gizli-metin", str(raised.exception))
+
+    def test_commands_end_with_a_sentence_not_a_traceback(self):
+        import os
+        import subprocess
+        import sys
+        config = self.base/"settings.json"
+        config.write_text('{"version": 1,\n"gizli-metin', encoding="utf8")
+        pin = self.vault/".beyin-runtime.json"
+        pin.unlink()
+        env = dict(os.environ, RUYA_CONFIG=str(config))
+        for script, args, expected in (
+                ("kur.py", ("install", "--vault", str(self.vault)), str(pin)),
+                ("upgrade.py", (str(self.vault),), "Yükseltme yapılmadı. "),
+                ("research/trial.py", ("status",), f"{config} geçerli JSON değil (satır 2)")):
+            with self.subTest(script=script):
+                done = subprocess.run([sys.executable, "-B", "-X", "utf8", str(kur.HERE/script), *args], env=env,
+                                      capture_output=True, encoding="utf8", timeout=60)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertNotIn("gizli-metin", done.stderr)
+                self.assertIn(expected, done.stderr)
+
     def test_default_permissions_and_dependencies(self):
         cfg=kur.draft(self.vault,self.base/"home")
         for key in ("private","trial"):
