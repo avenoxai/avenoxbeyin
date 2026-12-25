@@ -10,8 +10,8 @@ facts:
   iliski:
   son_temas:
 visibility: internal
-created: {{TODAY}}
-modified: {{TODAY}}
+created: "{{date:YYYY-MM-DD}}"
+modified: "{{date:YYYY-MM-DD}}"
 ---
 #
 
