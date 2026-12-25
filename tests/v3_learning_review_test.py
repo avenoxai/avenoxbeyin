@@ -133,6 +133,11 @@ class LearningReviewTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(receipt_learning(summary), expected)
 
+    def test_a_list_of_school_subjects_in_the_line_is_no_lesson(self):
+        from beyin_v3_learning import receipt_learning
+        self.assertEqual(receipt_learning('Haftalık plan hazır. Dersler: matematik, fizik. Öğrenilen: yok (rutin)'),
+                         ('none', ()))
+
     def test_review_groups_exact_claims_and_retains_scope_and_unrelated_lessons(self):
         lesson = 'Öğrenilen: Dosya kilidini önce al.'
         self.submit('old', lesson)
