@@ -94,6 +94,8 @@ class OfflineUpdateTest(unittest.TestCase):
             archive.extractall(package)
         config = self.vault / '.codex/config.toml'
         config.write_bytes(b'model = "m"\n' + config.read_bytes())
+        # The bytecode the installation helper adds is no part of a release, and an update takes it away.
+        shutil.rmtree(self.vault / '.claude/scripts/__pycache__', ignore_errors=True)
         before = snapshot(self.vault)
         for case, updated, lost in (('stamp and a shared file after the update', True, ('.beyin-version', '.codex/config.toml')),
                                     ('stamp before it', False, ('.beyin-version',)),
