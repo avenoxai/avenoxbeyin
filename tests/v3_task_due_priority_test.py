@@ -310,6 +310,20 @@ class TaskDuePriorityTest(unittest.TestCase):
         task_durum_active = {'kind': 'task', 'source': 'tasks/durum-active.md', 'durum': 'active', 'due_at': '2026-10-20'}
         self.assertTrue(is_due_task(task_durum_active, today))
 
+    def test_turkish_open_words_reach_the_opening_like_active(self):
+        # recap and triage already count these hand-written tasks as open.
+        today = '2026-10-21'
+        for word in ('aktif', 'Bekliyor', 'beklemede', 'açık'):
+            self.record('gorev-' + word, source=f'tasks/{word}.md', kind='task', status=None, durum=word,
+                        due_at=today)
+        self.record('engelli', source='tasks/engelli.md', kind='task', status=None, durum='engelli', due_at=today)
+        # A Yakala card waits with the same word; it is no task and has its own notice.
+        self.record('kart', source='000-Inbox/Yakalananlar/kart.md', status=None, durum='bekliyor', tur='yakala')
+        expected = {'gorev-aktif', 'gorev-Bekliyor', 'gorev-beklemede', 'gorev-açık'}
+        for read in (self.store.due_tasks_context, self.store.snapshot_context):
+            with self.subTest(read=read.__name__):
+                self.assertEqual({row['id'] for row in read(limit=10, today=today)['records']}, expected)
+
 
 if __name__ == '__main__':
     unittest.main()

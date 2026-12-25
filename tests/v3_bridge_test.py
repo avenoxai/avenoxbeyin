@@ -1769,6 +1769,8 @@ class BridgeTest(unittest.TestCase):
         cases = [('active', True), ('waiting', True), ('inbox', True),
                  ('Active', True), ('WAITING - tedarikci', True), ('  inbox  ', True),
                  ('INBOX', True), ('İnbox', True), ('I\u0307nbox', True),
+                 ('aktif', True), ('Bekliyor', True), ('BEKLEMEDE - tedarikçi', True),
+                 ('Açık', True), ('ac\u0327ık', True), ('engelli', False), ('pasif', False),
                  ('blocked', False), ('done', False), ('Done - shipped', False),
                  ('İptal', False), ('Tamamlandı', False), ('resolved', False),
                  ('archived', False), ('custom', False), ('inactive', False),

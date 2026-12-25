@@ -673,6 +673,8 @@ CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
+# The words an opening brings up, as _status_word folds them. blocked, an unknown word or none stays out.
+OPEN_TASK_STATUSES = frozenset(("active", "waiting", "inbox", "aktif", "acik", "bekliyor", "beklemede"))
 
 
 TASK_SEARCH_FIELDS = ("next_action", "completion_criterion")
@@ -686,10 +688,12 @@ def _is_closed_task(record):
     return _is_task(record) and _status_word(record) in CLOSED_TASK_STATUSES
 
 
+def _is_open_task(record):
+    return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES
+
+
 def is_due_task(record, today=None):
-    if not _is_task(record):
-        return False
-    if _status_word(record) not in ("active", "waiting", "inbox"):
+    if not _is_open_task(record):
         return False
     raw_due = record.get("due_at")
     if not raw_due:
@@ -3296,7 +3300,8 @@ class MemoryStore:
             _check_deadline()
             if record["id"] in superseded:
                 continue
-            if not _status_allowed(record, allowed_statuses):
+            # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
+            if not _status_allowed(record, allowed_statuses) and not (snapshot and _is_open_task(record)):
                 continue
             if strict:
                 source = str(record.get("source", ""))
