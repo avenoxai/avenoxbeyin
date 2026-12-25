@@ -2640,7 +2640,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     observation.add_argument("--all", action="store_true", help="list: also observations that have a decision")
     learn = sub.add_parser("learn", help="Stage or inspect learning candidates before distillation (RFC #368)")
     learn.add_argument("--candidate", help="Candidate learning content text")
-    learn.add_argument("--source", default="", help="Source file or note path linking to this learning")
+    learn.add_argument("--source", default=None, help="Source file or note path linking to this learning")
     learn.add_argument("--scope", default=None, help="Scope of the learning: global or project name")
     learn.add_argument("--session", default="", help="Session ID associated with candidate")
     learn.add_argument("--list", action="store_true", help="List active candidates; --session limits the list to that session")
@@ -4641,12 +4641,15 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 target_sess = sess
             if args.resolve:
+                if args.source is not None and not args.source.strip():
+                    # An empty shell variable must not close every candidate; nothing reopens them.
+                    raise ValueError("learning source cannot be empty")
                 count = resolve_candidates(state, session=target_sess, target_status=args.resolve, strict=True,
-                                           sources=[args.source] if args.source else None,
+                                           sources=None if args.source is None else [args.source],
                                            scope=args.scope, vault=vault)
                 result = {"status": "succeeded", "resolved_count": count, "session": target_sess, "target_status": args.resolve}
             elif args.candidate:
-                result = stage_candidate(state, sess, args.candidate, source=args.source, scope=args.scope or "global",
+                result = stage_candidate(state, sess, args.candidate, source=args.source or "", scope=args.scope or "global",
                                          vault=vault)
             elif args.list:
                 list_sess = None if getattr(args, "all", False) else (args.session or None)

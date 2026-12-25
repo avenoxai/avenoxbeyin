@@ -78,6 +78,15 @@ class LearningResolutionErrorsTest(unittest.TestCase):
         left = self.cli('learn', '--list', '--session', 'resolution-test')['candidates']
         self.assertEqual([row['candidate'] for row in left], ['Other source', 'No source'])
 
+    def test_installed_cli_refuses_an_empty_source_and_closes_nothing(self):
+        for source in ('', ' '):
+            with self.subTest(source=source):
+                result = run_python(self.vault / 'beyin.py', ['learn', '--resolve', 'discarded', '--session',
+                                                              'resolution-test', '--source', source], self.vault, self.env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(b'learning source cannot be empty', result.stderr)
+                self.assertEqual(self.ledger.read_bytes(), self.original)
+
     def test_receipt_keeps_best_effort_and_replay_contract(self):
         self.block_resolution()
         args = ('synthetic-event', 'Saved synthetic note', ['notes/synthetic.md'], 'claude')
