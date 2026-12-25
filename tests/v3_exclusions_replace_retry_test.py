@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,11 @@ def _win_perm_error(winerror):
     exc = PermissionError(13, 'Access denied')
     exc.winerror = winerror
     return exc
+
+
+def windows_os(replace):
+    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+    return SimpleNamespace(**{**vars(os), 'name': 'nt', 'replace': replace})
 
 
 class ExclusionsReplaceRetryTest(unittest.TestCase):
@@ -32,8 +38,7 @@ class ExclusionsReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(exclusions.os, 'name', 'nt'),
-                mock.patch.object(exclusions.os, 'replace', side_effect=flaky_replace),
+                mock.patch.object(exclusions, 'os', windows_os(flaky_replace)),
                 mock.patch.object(exclusions.time, 'sleep'),
             ):
                 saved = exclusions.save_exclusions(vault, ['launchers'])
@@ -53,9 +58,8 @@ class ExclusionsReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(5)
 
             with (
-                mock.patch.object(exclusions.os, 'name', 'nt'),
+                mock.patch.object(exclusions, 'os', windows_os(denied)),
                 mock.patch.object(exclusions, '_read_only', return_value=True),
-                mock.patch.object(exclusions.os, 'replace', side_effect=denied),
                 mock.patch.object(exclusions.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
@@ -97,9 +101,8 @@ class ExclusionsReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(33)
 
             with (
-                mock.patch.object(exclusions.os, 'name', 'nt'),
+                mock.patch.object(exclusions, 'os', windows_os(locked)),
                 mock.patch.object(exclusions, '_read_only', return_value=False),
-                mock.patch.object(exclusions.os, 'replace', side_effect=locked),
                 mock.patch.object(exclusions.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):

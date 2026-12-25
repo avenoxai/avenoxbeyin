@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,11 @@ def _win_perm_error(winerror):
     exc = PermissionError(13, 'Access denied')
     exc.winerror = winerror
     return exc
+
+
+def windows_os(replace):
+    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+    return SimpleNamespace(**{**vars(os), 'name': 'nt', 'replace': replace})
 
 
 class ScheduledReplaceRetryTest(unittest.TestCase):
@@ -31,8 +37,7 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(scheduled.os, 'name', 'nt'),
-                mock.patch.object(scheduled.os, 'replace', side_effect=flaky_replace),
+                mock.patch.object(scheduled, 'os', windows_os(flaky_replace)),
                 mock.patch.object(scheduled.time, 'sleep'),
             ):
                 scheduled._write(target, {'schema': 1, 'status': 'ok'})
@@ -50,9 +55,8 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(5)
 
             with (
-                mock.patch.object(scheduled.os, 'name', 'nt'),
+                mock.patch.object(scheduled, 'os', windows_os(denied)),
                 mock.patch.object(scheduled, '_read_only', return_value=True),
-                mock.patch.object(scheduled.os, 'replace', side_effect=denied),
                 mock.patch.object(scheduled.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
@@ -93,9 +97,8 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(33)
 
             with (
-                mock.patch.object(scheduled.os, 'name', 'nt'),
+                mock.patch.object(scheduled, 'os', windows_os(locked)),
                 mock.patch.object(scheduled, '_read_only', return_value=False),
-                mock.patch.object(scheduled.os, 'replace', side_effect=locked),
                 mock.patch.object(scheduled.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):

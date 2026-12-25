@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,11 @@ def _win_perm_error(winerror):
     exc = PermissionError(13, 'Access denied')
     exc.winerror = winerror
     return exc
+
+
+def windows_os(replace):
+    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+    return SimpleNamespace(**{**vars(os), 'name': 'nt', 'replace': replace})
 
 
 class ParallelReplaceRetryTest(unittest.TestCase):
@@ -31,8 +37,7 @@ class ParallelReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(parallel.os, 'name', 'nt'),
-                mock.patch.object(parallel.os, 'replace', side_effect=flaky_replace),
+                mock.patch.object(parallel, 'os', windows_os(flaky_replace)),
                 mock.patch.object(parallel.time, 'sleep'),
             ):
                 saved = parallel.save_settings(state, True)
@@ -54,8 +59,7 @@ class ParallelReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(parallel.os, 'name', 'nt'),
-                mock.patch.object(parallel.os, 'replace', side_effect=flaky_replace),
+                mock.patch.object(parallel, 'os', windows_os(flaky_replace)),
                 mock.patch.object(parallel.time, 'sleep'),
             ):
                 ok = parallel._write(target, {'schema': 1, 'session': 'abc'})
@@ -74,9 +78,8 @@ class ParallelReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(5)
 
             with (
-                mock.patch.object(parallel.os, 'name', 'nt'),
+                mock.patch.object(parallel, 'os', windows_os(denied)),
                 mock.patch.object(parallel, '_read_only', return_value=True),
-                mock.patch.object(parallel.os, 'replace', side_effect=denied),
                 mock.patch.object(parallel.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):

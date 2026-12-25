@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -20,6 +21,11 @@ def _winerror(code: int, message: str = "sharing violation") -> PermissionError:
     err = PermissionError(13, message)
     err.winerror = code
     return err
+
+
+def windows_os(replace):
+    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+    return SimpleNamespace(**{**vars(os), "name": "nt", "replace": replace})
 
 
 class ObservationsReplaceRetryTest(unittest.TestCase):
@@ -45,9 +51,7 @@ class ObservationsReplaceRetryTest(unittest.TestCase):
             return real_replace(src, dst)
 
         with (
-            mock.patch.object(observations.os, "name", "nt"),
-            mock.patch("beyin_v3_sync.os.name", "nt"),
-            mock.patch("beyin_v3_sync.os.replace", side_effect=flaky_replace),
+            mock.patch("beyin_v3_sync.os", windows_os(flaky_replace)),
             mock.patch("beyin_v3_sync.time.sleep"),
         ):
             observations._moved_to_private(ledger)
