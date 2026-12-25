@@ -573,6 +573,32 @@ def _threads_source(vault, state):
         return None, 'unavailable_source'
 
 
+_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t]*\S)')
+_RULE_FENCE = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})')
+
+
+def _rule_count(lines):
+    """List items of Kurallar.md outside fenced examples.
+
+    A rule may carry its example: the fence then opens on the item's own line or indented below
+    it, and ends with the item at the latest, so one missing closer cannot hide the later rules."""
+    count, fence, owner, last = 0, None, None, None  # owner, last: indentation of a list item
+    for line in lines:
+        item = _RULE_ITEM.match(line)
+        if fence:
+            if not (item and owner is not None and len(item[1]) <= owner):
+                if re.fullmatch(r'[ \t]*' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*', line):
+                    fence = None
+                continue
+            fence = None
+        if item:
+            count, last = count + 1, len(item[1])
+        opened = _RULE_FENCE.match(line, item.end() if item else 0)
+        if opened:
+            fence, owner = opened[1], last if item or line[0] in ' \t' else None
+    return count
+
+
 def _unfenced_thread_lines(lines):
     """Yield thread source lines outside fenced examples, with strict closers."""
     from beyin_v3_compact import FENCE
@@ -891,8 +917,10 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         rules_file = comp_dir / 'Kurallar.md'
         if eligible(rules_file):
             try:
-                text = rules_file.read_text(encoding='utf-8-sig')
-                info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
+                from beyin_v3_compact import _frontmatter_end
+                lines = rules_file.read_text(encoding='utf-8-sig').splitlines()
+                # Frontmatter lists (Obsidian writes tags that way) and fenced examples are not rules.
+                info['rules_count'] = _rule_count(lines[_frontmatter_end(lines):])
             except (OSError, UnicodeDecodeError):
                 unreadable.add(rules_file.name)
 

@@ -101,6 +101,22 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(finding['severity'], 'warning')
         self.assertIn('Ayri not acmak yerine', finding['recommendation'])
 
+    def test_updated_key_dates_the_chronology(self):
+        """`updated` (the official template's key) orders two notes like updated_at does."""
+        body = 'Veritabani baglantisi port 5432 socket sunucu yedek sorgu havuz ayar kayit raporu.\n'
+        for key in ('updated', 'last_modified', 'date_modified'):
+            with self.subTest(key=key):
+                for name, created, changed, status in (
+                        ('guncel', '2026-01-05', '2026-12-20', 'calismiyor'),
+                        ('eski', '2026-06-01', '2026-06-02', 'calisiyor')):
+                    (self.knowledge / f'{name}.md').write_text(
+                        f'---\ntitle: Baglanti\ncreated: {created}\n{key}: {changed}\n'
+                        f'status: {status}\n---\n{body}', encoding='utf-8')
+                finding = audit_module.audit_memory(self.vault, state=self.state)['findings'][0]
+                self.assertEqual((finding['older_note'], finding['newer_note']),
+                                 ('knowledge/eski.md', 'knowledge/guncel.md'))
+                self.assertEqual(finding['conflict']['direction'], 'positive_to_negative')
+
     def test_status_contradiction_detection(self):
         """Detect temporal conflict when older note states unverified/failed and newer note states verified/active."""
         note_old = self.knowledge / 'postgres-baglanti-v1.md'

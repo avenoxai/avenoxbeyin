@@ -21,6 +21,7 @@ if str(ROOT / 'tests') not in sys.path:
 if str(ROOT / 'template/.claude/scripts') not in sys.path:
     sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
+import beyin_v3_journey as journey
 from v3_package_helpers import install, isolated_env, run_python, snapshot
 
 
@@ -325,6 +326,29 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(by_month['2026-09']['journal_entries'], 1)
         self.assertEqual(by_month['2026-09']['notes'], 0)
         self.assertEqual(by_month['2026-10']['closed_threads'], 1)
+
+    def test_dividers_and_comments_in_the_closed_section_are_not_threads(self):
+        _, vault, _, env = self._make_vault()
+        (vault / '🔮 850-Companion' / 'Threads.md').write_text(
+            '# Threads\n\n## Closed Threads\n\n<!-- Biten konular buraya. -->\n'
+            '<!--\n- Örnek konu\n  **Status:** Closed: 2026-09-01\n-->\n\n'
+            '- Konu bir\n  **Status:** ✅ Closed: 2026-10-14\n\n---\n\n* * *\n___\n\n'
+            '- Tarihsiz konu <!-- not -->\n',
+            encoding='utf-8',
+        )
+        res = self._run_entry(vault, ['journey', '--json'], env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        payload = json.loads(res.stdout.decode('utf-8'))
+        self.assertEqual({row['month']: row['closed_threads'] for row in payload['months']}, {'2026-10': 1})
+        self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
+
+    def test_a_comment_or_divider_inside_a_closed_thread_does_not_split_it(self):
+        for inside in ('  <!-- not -->', '<!-- not -->', '  <!--\n  iki satır\n  -->', '  ---'):
+            with self.subTest(inside=inside):
+                lines = ['- Konu', *inside.split('\n'), '  **Status:** ✅ Closed: 2026-10-14']
+                entries = journey._split_closed_section_entries(lines)
+                self.assertEqual(len(entries), 1, entries)
+                self.assertIn('2026-10-14', entries[0])
 
     def test_completed_task_uses_the_core_closed_words(self):
         """A task counts as completed only for a core closed word that is not a cancellation."""

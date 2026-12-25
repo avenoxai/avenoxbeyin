@@ -353,7 +353,8 @@ Düzeltme dört parçadır:
   Komut `needs_rewrite` döner; ajan dosyayı ancak bundan sonra sınır içinde
   yeniden yazar, böylece özetleme hiçbir metnin tek kopyası olmaz (#168). Arşiv
   yazıldıktan sonra canlı dosya değişmişse arşiv eski baytlarına döner ve `conflict`
-  raporlanır. `--dry-run` hiçbir şey yazmadan planı gösterir. Komut model çağırmaz ve
+  raporlanır. Başka bir programın kilitlediği ya da okutmadığı bir dosya yalnız kendi satırında
+  `needs_attention` olur; öbür dosya işlenir ve raporu kaybolmaz. `--dry-run` hiçbir şey yazmadan planı gösterir. Komut model çağırmaz ve
   bitince yeni boyutları indekslemek için `sync` çalıştırır.
 - **Karar defteri.** Taşınan metindeki karar satırları (`**Karar:**`, `**Karar (Ad):**`,
   `**Karar 2 (Ad):**`, `**Decision:**`; liste maddesi olabilir, kod bloğu içindekiler sayılmaz)
@@ -362,7 +363,8 @@ Düzeltme dört parçadır:
   bütün yazılır. Aynı satır ikinci kez eklenmez; dosya yalnız eklenerek
   büyür. `Kararlar.md` `visibility: internal` bir nottur, arşivin aksine aramaya ve bağlama
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
-  kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
+  kopyalanmaz. Tek başına duran `**Karar:**` etiketinin altındaki maddeler ve girintili satırlar
+  da kararla birlikte, olduğu gibi kopyalanır. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
 - **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
   `**Open:**`; etiketi yalnız `iş`, `işler`, `is`, `isler`, `kalan`, `item(s)`, `work`, `task(s)`, `görevler`,
   `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi

@@ -440,6 +440,8 @@ görmek için bayraksız `project-scope list` kullan.
   Generated files have no separate exemption.
   Lint skips notes with unparseable frontmatter. Wikilinks and local Markdown links
   to these notes count in `withheld_targets_count` and are omitted from `broken_links`.
+  Notes that are not valid UTF-8 (ANSI, UTF-16) or cannot be read are handled the same way;
+  `sync` names them in its warnings unless their folder is left out of the index.
   Yerel Markdown bağlantıları `[Kılavuz](not.md#kurulum-kılavuzu)` biçiminde,
   `# Kurulum Kılavuzu` gibi bir başlıktan üretilen kısa adresi de kabul eder.
   Aynı kısa adresi üreten başlıklar `-1`, `-2` ekleriyle ayrılır.
@@ -561,7 +563,7 @@ Açık `learn --list` isteği de mevcut aday defterinin denetimi veya okunması 
 
 Defter geçersiz UTF-8 içeriyorsa `learn --list` ve `learn --resolve` aynı sabit hata mesajlarıyla çıkış 1 verir. Hook ve receipt işlemleri bu okuma hatasına rağmen devam eder ve defterin baytları korunur.
 
-`learn --list --session SESSION`, `learn --resolve … --session SESSION` ile aynı oturum eşleşmesini kullanır: başka oturumların veya oturumsuz CLI adaylarının satırları bu listeye girmez. Oturumsuz adayları ayrı görmek için `learn --list --session cli`, tüm oturumları görmek için oturum filtresiz `learn --list` ya da `learn --list --all` kullanın. `learn --list --scope PROJE` o proje ve global adayları birlikte gösterir. `learn --resolve distilled --scope PROJE --session SESSION` yalnızca o projeyi sonuçlandırır. Global adaylar için `--scope global` kullanın. Kapsam vermeden sonuçlandırma, seçilmiş oturumların tüm kapsamlarına uygulanır. Oturum filtresi belirtilmeyen `--resolve` varsayılan oturumu kullanmaya devam eder; bütün oturumlarda sonuçlandırmak için açıkça `--all` gerekir. Varsayılan oturum, kabuktaki istemci kimliğinin karmasıdır: sırasıyla `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `BEYIN_V3_SESSION_ID`, `PI_SESSION_ID`, bunlar yoksa Codex receipt'iyle aynı `CODEX_THREAD_ID`, o da yoksa OpenCode receipt'iyle aynı `OPENCODE_SESSION_ID`; hiçbiri yoksa `cli`.
+`learn --list --session SESSION`, `learn --resolve … --session SESSION` ile aynı oturum eşleşmesini kullanır: başka oturumların veya oturumsuz CLI adaylarının satırları bu listeye girmez. Oturumsuz adayları ayrı görmek için `learn --list --session cli`, tüm oturumları görmek için oturum filtresiz `learn --list` ya da `learn --list --all` kullanın. `learn --list --scope PROJE` o proje ve global adayları birlikte gösterir. `learn --resolve distilled --scope PROJE --session SESSION` yalnızca o projeyi sonuçlandırır. Global adaylar için `--scope global` kullanın. Kapsam vermeden sonuçlandırma, seçilmiş oturumların tüm kapsamlarına uygulanır. Oturum filtresi belirtilmeyen `--resolve` varsayılan oturumu kullanmaya devam eder; bütün oturumlarda sonuçlandırmak için açıkça `--all` gerekir. `--source YOL` verildiğinde yalnız o kaynağı taşıyan adaylar sonuçlanır. Varsayılan oturum, kabuktaki istemci kimliğinin karmasıdır: sırasıyla `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `BEYIN_V3_SESSION_ID`, `PI_SESSION_ID`, bunlar yoksa Codex receipt'iyle aynı `CODEX_THREAD_ID`, o da yoksa OpenCode receipt'iyle aynı `OPENCODE_SESSION_ID`; hiçbiri yoksa `cli`.
 
 ## Memory audit read errors
 

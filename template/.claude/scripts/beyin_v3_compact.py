@@ -917,12 +917,46 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
             yield index, heading, bare
 
 
+def _decision_block(lines, index, line, moved, dated=False):
+    """A decision with the moved lines that belong to it.
+
+    Text on the label's own line wraps as an open item does (_open_text). Under a bare
+    `**Karar:**` the list below, or indented lines, are the decision and are kept verbatim.
+    With `dated` (a thread), an item that opens with a date is the thread's next update."""
+    first = line
+    if first[DECISION.match(first).end():].strip():
+        return _open_text(lines, index, first, moved)
+    column = len(first) - len(first.lstrip(' \t'))
+    listed = ITEM.match(first.lstrip(' \t'))
+    block, blank = [first], []
+    for following in range(index + 1, len(lines)):
+        line = lines[following].rstrip('\r\n')
+        body = line.strip()
+        if following not in moved:
+            break
+        if not body:
+            blank.append(line)
+            continue
+        if (HEADING.match(body) or RULE.match(line) or _open_fence(body) or body.startswith('<!--')
+                or DECISION.match(line) or OPEN_ITEM.match(line)):
+            break
+        bullet = ITEM.match(body)
+        if len(line) - len(line.lstrip(' \t')) <= column and (
+                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip())
+                or dated and LEADING.match(unicodedata.normalize('NFC', body))):
+            break
+        block += blank + [line]
+        blank = []
+    return '\n'.join(block)
+
+
 def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
-    """(card heading, decision line) pairs among the moved lines, in file order, each decision whole."""
+    """(card heading, decision) pairs among the moved lines, in file order, each decision whole."""
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     rows = _moved_card_lines(lines, moved, checkpoint_cards)
-    return [(heading, _open_text(lines, index, line, moved)) for index, heading, line in rows if pattern.match(lines[index])]
+    return [(heading, _decision_block(lines, index, line, moved, dated=not checkpoint_cards))
+            for index, heading, line in rows if pattern.match(lines[index])]
 
 
 def _following_open_list(lines, start, moved):
@@ -1233,10 +1267,18 @@ def _archive_text(vault, relative):
     return path.read_bytes().decode('utf-8')
 
 
+def _os_reason(exc):
+    """Why a read or write failed, without the temporary file names the raw message carries."""
+    return 'file could not be read or written: ' + (exc.strerror or str(exc))
+
+
 def _current_bytes(path):
+    """The file's bytes for a re-read; None when it is gone or another program holds it.
+
+    Neither is the text this move was planned from, so the caller reports a conflict to retry."""
     try:
         return path.read_bytes()
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         return None
 
 
@@ -1295,7 +1337,7 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
     for heading, group in groups:
         added.append(newline + ''.join('<!-- beyin-decision: ' + key + ' -->' + newline for _, key in group))
         added.append((heading if heading else '## (başlıksız)') + newline + 'Arşiv: `' + archive_relative + '`' + newline)
-        added.extend(line + newline for line, _ in group)
+        added.extend(line.replace('\n', newline) + newline for line, _ in group)
     text = existing + ''.join(added)
     _write(path, text)
     if written is not None:
@@ -1458,7 +1500,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             if path.is_symlink() or not path.is_file():
                 continue
             _inside(path, vault)
-            raw = path.read_bytes()
+            try:
+                raw = path.read_bytes()
+            except PermissionError as exc:
+                # One file another program holds must not cost the report for the others.
+                files[name] = {'status': 'needs_attention', 'reason': _os_reason(exc) + '; nothing moved',
+                               'limit': limit}
+                continue
             try:
                 text = raw.decode('utf-8')
             except UnicodeDecodeError:
@@ -1537,7 +1585,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             continue
         archive = target / archive_folder / archive_name
         _inside(archive, vault)
-        previous = archive.read_bytes() if archive.exists() else None
+        try:
+            previous = archive.read_bytes() if archive.exists() else None
+        except PermissionError as exc:
+            files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; nothing moved')
+            continue
         try:
             existing = previous.decode('utf-8') if previous is not None else None
         except UnicodeDecodeError:
@@ -1639,24 +1691,28 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             elif not existing.endswith('\n'):
                 existing += newline
             archive_written = existing + ''.join(added)
-            current_live = path.read_bytes() if path.exists() else None
-            current_archive = archive.read_bytes() if archive.exists() else None
-            if current_live != raw or current_archive != previous:
+            if _current_bytes(path) != raw or _current_bytes(archive) != previous:
                 report.pop('backup', None)
                 files[name] = dict(report, status='conflict',
                                    reason='file changed during compaction; nothing moved, retry')
                 continue
-            _write(archive, archive_written)
+            try:
+                _write(archive, archive_written)
+            except PermissionError as exc:
+                for key in ('backup', 'backup_format', 'backup_archive'):
+                    report.pop(key, None)
+                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; nothing moved')
+                continue
             # Best-effort conflict detection for writers that do not take our lock.
             # Separate reads and writes are not an atomic compare-and-swap.
-            if path.read_bytes() != raw:
+            if _current_bytes(path) != raw:
                 # #193: Roll back only if the archive still holds this invocation's exact write.
                 # A concurrent caller that already committed its own archive is never reverted.
                 _undo(archive, previous, archive_written)
                 report.pop('backup', None)
                 files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
                 continue
-        elif path.read_bytes() != raw:
+        elif _current_bytes(path) != raw:
             # Archive reuse still needs the external-writer check.
             report.pop('backup', None)
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
@@ -1669,8 +1725,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         ledger_written = []
         if found:
             # Store the searchable copy before removing its original live card.
-            report.update(decisions_added=_record_decisions(target, vault, found, archive_relative, result['newline'],
-                                                           source_relative=f'{relative}/{name}', written=ledger_written))
+            try:
+                report.update(decisions_added=_record_decisions(target, vault, found, archive_relative,
+                                                               result['newline'], source_relative=f'{relative}/{name}',
+                                                               written=ledger_written))
+            except PermissionError as exc:
+                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
+                continue
         if carried:
             # An open item written only on its card reaches Threads.md before the card leaves
             # (#1400). If that fails the card stays live; the next run reuses the archive copy.
@@ -1693,7 +1754,12 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 report.pop(key, None)
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
             continue
-        _write(path, result['live'])
+        try:
+            _write(path, result['live'])
+        except PermissionError as exc:
+            # The archive copy stays: the next run finds it and does not append the text again.
+            files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
+            continue
         files[name] = dict(report, status='compacted')
     statuses = {entry['status'] for entry in files.values()}
     still_over = any(entry.get('within_limit_after') is False and not entry.get('protected_cards')
