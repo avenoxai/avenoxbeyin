@@ -297,14 +297,38 @@ except ValueError:
     # reason about, so the caller must stop rather than silently assume "no hooks".
     print("BOZUK gecersiz-json")
     sys.exit(0)
+except OSError:
+    print("BOZUK okunamadi")
+    sys.exit(0)
 if not isinstance(d, dict):
     print("BOZUK json-nesnesi-degil")
     sys.exit(0)
+hooks = d.get("hooks")
+if hooks is not None and not isinstance(hooks, dict):
+    print("BOZUK hooks-nesnesi-degil")
+    sys.exit(0)
 mine = other = 0
-for ev, matchers in (d.get("hooks") or {}).items():
+for ev, matchers in (hooks or {}).items():
+    if matchers is not None and not isinstance(matchers, list):
+        print("BOZUK hooks-listesi-degil")
+        sys.exit(0)
     for m in (matchers or []):
-        for h in (m.get("hooks") or []):
-            c = h.get("command", "") or ""
+        if not isinstance(m, dict):
+            print("BOZUK kanca-girdisi-nesnesi-degil")
+            sys.exit(0)
+        entries = m.get("hooks")
+        if entries is not None and not isinstance(entries, list):
+            print("BOZUK kanca-hooks-listesi-degil")
+            sys.exit(0)
+        for h in (entries or []):
+            if not isinstance(h, dict):
+                print("BOZUK kanca-komutu-nesnesi-degil")
+                sys.exit(0)
+            c = h.get("command")
+            if c is not None and not isinstance(c, str):
+                print("BOZUK kanca-komutu-metin-degil")
+                sys.exit(0)
+            c = c or ""
             if ev in EV and any(b in c for b in V1):
                 mine += 1
             else:
