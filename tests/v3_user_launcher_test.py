@@ -226,6 +226,28 @@ class LauncherRecoveryTest(unittest.TestCase):
             self.launcher.register_windows_path(registry, directory, data, config, remove=True)
             registry.DeleteValue.assert_called_once_with(key, 'Path')
 
+    def test_config_with_utf8_bom_is_accepted(self):
+        from contextlib import redirect_stdout
+        import io
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault = root / 'vault'
+            vault.mkdir()
+            bindir = root / 'Beyin' / 'bin'
+            bindir.mkdir(parents=True)
+            config = bindir.parent / 'beyin-launcher.json'
+            config.write_bytes(b'\xef\xbb\xbf' + json.dumps({'vault': str(vault), 'default': 'codex'}).encode('utf-8'))
+            with mock.patch.object(self.launcher, 'directories', return_value=(bindir, config)):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(self.launcher.manage(vault, ['status']), 0)
+                self.assertEqual(json.loads(out.getvalue())['vault'], str(vault))
+                with mock.patch.object(self.launcher.subprocess, 'call', return_value=0):
+                    self.assertEqual(self.launcher.entry(vault, ['doctor']), 0)
+                self.launcher.uninstall_bound(vault)
+                self.assertFalse(config.exists())
+
 
 class WindowsNpmLauncherTest(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'real Windows npm wrappers')
