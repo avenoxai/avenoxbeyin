@@ -250,6 +250,52 @@ def place(waits=True):
 
 
 @place()
+def preferences(state, vault, busy):
+    import beyin_v3_preferences as module
+    module.save(vault, {}, 'normal')
+    busy()
+    module.save(vault, {}, 'manual')
+    return vault / '.beyin-preferences.json'
+
+
+@place()
+def damaged_preferences(state, vault, busy):
+    import beyin_v3_preferences as module
+    path = vault / '.beyin-preferences.json'
+    path.write_bytes(b'{bozuk')
+    busy()
+    module.replace_invalid(vault, {}, 'manual')
+    return path
+
+
+@place()
+def daily_layout(state, vault, busy):
+    import beyin_v3_preferences as module
+    module.save_daily_layout(vault, 'v3')
+    busy()
+    module.save_daily_layout(vault, 'flat')
+    return vault / '.beyin-daily-layout.json'
+
+
+@place()
+def person_template(state, vault, busy):
+    import beyin_v3_preferences as module
+    module.save_person_template(vault, 'seed')
+    busy()
+    module.save_person_template(vault, 'off')
+    return module._person_template_path(vault)
+
+
+@place()
+def context_share(state, vault, busy):
+    import beyin_v3_preferences as module
+    module.save_context_share(state, 'top')
+    busy()
+    module.save_context_share(state, 'balanced')
+    return state / module.CONTEXT_SHARE_FILE
+
+
+@place()
 def passage_cache(state, vault, busy):
     import beyin_v3_passage as module
     module._write_cache(state / 'passages.json', {'records': {}, 'a': 1})
