@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import stat
+import unicodedata
 from pathlib import Path
 
 from beyin_v3 import _trusted_record
@@ -424,8 +425,10 @@ def _prepare_threads(content, threads, session):
                 replayed = True
                 continue
             starts = _line_headings(content, 3)
-            pattern = re.compile(rf"### {re.escape(heading)}[ \t]*(?:\r?\n|\Z)")
-            matches = [match for start in starts if (match := pattern.match(content, start))]
+            target_heading = f"### {unicodedata.normalize('NFC', heading)}"
+            heading_line = re.compile(r"### [^\r\n]*\r?\n?")
+            matches = [match for start in starts if (match := heading_line.match(content, start))
+                       and unicodedata.normalize("NFC", match.group(0).rstrip("\r\n \t")) == target_heading]
             if len(matches) > 1:
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
@@ -438,7 +441,8 @@ def _prepare_threads(content, threads, session):
                 # A step outside what the opening shows, as under a closed or parked heading,
                 # would be reported written yet never seen. The user closed or parked that
                 # thread, so it is not reopened here either.
-                if not any(pattern.match(shown, start) for start in headings(shown, 3)):
+                if not any(unicodedata.normalize("NFC", shown[start:].split("\n", 1)[0].rstrip("\r \t"))
+                           == target_heading for start in headings(shown, 3)):
                     raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
                                        "the opening shows (e.g. under Closed Threads or Beklemede); "
                                        "no Threads step of this request was written")
@@ -521,8 +525,10 @@ def _changed_topics(content, threads):
         if old and item.get("new"):
             at = content.find(old.replace("\r\n", "\n").replace("\r", "\n").replace("\n", newline))
         else:
+            target_heading = f"### {unicodedata.normalize('NFC', heading)}"
             at = next((pos for pos in starts if heading and
-                       content[pos:].split("\n", 1)[0].rstrip("\r \t") == f"### {heading}"), -1)
+                       unicodedata.normalize("NFC", content[pos:].split("\n", 1)[0].rstrip("\r \t"))
+                       == target_heading), -1)
         topics.append(None if at < 0 else content[max((pos for pos in starts if pos <= at), default=0):
                                                   min((pos for pos in starts if pos > at), default=None)].rstrip())
     return topics
