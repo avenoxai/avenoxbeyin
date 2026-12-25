@@ -370,22 +370,26 @@ def _gitattributes_summary(vault):
     receipts_no_text = archive_no_text = archive_union_conflict = False
     archive_pattern = '**/Arşiv/*.md'
     quoted_archive = '"' + archive_pattern + '"'
+    union_patterns = {rule.split(' ', 1)[0]: rule for rule in _UNION_RULES}
     union_rules = set()
     for line in text.split('\n'):
         # Git ends a line at LF and treats CR, tabs and spaces as token separators.
         line = re.sub(r'[ \t\r]+', ' ', line).strip(' ')
-        if line in _UNION_RULES:
-            union_rules.add(line)
+        if not line or line.startswith('#'):
+            continue
         if line.startswith(quoted_archive):
             pattern, values = archive_pattern, line[len(quoted_archive):]
+        elif line.startswith('"') and '" ' in line[1:]:
+            closing = line.find('"', 1)
+            pattern, values = line[1:closing], line[closing + 2:]
         else:
             pattern, _, values = line.partition(' ')
-        if pattern not in ('receipts/**', archive_pattern):
-            continue
         attributes = values.split(' ')
+        if pattern in union_patterns and 'merge=union' in attributes:
+            union_rules.add(union_patterns[pattern])
         if pattern == 'receipts/**':
             receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
-        else:
+        elif pattern == archive_pattern:
             archive_no_text = archive_no_text or '-text' in attributes
             archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
     missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
