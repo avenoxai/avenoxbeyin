@@ -964,7 +964,7 @@ _PROVIDER_TOKEN_PATTERNS = (
 def _custom_literals(state):
     """Load bounded literal values, not executable regular expressions."""
     path = Path(state) / 'secret-patterns.txt'
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return []
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
         raise ValueError('secret-patterns.txt must be a regular file no larger than 64 KiB')
