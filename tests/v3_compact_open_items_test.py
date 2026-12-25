@@ -553,6 +553,13 @@ class OpenItemNoiseTest(unittest.TestCase):
                 self.assertTrue(ledger.read_text(encoding='utf-8').endswith(expected))
                 ledger.unlink()
 
+    def test_a_listed_decision_keeps_the_line_it_wraps_onto(self):
+        text = card(23, 10, 'b0000002', '**Karar:**', '- Postgres,', 've Redis.', '- Yedek pazar günü.', 'Sonra çıktık.')
+        lines = compact_module.LINE.findall(text)
+        found = compact_module.decisions(text, range(len(lines)), checkpoint_cards=True)
+        self.assertEqual([decision for _, decision in found],
+                         ['**Karar:**\n- Postgres,\nve Redis.\n- Yedek pazar günü.'])
+
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):
             with self.subTest(label=label):

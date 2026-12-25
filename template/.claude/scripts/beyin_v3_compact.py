@@ -941,7 +941,8 @@ def _decision_block(lines, index, line, moved, dated=False):
                 or DECISION.match(line) or OPEN_ITEM.match(line)):
             break
         bullet = ITEM.match(body)
-        if len(line) - len(line.lstrip(' \t')) <= column and (
+        wrapped = not blank and block[-1].rstrip().endswith(',') and _wraps(block[-1], line)
+        if not wrapped and len(line) - len(line.lstrip(' \t')) <= column and (
                 listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip())
                 or dated and LEADING.match(unicodedata.normalize('NFC', body))):
             break
