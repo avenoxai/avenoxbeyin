@@ -329,6 +329,14 @@ def _prepare_posix(source, staged, info, api):
         raise OSError('staged note has different file flags')
 
 
+def _attribute_refusal(path, attributes):
+    if attributes & stat.FILE_ATTRIBUTE_READONLY:
+        # An agent reads this: the lock can be the user's own choice, so it is not told to remove it.
+        return OSError(f'note is read-only, nothing was written: {path}; '
+                       'ask the user before clearing its read-only attribute')
+    return OSError(f'staged note has different Windows file attributes: {path}')
+
+
 @contextmanager
 def staged_note(path, data, *, expected_exists=None):
     """Yield the rename so note-edit can journal before it and record success before cleanup."""
@@ -379,10 +387,7 @@ def staged_note(path, data, *, expected_exists=None):
                     # Keep encryption, compression and other file attributes inherited on the stage.
                     ignored = stat.FILE_ATTRIBUTE_ARCHIVE | stat.FILE_ATTRIBUTE_NORMAL
                     if (info.st_file_attributes ^ os.stat(name).st_file_attributes) & ~ignored:
-                        if info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-                            raise OSError(f'note is read-only, nothing was written: {path}; '
-                                          'clear its read-only attribute and retry')
-                        raise OSError(f'staged note has different Windows file attributes: {path}')
+                        raise _attribute_refusal(path, info.st_file_attributes)
                 handle.write(data)
                 handle.flush()
                 if source is not None:
