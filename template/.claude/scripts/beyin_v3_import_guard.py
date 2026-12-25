@@ -22,7 +22,7 @@ _MARK = b'Compiled Beyin modules, written by beyin_v3_import_guard.py. Safe to d
 def _protected(path):
     """Whether `path` is a protected folder, under any spelling. A protected folder that was
     deleted no longer counts, so a new folder that reuses its inode is left alone."""
-    key = _key(path) if _PROTECTED else None
+    key = _key(os.getcwd() if path == '' else path) if _PROTECTED else None
     return key is not None and key in _PROTECTED and _key(_PROTECTED[key]) == key
 
 
@@ -252,7 +252,7 @@ def protect(directory):
         if hook is not _path_hook:  # one hook per process: take over what an earlier copy protected
             _PROTECTED.update(hook.beyin_v3_protected)
             sys.path_hooks.remove(hook)
-    _PROTECTED[key] = directory
+    _PROTECTED[key] = os.path.abspath(directory)
     if _path_hook not in sys.path_hooks:
         sys.path_hooks.insert(0, _path_hook)
     for entry, finder in list(sys.path_importer_cache.items()):
