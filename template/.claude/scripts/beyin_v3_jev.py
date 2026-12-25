@@ -1100,7 +1100,7 @@ def review_candidate(store, proposal, *, project, transport=None):
     contexts = []
     if enabled:
         try:
-            contexts = _context(refs, evidence, context_limit(mode))
+            contexts = _context(refs, context_limit(mode))
             _safe(store, contexts)
         except (ValueError, OSError):
             return dict(status='advisory_only', approved=False, memory_written=False,
@@ -1160,7 +1160,7 @@ def context_size_detail(refs, limit):
                 oversized_records=list(oversized), oversized_record_chars=oversized)
 
 
-def _context(refs, citations, limit=CONTEXT_LIMIT):
+def _context(refs, limit):
     """A cancelled status or far-away correction must not disappear around a quote."""
     windows = list(dict.fromkeys(source_context(r) for r in refs))
     if sum(len(text) for text in windows) > limit:
@@ -1241,7 +1241,7 @@ def verify_answer(store, claims, *, project, transport=None):
             item.update(verdict='uncertain', diagnostics=['source_local_only'])
             continue
         try:
-            context = _context(refs, claim['citations'], context_limit(mode))
+            context = _context(refs, context_limit(mode))
         except ValueError as exc:
             item.update(verdict='uncertain', diagnostics=['source_context_incomplete'],
                         **getattr(exc, 'detail', {}))
