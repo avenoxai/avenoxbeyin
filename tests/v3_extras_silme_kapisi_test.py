@@ -378,6 +378,20 @@ class SilmeKapisiTest(unittest.TestCase):
         for soz in ('sonraki gerçek söz', 'yapılanları kaldır', 'simgeden sonraki söz', "Ayşe'\\''nin taslağını"):
             self.assertEqual(gerekce(soz), '', soz)
 
+    def test_readme_hook_command_survives_a_path_with_spaces(self):
+        metin = KAPI.with_name('README.md').read_text(encoding='utf-8')
+        kanca = json.loads(metin.split('```json\n')[1].split('```')[0])['hooks']['PreToolUse'][0]['hooks'][0]
+        with tempfile.TemporaryDirectory(prefix='Ali Veli Şahin ') as tmp:
+            for ad in ('kapi.py', 'kabuk.py'):
+                hedef = Path(tmp) / 'extras/silme-kapisi' / ad
+                hedef.parent.mkdir(parents=True, exist_ok=True)
+                hedef.write_bytes(KAPI.with_name(ad).read_bytes())
+            komut = kanca['command'].replace('python3', f'"{sys.executable}"', 1).replace('/tam/yol', Path(tmp).as_posix())
+            sonuc_ = subprocess.run(komut, shell=True, input=b'{"tool_name":"Bash","tool_input":{"command":"ls"}}',
+                                    capture_output=True, env=inherited_env(), timeout=30)
+        # Kanca çıkışı 2 "engelle" demektir: dosya bulunamazsa her komut dururdu.
+        self.assertEqual(sonuc_.returncode, 0, sonuc_.stderr.decode('utf-8', 'replace'))
+
     def test_quote_is_not_needed_for_a_free_command(self):
         self.assertEqual(kapi.karar("KULLANICI_SOZU='uydurma söz' ls", str(self.dokum), CWD), '')
 
