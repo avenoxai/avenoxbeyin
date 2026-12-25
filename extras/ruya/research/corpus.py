@@ -1808,7 +1808,8 @@ class Corpus(Permissions):
         if "[[" in line or re.search(r"\]\s*\(", line) or re.search(r"<(?:img|a|iframe)\b", line, re.I):
             return None
         hard, aliases = session[4]
-        if PERSONAL.search(line) or PERSONAL_TOPIC.search(line) or ACCESS_RISK.search(line) or (hard and hard.search(line)):
+        if (PERSONAL.search(line) or PERSONAL_TOPIC.search(line) or ACCESS_RISK.search(line)
+                or (hard and hard.search(line)) or self.redact(line, self.state)[1]):
             return None
         return aliases.sub("[operator]", line) if aliases else line
 

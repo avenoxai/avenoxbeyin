@@ -12,6 +12,7 @@ Güvenlik sınırı değildir; dikkatsizliği yakalar. Dosya yazmaz, ağ ve mode
     python3 kapi.py                     (PreToolUse JSON'u stdin'den)
     python3 kapi.py --dene "<komut>"    (komutu çalıştırmadan kararı yazar)
 """
+import base64
 import itertools
 import json
 import os
@@ -32,9 +33,9 @@ SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
-# TABLE sözcüğü isteğe bağlıdır. Onsuz biçim yalnız veritabanı istemcisinde, ifadenin başında aranır; GRANT ... TRUNCATE ON,
+# DROP SCHEMA ve TABLE sözcüğü yazılmamış TRUNCATE yalnız veritabanı istemcisinde, ifadenin başında aranır; GRANT ... TRUNCATE ON,
 # BEFORE TRUNCATE OR DELETE ve TRUNCATE(3.14, 2) silmez.
-BOSALT = re.compile(r'(?:^(?:--\w+=|-\w*[ce])?|;)[ \t]*TRUNCATE\s+(?!O[NR]\b|\()\S', re.IGNORECASE | re.MULTILINE)
+ISTEMCI_SQL = re.compile(r'(?:^(?:--\w+=|-\w*[ce])?|;)[ \t]*(?:DROP\s+SCHEMA\b|TRUNCATE\s+(?!O[NR]\b|\()\S)', re.IGNORECASE | re.MULTILINE)
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
@@ -604,6 +605,11 @@ def git(args, d, giris):
             islem = 'uzak dalı silme'
     elif alt == 'branch' and ('D' in kisa or zorla and ('d' in kisa or '--delete' in uzun)):
         islem = 'git branch -D'
+    elif alt == 'worktree' and adlar[:1] == ['remove'] and zorla:
+        # Göreli adı git başka yerdeki bir çalışma ağacıyla da eşleştirebilir; yalnız tam yol geçici sayılır
+        agaclar = adlar[1:] + [s.yazi for s in sonrasi]
+        if not agaclar or not all(a.startswith('/') and silinebilir(a, d) for a in agaclar):
+            islem = 'git worktree remove --force'
     elif alt == 'checkout':
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
@@ -644,14 +650,24 @@ def veritabani(args, d, giris):
 
 
 def sqlite(args, d, giris):
-    # sqlite3 tek tireli uzun seçenek kullanır (-header -column)
-    veritabani([s for s in args if not re.fullmatch(r'-[a-z]+', s.yazi)], d, giris)
+    # sqlite3 tek tireli uzun seçenek kullanır (-header -column); değer alan seçenekleri atlama.
+    temiz, i = [], 0
+    while i < len(args):
+        if args[i].yazi in ('-cmd', '-separator', '-init'):
+            temiz += args[i:i + 2]
+            i += 2
+        elif re.fullmatch(r'-[a-z]+', args[i].yazi):
+            i += 1
+        else:
+            temiz.append(args[i])
+            i += 1
+    veritabani(temiz, d, giris)
 
 
 def sunucu_veritabani(args, d, giris):
     yazilar = [s.yazi for s in args]
     gelen = [y for akis in (giris, *(s.akis for s in args)) for y in akis.yazilar + akis.govdeler]
-    if sql_argumani(yazilar) or any(BOSALT.search(y) for y in yazilar + gelen):
+    if sql_argumani(yazilar) or any(ISTEMCI_SQL.search(y) for y in yazilar + gelen):
         raise Durdu('veritabanı silme')
     argumanlari_denetle(args, d)
     giris.calissin(d)
@@ -725,6 +741,48 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
             **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(('docker-compose', 'podman-compose'), compose), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
+
+
+_PS_SILME = re.compile(
+    r'(?:^|[;\n|&{][^\S\n]*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)\b(?!\s+(?:env|alias):)',
+    re.IGNORECASE,
+)
+_PS_ENC_FLAG = re.compile(r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$', re.IGNORECASE)
+_PS_CMD_FLAG = re.compile(r'^-(?:c|co|com|comm|comma|comman|command)$', re.IGNORECASE)
+
+
+def _ps_metni_denetle(metin, d):
+    if _PS_SILME.search(metin):
+        raise Durdu('PowerShell silme')
+    yaziyi_denetle(metin, d)
+
+
+def powershell(args, d, giris):
+    """-Command ve -EncodedCommand metni; kod verilmediyse ya da '-' ise boru, <<< ve heredoc çalışır."""
+    girdiden = True
+    for i, soz in enumerate(args):
+        deger = args[i + 1].yazi if i + 1 < len(args) else ''
+        if _PS_ENC_FLAG.match(soz.yazi):
+            girdiden = False
+            try:
+                _ps_metni_denetle(base64.b64decode(deger, validate=True).decode('utf-16le'), d)
+            except ValueError:  # base64 ya da UTF-16 değil; PowerShell de çalıştırmaz
+                pass
+        elif _PS_CMD_FLAG.match(soz.yazi):
+            girdiden = deger == '-'
+            _ps_metni_denetle(' '.join(s.yazi for s in args[i + 1:]), d)
+            break
+        elif re.search(r'^-f(?:ile)?$|\.ps1$', soz.yazi, re.IGNORECASE):
+            girdiden = deger == '-'
+            break
+    if girdiden:
+        for yazi in giris.yazilar + giris.govdeler:
+            _ps_metni_denetle(yazi, d)
+    argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
+
+
+KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
 
 
 def neden(komut, cwd=None):

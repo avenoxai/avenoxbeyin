@@ -218,6 +218,7 @@ class SilmeKapisiTest(unittest.TestCase):
                     'bash -c "rm /home/x"', "bash <<'E'\nrm -rf ~/x\nE", "find . -name '*.bak' -delete", 'shred x',
                     'git reset --hard HEAD~1', 'git -C /r reset --hard', "git -C '/r a' reset --hard", 'git clean -fd',
                     'git push -f origin main', 'git push origin +main', 'git push --force-with-lease', 'git branch -D eski',
+                    'git worktree remove --force ../eski', 'git worktree remove -f ../eski',
                     'git checkout -- a.py', 'git checkout .', 'git restore a.py', 'git stash drop', 'git rm a.txt',
                     'systemctl --user disable yedek.timer', 'crontab -r', "sqlite3 a.db 'delete from kisiler'"], True)
 
@@ -225,7 +226,7 @@ class SilmeKapisiTest(unittest.TestCase):
         self.hepsi(['mysql -e"DROP TABLE k" db', "psql -c'DELETE FROM k' db", 'psql -tAc"TRUNCATE TABLE k" db',
                     'mariadb -uroot -e"drop database k"', "duckdb a.db -c'DROP TABLE k'", 'sudo -u postgres psql -c"DROP TABLE k"',
                     'docker exec db psql -c"DELETE FROM k"',
-                    'psql -XAt1c"DROP TABLE k"'], True)
+                    'psql -XAt1c"DROP TABLE k"', 'psql -c "DROP SCHEMA public CASCADE" db'], True)
         self.hepsi(['mysql -e"SELECT 1" db', "psql -c'select * from deleted_from' db", 'psql -h sunucu -d backdrop -c"select 1"',
                     'sqlite3 /tmp/a.db -cmd ".mode csv" "delete from k"'], False)
 
@@ -281,9 +282,22 @@ class SilmeKapisiTest(unittest.TestCase):
             with self.subTest(komut):
                 self.assertIn('DURDU', kapi.karar(komut, str(self.dokum), CWD))
 
+    def test_worktree_and_schema_stop_only_where_something_is_lost(self):
+        self.hepsi(['git worktree remove --force /tmp/wt', 'git worktree remove -f -- /tmp/a/b', 'D=$(mktemp -d); git worktree remove --force $D',
+                    'grep -rn "DROP SCHEMA" .', 'ag "DROP SCHEMA public" src', "awk '/DROP SCHEMA/' a.sql", 'echo "DROP SCHEMA x" > a.sql'], False)
+        self.hepsi(['git worktree remove --force', 'git worktree remove --force /tmp', 'git worktree remove --force /tmp/wt ~/wt',
+                    'cd /tmp/a && git worktree remove --force wt', 'git worktree remove --force /tmp/../home/x', 'git worktree remove --force "$D"',
+                    'echo "DROP SCHEMA public" | psql', "psql <<'E'\nDROP SCHEMA public;\nE", 'ssh ev \'psql -c "DROP SCHEMA public"\'',
+                    'docker exec db psql -c "DROP SCHEMA public CASCADE"', 'psql -c "TRUNCATE users, orders"'], True)
+        self.hepsi(['mysql -e "SELECT TRUNCATE(fiyat, 1) FROM k"', 'echo "truncate long lines"',
+                    'psql -c "GRANT SELECT, TRUNCATE ON orders TO app"', "psql <<'E'\nselect 1; -- truncate the value\nE",
+                    'pwsh -Command "Remove-Item Env:FOO"', "pwsh <<'E'\n" + '\n' * 40000 + 'E'], False)
+        self.hepsi(['psql -c "BEGIN; TRUNCATE users; COMMIT"', 'psql -c"TRUNCATE users"', "psql <<'E'\nselect 1;\n  drop schema x;\nE",
+                    "pwsh <<'E'\n\n\n  del x\nE"], True)
+
     def test_harmless_commands_pass(self):
         self.hepsi(['ls -la', 'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f',
-                    'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git stash pop', 'git push origin main', 'rmdir bos',
+                    'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git worktree remove ../x', 'git stash pop', 'git push origin main', 'rmdir bos',
                     'gio trash ~/eski', 'systemctl --user restart x', 'systemctl is-active stop-foo', 'echo form',
                     'git commit -m "git reset --hard belgesi"', "grep -r 'DELETE FROM' .",
                     "cat > a.sh <<'E'\ngit reset --hard\nrm -rf x\nE\necho ok", "python3 - <<'E'\nprint('rm x')\nE"], False)

@@ -548,8 +548,8 @@ _XML_SECRET_NAME = (
     r"|(?<=[_.-])pass|" + _TURKISH_NAME + ")"
 )
 _XML_SECRET = _pattern(
-    r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
-    r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
+    r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:" + _SPACE + r"[^<>\r\n]{0,256})?(?<!/)>"
+    r"" + _SPACE + r"*(?P<redact>[^<>\s]{8,})" + _SPACE + r"*</(?P=xmltag)" + _SPACE + r"*>"
 )
 
 # Blanks between two arguments of a command, also over a backslash at the end of a line.
@@ -690,7 +690,7 @@ def _prefixed(prefix, rest):
     return re.compile(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest)
 
 
-_PRIVATE_KEY_LABEL = r"[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)"
+_PRIVATE_KEY_LABEL = r"(?:[A-Z0-9]|" + _SPACE + r")*(?:PRIVATE" + _SPACE + r"KEY(?:" + _SPACE + r"BLOCK)?|SECRET" + _SPACE + r"KEY" + _SPACE + r"BLOCK)"
 # One character of a URL password that may hold @, #, ? or /: no space, no
 # quote, no /@ path segment and no start of a following NAME= or scheme: field.
 _URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
@@ -902,19 +902,19 @@ BUILTIN_PATTERNS = (
     # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
     # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
     # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
-    _pattern(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
-               r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
-               r"-----END (?P=keytype)-----"),
+    _pattern(r"-----BEGIN" + _SPACE + r"+(?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+               r"(?:(?!-----(?:BEGIN|END)" + _SPACE + r"+)[\s\S])*"
+               r"-----END" + _SPACE + r"+(?P=keytype)-----"),
     # Match PEM body lines locally, independent of whether the trailer is present.
     # A second header or a prose line cannot pull the scan into the next block.
     # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
-    _pattern(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
-               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
+    _pattern(r"-----BEGIN" + _SPACE + r"+" + _PRIVATE_KEY_LABEL + r"-----"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
                r"|MessageID):[^\r\n]*){0,8}"
-               r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
-               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
-               r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
-               r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
+               r"(?:" + _SPACE + r"*\r?\n(?=" + _SPACE + r"*\r?\n))?"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*[A-Za-z0-9+/]{4,}={0,2}(?=" + _SPACE + r"*(?:\r?\n|\Z)))*"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*=[A-Za-z0-9+/]{4}(?=" + _SPACE + r"*(?:\r?\n|\Z)))?"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*-----END" + _SPACE + r"+" + _PRIVATE_KEY_LABEL + r"-----)?"),
     _pattern(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop
@@ -933,9 +933,9 @@ BUILTIN_PATTERNS = (
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
     # "setx TYPESAFE_API_KEY komutunu kullan" stays text.
-    _pattern(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
-               r"""[ \t]+["\']?""" + _SECRET_NAME + r"""["\']?[ \t]+|setenvironmentvariable\([ \t]*["\']"""
-               + _SECRET_NAME + r"""["\'][ \t]*,[ \t]*)"""
+    _pattern(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:""" + _SPACE + r"""+/m)?|set""" + _SPACE + r"""+-[a-z]{0,3}x[a-z]{0,3})"""
+               r"""""" + _SPACE + r"""+["\']?""" + _SECRET_NAME + r"""["\']?""" + _SPACE + r"""+|setenvironmentvariable\(""" + _SPACE + r"""*["\']"""
+               + _SECRET_NAME + r"""["\']""" + _SPACE + r"""*,""" + _SPACE + r"""*)"""
                + "(?:" + _QUOTED_VALUE + r"|(?=\S{0,%d}?\d)" % _SETX_DIGIT_REACH + _backtick_span() + "|"
                + _unquoted_value(start=r"(?=[^\s,;]*\d)", head_runs=True, suffix=False)
                + "|" + _SETX_FALLBACK + ")"),
@@ -946,7 +946,7 @@ BUILTIN_PATTERNS = (
     # a value. An unquoted value needs a digit, as after setx, so prose such as
     # "the --password flag" stays text.
     _pattern(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
-               + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
+               + r"(?a:(?![a-z0-9_-]))" + _SPACE + r"+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
     # URL userinfo. A pasted connection string often holds a raw @, #, ? or /
     # in the password (P@ss#2024); those branches read on to an @ that a host
@@ -991,13 +991,13 @@ BUILTIN_PATTERNS = (
     _pattern(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     # A PuTTY .ppk file holds its private key as the base64 lines after
     # Private-Lines: N; the public lines and the MAC line stay.
-    _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
-              r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
+    _prefixed(r"Private-Lines:", _SPACE + r"*[0-9]{1,4}"
+              r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*[A-Za-z0-9+/]{4,}={0,2}(?=" + _SPACE + r"*(?:\r?\n|\Z)))+"),
     # A copied API-key header ends at the line or its shell/Markdown quote. The secret after a
     # colon (Frappe's token key:secret) goes with the key.
-    _pattern(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
-               r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
-               r"""(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
+    _pattern(r"(?i)\bauthorization" + _SPACE + r"*:" + _SPACE + r"*(?:token" + _SPACE + r"+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+               r"|api-?key" + _SPACE + r"+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+               r"""(?=""" + _SPACE + r"""*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
     _QUOTED_AUTHORIZATION,
     _pattern(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
     _pattern(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
@@ -1157,11 +1157,22 @@ _INVISIBLE = _pattern(
 # render as the bare character. The neighbours are read before any reference is decoded,
 # so ';' (a reference's end) and '&' (its start) count as token neighbours. A backslash
 # elsewhere (C:\Users, \n, a lone \- before a list item) is left alone.
+# Named HTML5 character references that render as token punctuation, horizontal/line
+# blanks, or invisible format controls. Only exact semicolon-terminated forms are
+# decoded; &amp; is left out to avoid double-unescaping.
+_NAMED_ENTITIES = {
+    'nbsp': ' ', 'Tab': '\t', 'NewLine': ' ',
+    'ZeroWidthSpace': '', 'zwnj': '', 'zwj': '', 'shy': '', 'lrm': '', 'rlm': '',
+    'equals': '=', 'colon': ':', 'lowbar': '_', 'hyphen': '-', 'dash': '-', 'minus': '-',
+    'sol': '/', 'bsol': '\\', 'plus': '+', 'commat': '@', 'num': '#', 'period': '.',
+    'tilde': '~', 'lt': '<', 'gt': '>', 'quot': '"', 'apos': "'",
+}
 _ESCAPE_OR_ENTITY = _pattern(
     r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
     r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
     r"|\\{1,2}(?=[:=])"
-    r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
+    r"|&#(?:0{0,32}([0-9]{1,7})|[xX]0{0,32}([0-9A-Fa-f]{1,6}));"
+    r"|&([A-Za-z]{2,16});")
 
 
 # A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
@@ -1180,6 +1191,8 @@ def _is_hidden(c):
 
 def _entity_value(match):
     """The probe text for a character reference, or None to keep it as written."""
+    if match[3] is not None:
+        return _NAMED_ENTITIES.get(match[3])
     code = int(match[1]) if match[1] is not None else int(match[2], 16)
     if code >= 0x110000:
         return None
@@ -1200,14 +1213,15 @@ def _without_format(text, positions=None):
     """The probe text: what a reader sees, with a map back to the original.
 
     Format (Cf) and other default-ignorable characters are dropped; then a Markdown
-    escape of token punctuation is dropped and a numeric character reference for a
-    printable character or a blank is read as that character (a line break reference as
-    a space), and a decomposed Turkish letter is composed. positions receives the original
-    index of every probe character (a decoded reference maps to its '&', a composed letter to
-    its base letter) only when the probe differs from text. Linear in the text length.
+    escape of token punctuation is dropped and a numeric or supported named character
+    reference for a printable character or a blank is read as that character (a line
+    break reference as a space), and a decomposed Turkish letter is composed. positions
+    receives the original index of every probe character (a decoded reference maps to
+    its '&', a composed letter to its base letter) only when the probe differs from
+    text. Linear in the text length.
     """
     if text.isascii():
-        if '\\' not in text and '&#' not in text:
+        if '\\' not in text and '&' not in text:
             return text
         visible, index = text, range(len(text))
     elif _INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in text):
@@ -1215,7 +1229,7 @@ def _without_format(text, positions=None):
         visible = ''.join(text[i] for i in index)
     else:
         visible, index = text, range(len(text))
-    if '\\' in visible or '&#' in visible:
+    if '\\' in visible or '&' in visible:
         parts, mapped, end = [], [], 0
         for match in _ESCAPE_OR_ENTITY.finditer(visible):
             value = '' if match[0][0] == '\\' else _entity_value(match)
@@ -1833,26 +1847,34 @@ def _redact_all(text, state, *, preserve_status=False, late=True):
     return result
 
 
-def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True):
-    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
-                            prepared=prepared, provider_spans=provider_spans)
-    basic_spans = []
-    def redact_basic(match):
-        nonlocal count
+def _basic_auth_spans(text, positions):
+    spans = []
+    for match in _BASIC_AUTH.finditer(text):
         try:
             decoded = base64.b64decode(match[1], validate=True)
         except (ValueError, binascii.Error):
-            return match[0]
+            continue
         if b':' not in decoded:
-            return match[0]
-        if collect is not None:
-            basic_spans.append((*match.span(), '[REDACTED]'))
-        count += 1
-        return '[REDACTED]'
+            continue
+        start, stop = match.span()
+        spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+    return spans
 
-    result = _BASIC_AUTH.sub(redact_basic, result)
+
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True):
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
+                            prepared=prepared, provider_spans=provider_spans)
+    basic_positions = []
+    if count == 0 and prepared is not None:
+        basic_probe, basic_positions = prepared
+    else:
+        basic_probe = _without_format(result, basic_positions)
+    basic_spans = _basic_auth_spans(result, range(len(result)))
+    if len(basic_probe) != len(result):
+        basic_spans.extend(_basic_auth_spans(basic_probe, basic_positions))
     if basic_spans:
-        collect(basic_spans)
+        result, matches = _restore_original(result, basic_spans, collect)
+        count += matches
     literal_probe = prepared if count == 0 else None
     for literal in literals:
         normalized = _without_format(literal)
