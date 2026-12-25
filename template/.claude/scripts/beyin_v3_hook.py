@@ -2148,7 +2148,7 @@ def main(*, grant_origin=None, gate=None):
     args = parser.parse_args()
     # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
     no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
-    vault = args.vault.resolve()
+    vault = args.vault.expanduser().resolve()
     raw_stdin = None
     early_payload = None
     has_early_payload = False
@@ -2962,7 +2962,8 @@ def run_installed():
             import io
             from beyin_v3_preferences import receipt_gate_enabled
             sys.argv.pop()
-            gate = receipt_gate_enabled(_option(sys.argv, '--vault'))
+            raw_vault = _option(sys.argv, '--vault')
+            gate = receipt_gate_enabled(str(Path(raw_vault).expanduser()) if raw_vault else raw_vault)
             with contextlib.redirect_stdout(io.StringIO()) as captured:
                 main(gate=gate)
             output = json.loads(captured.getvalue() or '{}')
