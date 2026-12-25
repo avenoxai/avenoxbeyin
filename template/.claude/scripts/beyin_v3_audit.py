@@ -419,15 +419,20 @@ def parse_date_to_timestamp(val: str | None) -> float | None:
         return None
 
 
-def _index_excluded_predicate(state: Path | None, vault: Path):
+def _index_excluded_predicate(state: Path | None, vault: Path, *, strict: bool = False):
     if state is None:
         return lambda name, at_root=False: False
     try:
         from beyin_v3_index import dir_key, exclusions, root_keys
         keys, report = exclusions(state, vault)
         rkeys = root_keys(report)
-    except Exception:
+    except Exception as exc:
+        if strict:
+            _scan_error(exc)
         keys, rkeys = frozenset(), frozenset()
+    else:
+        if strict and report and (report.get('error') or report.get('root_error')):
+            _scan_error(ValueError('audit exclusions invalid'))
     if not keys and not rkeys:
         return lambda name, at_root=False: False
     return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
@@ -437,7 +442,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
     """Scan eligible notes; strict reads report incomplete file reads or directory enumeration."""
     vault = Path(vault).resolve()
     candidates = []
-    is_index_excluded = _index_excluded_predicate(state, vault)
+    is_index_excluded = _index_excluded_predicate(state, vault, strict=strict)
 
     for root_str, dirs, files in os.walk(vault, onerror=_scan_error if strict else None):
         root_path = Path(root_str)
@@ -690,6 +695,10 @@ def audit_memory(
                 break
 
         if target_candidate is None:
+            is_index_excluded = _index_excluded_predicate(state, vault, strict=True)
+            parent_parts = target_rel.split('/')[:-1]
+            if any(is_index_excluded(part, at_root=(idx == 0)) for idx, part in enumerate(parent_parts)):
+                raise ValueError("audit target is in an excluded directory")
             # A folder the scan skips by name (daily/, archive/) may still be audited on request,
             # but never a note the context itself would not show.
             checked = _auditable(given, target_rel, strict=True)
