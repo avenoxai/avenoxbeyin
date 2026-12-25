@@ -756,6 +756,19 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), written)
         self.assertFalse(list(path.parent.glob('*.sync-conflict-*.md')))
 
+    def test_note_update_keeps_the_persons_comments_bom_and_line_endings(self):
+        path = self.vault / 'notes/plan.md'
+        path.parent.mkdir(exist_ok=True)
+        header = '\ufeff---\r\n# belgeler Drive klasöründe\r\ntitle: Plan  # geçici ad\r\ntags: [iş]\r\n---\r\n'
+        path.write_bytes((header + 'önce\r\n').encode('utf-8'))
+        self.sync.sync()
+        mutation.enqueue_mutation(self.state, 'note_update', 'notes/plan.md', {
+            'text': 'bir\niki', 'metadata': {'title': 'Yeni plan'}, 'expected_hash': _hash(path.read_bytes())})
+        result = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((result['applied'], result['conflicts']), (1, 0), result)
+        self.assertEqual(path.read_bytes().decode('utf-8'),
+                         header.replace('title: Plan ', 'title: "Yeni plan" ') + 'bir\r\niki\r\n')
+
     def test_crash_after_note_create_with_retry_key_or_evidence_is_reconciled(self):
         # note_create drops a metadata idempotency_key and stores evidence_refs canonically (#443);
         # the replay's byte prediction must match, or an interrupted create becomes a conflict copy.

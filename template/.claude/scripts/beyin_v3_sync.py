@@ -539,6 +539,63 @@ def parse(text):
     return metadata, body
 
 
+def _with_value(line, value):
+    """A `name: value` line with another value; the person's comment behind it stays."""
+    name, colon, old = line.partition(':')
+    text = old.rstrip('\r\n')
+    quoted = re.match(r'\s*(?:"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\')(?=\s+#)', text)
+    comment = quoted.end() if quoted else None
+    if not quoted and text.lstrip()[:1] not in tuple('"\'[{') and (found := re.search(r'\s#', text)):
+        comment = len(text[:found.start()].rstrip())
+    kept = text[comment:] if comment is not None else ''
+    return name + colon + ' ' + json.dumps(value, ensure_ascii=False) + kept + old[len(text):]
+
+
+def rewrite_header(text, body, wanted):
+    """The front matter of `text` holding the fields `wanted`; `body` is what parse() returned for it.
+
+    In a YAML header only the lines of changed and new fields move, so the person's comments, quotes
+    and order stay. It is used only if sync reads it exactly as the whole JSON header, with no warning
+    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written."""
+    lines = text[:len(text) - len(body)].splitlines(keepends=True)
+    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
+    newline = '\r\n' if '\r\n' in (lines[0] if end else text) else '\n'
+    whole = ('\ufeff' if text.startswith('\ufeff') else '') + render(wanted, '').replace('\n', newline)
+    if not end or ''.join(lines[1:end]).lstrip().startswith('{'):
+        return whole
+    current, _, warnings, conflict = _parse_frontmatter(text)
+    for key, value in wanted.items():
+        if key in current and _json(current[key]) == _json(value):
+            continue
+        end = next(i for i, line in enumerate(lines) if i and line.strip() == '---')
+        at = next((i for i in range(1, end) if lines[i].startswith(key + ':')), None)
+        if at is None:
+            lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
+            continue
+        stop = next(i for i in range(at + 1, end + 1) if not lines[i].startswith((' ', '\t')))
+        old, block = current.get(key), lines[at + 1:stop]
+        if value and isinstance(value, dict) and isinstance(old, dict) and block:
+            names = [line.partition(':')[0].strip() for line in block]
+            indent = block[0][:len(block[0]) - len(block[0].lstrip())]
+            lines[at + 1:stop] = [
+                line if name in old and _json(old[name]) == _json(value[name]) else _with_value(line, value[name])
+                for name, line in zip(names, block) if name in value
+            ] + [indent + name + ': ' + json.dumps(value[name], ensure_ascii=False) + newline
+                 for name in value if name not in names]
+        else:
+            lines[at:stop] = [_with_value(lines[at], value)]
+    header = ''.join(lines)
+    try:
+        read, rest, said, clash = _parse_frontmatter(header + body)
+        meant, _, whole_said, _ = _parse_frontmatter(whole + body)
+        if (_json(read) == _json(meant) and rest == body and clash <= conflict
+                and set(said) <= {*warnings, *whole_said}):
+            return header
+    except (ValueError, RecursionError):
+        pass
+    return whole
+
+
 NOTE_CREATE_RESERVED_ROOTS = frozenset({'tasks', 'receipts', 'daily', 'raw'})
 WORKSPACE_CONFIG_MAX_BYTES = 1024 * 1024
 # A vault source above this size stays out of the index with a warning that names it, decided
@@ -2336,7 +2393,7 @@ class SyncEngine:
                     raise ValueError(issue)
                 self._canonical_refs(metadata)
             self.store._validate(dict(metadata, source=record['source'], text=body))
-            intended = render(metadata, body)
+            intended = rewrite_header(raw.decode('utf-8'), body, metadata) + body
             self._intent(record['source'], record['source_sha256'], intended, 'task')
         result = self.sync()
         if self._write_blockers(result, record['source'], (id,)):

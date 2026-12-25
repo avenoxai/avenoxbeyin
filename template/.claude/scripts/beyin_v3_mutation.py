@@ -599,14 +599,17 @@ def _created_note(engine, payload):
 
 def _updated_note(engine, raw, payload):
     """The content a note_update produces from the current source text `raw`."""
-    from beyin_v3_sync import parse, render
-    meta, _ = parse(raw)
+    from beyin_v3_sync import parse, rewrite_header
+    meta, body = parse(raw)
     # Only what this update brings is masked. A secret the person wrote into the note stays theirs:
     # note_edit refuses the result, as it does for a direct edit, instead of rewriting their field.
     fields, _ = engine._protect_metadata(payload.get('metadata') or {})
     meta.update(fields)
     text, _ = engine._protect(payload.get('text', ''))
-    return render(meta, text.rstrip('\n') + '\n')
+    text = text.rstrip('\n') + '\n'
+    if '\r\n' in (body or raw):
+        text = text.replace('\r\n', '\n').replace('\n', '\r\n')
+    return rewrite_header(raw, body, meta) + text
 
 
 def _stored_task_fields(engine, fields):
