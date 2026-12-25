@@ -573,7 +573,7 @@ def _threads_source(vault, state):
         return None, 'unavailable_source'
 
 
-_RULE_ITEM = re.compile(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]')
+_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t]*\S)')
 _RULE_FENCE = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})')
 
 
@@ -582,19 +582,20 @@ def _rule_count(lines):
 
     A rule may carry its example: the fence then opens on the item's own line or indented below
     it, and ends with the item at the latest, so one missing closer cannot hide the later rules."""
-    count, fence, in_item = 0, None, False
+    count, fence, owner, last = 0, None, None, None  # owner, last: indentation of a list item
     for line in lines:
         item = _RULE_ITEM.match(line)
         if fence:
-            if not (in_item and item and line[0] not in ' \t'):
+            if not (item and owner is not None and len(item[1]) <= owner):
                 if re.fullmatch(r'[ \t]*' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*', line):
                     fence = None
                 continue
             fence = None
-        count += bool(item)
+        if item:
+            count, last = count + 1, len(item[1])
         opened = _RULE_FENCE.match(line, item.end() if item else 0)
         if opened:
-            fence, in_item = opened[1], bool(item) or line[0] in ' \t'
+            fence, owner = opened[1], last if item or line[0] in ' \t' else None
     return count
 
 

@@ -97,6 +97,9 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             with self.subTest(example=example):
                 rules.write_text('# Kurallar\n\n- bir\n' + example + '\n- iki\n- uc\n', encoding='utf-8')
                 self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 4)
+        # Rules that are all indented, with an example never closed; and a bullet with no text.
+        rules.write_text('  - bir\n    ```\n    ls\n  - iki\n  - uc\n- \n', encoding='utf-8')
+        self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 3)
 
     def test_closed_section_headings_match_the_opening(self):
         # The same titles close the active section in the opening (companion.thread_section).
