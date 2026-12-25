@@ -14,7 +14,7 @@ Taban: `maint/taban-20261225d` (`c9896e4f`, 3.34.0). Liste: `claude/docs-n-z-ver
 
 ## Sayılar
 - Taban, 3.13: 530 modül, 1 kaldı (`v3_extras_kapak_codex_sandbox_test`, beklenen).
-- Bu dal, 3.13: tam koşu sürüyor, sonucu henüz yok.
+- Bu dal, 3.13 (`9e85740c`, son kod commit'i; dört parça halinde): 531 modül, yalnız aynı test kaldı.
 - `scripts/evaluate_v3.py`: 16/16 geçti, çıktı tabanla aynı.
 - Her sonucu ayrı bir ajan bozmaya çalıştı. En önemli bulgu: 5'in ilk hâli kopya kasada asıl kaydı siliyordu. Bulgular ek commit'lerle düzeltildi.
 
