@@ -171,6 +171,29 @@ class HomepageTest(unittest.TestCase):
         self.assertFalse(result.get('workspace_homepages', {}).get('conflicts'))
         self.assert_replay()
 
+    def source_address(self):
+        return parse((self.vault/'notes/aksam.md').read_text(encoding='utf-8'))[0]['facts']['adres']
+
+    def test_a_typed_web_address_reaches_the_source_unchanged(self):
+        # `&region`, `&currency` and `&section` start with the old entity names reg, curren and sect.
+        address = 'https://ornek.com/ilan?id=5&region=tr&currency=TRY&section=2'
+        self.home_edit('-->Eski adres<!--', '-->' + address + '<!--')
+        self.assertEqual(self.cli('sync')['status'], 'succeeded')
+        self.assertEqual(self.source_address(), address)
+        self.assertIn('-->' + address.replace('&', '&amp;') + '<!--', self.home.read_text(encoding='utf-8'))
+        self.assertNotIn('workspace_homepages', self.cli('sync'), 'the next sync finds nothing to write')
+        self.assertEqual(self.source_address(), address)
+        # A closed reference still stands for its character, as the page itself writes them.
+        self.home_edit(address.replace('&', '&amp;'), 'a &lt; b &#124; Ar&Ge &region;')
+        self.cli('sync')
+        self.assertEqual(self.source_address(), 'a < b | Ar&Ge &region;')
+
+    def test_replaying_the_request_reads_a_typed_web_address_as_sync_does(self):
+        address = 'https://ornek.com/ilan?id=5&region=tr'
+        self.home_edit('-->Eski adres<!--', '-->' + address + '<!--')
+        self.source_edit('adres', address)
+        self.assertEqual(self.cli('homepage-create', '--file', str(Path(self.tmp.name)/'homepage-create.json'))['status'], 'unchanged')
+
     def test_crash_after_source_write_then_latest_note_and_resume(self):
         self.home_edit('-->12 Kasım<!--', '-->15 Kasım<!--')
         import beyin_v3_homepages as module

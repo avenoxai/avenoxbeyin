@@ -5,6 +5,7 @@ beside each cell, so a crash after a source write converges without repeating it
 """
 import errno
 import html
+from html.entities import html5
 import hashlib
 import json
 import os
@@ -29,6 +30,7 @@ HOMEPAGE_ROLLBACK_POLICY = 1
 
 CELL = re.compile(r'<!-- beyin-field:(\{[^\r\n]*?\}) -->([^\r\n]*?)<!-- /beyin-field -->')
 CREATION = re.compile(r'<!-- beyin-homepage-create:([0-9a-f]{64}) -->')
+REFERENCE = re.compile(r'&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);')
 # The selections homepage-create recorded, in the runtime state outside the vault. A page's
 # own flag and cell markers are vault text any writer can produce; only this file lets a
 # cell write back to its source. Older runtimes ignore the file, so rollback is unaffected.
@@ -53,6 +55,13 @@ def _display(value):
     for character in '|`[]*':
         displayed = displayed.replace(character, '&#' + str(ord(character)) + ';')
     return displayed
+
+
+def _typed(displayed):
+    """The value a cell shows. Only references closed by `;` are decoded, the form _display writes:
+    html.unescape alone also reads `&region=` in a typed web address as `®ion=`."""
+    return REFERENCE.sub(lambda match: html.unescape(match[0]) if match[0][1] == '#' else
+                         html5.get(match[0][1:], match[0]), displayed)
 
 
 def _markdown_text(value):
@@ -481,7 +490,7 @@ def _create_locked(engine, request):
             key = (binding.get('source'), binding.get('field'), binding.get('editable'))
             actual_cells.append(key)
             bindings[key] = binding
-            shown[key] = html.unescape(match[2])
+            shown[key] = _typed(match[2])
         if (target['content'].count('<!-- beyin-field:') != len(actual_cells) or
                 len(actual_cells) != len(expected_cells) or set(actual_cells) != expected_cells):
             raise NoteConflict('homepage selections changed')
@@ -664,7 +673,7 @@ def reconcile(engine, *, on_write=None):
                 value = _fact(metadata, field)
                 base = binding['base']
                 _display(base)
-                displayed = html.unescape(original[2])
+                displayed = _typed(original[2])
                 proposed = displayed if isinstance(base, str) else _binding(displayed)
                 _display(proposed)
                 if type(proposed) is not type(base):
