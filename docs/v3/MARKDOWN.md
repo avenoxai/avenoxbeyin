@@ -74,13 +74,17 @@ ve kasaya erişen bir ajanın dosyayı açmasını engellemez. `note-read` de ö
 
 | Yazdığın | Sonuç |
 | --- | --- |
-| `Visibility: Private`; `private`, `gizli` veya `özel` alanında `true` ya da `evet`; etiketlerde (`tags`) `private`, `gizli` veya `özel` | Not özel sayılır, `sync` doğru yazımı önerir. |
+| `Visibility: Private`; `private`, `gizli` veya `özel` alanında `true` ya da `evet` | Not özel sayılır, `sync` doğru yazımı önerir. |
+| `tags`, `tag`, `etiketler` veya `etiket` alanında `private`, `gizli` ya da `özel` etiketi: `etiketler: [ev, özel]`, `tags: "#ev #gizli/aile"` | Not özel sayılır, `sync` doğru yazımı önerir. `özel gün` ve `ev/gizli` gibi etiketler notu gizlemez. |
 | `visibility: gizli`, boş `visibility:` | Not indekse hiç girmez, `sync` uyarır. |
 | `is private: true`, `erişim: [[gizli]]` gibi, alışılmadık yazılmış ama gizlilikten söz eden satır | Not indekse girmez. `sync` satırı söyler; gizlemek için `visibility: private`, hafızada tutmak için `visibility: internal` yaz. `internal` yetmezse alanın adını değiştir. |
-| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, `etiketler: [özel]`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
+| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
 | `metadata:` altında `private: true` | **Not gizlenmez ve `sync` uyarmaz.** Yalnız `visibility: private` yaz. |
 | `metadata:` altında `visibility: private` | Not indekse girmez, `sync` alanı üste taşımanı ister. |
 | `trusted: false`, `trust: no`, `kind: untrusted`, `status: untrusted` | Not güvenilmeyen sayılır. |
+
+3.39.0 öncesindeki sürümler `etiketler: [özel]` yazan notu gizlemez. Kasayı eski sürümlü başka bir cihazda da
+kullanıyorsan nota `visibility: private` satırını da ekle.
 
 ### Emekli durumlar
 

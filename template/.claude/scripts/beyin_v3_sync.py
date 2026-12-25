@@ -25,7 +25,7 @@ if _MODULE_DIR not in sys.path:
 
 from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
                       _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
-                      _near_visibility, _status_word, _untrusted, unread_due_date,
+                      _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -307,7 +307,7 @@ def _header_value(key, value):
     if re.fullmatch(r'\[\[[^\[\],"\']+\]\]', text):
         # Also `[[2024]]`, which JSON would read as a number in two lists.
         return text, not text[2:-2].strip().isdigit()
-    if _fold_privacy_token(key) in ('tags', 'tag') and text[0] not in '"\'[':
+    if _fold_privacy_token(key) in PRIVACY_TAG_KEYS and text[0] not in '"\'[':
         words = _tag_words(text)
         if words is not None:
             return words if len(words) > 1 else words[0], text[0] == '#'
