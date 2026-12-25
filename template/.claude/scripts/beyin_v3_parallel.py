@@ -39,7 +39,7 @@ def read_settings(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(data, dict) or set(data) - {'schema', 'enabled'} or data.get('schema', 1) != 1 \
                 or type(data.get('enabled')) is not bool:
             raise ValueError('shape')

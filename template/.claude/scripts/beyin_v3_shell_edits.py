@@ -48,6 +48,10 @@ _POSIX_TOKEN = re.compile(r'(?:\\.|[^\s\'"`;|&<>(),=\\])+')
 _POWERSHELL_TOKEN = re.compile(r'[^\s\'"`;|&<>(),=]+')
 _ESCAPE = re.compile(r'\\(.)')
 _GLOB = re.compile(r'[*?\[]')
+# The quoted word after `-c` / `-lc` / `-Command` is itself a script, and names its files inside it.
+_INLINE_FLAG = re.compile(r'(?:^|\s)-(?:l?c|(command))[ \t]+\Z', re.I)
+_POWERSHELL_CALL = re.compile(r'\b(?:powershell|pwsh)\b', re.I)
+_POSIX_QUOTED_ESCAPE = re.compile(r'\\(["\\$`])')
 _FLAT_DAILY = re.compile(r'daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md')
 # A directory change inside the same command: its relative names are tried from there as well.
 # Blanks after the separator stop at a newline, which starts its own candidate: a run of blank
@@ -58,11 +62,18 @@ _CHANGE_DIR = re.compile(_CHANGE + r'[^\s;&|()<>]+)', re.I)
 # (`cd Kasa\ Adim`, group 2). Only the first branch takes a backslash, so a line continuation ends the word.
 _POSIX_CHANGE_DIR = re.compile(_CHANGE + r'((?:\\.|[^\s;&|()<>\\])+))', re.I)
 MAX_DIRS = 4
+# `Set-Location -Path x` / `-LiteralPath x`: the folder follows the parameter name.
+_LOCATION_OPTION = re.compile(r'\b(cd|pushd|Set-Location|sl)[ \t]+-(?:LiteralPath|Path)(?:[ \t]+|:)', re.I)
 # Git Bash and Cygwin name C:\x as /c/x or /cygdrive/c/x; Python's Windows paths do not.
 _MSYS_DRIVE = re.compile(r'^/(?:cygdrive/)?([A-Za-z])(?:/|$)')
 # Antigravity cuts a long run_command argument to its quoted prefix followed by this marker.
 _TRUNCATED = re.compile(r'<truncated [0-9]+ bytes>\Z')
 _LAST_WORD = re.compile(r'\S*\Z')
+# An apostrophe inside a single-quoted word (`Ali'nin`): PowerShell doubles it, a POSIX shell closes
+# the word, escapes it and reopens. Only between letters or digits, where no word begins or ends.
+_POWERSHELL_APOSTROPHE = re.compile(r"(?<=\w)''(?=\w)")
+_POSIX_APOSTROPHE = re.compile(r"(?<=\w)'\\''(?=\w)")
+_HELD = '\x01'
 
 
 def msys_drive(text):
@@ -340,15 +351,19 @@ def _quoted(command):
             dead, position = stop, start + 1
 
 
-def markdown_tokens(command, powershell=False):
+def markdown_tokens(command, powershell=False, *, scripts=None):
     """Path-like `.md` words of a command: quoted strings first, then the unquoted words.
 
-    Variables, command substitutions and URLs are skipped; their path is not in the text.
+    Variables, command substitutions and URLs are skipped; their path is not in the text. The
+    scripts given after `-c` / `-Command` are added to `scripts` as (text, powershell): their
+    names are read apart, so that they never take the place of the command's own names.
     """
     found = []
 
+    command = (_POWERSHELL_APOSTROPHE if powershell else _POSIX_APOSTROPHE).sub(_HELD, command)
+
     def add(text):
-        text = text.strip()
+        text = text.strip().replace(_HELD, "'")
         if (text and len(text) <= 4096 and text.casefold().endswith('.md') and '://' not in text
                 and not any(mark in text for mark in ('$', '`', '\0', '\n', '{', '}'))):
             if text not in found and len(found) < MAX_TOKENS:
@@ -356,7 +371,15 @@ def markdown_tokens(command, powershell=False):
 
     pieces, last = [], 0
     for start, end, text, double in _quoted(command):
+        if powershell and double:
+            text = text.replace(_HELD, "''")  # two apostrophes in a double-quoted word stay two
         add(text if powershell or not double else _ESCAPE.sub(r'\1', text))
+        flag = _INLINE_FLAG.search(command[max(0, start - 16):start]) if scripts is not None else None
+        if flag:
+            # One level only; inside a POSIX double-quoted script only the shell's own escapes go.
+            script = text if powershell or not double else _POSIX_QUOTED_ESCAPE.sub(r'\1', text)
+            scripts.append((script, powershell or bool(
+                flag.group(1) or _POWERSHELL_CALL.search(command[max(0, start - 200):start]))))
         pieces.append(command[last:start])
         last = end
     rest = ' '.join(pieces + [command[last:]])
@@ -552,7 +575,7 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
             return None
         if not commands:
             return None
-        probe = _Probe(vault, state)
+        probe, script_probe = _Probe(vault, state), _Probe(vault, state)  # a stat budget for each
         cwd = payload.get('cwd')
         workspaces = payload.get('workspacePaths') if harness == 'antigravity' else None
         workspace_bases = list(workspaces[:16]) if isinstance(workspaces, (list, tuple)) else []
@@ -561,6 +584,8 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
         for moment, done, command, record_cwd, powershell in commands:
             if time.monotonic() > deadline:
                 break
+            if powershell:
+                command = _LOCATION_OPTION.sub(r'\1 ', command)
             bases = []
             for base in (record_cwd, cwd, *workspace_bases, str(probe.root)):
                 if not isinstance(base, str) or not base.strip() or '\0' in base:
@@ -585,13 +610,17 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
                         bases.append(base / folder)
             hits = []
             seen = set()
-            for token in markdown_tokens(command, powershell=powershell):
+            scripts = []
+            names = [(token, probe) for token in markdown_tokens(command, powershell=powershell, scripts=scripts)]
+            for script, nested in scripts:
+                names += [(token, script_probe) for token in markdown_tokens(script, powershell=nested)]
+            for token, source in names:
                 for path in _paths(token, bases, powershell):
-                    for concrete in probe.expand(path):
+                    for concrete in source.expand(path):
                         if concrete in seen:
                             continue
                         seen.add(concrete)
-                        hit = probe.changed(concrete, moment - SLACK, done + SLACK)
+                        hit = source.changed(concrete, moment - SLACK, done + SLACK)
                         if hit is not None:
                             hits.append(hit[0])
                             if observed_paths is not None:

@@ -218,6 +218,20 @@ class AgentConfigurationTest(AgentFiles):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 self.configure(**values)
 
+    def test_agent_settings_saved_with_a_utf8_bom_are_read(self):
+        # Windows PowerShell 5.1 writes the file that YAKALA.md passes to --ayar with a BOM.
+        given = Path(self.tmp.name) / 'yakala-ajan.json'
+        given.write_bytes(b'\xef\xbb\xbf' + json.dumps({'timeout_seconds': 600}).encode())
+        yakala.configure_agent(self.vault, self.state, 'claude', config_file=given)
+        saved = self.config_path.read_bytes()
+        self.assertFalse(saved.startswith(b'\xef\xbb\xbf'))
+        self.config_path.write_bytes(b'\xef\xbb\xbf' + saved)
+        settings = yakala.agent_settings(self.vault, self.state)
+        self.assertEqual((settings['client'], settings['timeout_seconds']), ('claude', 600))
+        self.config_path.write_bytes(b'\xef\xbb\xbf' * 2 + saved)  # a second BOM is still damage
+        with self.assertRaises(ValueError):
+            yakala.agent_settings(self.vault, self.state)
+
     def test_non_object_options_file_is_rejected_before_state_write(self):
         path = Path(self.tmp.name) / 'not-options.json'
         for value in ([], None, 'claude', 42):

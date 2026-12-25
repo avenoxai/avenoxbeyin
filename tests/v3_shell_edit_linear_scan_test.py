@@ -139,6 +139,8 @@ class ShellEditLinearScanTest(unittest.TestCase):
         rng = random.Random(212)
         for _ in range(4000):
             command = ''.join(rng.choice(pieces) for _ in range(rng.randint(0, 24)))
+            if module._POWERSHELL_APOSTROPHE.search(command) or module._POSIX_APOSTROPHE.search(command):
+                continue  # an apostrophe inside a name is read as one, unlike before
             for powershell in (False, True):
                 self.assertEqual(module.markdown_tokens(command, powershell=powershell),
                                  old_tokens(command, powershell), repr(command))

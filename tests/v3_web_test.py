@@ -300,6 +300,35 @@ class WebPrivacyTest(WebFixture):
         self.assertEqual(sorted((row['grup'], row['ad']) for row in rows),
                          [('Claude Code', 'user-mcp'), ('Kasa', 'vault-mcp')])
 
+    def test_inventory_lists_commands_agents_and_rules_in_subfolders(self):
+        from beyin_v3_web_inventory import inventory
+        for path in ('commands/kok.md', 'commands/git/commit.md', 'agents/ekip/inceleyici.md',
+                     'rules/on yuz/stil.md', 'skills/ara/SKILL.md', 'skills/ara/docs/SKILL.md'):
+            self.write('.claude/' + path, 'Fixture text')
+        self.write('.claude/commands/git/gizli.md', '---\nvisibility: private\n---\nFixture text')
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            categories = inventory(self.vault.resolve(), self.state)['kategoriler']
+        names = {key: sorted(row['ad'] for row in categories[key] if row['grup'] == 'Kasa')
+                 for key in ('Komutlar', 'Alt ajanlar', 'Kurallar', 'Skill’ler')}
+        self.assertEqual(names['Komutlar'], ['git/commit.md', 'kok.md'])
+        self.assertEqual(names['Alt ajanlar'], ['ekip/inceleyici.md'])
+        self.assertIn('on yuz/stil.md', names['Kurallar'])
+        self.assertEqual([name for name in names['Skill’ler'] if name.startswith('ara')], ['ara'])
+
+    def test_inventory_skips_the_machinery_of_a_cloned_collection(self):
+        from beyin_v3_web_inventory import inventory
+        for path in ('agents/koleksiyon/inceleyici.md', 'agents/koleksiyon/.github/ISSUE_TEMPLATE/bug.md',
+                     'agents/koleksiyon/node_modules/paket/README.md', 'commands/.git/not.md'):
+            self.write('.claude/' + path, 'Fixture text')
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            categories = inventory(self.vault.resolve(), self.state)['kategoriler']
+        names = [row['ad'] for key in ('Komutlar', 'Alt ajanlar') for row in categories[key] if row['grup'] == 'Kasa']
+        self.assertEqual(names, ['koleksiyon/inceleyici.md'])
+
     def test_inventory_authentication_sources_and_withheld_previews(self):
         from urllib.parse import urlencode
         client = self.vault.parent / 'client'
@@ -1373,6 +1402,15 @@ class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=NODE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_receipt_note_says_when_the_list_is_cut(self):
+        script = Path(__file__).with_name('v3_web_receipt_count_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=NODE_TIMEOUT,

@@ -206,6 +206,16 @@ class PlanAndPromptTest(unittest.TestCase):
             empty.write_text("# yalniz aciklama\n", encoding="utf-8")
             with self.assertRaises(kg.Hata):
                 kg.istek_govdesi(empty)
+            # Windows PowerShell 5.1 writes a BOM; the first comment line is still a comment.
+            own.write_bytes("# aciklama\nCount the dogs.\n".encode("utf-8-sig"))
+            self.assertEqual(kg.istek_govdesi(own), "Count the dogs.")
+            self.assertEqual(kg.istek_aciklamasi(own), "aciklama")
+            report = Path(tmp) / "bulgular.json"
+            report.write_bytes(json.dumps({"bulgular": [{"an_sn": 2.0}]}).encode("utf-8-sig"))
+            args = kg.ayristirici().parse_args(["kare", "v.mp4", "--bulgular", str(report)])
+            with patch.object(kg, "kare_cikar", return_value=[]) as cut:
+                kg.komut_kare(args)
+            self.assertEqual(cut.call_args.args[1], [2.0])
 
 
 class StreamAndFindingsTest(unittest.TestCase):
@@ -461,6 +471,13 @@ class FlowWithoutFfmpegTest(unittest.TestCase):
         code, _ = self.run_inspect(answer, again, istek="dinle-tekrar")
         self.assertEqual((code, again), (0, []))
 
+    def test_style_file_with_a_bom_reaches_the_prompt_without_it(self):
+        style = self.root / "tarz.txt"
+        style.write_bytes("Sade kurgu.\n".encode("utf-8-sig"))
+        with patch.object(kg, "istem_kur", wraps=kg.istem_kur) as build:
+            self.run_inspect(json.dumps({"findings": []}), [], tarz=str(style))
+        self.assertEqual(build.call_args.args[5], "Sade kurgu.")
+
     def test_changed_source_does_not_reuse_old_answers(self):
         ok = json.dumps({"findings": [], "summary": "none"})
         first, second = [], []
@@ -505,6 +522,16 @@ class FlowWithoutFfmpegTest(unittest.TestCase):
         code, output = self.run_inspect(failure, calls, paralel=1, soru="List the dogs.")
         self.assertEqual(len(calls), 2)
         self.assertIn("is not recognized", output)
+        self.assertIn("hata: model tanınmadı, `kontrol` çalıştır", output)
+
+    def test_model_flag_in_the_error_is_not_an_unsupported_mode_flag(self):
+        failure = {"status": "ERROR", "response": "", "usage": {"input_tokens": 0, "output_tokens": 0}}
+        for error, expected in (
+                ('invalid model selection (--model "gemini-flagship" --effort "high"): not recognized', "model tanınmadı"),
+                ("unknown flag: --mode", "bayrağını tanımadı"), ("flag provided but not defined: --sandbox=true", "bayrağını tanımadı")):
+            with self.subTest(error=error):
+                _, output = self.run_inspect(dict(failure, error=error), [], paralel=1, soru="List the dogs.")
+                self.assertIn(expected, output)
 
     def test_success_without_reading_the_file_is_not_a_clean_slice(self):
         answer = {"status": "SUCCESS", "response": json.dumps({"findings": [], "summary": "nothing"}),

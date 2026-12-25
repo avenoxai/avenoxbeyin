@@ -158,6 +158,21 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))
         self.hepsi(None, (f'cd {yer} && cd - && cd - && echo x > a.py', 'cd - && echo x > a.py', 'cd && echo x > a.py'))
 
+    def test_push_location_is_followed_like_pushd(self):
+        self.hepsi(None, (
+            'Push-Location ../proje; try { Set-Content a.py x } finally { Pop-Location }',
+            'Push-Location -Path ../proje; Set-Content a.py x; Pop-Location'), arac='PowerShell')
+        self.hepsi('no-code-in-vault', (
+            'Push-Location ../proje; try { ls } finally { Pop-Location }; Set-Content a.py x',
+            'Push-Location; Set-Content a.py x', 'Push-Location; cd ../proje; Pop-Location; Set-Content a.py x'), arac='PowerShell')
+
+    def test_popd_returns_to_the_pushed_directory(self):
+        yer = self.proje.as_posix()
+        self.hepsi('no-code-in-vault', (
+            f'pushd {yer}; cd src; ls; popd; echo x > a.py', f'pushd {yer}; pushd src; popd; popd; echo x > a.py',
+            f'pushd {yer}; (pushd src; ls); popd; echo x > a.py', 'popd; echo x > a.py'))
+        self.hepsi(None, (f'pushd {yer}; pushd src; popd; echo x > a.py', f'cd {yer}; popd; echo x > a.py'))
+
     def test_powershell_parameters_do_not_hide_the_target(self):
         self.hepsi('no-code-in-vault', (
             'Set-Content -Force a.ps1 -Value x', 'Add-Content -Encoding utf8 a.ps1 x', "'x' | Out-File -Append a.py",
@@ -165,6 +180,40 @@ class KesinSinirlarTest(unittest.TestCase):
             arac='PowerShell')
         self.hepsi(None, ('Set-Content -Path a.py -Value x -WhatIf', 'Set-Content a.md -Value b.py', 'Set-Content -Value b.py a.md',
                           'Set-Content', 'Set-Content -Path'), arac='PowerShell')
+
+    def test_powershell_blocks_and_assignments_do_not_hide_the_command(self):
+        self.hepsi('git-destructive', (
+            'try {git push --force} catch {}', 'try { git push --force } catch { $_ }', 'if ($true) {git reset --hard}',
+            '1..2 | ForEach-Object {git reset --hard}', '& {git clean -fd}', 'if ($a) {ls} else {git push -f}',
+            '$x = git push --force', '$x=git push --force', '$x += git push -f', '[string]$x = git push -f',
+            '$script:x = git reset --hard', '${x y} = git push -f', '$x = cmd /c "git reset --hard"',
+            'try {$x = git push -f 2>&1} catch {}'), arac='PowerShell')
+        self.hepsi('git-destructive', ('pwsh -c "try {git push --force} catch {}"',))
+        self.hepsi('no-code-in-vault', ("if ($true) {'x' > a.py}", "try {Set-Content a.py x} catch {}"), arac='PowerShell')
+
+    def test_powershell_typed_and_multiple_assignments_do_not_hide_the_command(self):
+        self.hepsi('git-destructive', (
+            '[string[]]$x = git push -f', '[string] $x = git push -f', '$a, $b = git push -f', '$a[0] = git push -f',
+            '$h["k"] = git reset --hard', '$x ??= git push -f'), arac='PowerShell')
+        self.hepsi(None, ("$x -replace 'a=b','git push -f'", "[string[]] $x = 'git push -f', 'b'", '$x[0] = 1',
+                          '[string]$x', "$a, $b = 'git push -f'"), arac='PowerShell')
+
+    def test_braces_are_ordinary_characters_in_cmd(self):
+        for arac in ('Bash', 'PowerShell'):
+            self.hepsi('git-destructive', (
+                'cmd /c "git reset HEAD@{1} --hard"', 'cmd /c "git reset @{u} --hard"',
+                'cmd //c "git push origin HEAD@{1}:main -f"', 'cmd /c "xargs -I{} git -C {} push -f"',
+                'cmd /c \'pwsh -c "try {git push -f} catch {}"\''), arac=arac)
+            self.hepsi('no-code-in-vault', ('cmd /c "echo x > {a}.py"',), arac=arac)
+            self.hepsi(None, ('cmd /c "git log {git push --force}"',), arac=arac)
+
+    def test_powershell_values_that_only_mention_a_command_pass(self):
+        self.hepsi(None, (
+            "$x = 'git push --force'", '$x="git push --force"', '$x = git push', 'try {git push} catch {}',
+            "$x = @{ad = 'git push --force'}", "Write-Output '{git push --force}'", '$x', '$x = ', '$x -eq 1', '${x}',
+            "'x' > ${klasor}/a.py", '$x = "{0}" -f 1', 'git show HEAD@{1}', 'echo ${', '}{'), arac='PowerShell')
+        # Bash'te süslü parantez sözcüğün parçasıdır
+        self.hepsi(None, ('echo {git push --force}', 'git show HEAD@{1}', 'echo a{b,c}'))
 
     def test_other_writes_pass(self):
         self.hepsi(None, (
@@ -174,6 +223,13 @@ class KesinSinirlarTest(unittest.TestCase):
             'echo x > ../kasa-yedek/a.py'))
         self.assertIsNone(self.bak('(cd ../kasa && ls); echo x > a.py', cwd=self.proje))
         self.assertEqual(self.bak('(cd ../proje && ls); echo x > a.py'), 'no-code-in-vault')
+
+    def test_tee_object_writes_like_tee(self):
+        self.hepsi('no-code-in-vault', ("'x' | Tee-Object a.py", "'x' | Tee-Object -FilePath notlar/a.ps1",
+                                        'Tee-Object -InputObject x -LiteralPath a.py', 'gc a.md | tee-object -Append a.py'),
+                   arac='PowerShell')
+        self.hepsi(None, ("'x' | Tee-Object a.md", "'x' | Tee-Object -Variable a.py", "'x' | Tee-Object -FilePath a.md"),
+                   arac='PowerShell')
 
     def test_file_tools(self):
         def yaz(yol, arac='Write', alan='file_path', serbest=()):

@@ -176,7 +176,7 @@ def read_limits(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_limits(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_limits(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return dict(LIMITS), False
 
@@ -222,7 +222,7 @@ def read_context(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_context(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_context(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return {'context_chars': 0}, False
 

@@ -16,6 +16,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -590,8 +591,8 @@ class DeletedManagedFilesTest(InstallerCase):
                     path.write_bytes(damage)
                     before = tree(vault)
                     message = self.refused(vault, state)
-                    self.assertIn(name + ' is not valid JSON', message)
-                    self.assertIn('Nothing was changed', message)
+                    self.assertRegex(message, re.escape(name) + ' is not (valid JSON|a JSON object)')
+                    self.assertIn('This file was not changed', message)
                     self.assertEqual(tree(vault), before)
                     path.unlink() if kept is None else path.write_bytes(kept)
 

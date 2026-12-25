@@ -3643,7 +3643,8 @@ SHORT_CONTEXT_TEXT = 500   # a short source is reserved whole when it fits, else
 TOP_CONTEXT_TEXT = 1100    # the best source keeps at least this much: one passage window (#83)
 TOP_CONTEXT_SHARE = 0.4    # ... or this share of the budget, whichever is larger
 BALANCED_MIN_TEXT = 1000   # balanced sharing (#975) only while every clipped source keeps this much
-_SNIPPET_TOKEN = re.compile(r"[^\W_]+(?:[-\u2010][^\W_]+)*", re.UNICODE)
+# Combining marks belong to their word: a decomposed (NFD) "küpe" is one word, not "ku" and "pe".
+_SNIPPET_TOKEN = re.compile(r"(?:[^\W_][\u0300-\u036f]*)+(?:[-\u2010](?:[^\W_][\u0300-\u036f]*)+)*", re.UNICODE)
 
 
 class PackedContext(dict):
@@ -3664,8 +3665,13 @@ class PackedContext(dict):
     scores = None
 
 
-def _locate_matching_passage(text, query, project=None):
-    """Locate the span (start, end) of the block matching query terms best, or None."""
+def _locate_matching_passage(text, query, project=None, reach=0):
+    """(start, end, hit) of the block matching query terms best, or None.
+
+    hit is where the query words sit closest together inside the block: a slice shorter than
+    the block is cut around it, since the block's middle may hold none of them. reach is about how
+    many characters that slice will hold: words farther apart than that cannot arrive together.
+    """
     if not query or not isinstance(query, str) or not text:
         return None
     try:
@@ -3694,7 +3700,19 @@ def _locate_matching_passage(text, query, project=None):
                 best_score = score
                 best_span = (start, end)
         if best_score > 0:
-            return best_span
+            start, end = best_span
+            wanted = terms | set(roots.values())
+            found = [(start + word.start(), start + word.end(), matched)
+                     for word in re.finditer(r'\S+', text[start:end])
+                     if (matched := _tokens(word.group()) & wanted)]
+            hit, best_count = (start + end) // 2, 0
+            reach = max(reach, MIN_CONTEXT_TEXT // 2)
+            for position, (low, high, _) in enumerate(found):
+                near = [item for item in found[position:] if item[1] - low <= reach]
+                count = len(set().union(*(item[2] for item in near))) if near else 0
+                if count > best_count:
+                    hit, best_count = (low + near[-1][1]) // 2, count
+            return start, end, hit
     except Exception:
         pass
     return None
@@ -3703,7 +3721,10 @@ def _locate_matching_passage(text, query, project=None):
 def _clip_to(record, citation, room, query=None, project=None):
     """Text slice whose serialized record+citation fits in room, centered on match or prefix."""
     text, best = record["text"], None
-    span = _locate_matching_passage(text, query, project) if query else None
+    span = None
+    if query:
+        empty = len(_json(dict(record, text=CONTEXT_MARKER, text_truncated=True))) + len(_json(citation))
+        span = _locate_matching_passage(text, query, project, reach=(room - empty) * 9 // 10)  # escapes take the rest
     center = (span[0] + span[1]) // 2 if span else 0
     low, high = 0, len(text)
     while low <= high:  # JSON escaping only grows with the slice length, so bisection is exact
@@ -3712,7 +3733,11 @@ def _clip_to(record, citation, room, query=None, project=None):
             candidate_text = text[:middle] + CONTEXT_MARKER
         else:
             half = middle // 2
-            start = max(0, min(center - half, len(text) - middle))
+            low_bound, high_bound, hit = span
+            if middle >= high_bound - low_bound:
+                start = max(0, min(center - half, len(text) - middle))
+            else:
+                start = max(low_bound, min(hit - half, high_bound - middle))
             end = start + middle
             candidate_text = text[start:end] + CONTEXT_MARKER
         candidate = dict(record, text=candidate_text, text_truncated=True)

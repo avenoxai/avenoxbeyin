@@ -1937,7 +1937,7 @@ def _read_input(args, option, kind):
             return stream.read()
     if args.file == "-":
         return sys.stdin.read(4097)
-    with Path(args.file).open(encoding="utf-8") as handle:
+    with Path(args.file).open(encoding="utf-8-sig") as handle:
         return handle.read(4097)
 
 
@@ -2344,7 +2344,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
         epilog=_preferences_env_epilog(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty string clears it")
+    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty value (--note-language=) clears it")
     settings.add_argument("--profile", choices=("normal", "economical", "manual"))
     settings.add_argument("--auto-sync", choices=("on", "off"))
     settings.add_argument("--interval-minutes", type=int)
@@ -2388,7 +2388,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     settings.add_argument("--inbox-max-days", type=int, help="Inbox report threshold in days (1..3650, default 7)")
     settings.add_argument("--inbox-folder", action="append",
                           help="Top-level inbox folder name for the report (repeat for several; replaces the "
-                               "generic name detection; an empty value returns to it)")
+                               "generic name detection; an empty value, --inbox-folder=, returns to it)")
     settings.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
                           help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
     settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
@@ -2909,6 +2909,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 events = [e for e in events if e in bridge_mod.ANTIGRAVITY.values()]
                 if not events:
                     argument_parser.error("Antigravity offers only SessionStart and Stop")
+            if not return_result:  # an embedded call leaves the caller's streams as they are
+                bridge_mod.utf8_result()
             if args.uninstall:
                 if args.harness == "openbot":
                     if not args.project_root:
@@ -4517,7 +4519,8 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.file == "-":
                 raw = sys.stdin.read(max_chars + 1)
             else:
-                with Path(args.file).open(encoding="utf-8") as handle:
+                # utf-8-sig, as every other --file reader: Windows PowerShell 5.1 writes a BOM.
+                with Path(args.file).open(encoding="utf-8-sig") as handle:
                     raw = handle.read(max_chars + 1)
             if len(raw) > max_chars:
                 raise ValueError("proposal_too_large")

@@ -770,6 +770,39 @@ class SecretFilterTest(unittest.TestCase):
         (self.state / 'secret-patterns.txt').write_text('değiştirilmedi.\n', encoding='utf-8')
         self.assertEqual(self.engine._protect(status), ('Şifre: [REDACTED]', 1))
 
+    def test_quoted_windows_tool_paths_keep_password_flags_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        base = 'C:\\Program Files\\Araclar\\'
+        for command in ('& "%smysql.exe" -u root -p%s app', "& '%smysqldump.exe' -uroot -p%s app",
+                        '& "%sdocker.exe" login -u ci -p %s', '& "%sredis-cli.exe" -a %s ping',
+                        '"%ssshpass.exe" -p %s ssh host', '& "%scurl.exe" -u admin:%s https://ornek.test'):
+            self.assert_flag_value_masked(command % (base, value), value)
+        for text in ('& "%smysql.exe" -u root -p app' % base, '& "%sdocker.exe" run -p 8080:80 nginx' % base,
+                     'find . -name "mysql" -print', 'where "curl.exe" ve sonra mkdir -u deneme'):
+            self.assert_flag_text_kept(text)
+
+    def test_a_tool_path_given_to_another_command_is_no_password_flag(self):
+        base = 'C:\\Program Files\\Araclar\\'
+        for text in ('find . -name "mysql.exe" -print', "find /c -iname 'mysqldump.exe' -print0 | xargs ls",
+                     'find . -name "mysql.exe" -prune -o -print', 'find . -name mysql.exe -print',
+                     'find . -name "sshpass.exe" -print', 'find . -name "mysql.exe" -perm 755',
+                     'if (Test-Path "%ssqlcmd.exe" -PathType Leaf) { 1 }' % base,
+                     '$p = Start-Process "%ssqlcmd.exe" -PassThru -Wait' % base,
+                     'Split-Path "%ssqlcmd.exe" -Parent' % base,
+                     'Get-ChildItem -Filter "sqlcmd.exe" -Path C:\\ -Recurse',
+                     'New-NetFirewallRule -Program "%ssqlcmd.exe" -Direction Inbound -Protocol TCP' % base):
+            self.assert_flag_text_kept(text)
+        value = 'rint3dSynth99xyz'  # a password that starts like one of those options
+        for command in ('& "%smysql.exe" -u root -p%s app', '& "%ssqlcmd.exe" -S s -U sa -P%s',
+                        '& "%sbcp.exe" db.dbo.t out f.txt -S s -U sa -P %s'):
+            self.assert_flag_value_masked(command % (base, value), value)
+        value = 'Zx99secretQ'
+        for command in ("mysql -u root -print'%s' app", 'mysql -u root -path\\!%s app', 'sqlcmd -S s -U sa -Path"%s"',
+                        'sshpass -print\\$%s ssh a@b', 'mysql -u root -print}%s app'):
+            with self.subTest(command=command):
+                self.assertNotIn(value, redact(command % value, self.state)[0])
+        self.assertEqual(redact('mysql -u root -pRofile app', self.state)[1], 1)
+
     def test_status_exception_in_free_text_metadata_only(self):
         save(self.vault, {'secret_filter': True})
         result = self.engine.task_create('tasks/status.md', 'Body.', {
