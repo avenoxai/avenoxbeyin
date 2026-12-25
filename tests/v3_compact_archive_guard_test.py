@@ -202,6 +202,45 @@ class HeldFileTest(Base):
                 self.assertEqual(result['files']['Threads.md']['status'], 'compacted')
 
 
+    def test_a_file_held_after_planning_keeps_the_report_of_the_other_file(self):
+        real = Path.read_bytes
+        for refused in (2, 3, 4):  # before the archive write, right after it, before the live write
+            with self.subTest(refused=refused):
+                self.archive.unlink(missing_ok=True)
+                self.write(self.last, cards(PRIVATE))
+                self.write(self.threads, PRIVATE + self.THREADS_LONG)
+                before, reads = self.last.read_bytes(), []
+
+                def read_bytes(path):
+                    if path == self.last:
+                        reads.append(path)
+                        if len(reads) == refused:
+                            raise PermissionError(13, 'Permission denied', str(path))
+                    return real(path)
+
+                with mock.patch.object(Path, 'read_bytes', read_bytes):
+                    result = self.compact()
+                self.assertGreaterEqual(len(reads), refused)
+                self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
+                self.assertEqual(self.last.read_bytes(), before)
+                self.assertFalse(self.archive.exists(), 'the undone move leaves no archive behind')
+                self.assertEqual(result['files']['Threads.md']['status'], 'compacted')
+
+    def test_a_refused_backup_is_not_reported_as_written(self):
+        self.write(self.last, PRIVATE + '# Son oturum\n\nTek uzun metin.\n' + FILLER * 40 + '\n')
+        real = compact_module._write
+
+        def held(path, text):
+            if path == self.archive:
+                raise PermissionError(13, 'Access is denied')
+            return real(path, text)
+
+        with mock.patch.object(compact_module, '_write', held):
+            report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertFalse({'backup', 'backup_format', 'backup_archive'} & set(report), report)
+
+
 class ArchiveScanTest(Base):
     """One archive line full of record prefixes is scanned once, not once per prefix.
 

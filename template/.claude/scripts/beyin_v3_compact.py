@@ -1209,9 +1209,12 @@ def _os_reason(exc):
 
 
 def _current_bytes(path):
+    """The file's bytes for a re-read; None when it is gone or another program holds it.
+
+    Neither is the text this move was planned from, so the caller reports a conflict to retry."""
     try:
         return path.read_bytes()
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         return None
 
 
@@ -1624,9 +1627,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             elif not existing.endswith('\n'):
                 existing += newline
             archive_written = existing + ''.join(added)
-            current_live = path.read_bytes() if path.exists() else None
-            current_archive = archive.read_bytes() if archive.exists() else None
-            if current_live != raw or current_archive != previous:
+            if _current_bytes(path) != raw or _current_bytes(archive) != previous:
                 report.pop('backup', None)
                 files[name] = dict(report, status='conflict',
                                    reason='file changed during compaction; nothing moved, retry')
@@ -1634,19 +1635,20 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             try:
                 _write(archive, archive_written)
             except PermissionError as exc:
-                report.pop('backup', None)
+                for key in ('backup', 'backup_format', 'backup_archive'):
+                    report.pop(key, None)
                 files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; nothing moved')
                 continue
             # Best-effort conflict detection for writers that do not take our lock.
             # Separate reads and writes are not an atomic compare-and-swap.
-            if path.read_bytes() != raw:
+            if _current_bytes(path) != raw:
                 # #193: Roll back only if the archive still holds this invocation's exact write.
                 # A concurrent caller that already committed its own archive is never reverted.
                 _undo(archive, previous, archive_written)
                 report.pop('backup', None)
                 files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
                 continue
-        elif path.read_bytes() != raw:
+        elif _current_bytes(path) != raw:
             # Archive reuse still needs the external-writer check.
             report.pop('backup', None)
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
