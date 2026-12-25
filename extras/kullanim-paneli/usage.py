@@ -24,7 +24,7 @@ import time
 DB_NAME = 'kullanim-paneli.sqlite3'
 CHARS_PER_TOKEN = 4.0  # yalnız "tahmin" etiketli karakter/token dönüşümlerinde kullanılır
 JUMP_TOKENS = 100_000  # tek istekte bu kadar büyüyen bağlam sıçrama sayılır
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 2
 _lock = threading.Lock()
 
 SCHEMA = """
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS tools(file TEXT, session TEXT, project TEXT, id TEXT,
 -- Aynı API cevabı, araç sonucu ya da hook eki birden çok transkriptte olabilir (çatallanan/devam eden
 -- oturumlar geçmişi kopyalar). Görünümler her kimliği yalnız bir kez, ilk oturuma sayar.
 CREATE VIEW IF NOT EXISTS ureq AS SELECT * FROM (
-  SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.key ORDER BY s.first_ts IS NULL, s.first_ts, r.file) rn
+  SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.key ORDER BY COALESCE(s.first_ts, r.ts), r.file) rn
   FROM requests r LEFT JOIN sessions s ON s.session = r.session) WHERE rn = 1;
 CREATE INDEX IF NOT EXISTS req_session ON requests(session);
 CREATE INDEX IF NOT EXISTS req_day ON requests(day);
@@ -132,10 +132,10 @@ def _prepare_store(con):
         pass
     # Eski sürümlerden kalabilecek ham metin tablolarını temizle.
     con.execute('DROP TABLE IF EXISTS prompts')
-    if row is not None and row['value'] in ('1', '2'):
+    if row is not None and row['value'] == '1':
         # Only views changed. Retain measurements whose original transcripts have expired.
-        con.executescript("BEGIN IMMEDIATE; DROP VIEW IF EXISTS ureq; DROP VIEW IF EXISTS utools; DROP VIEW IF EXISTS uhooks;"
-                          + SCHEMA + EVENT_VIEWS + "UPDATE meta SET value='3' WHERE key='schema'; COMMIT;")
+        con.executescript("BEGIN IMMEDIATE; DROP VIEW IF EXISTS utools; DROP VIEW IF EXISTS uhooks;"
+                          + EVENT_VIEWS + "UPDATE meta SET value='2' WHERE key='schema'; COMMIT;")
     elif row is not None and row['value'] != str(SCHEMA_VERSION):
         con.executescript('DROP VIEW IF EXISTS ureq; DROP VIEW IF EXISTS utools; DROP VIEW IF EXISTS uhooks; '
                           'DROP TABLE IF EXISTS hooks; DROP TABLE IF EXISTS tools; '
