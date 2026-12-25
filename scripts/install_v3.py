@@ -1516,6 +1516,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             if not manifest_path.exists():
                 return {"status": "uninstalled", "restored": 0}
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            # A copied vault still names the original's state folder: the record there is the original's.
+            owners = recorded_vaults(manifest)
+            if owners and not any(_same_directory(owner, vault) for owner in owners) and not all(map(_gone, owners)):
+                raise ValueError("Nothing was uninstalled: the install record in " + str(state) + " belongs to another vault: " +
+                                 next(owner for owner in owners if not _gone(owner)) + ". If this folder is a copy of "
+                                 "that vault, delete the copy instead. If the vault was moved here, move or rename "
+                                 "what is left at that path, then run this again")
             previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
             restore, kept_user_text, currents = {}, [], {}
             aliases = skill_mirror_links(vault, manifest["files"])
