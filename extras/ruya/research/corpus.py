@@ -1143,48 +1143,69 @@ class Corpus(Permissions):
         self.history = Path(history) if history is not None else self.index_path.parent
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.index_path, timeout=30)
-        self.db.row_factory = sqlite3.Row
-        self._add_fold(self.db)
-        self.db.execute("PRAGMA foreign_keys=ON")
         try:
-            values = dict(self.db.execute("SELECT name,value FROM settings WHERE name IN ('key','schema')"))
-        except sqlite3.OperationalError as err:
-            if "no such table" not in str(err):
-                raise
-            values = {}
-        if not values:
-            self._initialize()
-            values = dict(self.db.execute("SELECT name,value FROM settings WHERE name IN ('key','schema')"))
-        if values.get("schema") != str(SCHEMA):
-            raise ValueError("Unsupported corpus index schema")
-        self.key = bytes.fromhex(values["key"])
-        self.exclusions = Exclusions(self)
-        marker = self.db.execute("SELECT value FROM settings WHERE name='policy'").fetchone()
-        self.ready = bool(marker and marker[0] == self._policy_key())
+            self.db.row_factory = sqlite3.Row
+            self._add_fold(self.db)
+            self.db.execute("PRAGMA foreign_keys=ON")
+            try:
+                values = dict(self.db.execute("SELECT name,value FROM settings WHERE name IN ('key','schema')"))
+            except sqlite3.OperationalError as err:
+                if "no such table" not in str(err):
+                    raise
+                values = {}
+            if not values:
+                self._initialize()
+                values = dict(self.db.execute("SELECT name,value FROM settings WHERE name IN ('key','schema')"))
+            if values.get("schema") != str(SCHEMA):
+                raise ValueError("Unsupported corpus index schema")
+            self.key = bytes.fromhex(values["key"])
+            self.exclusions = Exclusions(self)
+            marker = self.db.execute("SELECT value FROM settings WHERE name='policy'").fetchone()
+            self.ready = bool(marker and marker[0] == self._policy_key())
+        except BaseException:
+            self.db.close()
+            raise
 
     def _policy_key(self):
         return encoded((INDEX_POLICY, self.expanded, self.__class__.__name__))
 
     def _initialize(self):
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS docs (
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                mode = self.db.execute("PRAGMA journal_mode").fetchone()
+                if mode and str(mode[0]).lower() == "wal":
+                    break
+                new_mode = self.db.execute("PRAGMA journal_mode=WAL").fetchone()
+                if new_mode and str(new_mode[0]).lower() == "wal":
+                    break
+                break
+            except sqlite3.OperationalError as exc:
+                code = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+        statements = (
+            "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            """CREATE TABLE IF NOT EXISTS docs (
                 id TEXT PRIMARY KEY, locator TEXT UNIQUE, path TEXT, area TEXT, kind TEXT,
                 sha TEXT, policy_sha TEXT, reason TEXT, title TEXT, date TEXT, tags TEXT, links TEXT,
                 event TEXT, derived INTEGER, body_start INTEGER, lines INTEGER, source_key TEXT,
                 record_id TEXT, record_signature TEXT
-            );
-            CREATE TABLE IF NOT EXISTS fragments (
+            )""",
+            """CREATE TABLE IF NOT EXISTS fragments (
                 id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
                 section TEXT, start INTEGER, end INTEGER, offset INTEGER, stop INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS by_document ON fragments (doc_id, start, offset);
-            CREATE INDEX IF NOT EXISTS by_area ON docs (area);
-            CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(id UNINDEXED, title, body);
-            CREATE VIRTUAL TABLE IF NOT EXISTS remote_terms USING fts5(id UNINDEXED, title, body);
-        """)
+            )""",
+            "CREATE INDEX IF NOT EXISTS by_document ON fragments (doc_id, start, offset)",
+            "CREATE INDEX IF NOT EXISTS by_area ON docs (area)",
+            "CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(id UNINDEXED, title, body)",
+            "CREATE VIRTUAL TABLE IF NOT EXISTS remote_terms USING fts5(id UNINDEXED, title, body)",
+        )
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for statement in statements:
+                self.db.execute(statement)
             self.db.execute("INSERT OR IGNORE INTO settings VALUES ('key', ?)", (secrets.token_hex(32),))
             self.db.execute("INSERT OR IGNORE INTO settings VALUES ('schema', ?)", (str(SCHEMA),))
 
