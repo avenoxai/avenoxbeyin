@@ -23,7 +23,7 @@ Dal, 3.36.0 dalıyla (`maint/train-20261225-3360`, `9413d755`) `--no-ff` birleş
 - **18** Dört parça: kısayol örneği, `--help`, `kaldir` ve Hatırla'nın önerdiği arama.
 
 ## Sayılar
-- Birleşik dal, 3.13 (`ed0c8baa`, son kod commit'i; dört parça halinde): 535 modülün 443'ü bitti, kalan 92'si koşuyor; şimdiye dek yalnız `v3_extras_kapak_codex_sandbox_test` kaldı (tabanda da kalıyor).
+- Birleşik dal, 3.13 (`ed0c8baa`, son kod commit'i; parçalar halinde): 535 modülün hepsi koştu, yalnız `v3_extras_kapak_codex_sandbox_test` kaldı (tabanda da kalıyor).
 - `scripts/evaluate_v3.py`: 16/16 geçti; çıktı tabandan yalnız çalışma kodunun özetiyle ayrılıyor.
 - Python 3.11: değişen modüllerden sekizi geçti.
 - Ayrı bir ajan birleşmeyi ve ilk beş commit'i bozmaya çalıştı. PHASE 2'nin ikinci çalıştırmada skill sildiğini, Rüya paketi testini ve sessiz yarım taşımayı buldu; üçü de düzeltildi. Bu düzeltmelere ayrıca bakılmadı, testleri var.
