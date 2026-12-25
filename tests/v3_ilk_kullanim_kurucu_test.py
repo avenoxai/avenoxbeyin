@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -109,6 +110,49 @@ class Case(unittest.TestCase):
         if done.returncode:
             raise ValueError(done.stderr.decode('utf-8', 'replace'))
         return json.loads(done.stdout)
+
+
+def plain(text):
+    """Turkish text as beyin.md spells it: ASCII letters, no line breaks, no quote marks of Markdown."""
+    text = text.translate(str.maketrans('\u0131\u0130\u015f\u015e\u011f\u011e\u00fc\u00dc\u00f6\u00d6\u00e7\u00c7',
+                                        'iIsSgGuUoOcC'))
+    return ' '.join(text.replace('\n>', ' ').split())
+
+
+class FirstAnswerTest(Case):
+    """The first answer comes from a saved note, in the chat that installed Beyin."""
+
+    def test_the_page_and_the_recipe_ask_for_the_same_thing(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        message = plain(readme.split('```text\n', 1)[1].split('```', 1)[0])
+        request = message[message.index('Bu klasore'):]
+        self.assertIn(request, plain((ROOT / 'beyin.md').read_text(encoding='utf-8')))
+        self.assertIn('ayni sohbette', request)
+        before = (ROOT / 'beyin.md').read_text(encoding='utf-8').split('\n## 5.', 1)[0]
+        self.assertNotIn('Ardindan yeni bir istemci oturumu', before)  # it would come before the first answer
+
+    def test_the_commands_of_the_recipe_find_the_example_with_its_source(self):
+        recipe = (ROOT / 'beyin.md').read_text(encoding='utf-8')
+        commands = [line for line in recipe[recipe.index('\n## 5.'):].split('```text\n', 1)[1].split('```', 1)[0].splitlines()]
+        self.install()
+        self.assertFalse((self.old / 'notes').exists())
+        request = self.base / 'istek.json'
+        request.write_text(json.dumps({'source': 'notes/ornek-piknik.md', 'text': '# \u00d6rnek not (uydurma)\n\nPiknik '
+                                       'i\u00e7in \u00c7\u0131nar Park\u0131 se\u00e7ildi, \u00e7\u00fcnk\u00fc '
+                                       'g\u00f6lgelik masalar\u0131 var.'}, ensure_ascii=False), encoding='utf-8')
+        for line in commands:
+            python, entry, *args = shlex.split(line)
+            self.assertEqual((python, entry), ('<python>', 'beyin.py'))
+            found = self.ok(self.old / 'beyin.py', *(str(request) if arg == 'NOTE_JSON' else arg for arg in args), cwd=self.old)
+        record = next(item for item in found['records'] if item['source'] == 'notes/ornek-piknik.md')
+        self.assertIn('g\u00f6lgelik masalar\u0131', record['text'])
+
+    def test_a_new_identity_folder_brings_one_first_message(self):
+        installer = load(INSTALLER, 'ilk_mesaj_kurucu')
+        for status, expected in (('initialized', 1), ('existing', 0), ('needs_attention', 0)):
+            with self.subTest(status=status):
+                lines = installer.install_lines({'companion': {'status': status}}, self.old)
+                self.assertEqual(sum('Beni tan\u0131mak' in line for line in lines), expected)
 
 
 class HookAfterRenameTest(Case):
@@ -779,7 +823,7 @@ class FirstMessagesTest(Case):
         code, said = terminal()
         self.assertEqual(code, 0, said)
         self.assertNotIn('{', said)
-        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'istemcinde a\u00e7'):
+        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'uygulamada a\u00e7'):
             self.assertIn(part, said)
         code, said = terminal('--uninstall')
         self.assertEqual(code, 0, said)

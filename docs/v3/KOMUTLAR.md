@@ -4,19 +4,21 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 
 | Ne istiyorsun? | Komut |
 | --- | --- |
-| Beyin çalışıyor mu? | `python3 beyin.py doctor` |
-| Bugün ne yaptık, ne bekliyor? | `python3 beyin.py recap` |
+| Notlarımda ara | `python3 beyin.py ara "örnek projede hangi dil"` |
+| Bugün ne yaptık, ne bekliyor? | `python3 beyin.py bugün` |
 | Bu hafta ne oldu? | `python3 beyin.py hafta` |
-| Notlarımda ara | `python3 beyin.py context "örnek projede hangi dil"` |
-| Yeni ya da değişen notları hemen tanıt | `python3 beyin.py sync` |
-| Yeni sürüm var mı, kur | `python3 beyin.py update --check`, sonra `python3 beyin.py update` |
+| Yeni ya da değişen notları hemen tanıt | `python3 beyin.py eşitle` |
+| Beyin çalışıyor mu? | `python3 beyin.py doktor` |
+| Yeni sürüm var mı, kur | `python3 beyin.py güncelle --check`, sonra `python3 beyin.py güncelle` |
 | Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
 | Tarayıcıda bak | `python3 beyin.py web ac` ([ayrıntı](WEB.md)) |
 | Kaynak yakalama kısayolunu kur | `python3 beyin.py yakala kur` ([ayrıntı](YAKALA.md)) |
 | Başka bir proje klasörünü Beyin'e bağla | `python3 beyin.py kapi kur` ([ayrıntı](KAPI.md)) |
 | Terminale `beyin` yazınca Claude Code açılsın | `python3 beyin.py launcher install --default claude --add-path` ([ayrıntı](../../SETUP-V3.md#terminalden-beyin-ile-açma)) |
-| Ayarları gör | `python3 beyin.py preferences` ([hepsi](PREFERENCES.md)) |
+| Ayarları gör | `python3 beyin.py ayarlar` ([hepsi](PREFERENCES.md)) |
 | Beyin'i nasıl kaldırırım? (yalnız anlatır) | `python3 beyin.py kaldir` ([adımlar](../../README.md#kaldırma)) |
+
+Türkçe harf kullanmadan da yazabilirsin: `bugun`, `esitle`, `guncelle`. Bu adlar 3.39.0 ile geldi. Eski adlar da çalışır: `context`, `recap`, `sync`, `doctor`, `update`, `preferences`. Belgelerde ve ajanının yazdıklarında bunları görürsün.
 
 Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Terminalde önce sorar. Notların kalır.
 

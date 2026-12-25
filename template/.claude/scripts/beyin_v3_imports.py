@@ -27,10 +27,10 @@ MAX_PATH_CHARS = 200  # one path as shown
 MAX_NAME_BYTES = 255  # the usual file system limit for one name (UTF-16 units on Windows)
 HEAD_BYTES = 64 * 1024  # SKILL.md frontmatter and definition files are inspected no further
 CHUNK = 64 * 1024
-FINDINGS = ('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'frontmatter',
+FINDINGS = ('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'not_replaceable', 'skill_root', 'frontmatter',
             'frontmatter_capability', 'executable', 'hook_definition', 'mcp_definition', 'agent_definition',
             'vcs_directory', 'env_file', 'large_file', 'large_tree', 'odd_path', 'unreadable')
-REFUSED = frozenset(('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'unreadable'))
+REFUSED = frozenset(('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'not_replaceable', 'skill_root', 'unreadable'))
 SCRIPT_SUFFIXES = frozenset(('.sh', '.bash', '.zsh', '.fish', '.command', '.py', '.pyw', '.js', '.mjs', '.cjs',
                              '.ts', '.rb', '.pl', '.php', '.lua', '.ps1', '.psm1', '.bat', '.cmd', '.vbs', '.exe',
                              '.dll', '.so', '.dylib', '.jar', '.appimage'))
@@ -250,10 +250,12 @@ def _vault_findings(vault, name, shown):
     return found + ([{'code': 'name_taken', 'path': shown}] if taken else []), taken
 
 
-def review(source, name=None, vault=None):
-    """The plan of `skill-import --source <source> [--name <name>]` into vault. Reads only, never raises."""
+def review(source, name=None, vault=None, replace=None):
+    """The plan of `skill-import --source <source> [--name <name>]` into vault. Reads only, never raises.
+
+    `replace` is the check of `--replace`: it raises when the installed skill cannot be replaced."""
     try:
-        return _review(source, name, vault)
+        return _review(source, name, vault, replace)
     except FAILED:  # an unforeseen file system error; its message may hold a package name, so it is dropped
         return _report(_name(str(name or ''))[0], None, 'unknown', None, [], [], [{'code': 'unreadable', 'path': None}],
                        0, False, False, True)
@@ -269,7 +271,7 @@ def _report(shown_name, taken, layout, digest, files, components, findings, tota
             'importable': importable, 'names_are_untrusted': True}
 
 
-def _review(source, name, vault):
+def _review(source, name, vault, replace):
     findings, files, components = [], [], []
     try:
         source = Path(source).expanduser().resolve()  # as import_skill: a linked source folder is followed
@@ -286,7 +288,12 @@ def _review(source, name, vault):
         findings.append({'code': 'invalid_name', 'path': shown_name})
     elif vault is not None:
         found, taken = _vault_findings(vault, name, shown_name)
-        findings += found
+        findings += [item for item in found if not (replace and item['code'] == 'name_taken')]
+        if replace:
+            try:
+                replace(vault, name)
+            except FAILED:
+                findings.append({'code': 'not_replaceable', 'path': shown_name})
     layout, blocked, complete, total, digest = 'unknown', False, True, 0, hashlib.sha256()
     is_dir = _is_dir(source)
     info = _lstat(source / 'SKILL.md') if is_dir else None

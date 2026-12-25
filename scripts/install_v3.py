@@ -3009,8 +3009,10 @@ def install_lines(result, vault):
         lines.append("Terminal komutu hazır: beyin (" + launcher["command"] + ")")
     if launcher.get("message"):  # a client that is missing was said when the command was made
         lines.append(launcher["message"])
-    lines.append("Şimdi bu klasörü istemcinde aç ve yeni bir oturum başlat.")
-    lines.append("Codex kullanıyorsan ilk oturumda /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
+    lines.append("Şimdi bu klasörü Claude Code, Codex ya da kullandığın uygulamada aç ve yeni bir sohbet başlat.")
+    if companion.get("status") == "initialized":
+        lines.append("İlk mesajın şu olabilir: Beni tanımak için birkaç kısa soru sor ve cevaplarımı Beyin'e kaydet.")
+    lines.append("Codex kullanıyorsan ilk sohbette /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
     if result.get("elevated_shell_warning"):
         lines.append("Dikkat: " + result["elevated_shell_warning"])
     rest = {key: value for key, value in result.items() if key not in SAID_IN_LINES and value}

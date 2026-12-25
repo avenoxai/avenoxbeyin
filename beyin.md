@@ -3,8 +3,8 @@
 Bu dosya, kullanicinin su istegini yerine getirmek icin kanonik kurulum tarifidir:
 
 > Bu klasore ikinci beynimi kur. Mevcut kurulum varsa notlarimi koruyarak guncelle.
-> Gerekli indirme ve kurulum adimlarini sen yap. Sonunda ornek bir bilgiyi kaydedip
-> yeni oturumda geri okuyarak birlikte dogrulayalim.
+> Gerekli indirme ve kurulum adimlarini sen yap. Sonunda uydurma bir ornek notu kaydet,
+> ayni sohbette Beyin'de ara ve cevabi notun dosya adiyla goster.
 
 Kullanici ZIP indirmek, arsiv acmak veya kurulum komutu aramak zorunda degildir. Bunlari
 ajan yapar. Yalnizca istemcinin gosterdigi normal klasor, workspace veya hook guven
@@ -208,26 +208,38 @@ Pi kullaniliyorsa vault klasorunde Pi'yi ac, `.pi/extensions/beyin-v3.ts` dosyas
 kullaniciya gosterip Pi'nin proje guveni sorusunu kullaniciya biraktir ve yeni oturum
 baslat; `~/.pi/agent/trust.json` dosyasina elle yazma. Vault disindaki projelerde Pi
 yalniz acik `--beyin-project-root` kapsamiyla baglanir (`docs/v3/PI.md`).
-Ardindan yeni bir istemci oturumu acilmasini iste. Codex Desktop otomatik hook baglami
+Yeni oturumu simdi isteme, once 5. bolumu bu sohbette tamamla. Codex Desktop otomatik hook baglami
 gorunmezse bu bir kurulum basarisi iddiasi degildir; kurulu `beyin.py context` ve `sync`
 komutlariyla dogrudan tazeleme kullanilabilir.
 
-## 5. Kullanici ile tanis ve gercek geri okuma yap
+## 5. Ayni sohbette ornek notu kaydet, ara ve goster
 
-Kurulumdan sonra `.agents/skills/beyin/SKILL.md` dosyasini oku. Kullaniciya en fazla uc
-kisa tanisma sorusu sor. Cevaplarini kaynak Markdown notuna kaydet: kimlik ve hitap
-bilgisi vault kokundeki companion klasorunde, `🔮 850-Companion/Core.md` dosyasina yazilir.
+Kurulumdan sonra `.agents/skills/beyin/SKILL.md` dosyasini oku. Kullaniciya soru sormadan
+once sonucu goster: kisisel bilgi tasimayan, uydurma oldugu basliginda yazan kisa bir notu
+(ornegin bir piknik yeri ve secilme nedeni) UTF-8 bir JSON dosyasiyla kaydet, sonra ara:
+
+```text
+<python> beyin.py note-create --file NOTE_JSON
+<python> beyin.py context "Piknik icin nereyi sectik, neden?"
+```
+
+NOTE_JSON iki alan tasir: `{"source": "notes/ornek-piknik.md", "text": "# Ornek not (uydurma)..."}`.
+`note-create` notu dizine de ekler, ayrica `sync` gerekmez. O adda dosya varsa ezme, dogrudan ara.
+Cevabi yalniz ikinci komutun dondurdugu `text` alanindan ver ve `source` yolunu altina yaz.
+Dosyayi dogrudan acip okumak geri okuma yerine gecmez. Komut notu dondurmezse bunu soyle ve
+`<python> beyin.py doctor --human` ile nedenine bak. Kullaniciya ornek dosyayi silebilecegini soyle.
+
+Sonra tanismayi oner. Isterse en fazla uc kisa soru sor. Cevaplarini kaynak Markdown
+notuna kaydet: kimlik ve hitap bilgisi vault kokundeki companion klasorunde,
+`🔮 850-Companion/Core.md` dosyasina yazilir.
 Bu klasoru yalniz resmi installer acar; ciktida `companion.directory` varsa o yolu kullan.
 `companion` alani `existing` donerse klasor onceki bir kurulumdan kalmistir, adi farkli
 olabilir; `needs_attention` donerse klasor olusmaz. Iki durumda da yeni bir kimlik klasoru acma: vault'ta mevcut
 `Core.md` veya `Soul.md` ara, birden fazla aday varsa hangisinin kullanilacagini sor. Yeni semantik notlar ise yalniz
 `notes/` veya `knowledge/` altina `<python> beyin.py note-create --file NOTE_JSON` ile
-olusturulur; klasor yoksa olusur. Sonra `<python> beyin.py sync` ile esitle ve ayni
-bilgiyi ayri bir komutta `<python> beyin.py context "<aradigin konu>"` ile geri okuyup
-donen `source` yolunu kullaniciya soyle. Dosyayi dogrudan acip okumak geri okuma yerine
-gecmez. Uydurma profil bilgisi yazma.
+olusturulur; klasor yoksa olusur. Uydurma profil bilgisi yazma.
 
-Son olarak kullanicidan yeni bir oturum acip kaydedilen ornek bilgiyi sormasini iste.
+Son olarak kullaniciya ayni klasorde yeni bir oturum acip ayni soruyu sorabilecegini soyle.
 Bu yeni oturum geri okumasi yapilmadan "oturumlar arasi hafiza dogrulandi" deme.
 
 Kullaniciya sonradan gerekecekleri tek mesajda soyle: vault klasorunde `beyin.py update`

@@ -168,9 +168,9 @@ hook.run_installed()"""), encoding='utf-8')
         from beyin_v3 import MemoryStore
         self.cli('preferences', '--context-dedupe', 'on')
         prompt, other_form = 'when does the irrigation valve open', 0
-        for size in range(96, 114, 2):
+        for size in range(4480, 4760, 20):
             self.note_a_path.write_text(
-                '# Greenhouse\n\n## Rota\n\n' + 'The gardeners swap their shifts on Friday. ' * size
+                '# Greenhouse\n\n## Rota\n\n' + ('The gardeners swap their shifts on Friday. ' * 120)[:size]
                 + '\n\nThe irrigation valve opens at dawn on weekdays.\n', encoding='utf-8')
             self.sync_engine(self.vault, self.state).sync()
             store, payload = MemoryStore(self.state, self.vault), {'session_id': f's{size}', 'prompt': prompt}

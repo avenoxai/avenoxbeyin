@@ -361,11 +361,36 @@ def _state_in_vault(state, vault):
     return within(state, vault)
 
 
+def _replaceable(roots, name, vault):
+    """The hash the installed copies of one outside skill share. Refuses anything a replacement would guess about."""
+    from beyin_v3_parts import SKILLS
+    if name.casefold() in SKILLS:
+        raise ValueError("Bu skill Beyin'in parçası; onu beyin.py update günceller.")
+    listed=[{p.name for p in root.iterdir()} for root in roots]  # as written on disk, also where letter case is ignored
+    if not any(name in names for names in listed):
+        near=sorted(n for n in set().union(*listed) if n.casefold()==name.casefold())
+        raise ValueError('Bu adla kurulu bir skill yok. '+('Kurulu olanın adı '+near[0]+'; onu --name ile yazın.' if near
+                         else 'İlk kurulum için --replace yazmayın.'))
+    found=[root/name for root,names in zip(roots,listed) if name in names]
+    if (any(name not in names for names in listed[:2]) or not all(_inside(p,vault) for p in found)
+            or len(hashes:={_tree(p,vault) for p in found})!=1):
+        raise ValueError('Kurulu kopyalar eksik ya da birbirinden farklı; hiçbir şey değişmedi. Önce beyin.py skill-sync '
+                         "çalıştırın. O da çakışma bildirirse skill'in .agents, .claude ve .kiro altındaki klasörlerini "
+                         'kasanın dışına taşıyın, sonra --replace yazmadan kurun.')
+    return hashes.pop()
+
+
+def check_replace(vault, name):
+    """Raise what `skill-import --replace` would refuse about the installed skill. Reads only."""
+    vault=Path(vault).resolve()
+    _replaceable([vault/side/'skills' for side in ('.agents','.claude','.kiro')],name,vault)
+
+
 def sync_skills(vault, state, mode=None):
     return _sync_skills(vault, state, mode)
 
 
-def _sync_skills(vault, state, mode, *, skill_import=None):
+def _sync_skills(vault, state, mode, *, skill_import=None, replace=False):
     vault=Path(vault).resolve();state=Path(state).resolve()
     if _state_in_vault(state,vault):raise ValueError('skill state must be outside vault')
     mode=mode or ('copy' if os.name=='nt' else 'symlink')
@@ -395,13 +420,19 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         _drop_dead_links(roots,[name for name, in db.execute('SELECT name FROM skills')])
         if skill_import is not None:
             source,name=skill_import
+            current=_replaceable(roots,name,vault) if replace else None
             for root,harness in zip(roots,('.agents','.claude','.kiro')):
-                if _entry_identity(root/name) is not None:
+                if not replace and _entry_identity(root/name) is not None:
                     suffix='' if harness=='.agents' else ' in '+harness
-                    raise ValueError('skill name already exists'+suffix)
-            _copy(source,roots[0]/name,None,vault,source_root=source,cache=cache)
+                    taken=ValueError('skill name already exists'+suffix)
+                    taken.beyin_hint='Bu adla bir skill kurulu. Bu klasörle güncellemek için komutun sonuna --replace ekleyin; eski hali saklanır.'
+                    raise taken
+            if current is None or current!=_tree(source,source):
+                _copy(source,roots[0]/name,current,vault,source_root=source,cache=cache)
             # Only an accepted import can replace the stale baseline.
             db.execute('DELETE FROM skills WHERE name=?',(name,))
+            if replace:  # the other copies still hold this version, so the pass below brings them along
+                db.execute('INSERT INTO skills VALUES (?,?)',(name,current))
         # Under the lock, so two syncs never race for the same parked folder.
         relocated=[]
         for root in roots:
@@ -534,12 +565,14 @@ def copies_behind(vault, state):
             db.close()
 
 
-def import_skill(vault, state, source, name=None, mode=None):
-    """Copy only an explicitly selected skill; never scan global skill stores."""
+def import_skill(vault, state, source, name=None, mode=None, replace=False):
+    """Copy only an explicitly selected skill; never scan global skill stores.
+
+    replace: put it in the place of the installed skill of that name. Each old copy stays in .skill-backups."""
     vault=Path(vault).resolve();state=Path(state).resolve();source=Path(source).expanduser().resolve()
     if _state_in_vault(state,vault):raise ValueError('skill state must be outside vault')
     name=name or source.name
     if not name or name.startswith('.') or '/' in name or '\\' in name or name in ('.','..'):
         raise ValueError('invalid skill name')
     _tree(source,source)  # Reject all nested symlinks before importing assets.
-    return _sync_skills(vault,state,mode,skill_import=(source,name))
+    return _sync_skills(vault,state,mode,skill_import=(source,name),replace=replace)

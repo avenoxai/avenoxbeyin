@@ -93,8 +93,13 @@ class DecisionQualityTest(unittest.TestCase):
 
     @staticmethod
     def shown(delivered):
-        """The envelope shows each delivered record without its index bookkeeping."""
-        return dict(delivered, records=[runtime._delivery_view(r) for r in delivered['records']])
+        """The envelope shows each delivered record without its index bookkeeping, and a warning only when it holds."""
+        records = [runtime._delivery_view(r) for r in delivered['records']]
+        for record in records:
+            if not record.get('text_truncated'):
+                record.pop('text_truncated', None)
+        return dict(records=records, abstained=delivered['abstained'],
+                    **{k: delivered[k] for k in ('truncated', 'omitted_count', 'stale_count') if delivered[k]})
 
     def test_envelope_leaves_bookkeeping_out_and_keeps_it_for_continuity(self):
         self.note('target', 'Quartz deployment ' * 200)

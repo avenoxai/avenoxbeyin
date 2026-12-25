@@ -4446,7 +4446,8 @@ def render_context(context, budget_chars, prefix="", suffix=""):
 
     Return the delivered projection as well so continuity cannot remember an omitted
     source. Auxiliary receipt text yields to complete source identities and citations.
-    The envelope carries _delivery_view records; the projection keeps the full records
+    The envelope carries _delivery_view records, each with its own source, and names a cut,
+    omitted or stale source only when there is one. The projection keeps the full records
     (clipped like the envelope), since continuity and dedupe identify sources by revision.
     """
     if type(budget_chars) is not int or budget_chars < 0:
@@ -4490,7 +4491,11 @@ def render_context(context, budget_chars, prefix="", suffix=""):
         packed["omitted_count"] += context.get("omitted_count", 0)
         packed["truncated"] = packed["truncated"] or bool(context.get("truncated"))
         packed.update(extra)
-        text = json.dumps(packed, ensure_ascii=False)
+        envelope = {"records": [{k: v for k, v in r.items() if k != "text_truncated" or v} for r in packed["records"]],
+                    "abstained": packed["abstained"]}
+        envelope.update({k: packed[k] for k in ("truncated", "omitted_count", "stale_count") if packed[k]})
+        envelope.update(extra)
+        text = json.dumps(envelope, ensure_ascii=False)
         overflow = len(text) - available
         if overflow <= 0:
             tail = suffix if len(prefix) + len(text) + len(suffix) <= budget_chars else ""
