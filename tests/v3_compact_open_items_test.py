@@ -560,6 +560,11 @@ class OpenItemNoiseTest(unittest.TestCase):
         self.assertEqual([decision for _, decision in found],
                          ['**Karar:**\n- Postgres,\nve Redis.\n- Yedek pazar günü.'])
 
+    def test_a_dated_update_after_a_comma_is_no_part_of_the_decision(self):
+        text = '# Threads\n\n### Konu\n**Karar:**\n- Postgres,\n2026-12-11: sunucu taşındı.\n'
+        found = compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))
+        self.assertEqual([decision for _, decision in found], ['**Karar:**\n- Postgres,'])
+
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):
             with self.subTest(label=label):

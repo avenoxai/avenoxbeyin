@@ -941,10 +941,10 @@ def _decision_block(lines, index, line, moved, dated=False):
                 or DECISION.match(line) or OPEN_ITEM.match(line)):
             break
         bullet = ITEM.match(body)
-        wrapped = not blank and block[-1].rstrip().endswith(',') and _wraps(block[-1], line)
+        update = dated and LEADING.match(unicodedata.normalize('NFC', body))
+        wrapped = not update and not blank and block[-1].rstrip().endswith(',') and _wraps(block[-1], line)
         if not wrapped and len(line) - len(line.lstrip(' \t')) <= column and (
-                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip())
-                or dated and LEADING.match(unicodedata.normalize('NFC', body))):
+                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip()) or update):
             break
         block += blank + [line]
         blank = []
