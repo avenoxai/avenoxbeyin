@@ -96,10 +96,8 @@ def _sync_lock(state):
     lock_path = Path(state) / SYNC_LOCK_FILE
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open('a+b') as handle:
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b'0')
-            handle.flush()
+        # Windows can lock byte zero beyond EOF. Do not write a sentinel before
+        # acquisition: another handle may already own that byte of an empty file.
         handle.seek(0)
         try:
             if os.name == 'nt':
