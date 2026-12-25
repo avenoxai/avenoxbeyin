@@ -260,6 +260,13 @@ class HomepageTest(unittest.TestCase):
                 shown = typed
                 self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
                 self.assertEqual(repr(self.values('tarif')['porsiyon']), repr(stored))  # 6, not 6.0
+        # A price that got a decimal is still a price: 18.501 is no eighteen and a half.
+        self.home_edit('-->6<!--', '-->18500.5<!--')
+        self.cli('sync')
+        self.home_edit('-->18500.5<!--', '-->18.501<!--')
+        self.assertEqual([conflict['reason'] for conflict in self.cli('sync')['workspace_homepages']['conflicts']], ['invalid_value'])
+        self.assertEqual(self.values('tarif')['porsiyon'], 18500.5)
+        self.home_edit('-->18.501<!--', '-->18501<!--')
         self.home_edit('-->2<!--', '-->2,5<!--')
         result = self.cli('sync')['workspace_homepages']
         self.assertEqual([conflict['reason'] for conflict in result['conflicts']], ['read_only_field'])
