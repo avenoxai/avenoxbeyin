@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3  # noqa: E402
 import beyin_v3_audit  # noqa: E402
 import beyin_v3_bridge  # noqa: E402
+import beyin_v3_hygiene  # noqa: E402
 import beyin_v3_jev  # noqa: E402
 import beyin_v3_lint  # noqa: E402
 import beyin_v3_projections  # noqa: E402
@@ -532,16 +533,23 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             plain.write_bytes('---\nbaşlık: Gizli Bahçe\n---\nAçık '.encode() + tail)
             self.assertEqual(_withheld_refs(self.vault, self.state, ['knowledge/b.md']), [])
 
-    def test_an_indented_rule_inside_a_text_block_does_not_end_the_header(self):
-        for block in ('|', '>', '|-'):
-            for line in ('  Metin\n  ---', '  ---'):
+    def test_an_indented_rule_does_not_end_a_header_with_a_private_mark_below_it(self):
+        for block in ('|', '>', '!!str |', '', 'düz metin'):
+            for line in ('  Metin\n  ---', '  ---', '\xa0---', '  ---\n  ---', '  ---\nnot: a'):
                 with self.subTest(block=block, line=line):
                     text = f'---\ndescription: {block}\n{line}\nvisibility: private\n---\nZirkon GIZLI.\n'
                     note = self.write_note('knowledge/blok.md', text)
                     self.engine.sync()
                     self.assertEqual(self.records(), [])
                     self.assertTrue(beyin_v3_sync.header_hides(text))
+                    self.assertTrue(beyin_v3_hygiene.private_note(text))
+                    self.assertIsNone(beyin_v3_audit._auditable(note, 'knowledge/blok.md'))
                     self.assertFalse(beyin_v3_triage._scan_allowed(note, self.vault, frozenset()))
+
+    def test_an_open_note_closed_by_an_indented_rule_is_still_read(self):
+        self.write_note('knowledge/acik.md', '---\ntitle: Bir\n  ---\nZirkon AÇIK.\n\n---\n\nSon.\n')
+        self.engine.sync()
+        self.assertEqual([row['source'] for row in self.records()], ['knowledge/acik.md'])
 
     def test_doctor_and_audit_do_not_name_a_private_note_in_another_encoding(self):
         import os

@@ -323,7 +323,7 @@ def _scan_front_values(path, keys):
                 if size > limit:
                     return None
                 if line.strip() == '---':
-                    if any('\ufffd' in row for row in lines) and raw_header_hides(path.read_bytes()[:limit]):
+                    if (not line.startswith('---') or any('\ufffd' in row for row in lines)) and raw_header_hides(path.read_bytes()[:limit]):
                         return None
                     try:
                         metadata, _ = parse(''.join(lines))

@@ -681,6 +681,12 @@ def _parse_header(text):
     end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
     if end is None:
         raise ValueError('unterminated frontmatter')
+    if not lines[end].startswith('---'):
+        # To Obsidian an indented one is text of the field above: a `visibility: private` below it must count.
+        real = next((i for i in range(end + 1, len(lines)) if lines[i].rstrip() == '---'), None)
+        if real and header_hides(''.join(line for i, line in enumerate(lines[:real + 1])
+                                         if i in (0, real) or line.strip() != '---')):
+            raise ValueError(f'unsupported YAML metadata: line {end + 1}; write the closing --- at the start of its line')
     header = ''.join(lines[1:end]).strip()
     body = ''.join(lines[end + 1:])
     if header.startswith('{'):
@@ -703,10 +709,6 @@ def _parse_header(text):
     header_lines = header.splitlines()
     offset = 1 + next((i for i in range(1, end) if lines[i].strip()), 1)  # blank lines were stripped
     metadata, properties = _yaml_header(header_lines, offset)
-    if lines[end][0] in ' \t' and properties and _BLOCK_START.fullmatch(
-            header_lines[properties[-1][4] - offset].partition(':')[2].strip()):
-        # Text of the block to every other reader: a `visibility: private` below it must not be lost.
-        raise ValueError(f'unsupported YAML metadata: line {end + 1}; write the closing --- at the start of its line')
     metadata, changed = _typed_fields(metadata)
     if changed:
         properties = [(key, spaced, fresh or key in changed, block, number)
