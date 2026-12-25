@@ -3492,6 +3492,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 'diger_hooklar': managed.other_hooks_in(vault, manifest_data)}
             if result['katman']['diger_hooklar']:
                 result['katman']['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
+            try:  # absent when every client that works here is still registered
+                missing = managed.missing_registrations(vault, manifest_data, done['lifecycle'],
+                                                        set(configured_excluded) | set(result['excluded_components']))
+                if missing:
+                    result['hook_registrations_missing'] = missing
+            except Exception:  # a half-applied update must never hide the rest of doctor
+                pass
             if result.get('hook_ownership'):
                 # Information only: a client the vault keeps for itself whose file still starts Beyin.
                 import beyin_v3_parts as parts_module
@@ -3884,6 +3891,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['devices'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['status'] = ('needs_attention' if effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts'] or result.get('instruction_conflicts') or result['hook-error.json'] or result['quarantined_hook_events'] or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error') or result['validity']['ignored_rejection_count'] or result['validity'].get('error') or result.get('project_scopes', {}).get('status') in ('error', 'warning') else 'pending' if result['pending_events'] else 'observed_metadata' if result['acknowledged_events'] else 'never_seen')
             if (result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']
+                    or result.get('hook_registrations_missing')
                     or result.get('exclusions_error')):  # update and install stop until that file is fixed
                 result['status'] = 'needs_attention'
             if damaged:  # absent on a healthy install, so its JSON stays as before

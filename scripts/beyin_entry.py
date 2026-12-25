@@ -704,6 +704,27 @@ def parts_held_lines(result):
     return lines
 
 
+def missing_registration_lines(result):
+    """One doctor line per client that worked here and whose hook registration is gone."""
+    names = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+    lines = []
+    for row in result.get('hook_registrations_missing') or []:
+        if not isinstance(row, dict) or row.get('client') not in names:
+            continue
+        file = plain_text(row.get('file'))
+        off = ('beyin.py preferences --exclude-component harnesses/antigravity çalıştırın'
+               if row['client'] == 'antigravity' else
+               '.beyin-parts.json içinde ' + plain_text(row.get('part')) + ' için "off" yazın')
+        lines.append(names[row['client']] + ' kanca (hook) kaydı silinmiş: ' + file +
+                     (' yok' if row.get('reason') == 'deleted' else ' içinde Beyin kaydı yok') +
+                     '; bu istemcide otomatik bağlam gelmez, oturumlar izlenmez. Geri getirmek için ' +
+                     ('' if row.get('reason') == 'deleted' else 'dosyanın adını değiştirin, sonra ') +
+                     'kasadaki sürümle aynı paketin kurucusunu (scripts/install_v3.py) aynı --vault ve --state ile '
+                     'çalıştırın' + ('' if row.get('reason') == 'deleted' else '; dosyadaki kendi ayarlarınızı yeni dosyaya taşıyın') +
+                     '. Bilerek kaldırdıysanız ' + off + '.')
+    return lines
+
+
 def doctor_attention_count(result):
     """Count distinct actionable items needing user attention in a doctor report.
 
@@ -740,6 +761,7 @@ def doctor_attention_count(result):
         count += 1
     if isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale':
         count += 1
+    count += len(missing_registration_lines(result))
     if isinstance(result.get('global_bridge_paths'), dict) and result['global_bridge_paths'].get('status') == 'stale':
         count += 1
     if isinstance(result.get('antigravity_pointer'), dict) and result['antigravity_pointer'].get('status') in ('legacy_paths', 'manual_cleanup'):
@@ -846,6 +868,7 @@ def doctor_attention_count(result):
         live = {'sync_conflict': sync_fault,
                 'sync_degraded': sync_fault,
                 'hook': bool(result.get('hook-error.json')) or
+                        bool(result.get('hook_registrations_missing')) or
                         (isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale'),
                 'skill_or_instruction': bool(result.get('skill_conflicts') or result.get('instruction_conflicts')),
                 'managed_files': bool(result.get('katman', {}).get('degisen_yonetilen')),
@@ -947,6 +970,10 @@ def _client_doctor_issues(result):
                     client = _HOOK_FILE_CLIENTS.get(row.get('file'))
                     if client:
                         add(client, 'kanca dosyası okunamadı' if row.get('reason') == 'unreadable' else 'kanca yolu eski')
+
+    for row in result.get('hook_registrations_missing') or []:
+        if isinstance(row, dict):
+            add(row.get('client'), 'kanca kaydı yok')
 
     bridges = result.get('global_bridge_paths')
     if isinstance(bridges, dict) and bridges.get('status') == 'stale':
@@ -2169,6 +2196,7 @@ def human_result(result, command, installed_version=None):
                           'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md'
                           if any(str(warning).startswith('pinned_state_not_absolute')
                                  for warning in (result.get('state_location') or {}).get('warnings') or []) else ''))
+        lines += missing_registration_lines(result)
         tracked = result.get('tracked_machine_files') or {}
         bridges = result.get('global_bridge_paths') or {}
         if bridges.get('status') == 'stale':
