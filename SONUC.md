@@ -42,11 +42,12 @@ No line vanished from disk in any run. The proposal does what it says, but:
 - Independent attack: no lost text. 3.37.0 install, update, edits, rollback, undo and second update kept all notes and backups.
   It found four faults of mine, all repaired: a test that failed on macOS, ordinary names such as `Kurulum-Laptop-Ayarlar.md` taken for copies,
   `--changed` counting other people's commits, and an incomplete sentence in the docs. The repairs had no second attack.
-- Full suite, Python 3.13: still running when this was written; the result follows in a later commit.
+- Full suite, Python 3.13: 651 modules in 17 minutes, 2 failed. Both fail on the untouched base too (next section).
 - The four changed test modules also pass on Python 3.11 with a temporary folder behind a link.
 
 ## Left as it is
 - `v3_outside_secret_refusal_test` fails on the base too: somebody must decide whether the new command `hafta` falls under that check.
+- `v3_extras_kapak_codex_sandbox_test` (a signal while the run winds down) fails here 5 of 5 times, on the base as well. I did not look for the cause.
 - A kill in the middle of a backup leaves `.beyin-note-write/backups/.beyin-xxxxxxxx`; the clean-up does not look there (before: a broken `.json`, also for ever).
 - An empty `.gitignore` in a read-only `.beyin-note-write/` now stops note-edit. Very rare.
 - OneDrive copies are known only by the names Windows gives (`DESKTOP-`, `LAPTOP-`), not by a name a person chose. Doctor's list of leftover copies does not know them.
