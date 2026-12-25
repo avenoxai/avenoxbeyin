@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -88,6 +89,10 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         for front, shown in (('visibility: private\nplan: {a: [}', False), ('tags:\n- GİZLİ', False),
                              ('visibility: gizli', False), ('Visibility: "hidden"', False),
                              ('özel not: evet', False), ('Kişiye özel: "evet"  # aile', False),
+                             (unicodedata.normalize('NFD', 'özel: evet'), False),
+                             ('kişiye özel:\n  - evet', False), ('kişiye özel:\n- evet', False),
+                             (unicodedata.normalize('NFD', 'izinler:\n  özel: evet'), False),
+                             (unicodedata.normalize('NFD', 'trust: verified\ngörev: x\nplan: {a: [}'), True),
                              ('paylaşım izni: yok', False), ('özel not: hayırlısı\nplan: {a: [}', True),
                              ('visibility: public\nplan: {a: [}', True), ('plan: {a: [}', True), (None, True)):
             with self.subTest(front=front):

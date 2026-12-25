@@ -304,6 +304,9 @@ _MARK = re.compile(r'[\u0300-\u036f]')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
 _SPACED_PROPERTY = re.compile(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+# The same rows, at any depth, where the header as a whole cannot be read.
+_PROPERTY = re.compile(r'[ \t]*(%s(?: +[\w\u0300-\u036f-]+)*):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+_ITEM = re.compile(r'[ \t]*-[ \t]+(.*)')
 _GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
 _GATE_VALUES = ('private', 'gizli', 'untrusted')
 
@@ -615,15 +618,28 @@ _PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)|'
 def _header_says_private(text):
     """True when a refused note's header holds the word itself: `visibility: private` above a line
     sync cannot read, or `tags:` with an unindented `- gizli`; or a visibility that is neither
-    public nor internal (`visibility: hidden`); or a spaced property that says so (`özel not: evet`).
-    Its path is withheld the same way."""
+    public nor internal (`visibility: hidden`); or a property sync refuses because it says so: a name
+    with a space (`özel not: evet`) or any name beside a decomposed letter. Its path is withheld the same way."""
     lines = text.splitlines()
     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return False
     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), len(lines))
-    return any(_PRIVACY_WORD.search(_fold_privacy_token(line)) or
-               (match := _SPACED_PROPERTY.fullmatch(line)) and _says_private(match[1], _uncommented(match[2]))
-               for line in lines[1:end])
+    parent, decomposed = '', _MARK.search('\n'.join(lines[1:end]))
+    for line in lines[1:end]:
+        if _PRIVACY_WORD.search(_fold_privacy_token(line)):
+            return True
+        if item := _ITEM.fullmatch(line):
+            name, value = parent, item[1]
+        elif row := _PROPERTY.fullmatch(line):
+            name, value = row.groups()
+            if line[0] not in ' \t':
+                parent = name
+        else:
+            continue
+        if ((' ' in name or ' ' in parent or decomposed and not _applied_gate(name)) and
+                _says_private(name, _uncommented(value))):
+            return True
+    return False
 
 
 def _note_says_private(path):
