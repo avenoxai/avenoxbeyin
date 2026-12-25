@@ -12,7 +12,8 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
     vault,state,home=[Path(x).resolve() for x in (vault,state,home)]
     db=home/'trial.db'
     if [cfg.path(k) for k in ('vault','state','trial')]!=[vault,state,home]:return ''
-    if (not db.is_file() or db.is_symlink() or (home/'DUR').exists()
+    stop_marker=home/'DUR'
+    if (not db.is_file() or db.is_symlink() or stop_marker.exists() or stop_marker.is_symlink()
             or client not in ('codex','antigravity','claude')):return ''
     try:
         with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True,timeout=.025)) as c,c:
