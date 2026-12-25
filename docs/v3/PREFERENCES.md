@@ -263,13 +263,29 @@ Aralığa takılmış bir kontrolde turn bağlamı istenirse eski kayıtları g�
 
 ## Hassas klasörlerin korunması
 
-Adında `Kasa`, `Şifreler`, `Müşteriler`, `Özel`, `Private` gibi hassasiyet bildiren bir sözcük bulunan klasörler ana hafıza taramasına alınmaz. Aynı kural alt klasörlerde de geçerlidir; Türkçe harfler, büyük/küçük harfler ve baştaki emoji veya numaralar fark etmez. `Yazar Kasa` (satış cihazı) tek başına hassas sayılmaz; adda başka bir hassasiyet sözcüğü varsa (`Yazar Kasa Şifreleri`) klasör yine dışlanır. Bu dosyalar silinmez ya da değiştirilmez.
+Bir notu saklamanın üç yolu vardır:
 
-Sözcüğün çoğul ve iyelik ekli biçimleri de sayılır: `Şifrem`, `Kasam`, `Wi-Fi Şifresi`, `Elektrik Faturası`, `Müşterilerimiz` gibi. Aynı harflerle başlayan başka sözcükler (`Kasım`, `Kasaba`) hassas sayılmaz.
+| Koruma | Otomatik bağlamda gizli | Aramada gizli | İsteyince ajan okur | Ajan yazar |
+| --- | --- | --- | --- | --- |
+| Notta `visibility: private` | evet | evet | evet | evet |
+| Klasör `--index-exclude-dir` listesinde | evet | evet | evet | evet, `note-create` ve `task-create` hariç |
+| Klasörün adı `Özel`, `Müşteriler` gibi | evet | evet | hayır | hayır |
 
-Bu liste bilerek dar tutulur ve bir güncellemeyle sessizce genişletilmez: genişlerse kullanıcının bugün aradığı notlar haber vermeden aramadan düşer. Onun yerine adı özel ya da finansal içerik gibi görünen ama bu listeye girmeyen **üst klasörler** gösterilir: `vault`, `wallet`, `finance`/`financial`, `banking`, `tax`, `invoice`, `salary`/`payroll`, `passport`, `keychain`, `keys`, `passwd`, `confidential`, `sensitive` ile Türkçe `cüzdan`, `banka`, `pasaport`, `anahtarlar`, `hassas`, `mahrem` (ekli biçimleriyle). Eşleşme tam sözcükle yapılır; emoji, numara, noktalama, büyük/küçük harf ve bitişik yazım (`PersonalFinance`, `MyWallet`) fark etmez: `🔐 400-Vault`, `Personal-Finance`, `Cüzdanım` gösterilir; `Key Ideas`, `Memory Bank`, `Keyboard`, `Anahtar Kelimeler`, `Personal`, `Health` gösterilmez. Bu klasörler `install_v3.py --plan` çıktısında `index_scope.review`, `doctor` çıktısında `Gizlilik (bilgi)` satırı ve `index_exclusions.sensitive_review` alanında (indeksli not sayısıyla) görünür; yanında indeks dışında tutma komutu yazar. Komut her adı `--index-exclude-dir=AD` biçiminde ve kabuğa göre tırnaklanmış verir (macOS/Linux'ta tek tırnak, Windows PowerShell'de tek tırnak, içindeki tek tırnaklar ikilenmiş): `$`, ters tırnak, tırnak ya da tire ile başlayan bir ad da olduğu gibi yapıştırılabilir; `index.json`'a yazılamayacak bir ad (denetim karakteri, eğik çizgi) komuta girmez. Bu adlar kullanıcının kendi kasasının klasör adlarıdır ve `doctor` başka satırlarında da klasör yolları gösterir; çıktıyı bir hata kaydına ya da herkese açık bir yere yapıştırmadan önce bu adlara bakın. Bu raporlar hiçbir durum dosyasına ya da kayda yazılmaz. Karar kullanıcınındır: aşağıdaki "İndeks dışı klasör adları (`index.json`)" bölümündeki listeyle, kurulumda ilk taramadan önce de dışlanabilirler. Plan aynı yerde yerleşik listenin zaten atladığı üst klasörleri `index_scope.skipped` altında sayar.
+Son iki sütun Beyin'in `note-read` ve `note-edit` komutları içindir. Dosya erişimi verdiğin ajan, üç durumda da dosyayı kendi araçlarıyla açabilir; hiçbiri işletim sistemi ya da Git izni değildir.
 
-Eski sürümden kalan bir indeks henüz senkronize edilmemiş olsa bile bu klasörlerdeki kaynaklar otomatik hafıza bağlamında gösterilmez. Bu kaynaklara bağlı receipt özetleri de otomatik açılış bağlamından çıkarılır. Görünür bir hafıza kaydı istiyorsan dosyayı hassas klasör dışında tutmalısın. `visibility: private` kişisel notlar için ayrıca kullanılabilir; yalnızca klasör adı, dosyanın işletim sistemi ve Git izinlerini değiştirmez.
+### Sildiğin not indekste ne kadar kalır
+
+Notu sildikten sonraki ilk `sync` onu aramadan ve bağlamdan çıkarır. Metni ise yerel indeksin geçmişinde (vault dışındaki `memory.sqlite3`) **en az 30 gün** durur; `state-compact` bu süreyi kısaltmaz. Süre dolunca arka plan bakımı kaydı siler, bunun için silmeden sonra başka bir notun da değişmiş olması gerekir. Dosyada iz kalmasın istiyorsan 30 günden sonra `python3 beyin.py state-compact` çalıştır.
+
+Ajan notu `note-edit` ile değiştirdiyse önceki halleri vault'taki `.beyin-note-write/backups/` içinde kalır. Beyin bunları silmez, artık gerekmiyorsa sen silebilirsin. Kendi yedeklerin ve Git geçmişin ayrıdır.
+
+### Hangi klasör adları aranmaz
+
+Adında `Kasa`, `Şifre`, `Parola`, `Kimlik`, `Finans`, `Müşteri`, `Vergi`, `Fatura`, `Maaş`, `Özel`, `Gizli`, `Private`, `Secret`, `Password` ya da `Credential` sözcüğü geçen klasörler hafıza taramasına alınmaz. Alt klasörler, çoğul ve iyelik ekleri (`Şifrem`, `Müşterilerimiz`), büyük/küçük harf ve baştaki emoji ya da numara fark etmez. `Yazar Kasa` (satış cihazı), `Kasım` ve `Kasaba` hassas sayılmaz. Bu dosyalar silinmez ya da değiştirilmez; bu klasörlerdeki kaynaklara bağlı receipt özetleri de otomatik açılış bağlamına girmez. Görünür bir kayıt istiyorsan dosyayı böyle bir klasörün dışında tut.
+
+Liste bir güncellemeyle sessizce genişletilmez, çünkü bugün aradığın notlar haber vermeden aramadan düşerdi. Onun yerine adı özel ya da finansal gibi görünen ama listeye girmeyen **üst klasörler** sana gösterilir: `vault`, `wallet`, `finance`/`financial`, `banking`, `tax`, `invoice`, `salary`/`payroll`, `passport`, `keychain`, `keys`, `passwd`, `confidential`, `sensitive`, `cüzdan`, `banka`, `pasaport`, `anahtarlar`, `hassas`, `mahrem`; danışan ve sağlık klasörleri için `patient`, `client`, `clinic`, `therapist`, `therapy`, `health`, `danışan`, `hasta`, `terapi`, `terapist`, `seans`, `klinik`, `sağlık`. Eşleşme tam sözcükledir (`Personal-Finance`, `MyWallet`, `Cüzdanım`); `Key Ideas`, `Memory Bank`, `Anahtar Kelimeler`, `Personal`, `Aile` ve `Günlük` **gösterilmez**, onları kendin düşün.
+
+Bu klasörler `install_v3.py --plan` çıktısında `index_scope.review`, `doctor` çıktısında `Gizlilik (bilgi)` satırı ve `index_exclusions.sensitive_review` alanında (indeksli not sayısıyla) görünür; yanlarında kabuğa göre tırnaklanmış, olduğu gibi yapıştırılabilir `--index-exclude-dir=AD` komutu yazar. Plan, zaten atlanan üst klasörleri `index_scope.skipped` altında sayar. Bu çıktı kendi klasör adlarını taşır; herkese açık bir yere yapıştırmadan önce bak. Karar senindir; komutun ayrıntısı aşağıda, "İndeks dışı klasör adları (`index.json`)" bölümünde.
 
 ## Opt-in hijyen sinyalleri
 
@@ -300,10 +316,10 @@ Varsayılan kapalıdır. Açıkken `doctor`, adında `inbox` sözcüğü ya da `
 
 ```bash
 python3 beyin.py preferences --inbox-folder "Yakalama" --inbox-folder "📥 Notlar"
-python3 beyin.py preferences --inbox-folder=     # listeyi boşalt, ad tanımaya dön
+python3 beyin.py preferences --inbox-folder=
 ```
 
-Listede olup vault'ta bulunmayan klasör `error: not_found` ile gösterilir. Not sayısı `--inbox-max-items` değerine ya da en eski not `--inbox-max-days` gününe ulaşan klasör `attention` ile işaretlenir; bu yalnız bir sinyaldir, `doctor` durumunu değiştirmez. Hiçbir not taşınmaz, sınıflandırılmaz ve ajan başlatılmaz; işleme kararı senindir. Okunamayan klasör boş sayılmaz, `error` ile listelenir. Companion ve kasa sınıfı klasörler muaftır, nokta klasörler ve sembolik bağlar sayılmaz. Eski sürümler bilinmeyen `hygiene.json` anahtarını reddettiği için ayar runtime klasöründe ayrı bir `inbox-report.json` dosyasında tutulur; rollback diğer hijyen sinyallerini kapatmaz. Kapatmak için `--inbox-report off`.
+Boş ad listeyi boşaltır, ad tanımaya döner. Listede olup vault'ta bulunmayan klasör `error: not_found` ile gösterilir. Not sayısı `--inbox-max-items` değerine ya da en eski not `--inbox-max-days` gününe ulaşan klasör `attention` ile işaretlenir; bu yalnız bir sinyaldir, `doctor` durumunu değiştirmez. Hiçbir not taşınmaz, sınıflandırılmaz ve ajan başlatılmaz; işleme kararı senindir. Okunamayan klasör boş sayılmaz, `error` ile listelenir. Companion ve kasa sınıfı klasörler muaftır, nokta klasörler ve sembolik bağlar sayılmaz. Eski sürümler bilinmeyen `hygiene.json` anahtarını reddettiği için ayar runtime klasöründe ayrı bir `inbox-report.json` dosyasında tutulur; rollback diğer hijyen sinyallerini kapatmaz. Kapatmak için `--inbox-report off`.
 
 ## Zamanlanmış sağlık denetimi ve bildirim
 
@@ -427,11 +443,11 @@ python3 beyin.py preferences --context-dedupe on
 
 ## Açık aramada bütçe paylaşımı (`--context-share`) ve aday listesi (`--list`)
 
-`beyin.py context` varsayılan olarak (`top`) bütçenin büyük payını ilk kayda verir, sonrakiler kısa bir pasaj alır (#79, #83). Doğru not sık sık 2-5. sıraya düşüyorsa `--share balanced` bütçeyi kayıtlar arasında eşit paylaştırır (#975):
+`beyin.py context` varsayılan olarak (`top`) bütçenin büyük payını ilk kayda verir, sonrakiler kısa bir pasaj alır (#79, #83). Doğru not sık sık 2-5. sıraya düşüyorsa `--share balanced` bütçeyi kayıtlar arasında eşit paylaştırır (#975). İkinci komut bunu bu makinede varsayılan yapar:
 
 ```bash
 python3 beyin.py context "konu" --share balanced
-python3 beyin.py preferences --context-share balanced   # bu makinede varsayılan yap
+python3 beyin.py preferences --context-share balanced
 ```
 
 - Kırpma yine eşleşen pasaja ortalanır; payını doldurmayan kısa notun artanı uzun notlara geçer, toplam bütçe aşılmaz.
@@ -582,35 +598,34 @@ Vault'un içine gömülü bir kod deposu varsa, o deponun taşıdığı başka p
 
 ```bash
 python3 beyin.py preferences --index-exclude-dir 3rdparty --index-exclude-dir target
-python3 beyin.py preferences --index-include-dir target   # listeden çıkar
 python3 beyin.py sync
 ```
+
+Bir adı listeden `--index-include-dir target` çıkarır.
 
 - **Kurulumda, ilk taramadan önce:** mevcut bir kasaya kurarken aynı adlar kurucuya verilebilir; böylece ilk tarama o klasörlere hiç girmez:
 
   ```bash
-  python3 scripts/install_v3.py --vault /mutlak/kasa --plan --index-exclude-dir "🔐 400-Vault" --index-exclude-dir Wallet
   python3 scripts/install_v3.py --vault /mutlak/kasa --index-exclude-dir "🔐 400-Vault" --index-exclude-dir Wallet
   ```
 
-  Seçenek aynı `index.json` dosyasına, aynı doğrulama ve yazıcıyla yazar (tek kaynak); var olan listeye ekler, onu değiştirmez. Plan sonucu `index_scope.excluded_dirs` alanında gösterir ve hiçbir şey yazmaz. Reddedilen bir ad (yol, korunan ad) kurulumu hiçbir dosya değişmeden durdurur. Liste, kurulum tek bir kancayı yazmadan önce diske yazılır; yazılamazsa (ör. disk dolu) kurulum hiçbir şey kurmadan durur, kurulum sonradan başka bir nedenle başarısız olursa liste yerinde kalır (yalnız indeksi daraltır; aynı komut aynı adları yeniden ekler). Kurucu kasayı kendisi taramaz; ilk tarama ilk istemci oturumunda ya da `beyin.py sync` ile olur. Seçenek verilmezse kurulum eskisi gibidir ve `index.json` yazılmaz. Plan, adı özel içerik gibi görünen üst klasörleri `index_scope.review` altında listeler ([Hassas klasörlerin korunması](#hassas-klasörlerin-korunması)).
+  Seçenek var olan listeye ekler. Komuta `--plan` da eklersen hiçbir şey yazmaz, listeyi `index_scope.excluded_dirs` alanında gösterir. Reddedilen bir ad (yol, korunan ad) kurulumu hiçbir dosya değişmeden durdurur. Liste ilk kancadan önce diske yazılır; kurulum sonradan başarısız olursa yerinde kalır, aynı komut aynı adları yeniden ekler. Kurucu kasayı taramaz; ilk tarama ilk istemci oturumunda ya da `beyin.py sync` ile olur. Seçenek verilmezse `index.json` yazılmaz.
 - Liste klasör **adı** tutar, yol değil: `3rdparty` yazınca vault'un her derinliğindeki `3rdparty` klasörleri taranmaz. Eşleşme yol parçasının tamamıyla yapılır (`3rdparty-notlari` ya da `my3rdparty` etkilenmez), büyük/küçük harf ve Unicode biçimi (NFC/NFD) fark etmez, Türkçe `İ/i/I/ı` aynı harf sayılır. En fazla 64 ad.
 - Yalnız **vault kökündeki** bir üst klasörü dışlamak için ayrı bir kök listesi vardır; bir ajanın vault köküne bıraktığı `tmp/` kopyası her derinlikteki `tmp` klasörlerini değil, sadece kökteki `tmp` klasörünü dışlar:
 
   ```bash
   python3 beyin.py preferences --index-exclude-root-dir tmp
-  python3 beyin.py preferences --index-include-root-dir tmp   # listeden çıkar
   python3 beyin.py sync
   ```
 
-  Kök listesi her derinlikte eşleşmez: `proje/tmp/` indekslenmeye devam eder. İki liste birbirinden bağımsızdır ve ayrı dosyalarda durur: derin liste `<state>/index.json` (`excluded_dirs`), kök listesi `<state>/index-root.json` (`{"schema": 1, "root_excluded_dirs": ["tmp"]}`). Ayrı dosya sayesinde bu özelliği tanımayan daha eski bir sürüme geri dönüldüğünde `index.json` değişmeden ve geçerli kalır; iki dosyadan biri bozulursa öbürünün listesi düşmez. Dosyalardan biri bozukken, son `sync`'te iki listeden birinde olan bir adın kökteki klasörü de dışarıda kalır; böylece listeler arasında taşınan bir ad arada kaybolmaz. Kök listesi için de aynı kurallar geçerlidir (en fazla 64 ad, korunan adlar reddedilir, bozuk dosyada son `sync`'in dışarıda tuttuğu kök klasörler `root_kept` olarak korunur, dışlanan kök klasörün altındaki receipt referansları gizlenir). Kurulumda da `--index-exclude-root-dir` ile ilk taramadan önce verilebilir; `install_v3.py --plan` ve `doctor` dışlanan kök klasörleri `sensitive_review` / `index_scope.review` listesine koymaz.
-- Beyin kendiliğinden yalnız `node_modules`, `receipts`, `__pycache__`, nokta ile başlayan klasörleri ve sembolik bağları atlar; bu adları listeye yazmak serbesttir ama hiçbir şeyi değiştirmez. `vendor`, `external`, `third_party` gibi adlar **otomatik atlanmaz**: bir vault'ta gömülü kod ağacı olan `Vendor`, başka bir vault'ta tedarikçi notlarının klasörüdür ve bir güncellemeyle notların sessizce aramadan düşmesi istenmedi. Bunun yerine `doctor`, bu adlardan birini taşıyan ve içinde `README.md`, `SECURITY.md`, `CONTRIBUTING.md` gibi yukarı akış belgeleri bulunan indeksli klasörleri sayısıyla birlikte gösterir (`İndeks kapsamı (bilgi): ...`) ve çalıştırılacak komutu yazar. Karar senindir.
+  Bu adı `--index-include-root-dir tmp` çıkarır. `proje/tmp/` indekslenmeye devam eder. Kök listesi ayrı bir dosyada, `<state>/index-root.json` içinde durur (`{"schema": 1, "root_excluded_dirs": ["tmp"]}`): eski bir sürüme dönüldüğünde `index.json` geçerli kalır, dosyalardan biri bozulursa öbürünün listesi düşmez. Dosyalardan biri bozukken, son `sync`'te iki listeden birinde olan bir adın kökteki klasörü de dışarıda kalır. Öbür kurallar aynıdır; bozuk dosyada korunan kök klasörler `root_kept` altında görünür. Kurulumda da `--index-exclude-root-dir` ile verilebilir.
+- Beyin kendiliğinden yalnız `node_modules`, `receipts`, `__pycache__`, nokta ile başlayan klasörleri ve sembolik bağları atlar. `vendor`, `external`, `third_party` gibi adlar **otomatik atlanmaz**, çünkü başka bir vault'ta tedarikçi notlarının klasörü olabilirler. `doctor`, bu adlardan birini taşıyan ve içinde `README.md`, `SECURITY.md`, `CONTRIBUTING.md` gibi yukarı akış belgeleri bulunan indeksli klasörleri sayısıyla birlikte gösterir (`İndeks kapsamı (bilgi): ...`) ve çalıştırılacak komutu yazar. Karar senindir.
 - `notes`, `knowledge`, `tasks` ve companion klasörü listeye alınamaz: `note-create` ve `task-create` yazdığını indeksten geri okur, oturum başı hafıza bağlamı da companion dosyalarını indeksten alır. Komut bu adları gerekçesiyle reddeder. Aynı nedenle `note-create` ve `task-create`, listedeki bir adın altına düşen yeni bir kaynağı dosyayı yazmadan reddeder.
 - Etkin liste her yerde görünür: `sync` çıktısında `index_exclusions` (`excluded_dirs`, varsa `root_excluded_dirs`, bu taramada atlanan klasör sayısı `pruned` ve ilk 20 yol `pruned_dirs`), `doctor` ve `preferences` çıktısında `İndeks dışı klasör adları` ve `İndeks dışı kök klasör adları` satırları. Listen yoksa bu çıktılar değişmez.
 - Bir ad eklendiğinde bir sonraki `sync` o klasörlerdeki kayıtları indeksten siler (`deleted` sayısı, `delete` olayları) ve arama onları getirmez; dosyalara dokunulmaz. Ad listeden çıkarıldığında bir sonraki `sync` aynı dosyaları yeniden indeksler. Atlanan klasörler hiç listelenmez ve okunmaz, yani büyük bir ağaç `sync` süresine de yük olmaz.
 - Ayar makineye özeldir ve runtime klasöründeki `index.json` dosyasında durur (`{"schema": 1, "excluded_dirs": ["3rdparty"]}`); `.beyin-preferences.json` şemasına girmez. Runtime klasörünün yolu `python3 beyin.py doctor --json` çıktısında `state_location.effective_state` alanındadır (varsayılan konumlar için bkz. QUICKSTART). Dosyayı elle de yazabilirsin; kurallar aynıdır.
 - Geçersiz bir dosya indeksin kapsamını **genişletmez**. Tek bir giriş geçersizse (yol ayırıcı, `.`/`..`, boş ad, bilinmeyen anahtar, 64'ten fazla ad) listede geçerli ad olarak okunabilen her giriş uygulanmaya devam eder. Komutun reddettiği korunan bir ad (`notes`, `knowledge`, `tasks`, companion klasörü) dosyada duruyorsa da o klasör listeden çıkarılana kadar indeks dışında kalır; bu, örneğin companion kapalıyken dışlanan bir `... Echo` klasöründe companion yeniden açıldığında olur. Dosya hiç okunamıyorsa (bozuk JSON, sembolik bağ, 64 KB üstü, ad listesi yok) son `sync`'in dışarıda tuttuğu klasörler dışarıda kalır. Her durumda `sync` bozulmaz; neden `sync` çıktısındaki `index_exclusions.error` alanında (son taramadan korunanlar `kept` altında) ve `doctor`da `index.json geçersiz (...)` satırında görünür. Dosyayı düzeltene ya da silene kadar listeden çıkardığın bir ad da dışarıda kalır. Korunan bir adı `preferences --index-include-dir AD` ile listeden çıkarabilirsin; başka bir sorunu olan dosyayı komut yeniden yazmaz, elle düzeltilir.
-- `doctor` indeks sorgusunu veya kayıtlarını okuyamazsa bu bölümü boş ve sağlıklı saymaz: `index_exclusions.status: unavailable` ve yalnız hata türünü bildirir. İnsan çıktısı `İndeks kapsamı denetlenemedi (...)` der; bu, `index.json` dosyasının geçersiz olduğu ya da listenin uygulanmadığı anlamına gelmez. Diğer doktor denetimleri sürer; bu bilgi satırı tek başına genel durumu veya çıkış kodunu değiştirmez. İlk sync öncesinde Markdown indeks tablosunun henüz bulunmaması ise hata sayılmaz.
+- `doctor` indeks sorgusunu veya kayıtlarını okuyamazsa bu bölümü boş ve sağlıklı saymaz: `index_exclusions.status: unavailable` ve yalnız hata türünü bildirir. İnsan çıktısı `İndeks kapsamı denetlenemedi (...)` der; bu, `index.json` dosyasının geçersiz olduğu anlamına gelmez ve genel durumu ya da çıkış kodunu değiştirmez.
 - Bu bir gizlilik sınırı değildir. İki liste de `sync` taramasını, indeksten beslenen aramayı ve bağlamı, bir de receipt özetlerini kapsar; klasörü her komuttan saklamaz: `note-read`, `history`, `lint`, `moc`, gelen kutusu raporu, adı verilen dosya için `audit` ve `ingest` ile elle eklenen kayıtlar oradaki bir notu yine gösterebilir. Bu ayarı tanımayan bir sürüme (3.9.0 ve öncesi) dönüldüğünde dosya yok sayılır ve o klasörler yeniden indekslenir; yeniden güncellendiğinde liste kaldığı yerden uygulanır. Kök listesini tanımayan bir sürüme (3.29.0 ve öncesi) dönüldüğünde de yalnız `index-root.json` yok sayılır: `index.json` listesi uygulanmaya devam eder, kökteki klasör ise yeniden güncelleyene kadar indekse döner. Bir kaynağı bağlamdan kesin olarak uzak tutan şey `visibility: private` alanıdır. İndekste olmayan bir dosyanın frontmatter'ı okunmadığı için görünürlüğü de bilinemez. Bu yüzden listedeki bir klasörün altındaki her dosya, bir receipt'e kaynak olarak verildiğinde özel bir kaynak gibi ele alınır: `recap` yolunu göstermez, yalnız sayar; oturum başı bağlamı ve proje köprüsü de o receipt'i göstermez. Klasör listeden çıkarılıp yeniden indekslendiğinde karar yine notun kendi `visibility` alanına döner.
 - Listedeki bir klasörde duran not indekste olmadığı için öbür kurallara da katılmaz: başka bir notu `supersedes` ile emekliye ayırıyorsa o eski not yeniden güncel sayılır, `validity: rejected` taşıyorsa aynı iddianın yeniden önerilmesini artık engellemez. Bir klasörü listeye almadan önce içinde böyle notlar olup olmadığına bak.
 - `retrieval.json` içindeki `strict_exclude` ile farkı: o strict aramada sonuçları eler; dosyalar yine taranır, indekslenir ve açık non-strict aramada bulunabilir. `index.json` ise taramanın kendisini keser.
@@ -644,16 +659,9 @@ Hermes Agent entegrasyonunda varsayılan olarak gözetimsiz (unattended / bot) s
 
 Hermes'i Slack gibi bir kanal üzerinden kişisel interaktif asistan olarak kullananlar için bu kanal gözetimli olarak işaretlenebilir:
 
-```bash
-# Slack'i gözetimli/insanlı say:
-python3 beyin.py preferences --hermes-attended-platform slack
-
-# Özel bir bot kanalını gözetimsiz say:
-python3 beyin.py preferences --hermes-unattended-platform custom-bot
-
-# Varsayılanlara dön:
-python3 beyin.py preferences --hermes-reset-platforms
-```
+- Slack'i gözetimli/insanlı say: `python3 beyin.py preferences --hermes-attended-platform slack`
+- Özel bir bot kanalını gözetimsiz say: `python3 beyin.py preferences --hermes-unattended-platform custom-bot`
+- Varsayılanlara dön: `python3 beyin.py preferences --hermes-reset-platforms`
 
 Ayar runtime klasöründeki `hermes-platforms.json` dosyasında tutulur (`{"schema": 1, "attended": ["slack"], "unattended": []}`); `.beyin-preferences.json` şemasına girmez ve rollback güvenlidir.
 

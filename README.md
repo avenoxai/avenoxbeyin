@@ -6,7 +6,7 @@
 
 AvenoxBeyin, AI ajanlarınla kullanabileceğin yerel bir hafıza sistemi. Önemli bilgiyi Markdown dosyalarına kaydettirir, sonraki oturumda kaynağıyla bulursun. Klasörünü Obsidian'da veya istediğin metin editöründe açabilirsin.
 
-**[Kuruluma geç](#kurulum)** · [Son sürümü indir](https://github.com/avenoxai/avenoxbeyin/releases/latest) · [Görsel kurulum rehberi](https://avenox.io/ikincibeyin) · [Belgeler](#belgeler)
+**[Kurulum](#kurulum)** · [Gizlilik](#gizlilik) · [Günlük komutlar](docs/v3/KOMUTLAR.md) · [Kaldırma](#kaldırma) · [Görsel kurulum rehberi](https://avenox.io/ikincibeyin) · [Belgeler](#belgeler)
 
 macOS · Windows · Linux &nbsp; | &nbsp; Python 3.11+ &nbsp; | &nbsp; [MIT lisansı](LICENSE)
 
@@ -32,12 +32,14 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.33.0** `Remote_Allowed: false` gibi büyük harfle yazılmış gizlilik işareti artık geçerli, `moc` haritası yerelde kalan notun başlığını yazmıyor. `Threads.md` içinde `## Beklemede` altına aldığın konular açılışta yer kaplamıyor. Checkpoint'in yazdığı sonraki adım eski kayıtla arşive gitmiyor, sır süzgeci daha çok yazımı tanıyor. Mesaj kancası daha hızlı açılıyor, bağlı projenin git worktree'leri aynı bağı kullanabiliyor. İsteğe bağlı Geçiştirme denetçisi eklentisi geldi. [Sürüm notu](docs/v3/releases/3.33.0.md) · [Önceki sürüm](docs/v3/releases/3.32.0.md).
+> **V3.33.0** Büyük harfle yazılmış gizlilik işaretleri artık geçerli, beklemeye aldığın konular açılışta yer kaplamıyor, mesaj kancası daha hızlı açılıyor. [Sürüm notu](docs/v3/releases/3.33.0.md) · [Önceki sürüm](docs/v3/releases/3.32.0.md)
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
 
-**Gerekenler:** Python **3.11+** ve desteklenen bir AI istemcisi. İstemcinin kurulumu ve hesabı ayrı gerekir. Beyin'in temel kurulumu için Git, pip, Mem0 hesabı, ek API anahtarı veya sürekli açık sunucu gerekmez. Obsidian isteğe bağlıdır.
+**Gerekenler:** Python **3.11+** ve desteklenen bir AI istemcisi (kurulumu ve hesabı ayrı). Git, pip, ek API anahtarı veya sürekli açık sunucu gerekmez. Obsidian isteğe bağlıdır.
+
+**Windows:** Bu sayfadaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`). Adımların tamamı: [Windows'ta kurulum](SETUP-WINDOWS.md).
 
 ### 1. Bir klasör seç
 
@@ -61,26 +63,34 @@ Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da
 <details>
 <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>
 
-1. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir. GitHub'ın **Source code** arşivini seçme.
-2. ZIP'in SHA-256 değerini yanındaki dosyayla karşılaştır ve paketi aç. [Doğrulama adımları](beyin.md).
-3. **Açtığın paket klasöründe** terminal aç. Vault yolunu kendi not klasörünle değiştir:
+Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle.
 
-**macOS / Linux**
+1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. Mac'in kendi Python'u 3.9'dur, yetmez. Yenisini [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
+2. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir (**Source code** arşivini değil). İndirdiğin klasörde doğrula, sonuç `OK` olmalı:
 
-```sh
-python3 scripts/install_v3.py --vault "/tam/yol/Beynim"
-```
+   ```sh
+   shasum -a 256 -c beyin-v3-X.Y.Z.zip.sha256
+   ```
 
-**Windows**
+3. ZIP'i aç, terminali **açtığın paket klasöründe** başlat. Aşağıda **`~/Beynim` yerine kendi not klasörünün yolunu yaz**; yolda boşluk varsa tam yolu tırnak içinde ver. Not klasörün yoksa önce oluştur, kurucu onu açmaz: `mkdir -p ~/Beynim`.
+4. **Plana bak.** Bu komut hiçbir şey yazmaz:
 
-```powershell
-py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
-```
+   ```sh
+   python3 scripts/install_v3.py --vault ~/Beynim --plan | python3 -m json.tool --no-ensure-ascii
+   ```
 
-Kurucu motoru, istemci bağlantılarını ve beş başlangıç skill'ini vault'a yerleştirir. Paket klasörünü açık tutman gerekmez. Vault'u istemcinde aç, güven incelemesini tamamla ve yeni bir oturum başlat. [Ayrıntılı kurulum](SETUP-V3.md).
+   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. Listeler her özel adı tanımaz; `Aile`, `Günlük` gibi klasörlere kendin de bak.
+5. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
+
+   ```sh
+   python3 scripts/install_v3.py --vault ~/Beynim
+   ```
+
+Sonra vault'u istemcinde aç, güven incelemesini tamamla ve yeni oturum başlat. [Ayrıntılı kurulum](SETUP-V3.md).
 
 </details>
 
+<a id="ilk-5-dakika"></a>
 ## İlk 5 dakika
 
 Ajanına sırayla şunları söyle. Bunlar örnek mesajlar; kendi bilgilerinle değiştirebilirsin.
@@ -95,43 +105,21 @@ Ajanına sırayla şunları söyle. Bunlar örnek mesajlar; kendi bilgilerinle d
 Kaydı dosyada, geri çağırmayı yeni oturumda kontrol et. Böylece kendi istemcinde bağlantının çalıştığını da görürsün.
 
 <details>
-<summary><strong>Kurulan beş skill ne yapıyor?</strong></summary>
+<summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
 
 | Skill | Kullanım |
 | --- | --- |
 | **beyin** | Not bulma, bilgi kaydetme, görev ve iş sonucu oluşturma |
 | **beyin-doktor** | Bağlantı, kayıt ve kurulum sorunlarını kontrol etme |
 | **beyin-guncelle** | Güncelleme, sürüm kontrolü ve geri alma |
-| **beyin-kontrol** | Hafızadaki bilginin hala doğru olup olmadığını denetleme; yalnız sen istediğinde çalışır, onayın olmadan yazmaz |
-| **veri-cek** | ChatGPT, Claude ya da Gemini'nin senin hakkında bildiklerini soru cevap turlarıyla beyne taşıma; ajan promptu yazıp panona kopyalar, sen yapıştırıp cevabı getirirsin. Yalnız sen istediğinde çalışır |
+| **beyin-kontrol** | Hafızadaki bilgi hala doğru mu; yalnız sen isteyince çalışır, onaysız yazmaz |
+| **veri-cek** | ChatGPT, Claude ya da Gemini'nin senin hakkında bildiklerini beyne taşıma; yalnız sen isteyince çalışır |
 
-Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyalarını kullanır. Mevcut kişisel skill'ler sessizce ezilmez.
+Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirmez, her birinin kurulumu kendi sayfasında:
 
-**İsteğe bağlı paket:** [Video motoru](extras/video-motoru/README.md), boş başlayıp her videoda markanı ve düzeltmelerini not alarak gelişen bir video skill'i. Kurucu onu getirmez; istersen `skill-import` ile alırsın.
-
-Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) ya da Codex CLI'ını (GPT Astra) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
-
-Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
-
-Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) üç yol verir: OpenAI görsel API'siyle paralel üretim, Codex üyeliğinin kotasıyla üretim ya da Antigravity CLI (`agy`) ile üretim. Stil getirmez; brifi ve referansları sen verirsin.
-
-Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
-
-Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/kanit-denetcisi/README.md): bir istek türünü işi yapan aracın bıraktığı kanıta bağlayan Stop kancası. Önce yalnız sayar, istersen kanıtsız turu bir kez geri çevirir.
-
-Ajanın bir arızayı nedenini bulmadan kapatmasını ("ana dalda da düşüyor", "yeniden denedim, geçti") yakalamak için [Geçiştirme denetçisi](extras/gecistirme-denetcisi/README.md): arıza geçen cevabı `claude -p` ile bir yargıç modele soran Stop kancası. Önce yalnız sayar, istersen o turu bir kez geri çevirir.
-
-Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin sınırlar](extras/kesin-sinirlar/README.md): işaretlediğin satır (zorla push, `reset --hard`, kasaya kod yazma) Claude Code'un ve Codex'in PreToolUse kancasında durur.
-
-Ajan bir şeyi silmeden önce senin cümleni göstersin istersen [Silme kapısı](extras/silme-kapisi/README.md): `rm`, `git reset --hard`, `DROP TABLE` gibi komutları, kullanıcının o işi isteyen sözü aynen alıntılanana kadar durduran PreToolUse kancası.
-
-Uzun komut çıktıları sohbeti doldurmasın istersen [Uzun çıktı](extras/uzun-cikti/README.md): 12.000 karakteri aşan Bash çıktısını özel bir yerel dosyaya yazan, ajana başını, sonunu ve hata satırlarını veren Claude Code kancası.
-
-Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
-
-Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
-
-Notlarını ve oturumlarını arada bir gözden geçirip öneri çıkarmak için [Rüya](extras/ruya/README.md): isteğe bağlı, kapalı gelir; model kullanan bölümleri veri paylaşımı ve ücret için ayrıca izin ister.
+- **Üretim:** [Video motoru](extras/video-motoru/README.md) · [Kapak üretimi](extras/kapak-uretimi/README.md) · [Görsel tasarım](extras/gorsel-tasarim/README.md) · [three.js motoru](extras/threejs-motoru/README.md) · [Kulak ve göz](extras/kulak-goz/README.md) (ses ve video inceletme)
+- **Ajanı sınırlama:** [Silme kapısı](extras/silme-kapisi/README.md) · [Kesin sınırlar](extras/kesin-sinirlar/README.md) · [Kanıt denetçisi](extras/kanit-denetcisi/README.md) · [Geçiştirme denetçisi](extras/gecistirme-denetcisi/README.md) · [Uzun çıktı](extras/uzun-cikti/README.md)
+- **Notlar ve bağlantılar:** [Rüya](extras/ruya/README.md) (notlarından öneri) · [Web AI köprüsü](extras/web-kopru/README.md) (Gemini, ChatGPT, Claude Web) · [Hivemind](extras/hivemind/README.md) (arkadaşının ajanıyla mesajlaşma)
 
 </details>
 
@@ -187,40 +175,62 @@ Yalnız bu bilgisayarda açılır; 30 dakika kullanılmazsa kapanır. Kurulum s�
 
 ## Güncelleme ve yardım
 
-Güncellemek için ajanına **“beynimi güncelle”**, sorun varsa **“beyin-doktor ile kontrol et”** de. Terminal tercih edersen **vault klasöründe**:
+Ajanına **“beynimi güncelle”**, sorun varsa **“beyin-doktor ile kontrol et”** de. Terminalde, **vault klasöründe**:
 
 ```sh
-python3 beyin.py update --check   # Yeni sürümü kontrol et
-python3 beyin.py update          # Güncelle
-python3 beyin.py doctor          # Kurulumu ve bağlantıları kontrol et
-python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
+python3 beyin.py update
+python3 beyin.py doctor
 ```
 
-**Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.
+Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar ve yeni sürümü oturum açılışında hatırlatır. Not göndermez, kendiliğinden kurmaz. GitHub'dan bildirim istersen depo sayfasında **Watch > Custom > Releases** seç. Sürümle ilgili sorunu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altına yazabilirsin.
 
-**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar. Yeni sürümü kurana veya `update --dismiss X.Y.Z` ile erteleyene kadar oturum açılışında 24 saatte en fazla bir kez hatırlatır. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
+Güncelleme notlarına dokunmaz. Yönetilen bir dosyayı elle değiştirdiysen ezmez, çakışmayı bildirir. **Yakala kullanıyorsan** güncellemeden sonra `python3 beyin.py yakala kur` komutunu yeniden çalıştır. [Günlük komutlar](docs/v3/KOMUTLAR.md) · [Çevrimdışı güncelleme, `rollback` ve `recover`](docs/v3/UPDATE.md)
 
-**Yakala kullanıyorsan**, güncellemeden sonra `python3 beyin.py yakala kur` komutunu bir kez daha çalıştır; ayrı kopyalanan dinleyici ve skill de yenilensin. İstemcinde yeni oturum aç. Global köprü kullanıyorsan sürümün [yeniden kurulum notlarını](docs/v3/releases/3.13.0.md) da kontrol et.
+## Kaldırma
 
-Kullanıcı notları güncellenen sistem dosyalarından ayrıdır. Yönetilen bir dosyada kendi değişikliğin varsa sessizce ezilmez; çakışma bildirilir. [Çevrimdışı güncelleme, `rollback` ve `recover`](docs/v3/UPDATE.md).
+Notların yerinde kalır. **Vault klasöründe** `python3 beyin.py kaldir` çalıştır: hiçbir şeyi kaldırmaz, sana uyan adımları yollarıyla yazar. Özeti:
+
+1. Kapı ya da Yakala kurduysan **vault klasöründe** önce onları kaldır. Kasanın adını değiştirdiysen önce eski adını geri ver, yoksa Yakala kısayolu yerinde kalır:
+
+   ```sh
+   python3 beyin.py kapi kaldir
+   python3 beyin.py yakala kaldir
+   ```
+
+2. [Son sürümün](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP'ini indirip aç, **paket klasöründe** kendi klasörünün yoluyla çalıştır. Kurulu sürümün daha eski olması sorun değil:
+
+   ```sh
+   python3 scripts/install_v3.py --vault ~/Beynim --uninstall
+   ```
+
+Vault dışındaki state klasörü de kalır, içinde notlarının bir kopyası vardır. Komut yolunu yazar; istemiyorsan sil. Ayrıntılar: [Tam kaldırma](docs/v3/UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).
+
+## Gizlilik
+
+Notların ve arama indeksi bu bilgisayarda durur. Ajanın bulduğu notlar, kullandığın AI istemcisinin sağlayıcısına gider.
+
+**Bir notu gizlemek için** en üstüne şu üç satırı koy (not zaten `---` ile başlıyorsa yalnız ortadaki satırı o bloğa ekle). Not aramada ve otomatik bağlamda görünmez:
+
+```text
+---
+visibility: private
+---
+```
+
+- Adı `Müşteriler`, `Finans`, `Fatura`, `Özel` gibi olan klasörler **hiç aranmaz**.
+- `Danışanlar` ya da `Sağlık` gibi klasörler **aranır**. İstemiyorsan vault klasöründe `python3 beyin.py preferences --index-exclude-dir Danışanlar`, ardından `python3 beyin.py sync` çalıştır.
+- `remote_allowed: false` notu, metni dışarı çıkaran isteğe bağlı parçalardan (Jev, web köprüsü gibi) saklar. AI istemcin notu yine görür.
+
+Bunlar Beyin'in süzgeçleridir. Klasöre erişim verdiğin ajan dosyayı kendisi açabilir. [Korumaların karşılaştırması](docs/v3/PREFERENCES.md#hassas-klasörlerin-korunması)
 
 ## Merak edilenler
 
 <details>
-<summary><strong>Notlarım nerede? AI sağlayıcısına ne gider?</strong></summary>
-
-Notların yerel Markdown dosyalarında, indeks bu bilgisayarda tutulur. Seçilen bağlam AI istemcine verilir; istemcinin model sağlayıcısı ve hesap koşulları geçerlidir. “Yerel hafıza”, bütün AI konuşmasının çevrimdışı olduğu anlamına gelmez.
-
-Özel not işaretleri Beyin'in bağlam ve web filtrelerini etkiler; dosya erişimi verdiğin bir ajan için işletim sistemi düzeyinde koruma oluşturmaz. [Kaynak biçimi ve görünürlük](docs/v3/MARKDOWN.md).
-
-</details>
-
-<details>
 <summary><strong>Ek maliyet veya sürekli çalışan bir servis var mı?</strong></summary>
 
-Temel yerel kontroller model çağırmaz. Ajana yaptırdığın işler ve eklenen bağlam istemcinin normal tüketimine girer. “Ekonomik moda geç” veya “otomatik kontrolleri kapat” diyebilirsin; desteklenen istemciler aynı vault tercihini kullanır.
+Yerel kontroller model çağırmaz. Ajana yaptırdığın işler ve eklenen bağlam istemcinin normal tüketimine girer. “Ekonomik moda geç” veya “otomatik kontrolleri kapat” diyebilirsin.
 
-İstemciler kapalıyken sürekli hafıza tarayan bir servis yoktur. Yakala dinleyicisi ve web görünümü ayrı, isteğe bağlı araçlardır. Sürüm bildirimi günde en fazla bir kez GitHub'ı kontrol eder; not göndermez ve kendiliğinden güncelleme kurmaz. İsteğe bağlı Jev danışmanı varsayılan kapalıdır.
+Sürekli çalışan bir servis yoktur. Yakala dinleyicisi, web görünümü ve Jev isteğe bağlıdır, kapalı gelir.
 
 [Normal / Ekonomik / Manuel modlar](docs/v3/PREFERENCES.md) · [Jev](docs/v3/JEV.md)
 
@@ -231,7 +241,7 @@ Temel yerel kontroller model çağırmaz. Ajana yaptırdığın işler ve eklene
 
 Arama yerel kelime eşleştirmesine dayanır; her soruda doğru hatırlama garantisi yoktur. Önemli kararları nota yazdır, gerektiğinde kaynağını açtır. İş sonucu kaydı da ajanın yazdığı bir iddiadır; bağımsız doğrulama yerine geçmez.
 
-Eski sohbet geçmişinin tamamı otomatik alınmaz. İsteğe bağlı sohbet izi ve geçmişten özet çıkarma için [chat-trace rehberi](docs/v3/CHAT-TRACE.md), son işlerin özeti için [komut rehberi](docs/v3/QUICKSTART.md) var.
+Eski sohbetlerin otomatik alınmaz. İsteğe bağlı sohbet izi ve geçmişten özet: [chat-trace rehberi](docs/v3/CHAT-TRACE.md).
 
 </details>
 
@@ -251,7 +261,7 @@ Vault'u taşımak ve birden çok makinede kullanmak ayrı adımlar gerektirir; �
 
 | Aradığın | Rehber |
 | --- | --- |
-| Komutlar, görevler ve son işlerin özeti | [Komut rehberi](docs/v3/QUICKSTART.md) |
+| Günlük komutlar | [Komut sayfası](docs/v3/KOMUTLAR.md) |
 | Açılış hafızası, kişilik ve arşivleme | [Companion](docs/v3/COMPANION-PARITY.md) |
 | Çalışma alanları ve not bağlantıları | [V3.13.0 yenilikleri](docs/v3/releases/3.13.0.md) |
 | Teknik mimari ve kaynak biçimi | [V3 belgeleri](docs/v3/README.md) · [Runtime](docs/v3/RUNTIME.md) · [Markdown](docs/v3/MARKDOWN.md) |
