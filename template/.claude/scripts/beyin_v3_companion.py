@@ -1399,6 +1399,9 @@ def excerpt(name, text, project=None):
         plain = without_parked(text)
         active, closed = thread_section(plain)
         shown = plain if active is None else plain[active:closed]
+        # `beyin.py checkpoint` keeps its retry marks under the title. They are not text for the model,
+        # and without an active heading every past step would cost the topics 101 characters here.
+        shown = ''.join(line for line in io.StringIO(shown) if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
         if parked := parked_topics(text):
             # One line however many there are: the agent knows where to look when asked what is waiting.
             first = shown.find('\n') + 1 if shown.lstrip('\ufeff').startswith('#') else 0
@@ -1430,7 +1433,8 @@ def excerpt(name, text, project=None):
             return text[entries[index].start():entries[index + 1].start() if index + 1 < len(entries) else len(text)]
     if name == 'Last-Session.md':
         text = text.removeprefix('\ufeff')
-        previous = next(_excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)'), None)
+        previous = next((found for found in _excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)')
+                         if not _in_checkpoint_card(text, found.start())), None)
         if previous:
             head = text[:previous.start()]
             tail = text[previous.start():]
@@ -2115,11 +2119,33 @@ def headings(text, level, *, lf_only=False):
     return found
 
 
+def _card_end(text, starts, index):
+    """Where the card at starts[index] ends: at the next level-2 heading or, for a checkpoint card, at
+    the first one after its own end mark. Its body may hold such headings, and compaction keeps it whole."""
+    start, later = starts[index], starts[index + 1:]
+    card = text[start:later[0]] if later else ''
+    _, mark, owner = card.partition('\n')[0].rpartition('<!-- beyin-checkpoint:')
+    if mark and f'<!-- /beyin-checkpoint:{owner[:64]} -->' not in card:  # else it ends above that heading
+        from beyin_v3_compact import LINE, _checkpoint_ranges
+        lines = LINE.findall(text[start:])
+        if closing := _checkpoint_ranges(lines, 0).get(0):
+            close = start + sum(map(len, lines[:closing[0]]))
+            later = [heading for heading in later if heading > close]
+    return later[0] if later else len(text)
+
+
+def _in_checkpoint_card(text, offset):
+    """True for a level-2 heading in the body of a checkpoint card, as _card_end() bounds that card."""
+    mark = text.rfind('<!-- beyin-checkpoint:', 0, offset)
+    return (mark > text.rfind('<!-- /beyin-checkpoint:', 0, offset)
+            and _card_end(text, [text.rfind('\n', 0, mark) + 1, offset], 0) > offset)
+
+
 def handoff_card(text):
     """The top dated handoff card (with any preamble above it), or None without one."""
     starts = headings(text, 2)
     if starts and stamp(text[starts[0]:].split('\n', 1)[0]):
-        return text[:starts[1] if len(starts) > 1 else len(text)].rstrip() + '\n'
+        return text[:_card_end(text, starts, 0)].rstrip() + '\n'
     return None
 
 
@@ -2156,7 +2182,7 @@ def own_card_span(text, short):
             continue
         if index == 0:
             return None  # already the card the opening shows
-        return text[start:end].rstrip()
+        return text[start:_card_end(text, starts, index)].rstrip()
     return None
 
 

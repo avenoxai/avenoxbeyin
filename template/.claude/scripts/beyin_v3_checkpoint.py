@@ -13,8 +13,8 @@ from pathlib import Path
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, thread_section
-from beyin_v3_compact import (ITEM, LINE, _archive_history, _close_fence, _open_fence, archive_directory, blocks,
-                              compact as companion_compact)
+from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _close_fence, _open_fence, archive_directory,
+                              blocks, compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
@@ -242,7 +242,9 @@ def _prepare_card(content, card, session, now):
             raise ValueError("checkpoint card end marker missing")
         if opening.group(1) == revision:
             return None, owner, marker, end, "replayed"
-        updated = content[:opening.start()] + card_text + content[opening.end() + ending.end():]
+        kept = _edited_card(content[opening.start():opening.end() + ending.start()], session, owner,
+                            (opening.group(1), revision), newline)
+        updated = content[:opening.start()] + card_text + kept + content[opening.end() + ending.end():]
         return updated, owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     start = starts[0] if starts else len(content)
@@ -251,6 +253,22 @@ def _prepare_card(content, card, session, now):
         preamble += newline if preamble.endswith(newline) else newline * 2
     updated = preamble + card_text + (newline + content[start:] if starts else "")
     return updated, owner, marker, end, "prepend"
+
+
+def _edited_card(card, session, owner, revisions, newline):
+    """The live card (up to its end mark) to keep when a person edited it, or '' when nobody did.
+
+    Its mark holds the hash of the text the agent wrote. A card that no longer matches also holds a
+    person's words, so it stays below its replacement under a mark of its own, which no session owns."""
+    heading, _, body = card.partition("\n")
+    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!-- beyin-checkpoint:", heading)
+    live = _step_key(session, "card", label[1] if label else heading,
+                     body.replace("\r\n", "\n").replace("\r", "\n").strip())
+    if live in revisions:
+        return ""
+    kept = re.sub(rf"beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->\r?\n",
+                  lambda _: f"beyin-checkpoint:{live}:{live} -->{newline}{REPLACED_CARD}{newline}", card, count=1)
+    return newline + kept + f"<!-- /beyin-checkpoint:{live} -->" + newline
 
 
 def _leads_file(content, owner):
@@ -391,12 +409,19 @@ def _refuse_open_fence(above, heading, known=False):
                            "step again. No Threads step of this request was written")
 
 
+def _keeps_lines(old, new):
+    """True when new holds every line of old in the same order: the edit only added lines between them."""
+    rest = iter(new.split("\n"))
+    return all(line in rest for line in old.split("\n"))
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
     applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$",
                              content, re.MULTILINE))
     markers = []
+    original, not_written = content, []
     replayed = False
     placed = {}  # topic -> the step this call wrote last, so its steps keep their order
     for item in threads:
@@ -405,16 +430,29 @@ def _prepare_threads(content, threads, session):
             old = old.replace("\r\n", "\n").replace("\r", "\n")
             new = new.replace("\r\n", "\n").replace("\r", "\n")
             key = _step_key(session, "thread-replace", old, new)
-            if key in applied:
+            anchor, result = old.replace("\n", newline), new.replace("\n", newline)
+            # The mark says this session made this edit once. The same request is a retry while its
+            # result is in the file; with the old text back and the result gone it is a new edit.
+            # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
+            adds = old in new or _keeps_lines(old, new)
+            if key in applied and (adds or content.count(anchor) != 1 or result in content):
                 replayed = True
+                if adds:
+                    # Like a next step below: what was removed or reworded since is named, not added back.
+                    # An added line that this very request reworded is not missing.
+                    reworded = [other.get("old") or "" for other in threads]
+                    if any(line.strip() and line not in old.split("\n") and line not in content
+                           and not any(line in text for text in reworded) for line in new.split("\n")):
+                        not_written.append(new)
+                elif content.count(anchor) == 1:
+                    not_written.append(new)  # the result stands elsewhere: a retry cannot be told apart
                 continue
             if old == new:
                 continue
-            anchor = old.replace("\n", newline)
             start = content.find(anchor)
             if start < 0 or content.find(anchor, start + 1) >= 0:
                 raise NoteConflict("Threads edit anchor must occur exactly once")
-            content = content.replace(anchor, new.replace("\n", newline), 1)
+            content = content.replace(anchor, result, 1)
         else:
             heading = (item.get("heading") or "").strip()
             next_step = (item.get("next_step") or "").strip()
@@ -425,6 +463,11 @@ def _prepare_threads(content, threads, session):
             key = _step_key(session, "thread-next-step", heading, next_step)
             if key in applied:
                 replayed = True
+                # A step that was done and removed, or reworded since, is not added back. The caller
+                # hears of it, unless this very request reworded it.
+                if (f"- {next_step}" not in content.splitlines()
+                        and not any(next_step in (other.get("old") or "") for other in threads)):
+                    not_written.append(next_step)
                 continue
             starts = _line_headings(content, 3)
             pattern = re.compile(rf"### {re.escape(heading)}[ \t]*(?:\r?\n|\Z)")
@@ -493,11 +536,12 @@ def _prepare_threads(content, threads, session):
                     separator = "" if not content or content.endswith(newline * 2) else (
                         newline if content.endswith(newline) else newline * 2)
                     content += separator + block
-        applied.add(key)
-        markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
+        if key not in applied:
+            applied.add(key)
+            markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
 
     if not markers:
-        return None, replayed
+        return None if content == original else content, replayed, not_written
     # Commit the keys and their edits together. A crash after replacement can be
     # recognized without a second file or a state directory shared across clients.
     # Keep the keys in the preamble so archiving a closed thread cannot move them.
@@ -509,16 +553,16 @@ def _prepare_threads(content, threads, session):
     elif body.startswith("\ufeff"):
         start += 1
     content = content[:start] + newline.join(markers) + newline + content[start:]
-    return content, replayed
+    return content, replayed, not_written
 
 
 def _update_threads(sync, source, threads, session):
     previous = note_read(sync, source)
     content = previous["content"] or ""
-    updated, replayed = _prepare_threads(content, threads, session)
+    updated, replayed, not_written = _prepare_threads(content, threads, session)
     if updated is None:
-        return _confirm_replayed_note(sync, source, previous) if replayed else "unchanged"
-    return _update_note(sync, source, previous, updated)
+        return _confirm_replayed_note(sync, source, previous) if replayed else "unchanged", not_written
+    return _update_note(sync, source, previous, updated), not_written
 
 
 def _learning_source(sync, source):
@@ -572,6 +616,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     protected_owners = set()
     preview_overrides = {}
     previous_card_archived = False
+    not_written = []
 
     # 1. Last-Session card update
     card_data = request.get("card")
@@ -632,7 +677,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 try:
                     threads_path = companion_dir / "Threads.md"
                     content = _read_plain_note(threads_path, vault)
-                    updated, _ = _prepare_threads(content, threads_data, session)
+                    updated, _, not_written = _prepare_threads(content, threads_data, session)
                     if updated is not None and updated != content:
                         preview_overrides["Threads.md"] = updated
                 except HiddenThread as exc:
@@ -642,7 +687,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         else:
             try:
                 threads_rel = (companion_dir / "Threads.md").relative_to(vault).as_posix()
-                steps["threads"] = _update_threads(sync, threads_rel, threads_data, session)
+                steps["threads"], not_written = _update_threads(sync, threads_rel, threads_data, session)
             except HiddenThread as exc:
                 steps["threads"] = _hidden_thread(exc)
             except Exception as exc:
@@ -779,6 +824,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     }
     if previous_card_archived:
         response["previous_card_archived"] = True
+    if not_written:
+        response["threads_not_written"] = not_written
     if review is not None:
         response["goal"] = review
     if evidence is not None:

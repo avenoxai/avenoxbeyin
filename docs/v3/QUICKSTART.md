@@ -318,7 +318,10 @@ python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURU
 Varsa gerçek oturum kimliğini kullan. Oturum kimliği komut satırında verilmezse
 CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olmadan
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
-için sonraki çağrılarda aynı kimliği ver. Yeni veya güncellenen Checkpoint
+için sonraki çağrılarda aynı kimliği ver. Karta yazıldıktan sonra elle bir şey
+eklenmişse güncelleme o kartı silmez: eski kart, eklenen satırla birlikte yeni kartın
+altında ayrı bir kart olarak kalır. Yerine yenisi geldiği için bu eski kartın `**Açık:**` ve
+`**Karar:**` satırları arşivlenirken `Threads.md` ve `Kararlar.md` dosyalarına taşınmaz. Yeni veya güncellenen Checkpoint
 kartlarının başlığında ham kimlik değil, receipt oturum anahtarının ilk sekiz
 karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son gerçek
 isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç
@@ -342,7 +345,11 @@ durumu `steps` alanındadır. `partial` sonucu bazı adımların tamamlandığı
 `failed` sonucu hiçbir adımın tamamlanmadığını bildirir. Geçici bir hatadan
 sonra aynı oturum kimliği ve aynı istekle tekrar çalıştır. Receipt için aynı
 `event_id` değerini koru. Kart ve Threads içindeki görünmez Markdown işaretleri
-tekrar denemede tamamlanan yazıların tanınmasını sağlar.
+tekrar denemede tamamlanan yazıların tanınmasını sağlar. Aynı oturumda eski metin geri
+gelmiş ve yeni metin dosyadan çıkmışsa aynı `old`/`new` isteği yeniden uygulanır (ör. durumu
+`bekliyor` ve `sürüyor` arasında gidip gelen konu). Daha önce yazılıp konudan çıkmış bir
+`next_step` ya da eski metni koruyup yalnız satır ekleyen bir `old`/`new` isteği ise geri eklenmez; sonuçtaki `threads_not_written` onu adıyla verir. Adım hala
+gerekiyorsa farklı sözcüklerle gönder.
 
 Sıkıştırma adımı kart ve Threads yazımından sonra çalışır; yeni kart dosyayı
 sınırın üstüne çıkarırsa aynı çağrı bunu görür. Bu çağrının kartı, üstüne yeni
