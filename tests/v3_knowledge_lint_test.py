@@ -161,6 +161,18 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertEqual([(link['file_target'], link['display']) for link in links],
                          [('knowledge/plan.md', 'Taslak Plan v2')])
 
+    def test_links_inside_obsidian_comments_are_not_links(self):
+        (self.vault / 'seen.md').write_text('# Seen', encoding='utf-8')
+        (self.vault / 'hidden.md').write_text('# Hidden', encoding='utf-8')
+        (self.vault / 'a.md').write_text(
+            '%% [[gone]] [g](gone.md) [[hidden]] %% [[seen]]\n%%\n[[gone-too]]\n%% [[after]]\n'
+            '`%%` [[coded]] `%%`\n```\n%%\n```\n[[fenced-after]]\n50 %% [[unpaired]]\n', encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual([(link['target'], link['line']) for link in result['broken_links']],
+                         [('after', 4), ('coded', 5), ('fenced-after', 9), ('unpaired', 10)])
+        self.assertIn('hidden.md', result['orphans'])
+        self.assertNotIn('seen.md', result['orphans'])
+
     def test_atx_heading_links_accept_up_to_three_leading_spaces(self):
         (self.vault / 'b.md').write_text(' ## One\n\n   ## Two Words\n\n    ## Code\n   ##Broken\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#One]] [Two](b.md#two-words) [[b#Code]] [[b#Broken]]', encoding='utf-8')
