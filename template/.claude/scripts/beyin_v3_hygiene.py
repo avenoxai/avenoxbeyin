@@ -574,7 +574,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             if (skip_handoffs and name.casefold() in HANDOFF_NAMES) or _excluded(relative, companions):
                 continue
             try:
-                text = path.read_text(encoding='utf-8', errors='replace')
+                text = note_text(path.read_bytes())
             except (OSError, ValueError):
                 continue
             if _archived_body(text):
@@ -879,7 +879,9 @@ def boundary(vault):
 def _windows_turkish(error):
     if not isinstance(error, UnicodeDecodeError):
         raise error
-    return error.object[error.start:error.end].decode('cp1254', 'replace'), error.end
+    text = error.object[error.start:error.end].decode('cp1254', 'replace')
+    # Only a Turkish letter is read; any other stray byte must not become part of the word beside it.
+    return ''.join(char if char in 'çğıöşüÇĞİÖŞÜ' else '\ufffd' for char in text), error.end
 
 
 codecs.register_error('beyin-cp1254', _windows_turkish)
@@ -889,8 +891,10 @@ def note_text(raw):
     """The words of a note that may not be UTF-8, to ask what its header says: UTF-16 by its mark, and
     Windows Turkish for only the bytes that are not UTF-8. Never the text to write back."""
     if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
-        return raw.decode('utf-16', 'replace')
-    return raw.decode('utf-8-sig', 'beyin-cp1254')
+        text = raw.decode('utf-16', 'replace')
+    else:
+        text = raw.decode('utf-8-sig', 'beyin-cp1254')
+    return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
 def closed_tasks(vault, days=30, limit=20, now=None):
@@ -923,7 +927,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 modified = path.stat().st_mtime
                 if modified > cutoff:
                     continue
-                text = note_text(path.read_bytes()).replace('\r\n', '\n')
+                text = note_text(path.read_bytes())
             except (OSError, ValueError):
                 continue
             if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):

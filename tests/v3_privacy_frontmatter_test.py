@@ -534,7 +534,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
 
     def test_doctor_and_audit_do_not_name_a_private_note_in_another_encoding(self):
         import os
-        from beyin_v3_hygiene import closed_tasks
+        from beyin_v3_hygiene import cap_scan, closed_tasks
         body = ('Zirkon üretim hattı bakım planı ve ölçüm sonuçları burada durur. ' * 8)
         for encoding, line in (('utf-16', 'visibility: private'), ('cp1254', 'özel: true')):
             with self.subTest(encoding=encoding):
@@ -547,6 +547,10 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 os.utime(task, (1, 1))
                 done = closed_tasks(self.vault)
                 self.assertEqual((done['closed'], done['closed_private_count']), ([], 1))
+                self.assertNotIn('x.md', json.dumps(cap_scan(self.vault, cap=20)))
+        glued = self.write_note('knowledge/concepts/x.md', '')
+        glued.write_bytes(b'---\n\xffvisibility: private\n---\n' + body.encode())
+        self.assertTrue(beyin_v3_sync.raw_header_hides(glued.read_bytes()))
 
     def test_remote_flags_in_any_letter_case_keep_a_note_local(self):
         paths = {f'notes/{name}.md': self.write_note(f'notes/{name}.md', f'---\n{header}---\nZirkon {name}.\n')
