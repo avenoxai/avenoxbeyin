@@ -52,6 +52,25 @@ class IngestServerTest(unittest.TestCase):
         target, _ = ingest_server.save_capture(self.vault, "Özel gelen kutusu testi")
         self.assertTrue(target.resolve().is_relative_to(custom_inbox))
 
+    def test_an_inbox_told_by_word_receives_the_note_and_no_second_one_is_created(self):
+        from beyin_v3_yakala_notice import find_inbox
+        state = Path(self.tmp.name) / 'state'  # no saved Yakala folder
+        cases = ((['📥 Gelen Kutusu'], '📥 Gelen Kutusu'), (['00_INBOX', 'Projeler'], '00_INBOX'),
+                 (['01 Inbox', 'Inbox Arşivi'], '01 Inbox'),
+                 # Not certain: two inboxes, or only an archive and a hidden folder.
+                 (['📥 Gelen Kutusu', '00_INBOX'], '000-Inbox'), (['Inbox Arşivi', '.inbox'], '000-Inbox'))
+        for number, (folders, expected) in enumerate(cases):
+            with self.subTest(folders=folders):
+                vault = self.vault / str(number)
+                for name in folders:
+                    (vault / name).mkdir(parents=True)
+                before = find_inbox(vault, state)
+                target, _ = ingest_server.save_capture(vault, 'Telefondan gelen not')
+                self.assertEqual(target.relative_to(vault).parts[0], expected)
+                self.assertEqual({entry.name for entry in vault.iterdir()}, {*folders, expected})
+                if expected in folders:  # later desktop captures keep going there too
+                    self.assertEqual((before, find_inbox(vault, state)), (expected + '/Yakala', expected + '/Yakala'))
+
     def test_yaml_frontmatter_sanitization_prevents_injection(self):
         malicious = {
             "title": "Başlık\ninjected_field: true\n---\nMalicious content",
@@ -197,6 +216,17 @@ class IngestServerTest(unittest.TestCase):
             self.skipTest('symlinks unavailable on host')
         with self.assertRaises(ValueError):
             ingest_server.save_capture(self.vault, 'capture')
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_linked_folder_named_like_an_inbox_is_not_used(self):
+        outside = Path(self.tmp.name) / 'outside'
+        outside.mkdir()
+        try:
+            (self.vault / '📥 Gelen Kutusu').symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        target, _ = ingest_server.save_capture(self.vault, 'Telefondan gelen not')
+        self.assertEqual(target.parent, self.vault / '000-Inbox')
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_concurrent_captures_are_append_only(self):

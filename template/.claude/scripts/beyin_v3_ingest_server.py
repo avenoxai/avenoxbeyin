@@ -50,6 +50,12 @@ def _find_inbox_dir(vault: Path) -> Path:
             continue
         if candidate_path.is_dir():
             return candidate_path
+    # Another name ("📥 Gelen Kutusu", "00_INBOX"): the word rule of Yakala and triage. Only a single match is certain.
+    from beyin_v3_yakala_notice import _inbox_name
+    named = [entry for entry in vault.iterdir() if not entry.name.startswith(".") and _inbox_name(entry.name)
+             and entry.is_dir() and entry.resolve() == entry]  # a link or a junction resolves elsewhere
+    if len(named) == 1:
+        return named[0]
     target = vault / "000-Inbox"
     if target.is_symlink():
         raise ValueError("Inbox symlink is not allowed")
