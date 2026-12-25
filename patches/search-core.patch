@@ -22,13 +22,15 @@ index 6cfd43d5..351bc519 100644
              try:
                  if _MODULE_DIR not in sys.path:
 diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
-index 81b62649..473a4942 100644
+index 81b62649..7cc42f4b 100644
 --- a/template/.claude/scripts/beyin_v3_passage.py
 +++ b/template/.claude/scripts/beyin_v3_passage.py
-@@ -27,8 +27,10 @@ from collections import Counter
+@@ -27,8 +27,12 @@ from collections import Counter
  import hashlib
  import json
  import math
++import os
++import sqlite3
 +import os
  from pathlib import Path
  import re
@@ -36,7 +38,7 @@ index 81b62649..473a4942 100644
  import sys
  import time
  import unicodedata
-@@ -1150,6 +1152,9 @@ def warm(store):
+@@ -1150,6 +1154,9 @@ def warm(store):
      an index that cannot be written ends the run. "pending" is then the honest answer.
      """
      started = time.monotonic()
@@ -46,7 +48,7 @@ index 81b62649..473a4942 100644
      config = settings(store.state_dir)
      records, best, spare, complete = None, -1, WARM_SPARE_STEPS, False
      while spare and not complete:
-@@ -1590,6 +1595,12 @@ def loose_ranking(store, query, project=None, limit=32):
+@@ -1590,6 +1597,12 @@ def loose_ranking(store, query, project=None, limit=32):
      this process for the same scope is used, so nothing is built or read here; without one the
      result is empty and the caller keeps its own order.
      """
@@ -61,10 +63,10 @@ index 81b62649..473a4942 100644
          return []
 diff --git a/template/.claude/scripts/beyin_v3_search.py b/template/.claude/scripts/beyin_v3_search.py
 new file mode 100644
-index 00000000..2a20aa63
+index 00000000..fb1eba4e
 --- /dev/null
 +++ b/template/.claude/scripts/beyin_v3_search.py
-@@ -0,0 +1,470 @@
+@@ -0,0 +1,473 @@
 +"""The search core: which notes answer a question, from an index inside memory.sqlite3.
 +
 +A note is cut into passages of about 900 characters. Every word of a passage is one row of
@@ -163,6 +165,7 @@ index 00000000..2a20aa63
 +SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written
 +WHOLE = 0.66  # a passage that holds this share of what a short question names is certain as well
 +WEAKER = 0.55  # an automatic turn leaves out notes below this share of the best one
++MOST = 4  # notes with one automatic turn
 +PENDING = 0.02  # of the vault may wait for catch_up before a question has to use another way
 +_TABLES = ("search_notes", "search_postings")
 +_SCHEMA = (
@@ -441,7 +444,7 @@ index 00000000..2a20aa63
 +            remembered = _REMEMBERED.search(_fold(query))
 +            certain = CERTAIN + (0 if remembered else UNASKED + CODED * (len(CODE.intersection(words)) >= 2))
 +            certain *= config["floor"] / FLOOR
-+            whole = WHOLE * max(1, config["floor"] / FLOOR)
++            whole = min(1, WHOLE * max(1, config["floor"] / FLOOR))  # the strictest wish: every word is there
 +        dotted = _compile_dotted_patterns(_query_dotted_names(query))
 +        size = 24 if dotted else 8
 +        while found:
@@ -486,6 +489,8 @@ index 00000000..2a20aa63
 +    if (audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0
 +            or type(budget_chars) is not int or budget_chars < 0):
 +        raise ValueError("invalid query, audience or budget")
++    if strict:
++        limit = min(limit, MOST)
 +    _ready(store)
 +    found = _candidates(store, query, project, audience, [statuses] if isinstance(statuses, str) else statuses, strict)
 +    (fixes, stale), chosen = next(found), []
