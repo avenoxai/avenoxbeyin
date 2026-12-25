@@ -845,16 +845,16 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         conflict = '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n'
         values = ('true', 'false', 'yes', 'no', 'evet', 'hayır', 'HAYIR', '1', '0', 'on', 'off', 'doğru',
                   '"true"', "'no'", '', 'x', 'hayır # kapalı')
-        # (header, the spelling sync reads): sync refuses a quoted key and a zero-indent list item
-        # outright; the strict reader accepts both, so they are judged by their plain spelling.
+        # (header, the spelling sync reads): sync refuses a quoted key outright; the strict reader
+        # accepts it, so it is judged by its plain spelling.
         headers = [(f'{key}: {value}'.rstrip(),) * 2
                    for key in ('private', 'Private', 'PRIVATE', 'gizli', 'Gizli', 'GİZLİ', 'gızlı') for value in values]
         headers += [(f'"private": {value}'.rstrip(), f'private: {value}'.rstrip()) for value in values]
         headers += [(header,) * 2 for header in (
             'tags: [private]', 'tags: [work, Private]', 'Tags: work, gizli', 'tags: private', 'tags: ["#private"]',
             'tags:\n  - work\n  - private', 'tags: [private-notes, privacy]', 'tags:\n  - privacy\n  - notes/private',
-            'title: Toplanti', 'tag: gizli', 'private: false\ntags: [work]')]
-        headers += [('tags:\n- Gizli/saglik', 'tags:\n  - Gizli/saglik'), ('tags:\n- privacy', 'tags:\n  - privacy')]
+            'title: Toplanti', 'tag: gizli', 'private: false\ntags: [work]',
+            'tags:\n- Gizli/saglik', 'tags:\n- privacy')]
         count = 0
         for index, (header, readable) in enumerate(headers):
             variants = {'clean': f'---\n{header}\n---\nZirkon body\n',
@@ -967,7 +967,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
                 self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
         shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
         self.assertEqual([w['source'] for w in shown['warnings'] if 'source' in w], [*named])
-        self.assertEqual(shown['warning_count'], 5)
+        self.assertEqual(shown['warning_count'], 4)  # `tags:` with an unindented `- GİZLİ` is read now: private, no refusal
 
     def test_only_sync_names_alias_private_notes(self):
         synced = json.loads(self.cli('sync').stdout)
@@ -978,12 +978,12 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         proc = self.cli('note-create', '--file', self.request('nc.json', {'source': 'notes/new.md', 'text': 'Zirkon yeni.'}))
         created = json.loads(proc.stdout)
         self.assert_count_only('note-create', proc, created['source_sync'])
-        self.assertEqual(created['warnings'], created['source_sync']['warnings'])
+        self.assertEqual(created['warnings'], [])  # none is about the new note
         proc = self.cli('task-create', '--file', self.request('tc.json', {
             'source': 'tasks/t1.md', 'text': 'Yap.', 'metadata': {'id': 't1', 'status': 'active', 'owner': 'me'}}))
         created = json.loads(proc.stdout)
         self.assert_count_only('task-create', proc, created['source_sync'])
-        self.assertEqual(created['warnings'], created['source_sync']['warnings'])
+        self.assertEqual(created['warnings'], [])  # none is about the new note
         proc = self.cli('task-update', '--file', self.request('tu.json', {
             'id': 't1', 'expected_revision': 1, 'changes': {'status': 'waiting'}}))
         self.assert_count_only('task-update', proc, json.loads(proc.stdout)['source_sync'])

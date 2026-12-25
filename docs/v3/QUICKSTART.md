@@ -248,7 +248,8 @@ shows today's activity, pending work, and items needing attention in Turkish;
 receipt summaries remain agent-authored claims. `recap --human --days 7` covers the
 last seven local calendar days. The human view refreshes only the local index and
 changes no vault file; with `--since`/`--until` it keeps the dated receipt list.
-Stored control characters are shown as `?`.
+Stored control characters are shown as `?`. Captured sources waiting in Yakala are counted without their
+titles, because Yakala keeps its cards private.
 The daily summary flags clipped rule files and warns when its project rule scan is incomplete.
 
 `recap --since DATE` and `--until DATE` replace the `--days` window with an explicit
@@ -324,6 +325,10 @@ karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son
 isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç
 çağrıları ve yanıtın bitmesi bu süreyi uzatmaz. Eski sürümde ham kimlik önekiyle yazılmış
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
+
+Kart ve Threads her oturumun açılışında düz metin olarak görünür. Aynı istekteki receipt ya da
+`learn` özel bir notu veya indeks dışında tuttuğun bir klasörü kaynak gösteriyorsa bu iki adım yazılmaz,
+`needs_attention` döner. O nottaki bilgiyi metinden çıkar, sonra kartı o kaynağı içermeyen ayrı bir istekle gönder.
 
 `threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
 aktif bölümün dışındaysa (ör. `## Closed Threads` ya da `## Beklemede` altında) isteğin Threads adımlarının

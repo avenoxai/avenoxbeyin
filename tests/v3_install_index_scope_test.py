@@ -56,13 +56,13 @@ class ReviewNameTest(unittest.TestCase):
     def test_private_looking_names_in_any_spelling(self):
         for name in ('🔐 400-Vault', 'Personal-Finance', 'Wallet', 'MyWallet', 'PersonalFinance', 'Cüzdanım',
                      'CÜZDAN', '20_Finances', 'API Keys', 'Taxes 2025', 'Banka Hesapları', 'Hassas', 'Confidential',
-                     'Payroll', 'Pasaportlar', 'Passports', 'Anahtarlarım'):
+                     'Payroll', 'Pasaportlar', 'Passports', 'Anahtarlarım', 'Health', 'Danışanlar'):
             with self.subTest(name=name):
                 self.assertTrue(self.index.review_name(name))
 
     def test_ordinary_notes_folders_are_not_named(self):
         for name in ('Projects', 'Key Ideas', 'Memory Bank', 'Keyboard Shortcuts', 'Vaultwarden Notes',
-                     'Anahtar Kelimeler', 'Personal', 'Health', '📦 900-Archive', 'Kurallar', 'Yazar Kasa',
+                     'Anahtar Kelimeler', 'Personal', '📦 900-Archive', 'Kurallar', 'Yazar Kasa',
                      'Bankacılık Tarihi Okumaları', 'Taxonomy'):
             with self.subTest(name=name):
                 self.assertFalse(self.index.review_name(name))

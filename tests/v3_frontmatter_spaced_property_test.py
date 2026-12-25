@@ -10,7 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine, parse
 
-UNSUPPORTED = 'unsupported YAML metadata; use JSON frontmatter'
+UNSUPPORTED = r'unsupported YAML metadata: line \d+; write it as `name: value`'
+UNCLEAR = r'unsupported YAML metadata: line \d+ may mean that this note is private or untrusted; write .visibility: private.'
 
 
 class SpacedPropertyTest(unittest.TestCase):
@@ -28,7 +29,7 @@ class SpacedPropertyTest(unittest.TestCase):
                 self.assertEqual(parse(f'---\n{json.dumps(expected)}\n---\nGövde.\n')[0], expected)
 
     def test_text_that_is_not_a_property_stays_refused(self):
-        for header in ('saat bilgisi 10:30', 'bir satır düz yazı', '2 tarih: x', 'son (tarih): x',
+        for header in ('saat bilgisi 10:30', 'bir satır düz yazı', '2 tarih: x', 'son, tarih: x',
                        'son tarih : x', 'son\ttarih: x'):
             with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNSUPPORTED):
                 parse(f'---\n{header}\n---\nGövde.\n')
@@ -40,13 +41,13 @@ class SpacedPropertyTest(unittest.TestCase):
         for key in ('is private', 'Gizli not', 'GİZLİ NOT', 'note visibility', 'trust level', 'not trusted',
                     'untrusted source', 'remote allowed', 'Remote  Allowed', 'is-private note',
                     'my remote_allowed flag'):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, UNSUPPORTED):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, UNCLEAR):
                 parse(f'---\n{key}: true\n---\nGövde.\n')
 
     def test_spaced_property_that_says_private_stays_refused(self):
         for header in ('Gizlilik düzeyi: yüksek', 'privacy level: 3', 'erişim izni: private', 'Erişim izni: "GİZLİ"',
                        'note status: untrusted', "kimler görür: 'private'  # aile"):
-            with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNSUPPORTED):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNCLEAR):
                 parse(f'---\n{header}\n---\nGövde.\n')
         self.assertEqual(parse('---\nkonu adı: private equity\n---\n')[0], {'konu adı': 'private equity'})
 
@@ -81,7 +82,8 @@ class SpacedPropertyTest(unittest.TestCase):
             note = vault / 'kira.md'
             note.write_text('---\nson tarih: 2027-01-15\n---\nKira sözleşmesi uzatıldı.\n', encoding='utf-8')
             before = note.stat()
-            with patch.object(sync, '_spaced_property', return_value=None):  # what 3.31.0 reads
+            with patch.object(sync, '_spaced_property', return_value=None), \
+                    patch.object(sync, '_odd_property', return_value=None):  # what 3.31.0 reads
                 for _ in range(2):  # twice, so that anything a sync remembers is settled
                     result = SyncEngine(vault, state).sync()
                     self.assertEqual((result['status'], result['indexed']), ('degraded', 0))

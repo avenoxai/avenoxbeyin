@@ -424,10 +424,17 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
 
 
 
+def _names_projects(name) -> bool:
+    """'Projeler', '🚀 Projeler', '01 Projects' and names ending in '-Projects' or '-Projeler' (the
+    official template's '🏰 300-Projects'). An emoji and a number before the word say nothing."""
+    lower = name.lower()
+    return (lower.endswith(('-projects', '-projeler', '_projects', '_projeler'))
+            or not name.startswith('.') and re.sub(r'^[\W\d_]+', '', lower) in ('projects', 'projeler'))
+
+
 def candidate_project_folders(vault_root=None) -> list[str]:
     """Candidate project parent folders for rule discovery and project resolution (#467).
-    Prioritizes standard conventions and discovers root directories ending with
-    '-Projects' or '-Projeler' (such as official template '🏰 300-Projects').
+    Prioritizes standard conventions and discovers root directories by _names_projects.
     """
     seen = set()
     result = []
@@ -446,13 +453,8 @@ def candidate_project_folders(vault_root=None) -> list[str]:
             if root.is_dir():
                 for entry in sorted(root.iterdir()):
                     if entry.is_dir() and not entry.is_symlink():
-                        name = entry.name
-                        lower = name.lower()
-                        if (
-                            lower.endswith(('-projects', '-projeler', '_projects', '_projeler')) or
-                            lower in ('projects', 'projeler')
-                        ):
-                            add(name)
+                        if _names_projects(entry.name):
+                            add(entry.name)
         except OSError:
             pass
 
@@ -464,11 +466,7 @@ def is_project_parent_folder(name: str, vault_root=None) -> bool:
         return False
     if name in candidate_project_folders(vault_root):
         return True
-    lower = name.lower()
-    return (
-        lower in ('projects', 'projeler') or
-        lower.endswith(('-projects', '-projeler', '_projects', '_projeler'))
-    )
+    return _names_projects(name)
 
 
 def resolve_active_project(vault, cwd):

@@ -555,7 +555,8 @@ class QuarantinedPrivateIdTest(unittest.TestCase):
         victim = 'md-' + hashlib.sha256(self.PRIVATE.encode()).hexdigest()[:24]
         (self.vault / 'inbox-planted.md').write_bytes(f'---\nid: {victim}\n---\nzararsiz not\n'.encode())
         result = self.engine.sync()
-        self.assertIn({'id': victim, 'reason': 'duplicate source id; all copies quarantined'}, result['conflicts'])
+        self.assertEqual({w['source'] for w in result['warnings'] if w.get('kind') == 'duplicate_id' and w['id'] == victim},
+                         {self.PRIVATE, 'inbox-planted.md'})
         self.assertTrue({self.PRIVATE, 'inbox-planted.md'} <= self.engine.unreadable_sources)
         self.assertNotIn(self.SECRET, self.receipt_summaries())
 

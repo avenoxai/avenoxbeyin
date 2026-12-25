@@ -296,7 +296,8 @@ göre sıralar, en yenisini korur.
     `sync_copy_candidates` alanında iki dosya ve içeriklerinin aynı olup olmadığı (`same_content`)
     görünür, ikisi de indekste kalır ve sync durumu değişmez. Böyle adlandırılmış gerçek bir not
     (`Sezon 2.md`) düşmez; listeden çıkarmak için adını değiştir. Kopya notun `id`'sini de taşıyorsa
-    iki dosya ayrıca `duplicate source id` çakışmasıyla bağlamdan çıkar.
+    iki dosya da `duplicate_id` uyarısıyla indeksten çıkar, kasanın geri kalanı çalışmaya devam eder.
+    Fazla kopyayı sil ya da ona kendi `id`'sini ver.
   - `receipts/` altında `<özet>.md` adına eklenmiş her şey (`<özet> 2.md`, `<özet> (conflicted copy).md`)
     receipt kopyasıdır: indekslenmez, `file sync copy of a receipt` uyarısıyla görünür. Receipt'ler
     yalnız eklenir; kopyayı asılla karşılaştırıp sil.

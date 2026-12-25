@@ -655,7 +655,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 ('active', {'status': 'active'}, 'status: Tamamlandı'),
                 ('waiting', {'durum': 'waiting'}, 'status: done'),
                 ('legacy-open', {'status': 'open'}, 'status: Tamamlandı'),
-                ('structured', {'status': [], 'durum': 'Kapalı'}, 'pending'),
+                ('structured', {'status': ['x', 'y'], 'durum': 'Kapalı'}, 'pending'),
+                ('empty', {'status': [], 'durum': 'Kapalı'}, 'pending'),  # an empty property is an unset one
                 ('body', {}, 'status: Tamamlandı'),
                 ('example', {}, '```text\nstatus: Tamamlandı\n```')):
             header = dict(head, title=name, updated_at='2026-09-01')
