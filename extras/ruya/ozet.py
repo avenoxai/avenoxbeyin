@@ -91,27 +91,54 @@ def govde(row):
     return metin(message.get("content")) if isinstance(message, dict) else ""
 
 
+ISTEMCI_KAYDI = ("isMeta", "isSynthetic", "isCompactSummary", "isSidechain")
+YAZILMADI = (*ISTEMCI_KAYDI, "hostSaysNotTyped")
+AJAN_KOKENI = ("agent", "task", "task-notification", "peer", "coordinator")
+
+
+def yazilmadi(kayit):
+    """İstemcinin "kullanıcı yazmadı" dediği kayıt; silme-kapisi/kapi.py ile aynı kural. Telefondan yazılan mesajda
+    iki metin işareti birlikte true gelir; biri tek başına, düğmenin ya da ajanın gönderdiği metinde de vardır."""
+    ikili = kayit.get("textNotTyped"), kayit.get("mayNotBeTyped")
+    return any(kayit.get(a) for a in YAZILMADI) or any(ikili) and not all(deger is True for deger in ikili)
+
+
+AYNI_MESAJ = timedelta(seconds=5)  # kuyruk ve kullanıcı satırı en çok bu kadar arayla yazılır; sonrası yeniden yazılmıştır
+
+
+def _ayni_an(a, b):
+    try:
+        return abs(_zaman(a) - _zaman(b)) <= AYNI_MESAJ
+    except (AttributeError, TypeError, ValueError):  # zamanı okunamayan satır: yan yana olması yeter
+        return True
+
+
 def sohbet_kaydi(row, previous):
-    """Normalize human queued prompts locally; collapse only adjacent queued/user copies."""
+    """Normalize human queued prompts locally; collapse only adjacent queued/user copies, each pair once."""
     queued = row.get("type") == "attachment"
     if queued:
         attachment = row.get("attachment")
         if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
             return None, None
         origin = attachment.get("origin")
-        if not isinstance(origin, dict) or origin.get("kind") != "human":
-            return None, None
-        row = {**row, "type": "user", "message": {"content": attachment.get("prompt")},
-               **{k: row.get(k) or attachment.get(k) for k in
-                  ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")}}
+        koken = origin.get("kind") if isinstance(origin, dict) else None
+        yazildi = koken == "human" and not yazilmadi(row) and not yazilmadi(attachment)
+        ajan = koken in AJAN_KOKENI or any(kayit.get(k) for kayit in (row, attachment) for k in ISTEMCI_KAYDI)
+        row = {**row, "type": "user", "kuyruk": True, "message": {"content": attachment.get("prompt")}}
+        if not yazildi:
+            # Yazanı belli değilse metni alınmaz, ama [kaydetme] kullanıcının olabilir: yalnız işareti kalır.
+            isaret = None if ajan else KAYDETME.search(HATIRLATMA.sub("", govde(row)))
+            return ({**row, "message": {"content": isaret.group()}} if isaret else None), None
     if row.get("type") not in ("user", "assistant") or any(
         row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")
     ):
         return None, None
-    signature = (queued, row.get("sessionId"), govde(row))
-    if row["type"] == "user" and previous and previous[0] != queued and previous[1:] == signature[1:]:
-        return None, signature
-    return row, signature if row["type"] == "user" else None
+    if row["type"] != "user":
+        return row, None
+    signature = (queued, row.get("sessionId"), govde(row), row.get("timestamp"))
+    if previous and previous[0] != queued and previous[1:3] == signature[1:3] and _ayni_an(previous[3], signature[3]):
+        return None, None
+    return row, signature
 
 
 def _motor_yeri():
@@ -362,7 +389,8 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
                 if tur == "user":
-                    isaretli = isaret
+                    if not d.get("kuyruk"):  # cevap sürerken eklenen mesaj aynı turdadır, işareti kaldırmaz
+                        isaretli = isaret
                     kullanici_var |= not isaretli
                 if yeni and not isaretli:
                     parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
