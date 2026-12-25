@@ -314,6 +314,9 @@ _ASSIGNMENT = re.compile(
 # command or the label of another secret ("_authToken: redis-cli -a SECRET"), and one shared match
 # would leave that secret visible. A variable or a template (${NPM_TOKEN}) in its place stays text.
 _UNDERSCORE_ASSIGNMENT = re.compile(_ASSIGNMENT.pattern.replace(_SECRET_NAME, "_" + _SECRET_NAME))
+_LABEL = re.compile("(?i)" + _SECRET_NAME)
+# A mask an earlier write left, in the quotes of its value. An open quote means more of the value follows.
+_OLD_MASK = re.compile(r"""(\\{0,8}["'\x60]|)\[REDACTED\]\1""")
 _UNDERSCORE_HINT = re.compile(r"_[a-z][A-Za-z0-9]*[A-Z]")
 _ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
@@ -385,10 +388,9 @@ def _reads_as_prose(value):
 
 def _is_prose_token(match):
     """True when an assignment match is a bare token label that names a word, or a word after a
-    colon that reaches eight characters only because its letters are decomposed (`değişti`), or
-    a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
+    colon that reaches eight characters only because its letters are decomposed (`değişti`)."""
     value = match.group("value").strip("\\" + _VALUE_MARKS)
-    if value == '[REDACTED]' or match.re is _UNDERSCORE_ASSIGNMENT and _is_template(value.rstrip('.,;:!?)')):
+    if match.re is _UNDERSCORE_ASSIGNMENT and (value == '[REDACTED]' or _is_template(value.rstrip('.,;:!?)'))):
         return True
     if match.group("sep") != ":":
         return False
@@ -1412,7 +1414,30 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     return _restore_original(text, spans, collect)
 
 
+def _is_masked_field(match):
+    """True when an assignment match is a name and the mask an earlier write left there: `"parola": "[REDACTED]"`.
+
+    What stands before the label has to read as the start of a name (`github_token`): glued to one, a
+    secret is part of it (`DB=<secret>_password=[REDACTED]`)."""
+    name = match["name"].strip()
+    if not _OLD_MASK.fullmatch(match["value"]) or len(name) > 40:
+        return False
+    prefix = name[:max(at for at in range(len(name)) if at == 0 or _LABEL.fullmatch(name, at))]
+    return len(prefix) <= 12 and not any(letter.isdigit() for letter in prefix)
+
+
 def redact(text, state, *, preserve_status=False, late=True):
+    result, count = _redact_all(text, state, preserve_status=preserve_status, late=late)
+    # A note that holds nothing but masks has no secret: masking those again would drop the names of its
+    # fields, and refuse every edit of it. Only the whole result tells: beside one more masked character,
+    # an old mask left alone can keep the neighbouring secret visible.
+    if count and '[REDACTED]' in text and result == _ASSIGNMENT.sub(
+            lambda match: '[REDACTED]' if _is_masked_field(match) else match[0], text):
+        return text, 0
+    return result, count
+
+
+def _redact_all(text, state, *, preserve_status=False, late=True):
     # late=False leaves out the two rules of 3.34.0 that run last on what the others left (_redact_secrets).
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')

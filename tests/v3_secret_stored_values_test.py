@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
@@ -32,6 +33,16 @@ class StoredValueTest(unittest.TestCase):
         protected, count = self.engine._protect_metadata(metadata)
         self.assertGreater(count, 0)
         return json.dumps(protected, ensure_ascii=False)
+
+    def test_many_phrases_in_one_value_are_read_in_one_pass(self):
+        phrase = 'legal winner thank year wave sausage worth useful legal winner thank yellow. 1x! '
+        start = time.perf_counter()
+        masked = self.masked({'summary': [phrase * 6000, 'b']})
+        self.assertLess(time.perf_counter() - start, 6)
+        self.assertNotIn('sausage', masked)
+
+    def test_a_mask_in_an_open_quote_hides_no_rest_of_the_value(self):
+        self.assertNotIn('uRRnMr', self.masked({'facts': {'mnemonic': 'session_token : "[REDACTED] uRRnMr"'}}))
 
     def test_a_recovery_phrase_under_a_secret_name_is_masked_whole(self):
         for name in ('mnemonic', 'walletMnemonic', 'seed_phrase', '_walletMnemonic', '_authToken'):

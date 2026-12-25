@@ -348,6 +348,8 @@ _EVERYDAY_ROOTS = frozenset(("konu", "kendi", "ayni", "geri", "biri", "baska", "
 # topic, so it also counts as ours, yours or in the plural (konumuz, konunuz, konuları); konum is a place.
 _POSSESSIVE = r"s[iu](?:n[iuaed]\w*|yl[ae]\w*)?"
 _TOPIC_POSSESSIVE = rf"(?:{_POSSESSIVE}|[mn]uz\w*|lari\w*)"
+# A line that opens with the plain word as its label names the topic too: `**Konu:** ...`, `## Konu`, `| Konu |`.
+_TOPIC_LABEL = r"|^(?:[^\w\n]|[\d_])*konu[ \t\r*_]*(?:[:|]|$)"
 
 
 def second_stems(query, terms, ignored):
@@ -361,11 +363,13 @@ def second_stems(query, terms, ignored):
 
     def spelled(root):
         ending = ""
-        if _fold(root) in _EVERYDAY_ROOTS:
-            ending = (_TOPIC_POSSESSIVE if _fold(root) == "konu" else _POSSESSIVE) + r"(?!\w)"
+        if _fold(root) == "konu":
+            ending = _TOPIC_POSSESSIVE + r"(?!\w)" + _TOPIC_LABEL
+        elif _fold(root) in _EVERYDAY_ROOTS:
+            ending = _POSSESSIVE + r"(?!\w)"
 
         def pattern(text):
-            return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))) + ending)
+            return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))) + ending, re.M)
 
         exact, folded = pattern(root.translate(_UNMARKED)), pattern(_fold(root))
 
@@ -386,7 +390,7 @@ def _query_cases(query, terms, ignored):
         def passage_test(passage):
             record, head, start, end, _tokens_ = passage
             aliases, facts = record.get("aliases"), record.get("facts")
-            return test(" ".join((
+            return test("\n".join((
                 str(record.get("source", ""))[:META_CHARS], str(record.get("title", ""))[:META_CHARS],
                 _json(aliases)[:META_CHARS] if aliases else "", _json(facts)[:META_CHARS] if facts else "",
                 head, record["text"][start:end])))

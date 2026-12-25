@@ -1,4 +1,5 @@
 """Explicit Claude Code backfill into chat traces (#599): synthetic transcripts in a temp HOME."""
+import collections
 import contextlib
 from datetime import date, timedelta
 import hashlib
@@ -8,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -505,6 +507,19 @@ class BackfillTest(unittest.TestCase):
         self.assert_refused(sessions[0], 'kaydetme')
         self.assertEqual([m['text'] for m in self.backfill.show(self.vault, self.state, sessions[1])['messages']],
                          ['Açık soru.'])
+
+    def test_an_opt_out_after_a_typed_reminder_word_counts(self):
+        note = '<system-reminder>bugün 23 Eylül</system-reminder>'
+        for text, kept in (('Neden <system-reminder> yazıyor? [kaydetme]\n' + note, 'Neden <system-reminder> yazıyor? [kaydetme]'),
+                           ('Soru ' + note + ' bir ' + note, 'Soru  bir'), ('Açık <system-reminder> kaldı', 'Açık <system-reminder> kaldı')):
+            with self.subTest(text=text):
+                self.assertEqual(self.backfill._clean(text), kept)
+        # A reminder that names the tag in its own text hides neither the message below it nor the opt-out.
+        content = '<system-reminder>İstemci <system-reminder> ekler.</system-reminder>\nKonum? [kaydetme]'
+        self.assertEqual(self.backfill._human({'message': {'content': content}}, collections.Counter()), ('Konum? [kaydetme]', True))
+        start = time.perf_counter()
+        self.backfill._clean('<system-reminder>x' * 40_000 + '</system-reminder>')
+        self.assertLess(time.perf_counter() - start, 5)
 
     def test_receipt_reminder_opt_out_blocks_backfill_while_chat_trace_was_off(self):
         from beyin_v3_hook import receipt_reminder

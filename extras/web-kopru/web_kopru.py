@@ -481,12 +481,16 @@ def _receipt_sources_allowed(
     state_dir: Path,
 ) -> bool:
     """A receipt tells what was done in the notes it cites and is never edited: when one of them is made
-    private, untrusted or local later, the receipt stays on this machine as well."""
+    private, untrusted or local later, the receipt stays on this machine as well. So it does when the note is
+    gone from its path: renamed, moved to another folder or deleted, it may be private by now (as in the core)."""
     refs = record.get("refs")
     for ref in refs if isinstance(refs, list) else []:
+        if ref == record.get("source"):  # work outside the vault cites the receipt itself
+            continue
         source = _safe_rel_md_path(vault, ref)
-        if source is not None and source.is_file() and _read_vault_note(
-                vault, source, policy, core, state_dir, [], [], [0])[1] is None:
+        if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
+            continue
+        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
             return False
     return True
 

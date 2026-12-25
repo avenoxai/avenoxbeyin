@@ -408,6 +408,7 @@ def bol(metin):
 
 def sarmali_soy(sozler, d, giris):
     """sudo, env, timeout, xargs gibi önekleri atar. (kalan sözcükler, durum, bitti mi)"""
+    bolundu = False
     while sozler:
         ad = posixpath.basename(sozler[0].yazi)
         if ad not in SARMAL:
@@ -424,12 +425,14 @@ def sarmali_soy(sozler, d, giris):
                 if not metin and kalan:
                     bolunen, kalan = kalan[0], kalan[1:]
                     metin = bolunen.yazi
-                sozler = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan]
+                sozler, bolundu = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan], True
                 continue
         if ad in ('sudo', 'doas') and not kalan and set(harfler(secenekler, 'ugpCDRThU')) & set('si'):
             giris.calissin(d)
         kalan = kalan[ad in ONCE_ARGUMAN:]
-        while kalan and ad in ('env', 'sudo') and (ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'):  # env "PATH=$PATH" rm x
+        while kalan and ad in ('env', 'sudo') and (
+                ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'  # env "PATH=$PATH" rm x
+                or bolundu and kalan[1:] and kalan[0].yazi.startswith('$')):  # env -S '${X} rm x': X boşsa komut rm'dir
             kalan = kalan[1:]
         if ad == 'flock' and kalan and kalan[0].yazi == '-c':
             kalan = kalan[1:]

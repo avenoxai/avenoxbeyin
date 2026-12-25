@@ -736,6 +736,17 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(text, self.state), (text, 0))
         self.assertNotIn('Synth3tic', redact('_authToken=${NPM_TOKEN}Synth3ticValue99xyz', self.state)[0])
 
+    def test_an_old_mask_hides_no_neighbour(self):
+        value = 'Xy7kL9amN2pQ'
+        words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
+        for text in ('docker login token: "[REDACTED]" -p %s', '**şifre**:\n%s,token: [REDACTED]', '<password>token: [REDACTED],%s</password>',
+                     'DB=%s_password=[REDACTED]', '**şifre**:\n%s;mnemonic: ' + words, '**token:** `password: [REDACTED],%s`'):
+            with self.subTest(text=text):
+                self.assertNotIn(value, redact(text % value, self.state)[0])
+        for text in ('{"parola": "[REDACTED]"}', "{'parola': '[REDACTED]'}", '{\\"parola\\": \\"[REDACTED]\\"}', 'github_token: [REDACTED]\nşifre: "[REDACTED]"', 'API_KEY=[REDACTED]'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_api_key_authorization_preserves_prose(self):
         prose = 'Authorization: API-Key credentials are required.'
         self.assertEqual(redact(prose, self.state), (prose, 0))
