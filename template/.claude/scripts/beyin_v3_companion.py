@@ -1563,7 +1563,8 @@ def item_line_fence(lines):
                 text = lines[last].strip()
                 if text.startswith(fence) and not text.strip(fence[0]):
                     ends.append(last)
-                elif re.match(r' {0,3}#{1,6} ', lines[last]) or RULE.match(text) or FENCE.match(lines[last]):
+                elif (re.match(r' {0,3}#{2,6} ' if ends else r' {0,3}#{1,6} ', lines[last]) or FENCE.match(lines[last])
+                      or (ITEM_LINE_FENCE.match(lines[last]) if ends else RULE.match(text))):
                     break
             if len(ends) % 2:
                 end = ends[0]
