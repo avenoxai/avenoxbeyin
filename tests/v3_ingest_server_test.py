@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import unittest
 import urllib.error
 import urllib.request
@@ -518,6 +519,38 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn(b'201', response.split(b'\r\n')[0])
         self.assertEqual(len(list(self.vault.rglob('*.md'))), 1)
 
+    def test_tags_arrive_as_the_client_sent_them(self):
+        from beyin_v3_sync import parse
+
+        def saved(tags):
+            target, _ = ingest_server.save_capture(self.vault, {'text': 'gövde', 'tags': tags})
+            return parse(target.read_text(encoding='utf-8'))[0].get('tags')
+
+        long = 'proje/' + 'müşteri-görüşmeleri/' * 3 + 'şubat'
+        self.assertEqual(saved(['alışveriş', 'iş/toplantı', 'müşteri', 'İş', '#yapılacak', 'Ev işleri', long]),
+                         ['alışveriş', 'iş/toplantı', 'müşteri', 'İş', 'yapılacak', 'Ev-işleri', long])
+        self.assertEqual(saved(unicodedata.normalize('NFD', 'alışveriş')), ['alışveriş'])
+        # Nothing but letters, digits, _, - and / reaches the header; empty parts and tags are dropped.
+        self.assertEqual(saved(['a\nvisibility: public', '/iş//toplantı/', ' - ', '!!!', 'a]: {b', '\u2028x']),
+                         ['a-visibility-public', 'iş/toplantı', 'a-b', 'x'])
+        self.assertIsNone(saved(['!!!']))
+        self.assertLessEqual(len(saved(['ş' * 5000])[0]), 100)
+
+    def test_the_file_name_is_readable_and_carries_the_local_time(self):
+        from datetime import datetime, timedelta, timezone
+        # 40 minutes past midnight in Turkey, still the old year in UTC.
+        class IstanbulNow(datetime):
+            def astimezone(self, tz=None):
+                return super().astimezone(tz or timezone(timedelta(hours=3)))
+        now = IstanbulNow(2026, 12, 31, 21, 40, 1, tzinfo=timezone.utc)
+        target, _ = ingest_server.save_capture(self.vault, {'title': 'Dağıtık Sistemlerde SQLite Kilitleri',
+                                                            'text': 'gövde'}, now)
+        self.assertEqual(target.name, '20270101-004001-dagitik-sistemlerde-sqlite-kilitleri.md')
+        # The instant keeps its own offset.
+        self.assertIn('\ncreated_at: 2026-12-31T21:40:01+00:00\n', target.read_text(encoding='utf-8'))
+        target, _ = ingest_server.save_capture(self.vault, {'title': 'IĞDIR İLİ ığdır', 'text': 'gövde'}, now)
+        self.assertEqual(target.name, '20270101-004001-igdir-ili-igdir.md')
+
     def test_a_tag_line_is_not_a_heading(self):
         # An Obsidian tag (#alisveris) is not an ATX heading: a heading needs a space after its #.
         for text, heading in (('#alisveris süt al', '# #alisveris süt al'), ('#1 öncelik: fatura', '# #1 öncelik: fatura')):
@@ -530,13 +563,13 @@ class IngestServerTest(unittest.TestCase):
                 self.assertEqual([line for line in body.splitlines() if line][:2], [heading, text])
         # A real heading still names the capture and is not repeated.
         target, _ = ingest_server.save_capture(self.vault, '## Başlık\nmetin')
-        self.assertIn('-baslık', target.name)
+        self.assertIn('-baslik', target.name)
         body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
         self.assertEqual([line for line in body.splitlines() if line], ['## Başlık', 'metin'])
 
     def test_a_capture_is_named_by_its_text_not_by_the_tags_above_it(self):
         for text, first, slug in (
-                ('#görev #acil\n\n# Faturayı öde\nmetin', '#görev #acil', 'faturayı-ode'),  # its own heading, once
+                ('#görev #acil\n\n# Faturayı öde\nmetin', '#görev #acil', 'faturayi-ode'),  # its own heading, once
                 ('#market\nSüt, ekmek al', '# Süt, ekmek al', 'sut-ekmek-al'),
                 ('#market #ev', '# #market #ev', 'market-ev')):  # only tags: there is nothing else to show
             for data in (text, {'text': text}):

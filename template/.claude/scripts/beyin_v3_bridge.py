@@ -333,7 +333,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
     - Latest receipt of this project_id (receipt_checkpoints session match) by created_at;
       skipped when its source file is gone or it or any ref is private/untrusted. The gate is
       beyin_v3_projections.current_receipt, shared with the vault SessionStart hook.
-    - Due tasks (due_at <= local today, normalized active/waiting/inbox) of this project, after the retrieval
+    - Due tasks (due_at <= local today, an open status word) of this project, after the retrieval
       visibility/trust, supersession and source-freshness gates; sorted by due date, title.
     - Other due tasks: count only, never titles; none at all with other_count=False (a linked folder).
     - Whole lines only, within budget; no model call, no write.
@@ -374,14 +374,13 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                     continue
                 if isinstance(record, dict):
                     records.append(record)
-            from beyin_v3 import MemoryStore, _is_task, _status_word
+            from beyin_v3 import MemoryStore, _is_open_task
             # Every trusted record can retire a task, also one this project may not see (#201).
             store = MemoryStore(state, vault, read_only=True, busy_timeout=0.5)
             superseded = store._superseded_ids(records)
             check_link = store._link_check()
             for record in records:
-                if (not _is_task(record) or _status_word(record) not in ('active', 'waiting', 'inbox')
-                        or record.get('id') in superseded or not _visible(record)):
+                if not _is_open_task(record) or record.get('id') in superseded or not _visible(record):
                     continue
                 try:
                     due = date.fromisoformat(str(record.get('due_at') or '')[:10]).isoformat()

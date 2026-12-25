@@ -976,6 +976,16 @@ def _has_conflict_markers(text):
     return False
 
 
+# [[target]] up to its |alias, and [text](target) without a URL scheme.
+_NOTE_LINK_TARGET = re.compile(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)[^()\r\n]+(?=\))')
+
+
+def _without_link_targets(summary):
+    """Receipt text without the part an editor rewrites in every note when a linked note moves."""
+    # The final LF folds a trailing CR of a CRLF checkout, as in _receipt_event.
+    return _NOTE_LINK_TARGET.sub('', _receipt_lf(summary + '\n'))
+
+
 # iCloud ("Note 2.md") and Google Drive or Windows ("Note (1).md") number the copy instead. A
 # person names notes like that too ("Sezon 2.md"), so such a file is indexed as usual and only
 # listed, with its sibling and whether the two hold the same bytes.
@@ -1545,9 +1555,8 @@ class SyncEngine:
                     strict_issues.append({'id': record.get('id'), 'source': record.get('source'), 'reason': issue})
             elif record.get('status') == 'done':
                 legacy_done.append({'id': record.get('id'), 'source': record.get('source')})
-        return {'strict_issue_count': len(strict_issues), 'strict_issues': strict_issues[:20],
-                'legacy_done_count': len(legacy_done), 'legacy_done': legacy_done[:20],
-                'truncated': len(strict_issues) > 20 or len(legacy_done) > 20}
+        from beyin_v3_projections import bounded_rows
+        return bounded_rows(records, strict_issue=('strict_issues', strict_issues), legacy_done=('legacy_done', legacy_done))
 
     def validity_health(self):
         """Report `validity: rejected` that has no effect because the record is not an inference or preference,
@@ -1558,10 +1567,15 @@ class SyncEngine:
                    for record in records
                    if record.get('validity') == 'rejected' and not _rejection_kind(record)]
         dependents, ambiguous = rejected_dependents(records)
-        return {'ignored_rejection_count': len(ignored), 'ignored_rejections': ignored[:20],
-                'rejected_dependent_count': len(dependents), 'rejected_dependents': dependents[:20],
-                'ambiguous_rejected_link_count': len(ambiguous), 'ambiguous_rejected_links': ambiguous[:20],
-                'truncated': len(ignored) > 20 or len(dependents) > 20 or len(ambiguous) > 20}
+        from beyin_v3_projections import bounded_rows, private_sources
+        hidden = private_sources(records)
+        # `link` is the citing note's own text; where it leads is not named when that note is private.
+        dependents = [{key: value for key, value in row.items() if not key.startswith('rejected_')}
+                      if row['rejected_source'] in hidden else row for row in dependents]
+        ambiguous = [dict(row, candidates=[source for source in row['candidates'] if source not in hidden]) for row in ambiguous]
+        return bounded_rows(records, ignored_rejection=('ignored_rejections', ignored),
+                            rejected_dependent=('rejected_dependents', dependents),
+                            ambiguous_rejected_link=('ambiguous_rejected_links', ambiguous))
 
     def review_health(self, today=None, source_verified=False):
         return review_health(self.store, today, source_verified)
@@ -1570,8 +1584,8 @@ class SyncEngine:
         """Report supersedes values that retire nothing: unresolved, ambiguous, the note itself or a cycle."""
         with self.store._connect() as db:
             records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')]
-        dead = resolve_supersedes(records)[1]
-        return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
+        from beyin_v3_projections import bounded_rows
+        return bounded_rows(records, dead=('dead', resolve_supersedes(records)[1]))
 
     @staticmethod
     def _check_text_fields(text, metadata):
@@ -2093,7 +2107,7 @@ class SyncEngine:
             names = sorted(os.listdir(receipts_dir))
         except (ValueError, OSError) as exc:
             return [{'source': 'receipts', 'reason': str(exc)}], []
-        warnings, conflicts = [], []
+        warnings, conflicts, relinked = [], [], {}
         known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
         forgotten = set()
         for name in names:
@@ -2150,15 +2164,24 @@ class SyncEngine:
                     # Indexed receipts stay authoritative, but a source that no longer matches them means
                     # another device wrote the same event_id and a merge kept its file (#205).
                     old = known[name]
-                    if (_receipt_lf(old['summary']), old['refs'], old.get('links')) != (_receipt_lf(event['summary']), event['refs'], event.get('links')):
+                    if ((_without_link_targets(old['summary']), old['refs'], old.get('links')) !=
+                            (_without_link_targets(event['summary']), event['refs'], event.get('links'))):
                         conflicts.append({'source': rel, 'kind': 'receipt_divergence',
                                           'reason': 'receipt source differs from indexed receipt; event_id reused on another device'})
+                    elif event['summary'] != old['summary']:
+                        # Obsidian updated a link here after its note was renamed or moved: the row follows the source.
+                        db.execute('UPDATE receipts SET payload=? WHERE id=?',
+                                   (_json(dict(old, summary=event['summary'])), old['event_id']))
+                        relinked[rel] = (old['summary'], event['summary'])
                     continue
                 db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
             except (ValueError, OSError, UnicodeError, RecursionError, sqlite3.DataError) as exc:
                 # One statement, so a refused INSERT wrote nothing; nested JSON raises RecursionError.
                 warnings.append({'source': rel, 'reason': 'frontmatter nested too deeply'
                                  if isinstance(exc, RecursionError) else str(exc)})
+        import beyin_v3_projections as projections
+        if relinked and hasattr(projections, 'follow_relinked_views'):  # interrupted upgrade
+            projections.follow_relinked_views(self, db, relinked)
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
         if warnings or time.time_ns() - stat.st_mtime_ns <= 2_000_000_000:
@@ -2214,6 +2237,11 @@ class SyncEngine:
                 # RecursionError: a stored value nested deeper than this stack can decode.
                 reason = 'homepage data nested too deeply' if isinstance(exc, RecursionError) else str(exc)
                 outcome = {'updated': 0, 'conflicts': [], 'warnings': [{'reason': reason}]}
+            try:
+                from beyin_v3_homepages import remember_open
+                remember_open(self.store, outcome)
+            except (ImportError, ValueError, sqlite3.Error):
+                pass  # only doctor reads it; the result below still says it
             if outcome['updated'] or outcome['conflicts'] or outcome['warnings']:
                 result['workspace_homepages'] = outcome
                 if outcome['conflicts'] or outcome['warnings']:
@@ -2857,7 +2885,9 @@ class SyncEngine:
             )
         _refuse_configuration_source(source)
         if len(parts) >= 2 and folded[0] not in NOTE_CREATE_RESERVED_ROOTS:
-            if parts[0] in ('notes', 'knowledge'):
+            # A vault whose own folder is spelled Notes/ keeps it; note_create resolves notes/ to it.
+            if folded[0] in ('notes', 'knowledge') and (
+                    parts[0] == folded[0] or parts[0] in os.listdir(self.root)):
                 return
             from beyin_v3_projects import candidate_project_folders
             candidates = candidate_project_folders(self.root)
@@ -2912,7 +2942,14 @@ class SyncEngine:
         self._check_note_create_source(source)
         self._check_note_create_path(source)
         metadata = dict(metadata or {})
-        from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs
+        from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs, source_path
+        # On macOS and Windows another letter case of an existing folder opens that folder. Write and
+        # read back under its stored spelling, as note-edit does; the index knows no other.
+        refuse_unicode_alias(self.root, source)
+        source = source_path(self, source).relative_to(self.root).as_posix()
+        # Still another case after that: this disk keeps the two apart. A registered folder gets no second one.
+        if self._workspace_allows_note_create(source, source.split('/')):
+            self._refuse_note_create_alias(source)
         # The key and refs may also arrive in metadata; the key never reaches frontmatter.
         for field, value in (('idempotency_key', idempotency_key), ('evidence_refs', evidence_refs)):
             if value is not None and metadata.get(field, value) != value:
@@ -3065,7 +3102,8 @@ class SyncEngine:
         if not row:
             raise RevisionConflict('created task missing from projection')
         record = json.loads(row[0])
-        if any(record.get(key) != value for key, value in metadata.items()) or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
+        # Not the revision: sync lifts the id of a deleted task above its old one (#762). The hash proves the file.
+        if any(record.get(key) != value for key, value in metadata.items() if key != 'revision') or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
             raise RevisionConflict('created task metadata or source readback mismatch')
         self._record_redactions(redacted)
         return dict(record, redacted=redacted, secrets_redacted=redacted, **self._created_report(result, source))

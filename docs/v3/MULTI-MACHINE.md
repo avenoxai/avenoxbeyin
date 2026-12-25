@@ -631,8 +631,9 @@ Git for Windows varsayılanı `core.autocrlf=true`, `.gitattributes` ile sabitle
 receipt dosyalarını CRLF olarak çıkarabilir. Güncel motor yeni özetleri LF ile yazar,
 CRLF/CR/LF farkını aynı receipt kabul eder ve eski kaynak dosyayı yeniden yazmaz.
 3.12.0 ve öncesinin CRLF çıkışını okurken indekste bıraktığı son CR de aynı receipt sayılır.
-Gerçek özet, refs veya links değişiklikleri hala çakışmadır. Eski istemcilerde
-satır sonu farkı `event id collision` hatasına yol açabilir.
+Gerçek özet, refs veya links değişiklikleri hala çakışmadır. Yalnız bir not bağlantısının
+hedefi değiştiyse çakışma sayılmaz ([ayrıntı](RUNTIME.md#receipt-görünümü-çakışması-ve-kurtarma)).
+Eski istemcilerde satır sonu farkı `event id collision` hatasına yol açabilir.
 
 `doctor`, Git deposunda `core.autocrlf=true` iken `receipts/` için `-text` veya `eol=lf`
 yoksa `receipt_line_endings.warning` bildirir. Bu bilgi durum değiştirmez ve dosyalara

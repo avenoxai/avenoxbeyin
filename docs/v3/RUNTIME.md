@@ -53,7 +53,7 @@ Dosya (izni 0600) iki yoldan oluşur. Birincisi, Claude Code, Antigravity, Pi, C
 
 Bir `write_log` satırı şunları tutar: `operation` ve `ordinal` (bir teslimatın bir yazımı; tekrar gelen teslimat ikinci satır eklemez), hook kuyruğundaki gibi karmalanmış oturum, `harness`, `at`, `kind` (komutun istediği yazım için `cli`, komut sırasındaki ana sayfa yenilemesi için `refresh`, editör gözlemi için `editor`), kasaya göre yolun karması ve yazımdan önceki ile sonraki baytların karması. Yol ve metin tutulmaz. Kasa dışında oturum, global köprünün cwd ad alanıyla karmalanır. Köprünün dış projede açtığı bir oturum komutu kasa içinde çalıştırırsa satır yine köprünün o oturuma verdiği anahtarla yazılır (#1738). Codex için CLI, ortamda varsa `CODEX_THREAD_ID`, OpenCode için `OPENCODE_SESSION_ID` değerini kullanır. Claude, Pi, Antigravity, Codex ve OpenCode oturum kimliklerinden birkaçı birlikte varsa yazan belli değildir ve CLI yazım satırı eklenmez. Komut kaynağı değiştirdikten sonra hata verse de (örneğin `NotePartialWrite`) o yazımın satırı yazılır. Anahtarlı tekrar, değişmeyen düzenleme, yalnız indekslenen dosya ve `mutation-queue` tekrarı satır eklemez.
 
-Editör gözlemi, PostToolUse yükü dosya yolunu verdiğinde oluşur (Claude Code `Write`/`Edit`, Codex `apply_patch`; çağrı başına en çok 20 yol, dosya başına en çok 8 MB okunur). Hook yalnız taramanın okuyacağı notlar için göreli yolun ve baytların karmasını kuyruğa koyar; işçi bunu önceki karması olmayan bir `editor` satırı olarak yazar. Bilinen iki sınır var. Global köprü üzerinden kasa dışındaki bir projeden kasa dosyasına yapılan editör düzenlemesi gözlenmez; aynı projeden CLI yazımı gözlenir. Büyük ve küçük harfe duyarsız bir diskte editörün verdiği yol notun kayıtlı yazımından farklıysa (örneğin `NOTES/` ile `notes/`) gözlem hiçbir nota bağlanmaz. İki durumda da sonuç gözlem yokluğudur, yanlış bir not değildir.
+Editör gözlemi, PostToolUse yükü dosya yolunu verdiğinde oluşur (Claude Code `Write`/`Edit`, Codex `apply_patch`; çağrı başına en çok 20 yol, dosya başına en çok 8 MB okunur). Hook yalnız taramanın okuyacağı notlar için göreli yolun ve baytların karmasını kuyruğa koyar; işçi bunu önceki karması olmayan bir `editor` satırı olarak yazar. Bilinen iki sınır var. Global köprü üzerinden kasa dışındaki bir projeden kasa dosyasına yapılan editör düzenlemesi gözlenmez; aynı projeden CLI yazımı gözlenir. Büyük ve küçük harfe duyarsız bir diskte editörün verdiği yol notun kayıtlı yazımından farklıysa (örneğin `NOTES/` ile `notes/`) gözlem hiçbir nota bağlanmaz. İki durumda da sonuç gözlem yokluğudur, yanlış bir not değildir. Yalnız Unicode biçimi farklıysa (Finder `ç` harfini `c` ve çengel olarak saklar, istemci tek harf yazar) gözlem dosyanın kayıtlı adına bağlanır; receipt'teki ad da aynı dosyayı açıyorsa o notun kanıtını verir.
 
 Yazım satırı eklenirken 30 günü geçen yazım satırlarından, receipt bağlamı eklenirken de süresi dolmuş receipt bağlamlarından bir parti silinir. Son kayıttan bu yana yarım yıldan uzun bir boşluk varsa eski satırlar yeni tarih bir gün boyunca geçerli kalana kadar bekler; saati bir gün ileri yıl gösteren bilgisayar kaydı boşaltmaz. İşçinin günlük bakımı ve `state-compact` iki türü de temizler. Sayılar `write_log_removed` ve `state-compact --dry-run` içindeki `write_log_prunable` alanındadır. `state-compact` bu dosyayı VACUUM etmez; silinen sayfalar yeniden kullanılır.
 
@@ -421,7 +421,9 @@ görmek için bayraksız `project-scope list` kullan.
   sonuyla çözülür; kod blokları ve satır içi kod sayılmaz. Hassas, arşiv (`📦 900-Archive`,
   `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; hedef dosya
   diskte varsa böyle bir nota giden bağlantı `broken_links` yerine
-  `withheld_targets_count` içinde sayılır. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
+  `withheld_targets_count` içinde sayılır. Hassas veya arşiv klasöründeki ekler (PDF, resim gibi) ve
+  adı nedeniyle okunmayan `AGENTS.md`, `Codex.md`, `Setup.md` gibi dosyalar için de aynısı geçerlidir.
+  İstisna: kökteki `receipts/` klasörünün üst seviyesinde
   bulunan düz `.md` receipt dosyalarına tam vault yoluyla verilen bağlantı çözülür; receipt
   gövdesi okunmaz ve `#başlık` bölümü doğrulanmaz. Receipt dosyaları tarama/MOC listesine
   girmez; yalın ad veya olmayan receipt hâlâ kırık sayılır. Sayılar her zaman tam döner; listeler en fazla 100 kayıt
@@ -453,9 +455,10 @@ görmek için bayraksız `project-scope list` kullan.
   noktalı Unicode `i̇` hem düz `i` kabul edilir. Wikilinkler başlık metniyle eşleşir.
   `[[not#^kimlik]]` blok bağlantısı hedef nottaki satır sonu `^kimlik` işaretiyle eşleşir.
 - `moc [--folder knowledge] [--file MOC.md]` yalnız hedef klasördeki düz bir `.md` dosyasına
-  yazar. `CLAUDE.md`, `AGENTS.md`, `Kurallar.md` gibi talimat, companion veya kural dosyası
-  adları kabul edilmez. Dosya yoksa oluşturur. Varsa yalnız tek bir `<!-- beyin-moc:start -->` ve
-  `<!-- beyin-moc:end -->` çifti taşıdığında ve yalnız bu iki işaretin arasını yeniden üretir;
+  yazar; klasör başlıkları ve notlar Türk alfabesine göre sıralanır. `CLAUDE.md`, `AGENTS.md`,
+  `Kurallar.md` gibi talimat, companion veya kural dosyası adları kabul edilmez. Dosya yoksa
+  oluşturur. Varsa yalnız tek bir `<!-- beyin-moc:start -->` ve `<!-- beyin-moc:end -->`
+  çifti taşıdığında ve yalnız bu iki işaretin arasını yeniden üretir;
   işaretsiz dosyaya dokunmaz. Dizinin görüneceği yere işaret çiftini elle ekle. MOC yalnız
   kendi okuyucularının da görebildiği notları listeler: notun proje kapsamı (`project` alanı
   veya `.beyin-projects.json` klasörü) MOC dosyasının kapsamıyla aynı olmalı, görünürlüğü
@@ -508,6 +511,13 @@ güncel biçimle değiştirilir. Saat dilimi, başka bir üretici biçimi veya e
 nedeniyle bu kanıt kurulamıyorsa görünüm korunur; aşağıdaki açık kurtarma komutunu
 kullanın. Aynı kontrol eski günlük düzenine ait takip edilen görünümün kaldırılmasında
 da geçerlidir.
+
+Bir not Obsidian'da yeniden adlandırılınca ya da taşınınca Obsidian, eski receipt'lerdeki
+ve görünümlerdeki `[[bağlantı]]` hedefini de günceller. Receipt kaynağında yalnız not
+bağlantısının hedefi değiştiyse bu bir çakışma sayılmaz: indeks kaynağı izler, bağlam ve
+geçmiş açık kalır. Görünümde de yalnız aynı bağlantılar değiştiyse görünüm yenilenmeye
+devam eder. Bağlantının görünen metni, web adresi veya özetin başka bir yeri değiştiyse
+çakışma eskisi gibi bildirilir.
 
 Takip edilen veya mevcut receipt'lerin üreteceği görünüm, başlığı silinse bile kaynak
 not olarak dizine eklenmez. Aynı dosyanın sabit bağlantıları da dışlanır. Önceden

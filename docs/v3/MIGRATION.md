@@ -291,7 +291,10 @@ for example `🏰 300-Projects/<project>/Kurallar.md`, `🚀 Projeler/<project>/
 folder registered in `.beyin-workspaces.json` (`rules_file`, `note_roots`) or
 `.beyin-projects.json`, and refuses an existing destination. A project or workspace
 path must use the spelling already on disk (letter case and Unicode form); a missing
-project parent is not created. `knowledge/v3/`, the generated knowledge view, is now refused
+project parent is not created. Under `notes/` and `knowledge/`, on a disk that ignores
+letter case (the macOS and Windows default), another letter case of an existing folder is
+that folder: the note is written there, and `source` in the answer is the spelling on disk,
+as with `note-edit`. `knowledge/v3/`, the generated knowledge view, is now refused
 like `tasks/`, `receipts/` and `daily/v3/` (3.18.0 created a note there); those paths need
 their dedicated command. It does not invent facts or overwrite existing prose.
 `note-create`, `task-create` and a creating `note-edit` also refuse, before writing
@@ -300,7 +303,8 @@ device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, also wit
 extension), `<>:"|?*` or control characters, a backslash, a folder or file name
 ending in a dot or space, a name over 255 UTF-8 bytes, a source over 512 UTF-8
 bytes, and another Unicode form (NFC/NFD) of a folder or file that already exists.
-Existing files keep their names; reading and editing them is unchanged.
+Existing files keep their names; `note-read` and `note-edit` still open them, on macOS
+and Linux also in a folder whose name ends in a dot (`Örnek A.Ş./plan.md`).
 Use normal deliberate source editing for subsequent revisions. Private source
 metadata continues to control retrieval; `visibility: private` is excluded from
 internal/public context. Migration is not permission to expose Companion data.

@@ -121,6 +121,7 @@ koruma değildir; üst klasörlerin yer değiştirmesi gibi yarışlar kapsanmaz
 
 Bir skill'i kaldırmak için `.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki klasörünü
 **birlikte** sil. Eşitleme onu geri getirmez; yalnız birini silersen eşitleme o ad için çakışma bildirir.
+Klasörler silindiğinde boşa düşen, eşitlemenin kendi kurduğu bağları eşitleme kaldırır.
 
 ## Hangi öğe nasıl girer
 

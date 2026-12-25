@@ -952,6 +952,29 @@ class BridgeKapiTest(Base):
         self.assertEqual(data['delivery'], 'unknown')
         self.assertTrue(self.cli('durum', '--json').stdout.isascii())
 
+    def test_piped_answers_are_utf8_under_a_legacy_windows_code_page(self):
+        # Until 3.15 Python gives a Windows pipe the ANSI code page: cp1254 on a Turkish system, cp1252,
+        # which has no ş, ı or ğ, on an English one. The beyin-bagla skill has the agent read these
+        # answers through such a pipe, without --human.
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 's-1'), 'Çiğdem siparişi ığdır şubesine geçti')
+
+        def run(code_page, *arguments):
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments], cwd=self.app,
+                                  env=dict(self.env, PYTHONIOENCODING=code_page), stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=120)
+            return done.returncode, done.stdout, done.stderr
+
+        self.assertIn('Çiğdem siparişi ığdır şubesine geçti', run('utf-8', 'kapi', 'baglam')[1].decode('utf-8'))
+        for arguments in (('kapi', 'baglam'), ('kapi', 'baglam', str(self.other)), ('durum',), ('durum', '--json'),
+                          ('ayir', str(self.other)), ('bagla', '--help'), ('web', 'durum')):
+            expected = run('utf-8', *arguments)
+            for code_page in ('cp1254', 'cp1252'):
+                with self.subTest(arguments=arguments, code_page=code_page):
+                    self.assertEqual(run(code_page, *arguments), expected)
+
     def test_codex_uses_the_grant_until_unlinked(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'codex').returncode, 0)
         (self.vault / 'projects' / self.app.name).mkdir(parents=True, exist_ok=True)

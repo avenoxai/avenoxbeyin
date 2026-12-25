@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -303,6 +304,22 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertIn('Fatura ödemesini tamamla', sec_attention)
         self.assertIn('2020-01-15', sec_attention)
         self.assertNotIn('Kapalı eski görev', text)
+
+    def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
+        _, vault, _, env = self._make_vault()
+        words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        for due in ('2020-01-15', '2999-01-15'):
+            for number, word in enumerate(reversed(words)):
+                (vault / 'tasks' / f'{due}-{number}.md').write_text(
+                    f'---\nid: gorev-{due}-{number}\nkind: task\ntitle: {word} {due[:4]}\nstatus: active\n'
+                    f'due_at: {due}\nrevision: 1\n---\nİş.\n', encoding='utf-8')
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        text = done.stdout.decode('utf-8')
+        for year in ('2020', '2999'):
+            with self.subTest(year=year):
+                self.assertEqual(re.findall(r'"(\w+) ' + year + '"', text), words)
 
     def test_empty_vault_shows_all_three_headings_with_calm_turkish_sentences(self):
         _, vault, _, env = self._make_vault()
