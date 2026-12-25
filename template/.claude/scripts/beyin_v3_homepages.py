@@ -15,7 +15,16 @@ import sqlite3
 import tempfile
 from urllib.parse import quote
 
-from beyin_v3 import BLOCKED_SCOPE, _trusted_record, _status_allowed, read_project_scopes, record_scope, resolve_supersedes
+from beyin_v3 import (
+    BLOCKED_SCOPE,
+    _trusted_record,
+    _status_allowed,
+    effective_visibility,
+    read_project_scopes,
+    record_scope,
+    resolve_supersedes,
+    sensitive_source,
+)
 from beyin_v3_notes import NoteConflict, locked, source_path, require_utf8_values
 from beyin_v3_sync import atomic, parse, render
 try:
@@ -115,12 +124,14 @@ def _scope(metadata, source, scopes):
 
 
 def _eligible(home, source, page, path, scopes, *, check_remote=True):
-    # Use the same explicit-project precedence and blocked-folder rules as retrieval.
+    # Use the same explicit-project precedence, sensitive-path and blocked-folder rules as retrieval.
+    if sensitive_source(page) or sensitive_source(path):
+        return False
     owner = _scope(home, page, scopes)
     source_owner = _scope(source, path, scopes)
     return (_writable(home) and _writable(source) and not is_projection(source) and owner is not BLOCKED_SCOPE and
             source_owner is not BLOCKED_SCOPE and source_owner == owner and
-            home.get('visibility', 'internal') == source.get('visibility', 'internal') and
+            effective_visibility(home) == effective_visibility(source) and
             (not check_remote or _remote(home) == _remote(source)))
 
 
@@ -188,6 +199,8 @@ def project_records(store, records, available=None):
             for match in matches:
                 binding = _binding(match[1])
                 source = store._source(binding['source'])
+                if sensitive_source(source):
+                    raise ValueError('homepage dependency is under a sensitive directory')
                 check_link(source)
                 dependency = sources.get(source)
                 if (dependency is None or source == page or
