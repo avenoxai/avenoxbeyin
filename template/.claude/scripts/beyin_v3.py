@@ -18,7 +18,6 @@ import re
 import sqlite3
 import stat
 import sys
-import tempfile
 import time
 from types import SimpleNamespace
 import unicodedata
@@ -1473,7 +1472,6 @@ class _CountCache:
     def save(self):
         if not self.changed:
             return
-        temporary = None
         try:
             version = self.version or _counts_version()
             # Keep other scopes and both filename-salience variants within a bound.
@@ -1484,21 +1482,11 @@ class _CountCache:
             data = json.dumps(dict(version=version, records=entries), ensure_ascii=False, separators=(',', ':'))
             if len(data.encode('utf-8')) > self.MAX_BYTES or self.path.is_symlink():
                 return
-            with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.path.parent,
-                                             prefix='.token-counts-', suffix='.tmp', delete=False) as handle:
-                temporary = handle.name
-                os.chmod(temporary, 0o600)
-                handle.write(data)
-            os.replace(temporary, self.path)
-            temporary = None
-        except (OSError, ValueError):
+            from beyin_v3_files import write_file
+            # A question is waiting: no second attempt while another program holds the cache.
+            write_file(self.path, data.encode('utf-8'), mode=0o600, durable=False, waits=())
+        except (OSError, ValueError, ImportError):
             pass  # a missing, unwritable or concurrently replaced cache is only slower
-        finally:
-            if temporary:
-                try:
-                    os.unlink(temporary)
-                except OSError:
-                    pass
 
 
 # Stopwords are matched against stems, so Turkish content words had to leave the list:

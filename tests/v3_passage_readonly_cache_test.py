@@ -98,7 +98,7 @@ class ReadOnlyPassageCacheTest(unittest.TestCase):
         self.assertEqual(actual.block_df, expected.block_df)
 
     def test_unwritable_cache_is_only_slower(self):
-        with patch.object(passage, "BUILD_SECONDS", -1.0), patch.object(passage.tempfile, "NamedTemporaryFile",
+        with patch.object(passage, "BUILD_SECONDS", -1.0), patch.object(passage, "write_file",
                                                                        side_effect=PermissionError("read-only state")):
             with self.assertRaises(passage.IndexPending):
                 passage.context_for(self.read_only_store(), "claude", QUERY, strict=True)

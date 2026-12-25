@@ -33,8 +33,18 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
+try:
+    from beyin_v3_files import remove_file, replace_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 RECORD_FILE = 'scheduled-check.json'
 LOCK_FILE = 'scheduled-check.lock'
@@ -85,15 +95,7 @@ def _write(path, value):
     path = Path(path)
     if path.is_symlink():
         raise OSError(path.name + ' must be a regular file')
-    fd, temporary = tempfile.mkstemp(prefix='.scheduled-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(value, out, ensure_ascii=True, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(path, (json.dumps(value, ensure_ascii=True, indent=2) + '\n').encode('utf-8'))
 
 
 def _lock(handle):
@@ -331,7 +333,7 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             if 'text' in notice or 'threads' in notice:
                 _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
             else:
-                (state / NOTICE_FILE).unlink(missing_ok=True)
+                remove_file(state / NOTICE_FILE)
         _write(state / RECORD_FILE, record)
         # A timestamp rounded to a second cannot tell whether this run queued a
         # notice: repeated checks may finish in the same second, and a session
@@ -390,13 +392,13 @@ def session_notice(state):
     try:
         if path.is_symlink():
             return ''
-        os.replace(path, claimed)
+        replace_file(path, claimed)
     except OSError:
         return ''
     try:
         value = _read(claimed) or {}
     finally:
-        claimed.unlink(missing_ok=True)
+        remove_file(claimed)
     lines = ''
     for key, lead in (('text', 'Zamanlanmis denetim dikkat gerektiren bir sonuc buldu; kullaniciya soyle: '),
                       ('threads', 'Zamanlanmis denetim acik konulari saydi; kullaniciya soyle, sormadan konu kapatma: ')):

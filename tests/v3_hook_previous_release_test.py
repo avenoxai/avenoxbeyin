@@ -34,7 +34,7 @@ EVENTS = ('SessionStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'PreCompact
 # Plan fields the previous release did not have. Each is documented in PARTS.md.
 NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
 # Runtime modules added since; every plan writes them.
-NEW_MODULES = {'.claude/scripts/beyin_v3_rehber.py'}
+NEW_MODULES = {'.claude/scripts/beyin_v3_rehber.py', '.claude/scripts/beyin_v3_files.py'}
 GONE_MODULES = {'.claude/scripts/beyin_v3_codex_sources.py'}  # #1255
 RUNNER = '.claude/scripts/beyin_v3_hook.py'
 

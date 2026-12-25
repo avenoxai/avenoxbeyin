@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 V3 = HERE.parent / "research"
 sys.path.extend(map(str,(HERE,V3)))
 import ruya_settings as config
+from ruya_files import write_file
 
 VAULT = config.path("vault")
 SKILL = config.path("skill") if config.SETTINGS else HERE.parents[1]/"ruya"
@@ -63,12 +64,7 @@ def period(mode, now):
 
 
 def atom(p, obj):
-    tmp = p.with_name(uuid.uuid4().hex+".tmp")
-    with tmp.open("x",encoding="utf8") as f:
-        f.write(obj if isinstance(obj,str) else json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp,p)
+    write_file(p, (obj if isinstance(obj,str) else json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False)).encode("utf8"))
 
 
 def load(p):

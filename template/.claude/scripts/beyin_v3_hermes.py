@@ -29,6 +29,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import errno
 import hashlib
+import importlib.util
 import json
 import math
 import logging
@@ -38,6 +39,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 HOOK_TIMEOUT = 20 if os.name == "nt" else 6
 HOOK_TIMEOUT_ENV = "BEYIN_HERMES_HOOK_TIMEOUT"
@@ -123,6 +125,23 @@ def resolve_unattended_platforms(vault=None, state=None):
     return frozenset(effective)
 
 
+def _files():
+    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
+    def load(name):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    try:
+        return load('beyin_v3_files')
+    except FileNotFoundError:  # interrupted update, rollback
+        return SimpleNamespace(write_file=lambda path, data, **_: load('beyin_v3_update').atomic(path, data),
+                               remove_file=lambda path: Path(path).unlink(missing_ok=True))
+
+
 def save_platforms(state, attended=None, unattended=None, reset=False):
     """Save machine-local platform configuration atomically in state.
 
@@ -132,11 +151,7 @@ def save_platforms(state, attended=None, unattended=None, reset=False):
     state.mkdir(parents=True, exist_ok=True)
     path = state / SETTINGS_FILE
     if reset:
-        if path.exists():
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+        _files().remove_file(path)
         return {"attended": [], "unattended": [], "effective_unattended": sorted(DEFAULT_UNATTENDED_PLATFORMS)}
 
     current, _ = read_platforms(state=state)
@@ -158,21 +173,7 @@ def save_platforms(state, attended=None, unattended=None, reset=False):
         "unattended": sorted(new_unattended),
     }
 
-    import tempfile
-    fd, temporary = tempfile.mkstemp(prefix=".hermes-platforms-", dir=state)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            json.dump(data, out, ensure_ascii=False, indent=2)
-            out.write("\n")
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+    _files().write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
     effective = (set(DEFAULT_UNATTENDED_PLATFORMS) - new_attended) | new_unattended
     return {
@@ -282,25 +283,10 @@ def load_turns(state):
 def save_turns(state, sessions):
     """Caller holds _turns_lock across read/modify/write; errors retain dirty memory."""
     data = {"schema": 2, "sessions": _recent_turns(sessions, time.time())}
-    import tempfile
-    temporary = None
     state = Path(state)
     if (state / TURNS_FILE).is_symlink():
         raise OSError("turn state must not be a symlink")
-    try:
-        fd, temporary = tempfile.mkstemp(prefix=".hermes-turns-", dir=state)
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            json.dump(data, out, ensure_ascii=False)
-            out.write("\n")
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, state / TURNS_FILE)
-    finally:
-        if temporary and os.path.exists(temporary):
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+    _files().write_file(state / TURNS_FILE, (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def _update_turns(state, sessions, session_id, platform=None, first=False, finalize=False):
@@ -432,20 +418,9 @@ def record_local_context(state, enabled):
     compatibility patch) gets local context; ``doctor`` reads this file. Best effort: a
     state that cannot be written never affects Hermes or the hooks.
     """
-    import tempfile
     try:
-        state = Path(state)
-        fd, temporary = tempfile.mkstemp(prefix=".hermes-local-context-", dir=state)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"enabled": bool(enabled), "at": time.time(), "module_sha256": LOADED_SHA256}, handle)
-            os.replace(temporary, state / LOCAL_CONTEXT_FILE)
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        value = {"enabled": bool(enabled), "at": time.time(), "module_sha256": LOADED_SHA256}
+        _files().write_file(Path(state) / LOCAL_CONTEXT_FILE, json.dumps(value).encode("utf-8"), durable=False)
     except OSError:
         pass
 

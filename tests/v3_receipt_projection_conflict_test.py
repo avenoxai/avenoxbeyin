@@ -476,12 +476,12 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
             'receipts/' + hashlib.sha256(b'seed').hexdigest() + '.md'
         ]}), encoding='utf-8')
-        unlink = Path.unlink
+        unlink = os.unlink
         def deny(path, *args, **kwargs):
-            if path == view:
+            if Path(path) == view:
                 raise PermissionError('User view cannot be removed')
             return unlink(path, *args, **kwargs)
-        with patch.object(Path, 'unlink', deny):
+        with patch('os.unlink', deny):
             result = engine.sync(recover_views=True)
         self.assertEqual(result['status'], 'degraded')
         self.assertTrue(any(w.get('kind') == 'receipt_view' for w in result['warnings']))

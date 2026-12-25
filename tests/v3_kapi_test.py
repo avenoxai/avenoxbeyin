@@ -1050,14 +1050,14 @@ class BridgeKapiTest(Base):
     def test_a_busy_skill_can_be_removed_on_the_next_uninstall(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'codex').returncode, 0)
         skill = kapi.skill_path('codex')
-        unlink = Path.unlink
+        unlink = os.unlink
 
         def busy(path, *args, **kwargs):
-            if path == skill:
+            if Path(path) == skill:
                 raise PermissionError('busy')
             return unlink(path, *args, **kwargs)
 
-        with patch.object(Path, 'unlink', busy):
+        with patch.object(os, 'unlink', busy):
             first = kapi.uninstall(self.state, self.vault)
         self.assertEqual(first['status'], 'partial')
         self.assertIn({'skill': str(skill), 'reason': 'unreadable'}, first['kept'])

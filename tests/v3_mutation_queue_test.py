@@ -917,7 +917,7 @@ class MutationQueueTest(unittest.TestCase):
         from unittest.mock import patch
         import beyin_v3_sync
         mutation.enqueue_mutation(self.state, 'note_create', 'notes/win.md', {'text': 'win'})
-        with patch.object(beyin_v3_sync, '_safe_replace', wraps=beyin_v3_sync._safe_replace) as safe:
+        with patch.object(os, 'replace', wraps=os.replace) as safe:
             mutation.replay_mutations(self.vault, self.state, self.sync)
         self.assertIn(self.state / mutation.MUTATION_QUEUE_FILE, [Path(call.args[1]) for call in safe.call_args_list])
         self.assertFalse(list(self.state.glob('.mqueue-*')))

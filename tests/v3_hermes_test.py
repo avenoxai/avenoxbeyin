@@ -752,7 +752,7 @@ class HermesHarnessTest(unittest.TestCase):
     def test_platform_reset_reports_write_failure(self):
         self.state.mkdir(parents=True, exist_ok=True)
         self.module.save_platforms(self.state, attended=['slack'])
-        with patch.object(Path, 'unlink', side_effect=PermissionError('locked')):
+        with patch.object(os, 'unlink', side_effect=PermissionError('locked')):
             with self.assertRaises(PermissionError):
                 self.module.save_platforms(self.state, reset=True)
 

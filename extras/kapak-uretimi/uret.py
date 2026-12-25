@@ -1289,6 +1289,48 @@ def ajan_ciktisi(path):
     return data, ''
 
 
+# beyin_v3_files.py ile aynı kalır (tests/v3_file_writes_test.py denetler): bu dosya tek başına da çalışır.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
+    """
+    for attempt, wait in enumerate((*waits, None)):
+        looking = attempt > 0 and recheck is not None
+        try:
+            if looking:
+                recheck()
+                looking = False
+            return operation(*paths)
+        except PermissionError as exc:  # while looking: the file cannot even be read yet
+            if os.name != 'nt' or not looking and getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
 def yerine_yaz(path, data):
     """Aynı klasörde yeni, tahmin edilemeyen adlı bir dosyaya yaz, sonra yerine taşı: hedefte duran bir
     bağlantı izlenmez (bağlantının kendisi değişir), yarım dosya kalmaz."""
@@ -1299,7 +1341,7 @@ def yerine_yaz(path, data):
     try:
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
-        os.replace(tmp, path)
+        _patiently(os.replace, tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

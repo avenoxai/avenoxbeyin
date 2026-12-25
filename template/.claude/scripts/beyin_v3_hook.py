@@ -48,6 +48,19 @@ import sys
 sys.dont_write_bytecode = True
 import time
 import uuid
+
+try:
+    from beyin_v3_files import remove_file, rename_file, replace_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import rename as rename_file, replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
@@ -233,55 +246,9 @@ def is_synthetic_prompt(payload):
     return is_harness_text(prompt_text(payload))
 
 
-def _read_only(path):
-    """True only for a file that carries the Windows read-only attribute.
-
-    Read from the file's own attributes: os.access also answers False for a target it cannot
-    query at all, such as one pending deletion, and that one is worth a retry.
-    """
-    try:
-        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
-    except (OSError, AttributeError):
-        return False
-
-
-def _safe_replace(source, destination):
-    """os.replace, retried briefly only for a Windows sharing violation.
-
-    An antivirus scan, the search indexer or an editor can hold the target open for a few
-    milliseconds there (WinError 5/32/33): four retries, 225 ms in all. A POSIX
-    PermissionError is a real EACCES/EPERM and is raised at once, as is any other error and
-    WinError 5 for a read-only target, which no wait will lift (#230).
-    """
-    attempts = 5 if os.name == "nt" else 1
-    for attempt in range(attempts):
-        try:
-            os.replace(source, destination)
-            return
-        except PermissionError as exc:
-            if (attempt == attempts - 1 or getattr(exc, "winerror", None) not in (5, 32, 33)
-                    or _read_only(destination)):
-                raise
-            time.sleep(0.015 * (2 ** attempt))
-
-
 def atomic(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    try:
-        with temporary.open("w", encoding="utf-8") as out:
-            json.dump(data, out, ensure_ascii=False)
-            out.flush()
-            os.fsync(out.fileno())
-        _safe_replace(temporary, path)
-    except BaseException:
-        # A refused replace (a Windows sharing violation, a read-only target) or a failed
-        # write must not leave its copy in the state folder for good (#585).
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
-        raise
+    write_file(path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
 
 def permission_refused(exc):
@@ -833,7 +800,7 @@ def _queue_cli_edit(flag, vault, state, payload, harness="claude", grant_origin=
             return
         except (OSError, ValueError, AttributeError):
             at = None
-        flag.unlink(missing_ok=True)
+        remove_file(flag)
         valid = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 < at <= time.time()
         _queue_observed_edit(vault, state, payload, harness, "cli", at=float(at) if valid else None,
                              grant_origin=grant_origin)
@@ -889,7 +856,7 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
             return None
         atomic(marker, {"at": window})
     if deferred:
-        pending.unlink(missing_ok=True)
+        remove_file(pending)
         return {"context": "Reminder from the previous turn: " + reason}
     if harness == "antigravity":
         return {"decision": "continue", "reason": reason}
@@ -966,9 +933,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 optout.touch()
                 done.touch()
                 kdone.touch()
-                edited.unlink(missing_ok=True)
-                pending_receipt.unlink(missing_ok=True)
-                pending_knowledge.unlink(missing_ok=True)
+                remove_file(edited)
+                remove_file(pending_receipt)
+                remove_file(pending_knowledge)
                 return None
             if not deferred or not (pending_receipt.is_file() or pending_knowledge.is_file()):
                 return None
@@ -988,8 +955,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         continued = payload.get("stop_hook_active") is True
         if not edited.exists():
             if next_prompt or continued:
-                pending_receipt.unlink(missing_ok=True)
-                pending_knowledge.unlink(missing_ok=True)
+                remove_file(pending_receipt)
+                remove_file(pending_knowledge)
                 return None
             # The global bridge keeps its editor-only window (#500): no transcript read there.
             shell = _shell_edit(payload, vault, state, harness) if bridge_cli is None else None
@@ -1004,7 +971,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         receipts = _get_session_receipts(db_path, harness, session, since, session_id)
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
-                pending_knowledge.unlink(missing_ok=True)
+                remove_file(pending_knowledge)
                 return None
             if not continued and not _reminded(done, since):
                 # Keep the edit window so a later Stop can check a new receipt for learning.
@@ -1023,7 +990,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             return None
 
         if deferred:
-            pending_receipt.unlink(missing_ok=True)
+            remove_file(pending_receipt)
         if next_prompt and not pending_knowledge.is_file():
             return None
 
@@ -1051,8 +1018,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                                                 window=since)
 
         if deferred:
-            pending_knowledge.unlink(missing_ok=True)
-        edited.unlink(missing_ok=True)  # later edits open a new window
+            remove_file(pending_knowledge)
+        remove_file(edited)  # later edits open a new window
         return None
     except Exception:
         return None  # fail open: never block Stop on a bookkeeping error
@@ -1249,7 +1216,7 @@ def drain_queue(vault, state, maintenance=False):
                 # Keep the original bytes outside the pending glob. A read I/O
                 # failure, unlike malformed data, remains eligible for retry.
                 try:
-                    path.rename(path.with_suffix('.' + uuid.uuid4().hex + '.invalid'))
+                    rename_file(path, path.with_suffix('.' + uuid.uuid4().hex + '.invalid'))
                 except FileNotFoundError:
                     continue
                 quarantined += 1
@@ -1302,7 +1269,7 @@ def drain_queue(vault, state, maintenance=False):
     source_conflicts = SyncEngine._write_blockers(result)
     if (result.get("status") in ("ok", "succeeded", "synced", "degraded")
         or (result.get("status") == "conflict" and not source_conflicts)) and not source_conflicts:
-        (state / "hook-error.json").unlink(missing_ok=True)
+        remove_file(state / "hook-error.json")
         processed = 0
         # Acknowledge under the index's writer lock. On Windows two workers that both open a
         # queued file before either moves it can both "succeed" (the second rename follows the
@@ -1312,7 +1279,7 @@ def drain_queue(vault, state, maintenance=False):
             for path in events:
                 (state / "hook-done").mkdir(parents=True, exist_ok=True)
                 try:
-                    os.replace(path, state / "hook-done" / path.name)
+                    replace_file(path, state / "hook-done" / path.name)
                 except FileNotFoundError:
                     continue  # Another worker already atomically acknowledged this event.
                 processed += 1
@@ -1661,7 +1628,7 @@ def _consume_antigravity_notice(state, conversation, max_age=ANTIGRAVITY_NOTICE_
         if text is None:
             return ''
         try:
-            path.unlink(missing_ok=True)
+            remove_file(path)
         except OSError:
             pass
         return text

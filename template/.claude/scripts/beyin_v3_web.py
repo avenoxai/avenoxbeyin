@@ -65,6 +65,12 @@ import unicodedata
 import urllib.parse
 import webbrowser
 
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 import beyin_v3_releases as releases
 import beyin_v3_web_ui as ui
 
@@ -866,15 +872,7 @@ def write_running(state, server):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = {'schema': 1, 'port': server.port, 'pid': os.getpid(), 'token': server.token,
             'read_only': server.read_only, 'started_at': int(time.time())}
-    handle, temporary = tempfile.mkstemp(prefix='.running-', dir=path.parent)
-    try:
-        with os.fdopen(handle, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream)
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(path, json.dumps(data).encode('utf-8'), mode=0o600, durable=False)
 
 
 def clear_running(state, token=None):

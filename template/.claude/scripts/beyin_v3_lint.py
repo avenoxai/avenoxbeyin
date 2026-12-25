@@ -12,13 +12,20 @@ import posixpath
 from pathlib import Path
 import re
 import stat
-import tempfile
 import time
 import unicodedata
 import urllib.parse
 
 from beyin_v3_index import dir_key
 from beyin_v3_source_paths import EXCLUDED_FILES as EXCLUDED_FILE_NAMES
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, *, before_replace=None, **_):
+        from beyin_v3_update import atomic
+        if before_replace is not None:
+            before_replace(path)
+        atomic(path, data)
 
 # ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
 # Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
@@ -928,20 +935,6 @@ def _snapshot(path):
     return data, (hashlib.sha256(data).hexdigest(), before.st_mtime_ns, before.st_size, before.st_ino)
 
 
-def _rename(source, destination):
-    from beyin_v3_sync import _safe_replace
-    _safe_replace(source, destination)
-
-
-def _write_temporary(directory, data):
-    fd, temporary = tempfile.mkstemp(prefix=".beyin-moc-", suffix=".tmp", dir=directory)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    return temporary
-
-
 def _read_held(fd):
     """((mtime, size), bytes) of the file behind an open descriptor."""
     after = os.fstat(fd)
@@ -962,10 +955,11 @@ def _replace_if_unchanged(path, data, expected):
     again right before the rename. On POSIX the old file stays open across the rename: an
     in-place save that lands in the remaining window is detected and its bytes put back.
     """
-    temporary = _write_temporary(path.parent, data)
     held = None
-    try:
-        if os.name != "nt":  # Windows cannot rename over a file this process holds open.
+
+    def last_look(_):
+        nonlocal held
+        if os.name != "nt" and held is None:  # Windows cannot rename over a file this process holds open.
             try:
                 held = os.open(path, os.O_RDONLY)
             except FileNotFoundError:
@@ -973,7 +967,9 @@ def _replace_if_unchanged(path, data, expected):
         current = _snapshot(path)
         if current is None or current[1] != expected or (held is not None and os.fstat(held).st_ino != expected[3]):
             raise MocConflict("MOC changed during update; nothing was replaced, rerun moc")
-        _rename(temporary, path)
+
+    try:
+        write_file(path, data, before_replace=last_look)
         if held is not None:
             state = _read_held(held)
             if (*state[0], hashlib.sha256(state[1]).hexdigest()) != (expected[1], expected[2], expected[0]):
@@ -988,19 +984,12 @@ def _replace_if_unchanged(path, data, expected):
                 user = state[1]
                 restored = _snapshot(path)
                 if restored is not None and restored[0] == data:
-                    back = _write_temporary(path.parent, user)
-                    try:
-                        _rename(back, path)
-                    finally:
-                        if os.path.exists(back):
-                            os.unlink(back)
+                    write_file(path, user)
                     raise MocConflict("MOC changed while it was being replaced; the edit was restored, rerun moc")
                 raise MocConflict("MOC changed while it was being replaced; the newest file was kept, rerun moc")
     finally:
         if held is not None:
             os.close(held)
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):

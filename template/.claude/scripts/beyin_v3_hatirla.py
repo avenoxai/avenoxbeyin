@@ -42,6 +42,14 @@ import threading
 import time
 
 sys.dont_write_bytecode = True  # importing the engine must not write __pycache__ into the vault
+try:
+    from beyin_v3_files import _patiently, remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def _patiently(operation, *paths, **_):
+        return operation(*paths)
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 OWNER = 'private'  # the engine's widest audience; passed only from this module, never from a CLI flag
 RESULT_LIMIT = 6
@@ -330,11 +338,10 @@ def _change_log(state, change):
                 handle.write('\n'.join(lines) + '\n')
                 handle.flush()
                 os.fsync(handle.fileno())  # the line survives a crash or power loss after the paste
-            _durable_replace(temporary, path)
+            _patiently(_durable_replace, temporary, path)
             _fsync_directory(path.parent)
         finally:
-            if temporary.exists():
-                temporary.unlink()
+            remove_file(temporary)
 
 
 def reserve(state, result, now=None):

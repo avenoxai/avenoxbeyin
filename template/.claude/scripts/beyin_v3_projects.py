@@ -5,7 +5,6 @@ from pathlib import Path
 import posixpath
 import re
 import sys
-import tempfile
 import unicodedata
 
 try:
@@ -13,6 +12,12 @@ try:
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
     def read_settings_bytes(path):
         return Path(path).read_bytes()
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
 
@@ -257,19 +262,7 @@ def check_project_scopes(vault_root):
 def _save_project_scopes(vault_root, data):
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    fd, temp_path = tempfile.mkstemp(prefix=".beyin-projects-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp_path, path)
-    finally:
-        if os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+    write_file(path, content)
 
 
 def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):

@@ -3283,6 +3283,8 @@ class HookFailOpenTest(unittest.TestCase):
         self.vault.mkdir()
         self.state.mkdir()
         self.env = inherited_env()  # an agent session's BEYIN_V3_SKIP would answer {} before any code under test (#169)
+        sys.path.insert(0, str(SCRIPTS))  # as for the installed hook, whose folder comes first
+        self.addCleanup(lambda: sys.path.remove(str(SCRIPTS)))
 
     def run_hook(self, payload, *extra, state=None):
         return subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(state or self.state),

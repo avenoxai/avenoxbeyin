@@ -179,11 +179,9 @@ def gonder(a):
     gidecek = [k for k in kayitlar if not (ozet.gizli_var(k["metin"]) or ozet.gizli_var(k["onceki"]))]
     with ThreadPoolExecutor(max_workers=6) as ex:
         sonuc = list(ex.map(lambda k: sor(key, adres, k, acici), gidecek))
-    fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as out:
-        for s in sonuc:
-            s.pop("onceki", None)
-            out.write(json.dumps(s, ensure_ascii=False) + "\n")
+    for s in sonuc:
+        s.pop("onceki", None)
+    ozet.yerine_yaz(hedef, "".join(json.dumps(s, ensure_ascii=False) + "\n" for s in sonuc))
     tamam = [s for s in sonuc if s["noul"] is not None]
     print(json.dumps({"sonuc": str(hedef), "mesaj": len(sonuc), "gizli_atlanan": len(kayitlar) - len(gidecek),
                       "hata": len(sonuc) - len(tamam),

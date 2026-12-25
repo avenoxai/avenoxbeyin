@@ -48,13 +48,13 @@ def release(version, marker):
 # Runs the real installer and stops the process for good at its last step, after the cutover
 # receipt, the version stamp and last-update.json are written: a closed terminal or power loss.
 KILLED_INSTALL = r'''
-import os, pathlib, runpy, sys
-real = pathlib.Path.unlink
-def unlink(self, *args, **kwargs):
-    if self.name == 'update-journal.json':
+import os, runpy, sys
+real = os.unlink
+def unlink(path, *args, **kwargs):
+    if os.path.basename(path) == 'update-journal.json':
         os._exit(137)
-    return real(self, *args, **kwargs)
-pathlib.Path.unlink = unlink
+    return real(path, *args, **kwargs)
+os.unlink = unlink
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 '''
@@ -240,12 +240,12 @@ class RecoveryExitsTest(unittest.TestCase):
         writing the new receipt, before the journal records it."""
         (self.state / 'v2-migration.json').unlink()
         real, calls = self.module.atomic, []
-        def atomic(path, data):
+        def atomic(path, data, *recheck):
             if Path(path).name == 'update-journal.json':
                 calls.append(path)
                 if len(calls) == 2:
                     raise OSError('Synthetic interruption after the cutover receipt')
-            return real(path, data)
+            return real(path, data, *recheck)
         with patch.object(self.module, 'atomic', atomic):
             with self.assertRaises(OSError):
                 self.module.update(self.vault, self.state, self.package)
@@ -289,12 +289,12 @@ class RecoveryExitsTest(unittest.TestCase):
         self.installed()
         self.module.update(self.vault, self.state, self.package)
         later = rewrite_zip(self.package, self.base / 'release-3.0.2.zip', release('3.0.2', 'later'))
-        real = Path.unlink
+        real = os.unlink
         def unlink(path, *args, **kwargs):
-            if path.name == 'update-journal.json':
+            if Path(path).name == 'update-journal.json':
                 raise OSError('Synthetic interruption before the journal is removed')
             return real(path, *args, **kwargs)
-        with patch.object(Path, 'unlink', unlink):
+        with patch.object(os, 'unlink', unlink):
             with self.assertRaises(OSError):
                 self.module.update(self.vault, self.state, later)
         self.assertEqual(json.loads((self.state / 'last-update.json').read_text())['to_version'], '3.0.2')

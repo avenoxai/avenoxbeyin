@@ -20,6 +20,11 @@ from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
 import beyin_v3_chat_trace
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
@@ -41,7 +46,7 @@ def goal_setting(state, setting=None):
         except FileExistsError:
             pass
     if setting == 'off':
-        path.unlink(missing_ok=True)
+        remove_file(path)
     try:
         entry = path.lstat()
     except FileNotFoundError:

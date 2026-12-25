@@ -16,7 +16,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import zipfile
 sys.dont_write_bytecode = True
@@ -635,20 +634,6 @@ def encoded_script(command):
         return base64.b64decode(match.group(1), validate=True).decode("utf-16le")
     except (ValueError, UnicodeError):
         return ""
-
-
-def atomic(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".beyin-install-")
-    try:
-        with os.fdopen(fd, "wb") as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
 
 
 def digest(data):
@@ -1576,7 +1561,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             # stops the uninstall before any vault file is touched. A profile whose PATH block was
             # edited is not refused; it is left as it is.
             user_launcher().uninstall_bound(vault)
-            atomic(journal_path, jbytes(journal))
+            updater.atomic(journal_path, jbytes(journal))
             updater._apply(vault, state, journal)
         return result
     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
@@ -2202,6 +2187,10 @@ On an empty local context search, use a configured note-language hint to retry w
         next_manifest["excluded_components"] = sorted(user_excluded)
     else:
         next_manifest.pop("excluded_components", None)
+    # New modules land first and withdrawn ones go last: an install or update that stops half way
+    # never leaves a module beside it without the new one it imports.
+    planned = dict(sorted(planned.items(), key=lambda item: 1 if not item[0].startswith('.claude/scripts/')
+                          else 2 if item[1] is None else 0 if seen.get(item[0]) is None else 1))
     spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     # A missing stamp does not make the vault a new one: read as version 0.0.0, it would replace the
@@ -2314,7 +2303,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if not path.exists():
                 updater.atomic(path, deleted[path])
                 path.chmod(operation['old_mode'])
-        atomic(state/'update-journal.json',jbytes(journal))
+        updater.atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
         if sorted(user_excluded) != stored_excluded:
             exclusions.save_exclusions(vault, user_excluded)

@@ -295,6 +295,16 @@ class StateRetentionTest(unittest.TestCase):
         self.assertFalse(any(path.exists() for path in removed))
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_temp_sweep_finds_what_a_killed_write_file_left_beside_any_state_file(self):
+        removed = [self.stale(self.state / name) for name in
+                   ('.beyin-0123abcd', 'index-generations/.beyin-0123abcd', 'yeni-klasor/.beyin-0123abcd')]
+        kept = [self.stale(self.state / 'yeni-klasor/.beyin-0123abcd-notlar'),
+                self.stale(self.state / 'yeni-klasor/.beyin-4567abcd', age=60),
+                self.stale(self.vault / 'Notlar/.beyin-0123abcd')]
+        self.assertEqual(retention.stale_temp_files(self.state), sorted(removed))
+        self.assertEqual(retention.sweep_temp_files(self.state), len(removed))
+        self.assertTrue(all(path.exists() for path in kept))
+
     def test_antigravity_session_markers_go_after_a_day_and_the_key_stays(self):
         # #903: one marker per Antigravity conversation; without pruning the folder only grew.
         folder = self.state / 'antigravity-sessions'
@@ -517,7 +527,7 @@ class StateRetentionTest(unittest.TestCase):
 
     def test_hook_atomic_removes_its_temp_when_the_write_fails(self):
         target = self.state / 'hook-health.json'
-        with patch.object(hook, '_safe_replace', side_effect=PermissionError(13, 'denied')):
+        with patch.object(os, 'replace', side_effect=PermissionError(13, 'denied')):
             with self.assertRaises(PermissionError):
                 hook.atomic(target, {'at': 1})
         with self.assertRaises(TypeError):

@@ -14,11 +14,18 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 import threading
 import time
 import unicodedata
 import uuid
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, *, before_replace=None, **_):
+        from beyin_v3_update import atomic
+        if before_replace is not None:
+            before_replace(path)
+        atomic(path, data)
 
 LOCAL_DIRECTORY = '.beyin-note-write'
 _HELD_LOCKS = threading.local()
@@ -28,7 +35,7 @@ IDEMPOTENCY_MAX_RECORDS = 256
 IDEMPOTENCY_MAX_AGE = 7 * 24 * 3600
 _IDEMPOTENCY_KEY = re.compile(r'[A-Za-z0-9_-]{1,128}')
 _IDEMPOTENCY_RECORD = re.compile(r'[0-9a-f]{64}\.json')
-_IDEMPOTENCY_TEMPORARY = re.compile(r'\.idempotency-[^/\\]*\.tmp')
+_IDEMPOTENCY_TEMPORARY = re.compile(r'\.beyin-[0-9a-f]{8}|\.idempotency-[^/\\]*\.tmp')  # the second: older releases
 
 
 class NoteConflict(Exception):
@@ -651,24 +658,14 @@ def _request_digest(request):
 
 
 def _save_idempotency(path, details, fingerprint):
-    from beyin_v3_sync import _safe_replace
     _unlinked(path.parent)
     _unlinked(path)
-    fd, temporary = tempfile.mkstemp(prefix='.idempotency-', suffix='.tmp', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(dict(details, request_sha256=fingerprint), out, ensure_ascii=False)
-            out.flush()
-            os.fsync(out.fileno())
+
+    def unlinked_still(_):
         _unlinked(path.parent)
         _unlinked(path)
-        _safe_replace(temporary, path)
-        _fsync_parent(path)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+    write_file(path, json.dumps(dict(details, request_sha256=fingerprint), ensure_ascii=False).encode('utf-8'),
+               before_replace=unlinked_still)
 
 
 def _prune_idempotency(directory, keep, now=None):

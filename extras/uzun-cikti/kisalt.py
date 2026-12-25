@@ -129,13 +129,56 @@ def kanca():
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'updatedToolOutput': {**yanit, 'stdout': kisa}}}))
 
 
+# beyin_v3_files.py ile aynı kalır (tests/v3_file_writes_test.py denetler): bu dosya tek başına da çalışır.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
+    """
+    for attempt, wait in enumerate((*waits, None)):
+        looking = attempt > 0 and recheck is not None
+        try:
+            if looking:
+                recheck()
+                looking = False
+            return operation(*paths)
+        except PermissionError as exc:  # while looking: the file cannot even be read yet
+            if os.name != 'nt' or not looking and getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
 def ayarla(kur):
     """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
     yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
-    ayar = {}
+    ayar, onceki = {}, None
     if os.path.exists(yol):
-        with open(yol, encoding='utf-8-sig') as dosya:
-            ayar = json.load(dosya)
+        with open(yol, 'rb') as dosya:
+            onceki = dosya.read()
+        ayar = json.loads(onceki.decode('utf-8-sig'))
         if not kur and 'uzun-cikti/kisalt.py' not in json.dumps(ayar):
             return
     elif not kur:
@@ -157,9 +200,27 @@ def ayarla(kur):
         del ayar['hooks']
     os.makedirs(os.path.dirname(yol), exist_ok=True)
     gecici = f'{yol}.{os.getpid()}.tmp'
-    with open(os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as dosya:
-        dosya.write(json.dumps(ayar, ensure_ascii=False, indent=2) + '\n')
-    os.replace(gecici, yol)
+
+    def degismedi():  # istemci ayarı beklerken kaydettiyse onunki kalır
+        simdiki = None
+        if os.path.exists(yol):
+            with open(yol, 'rb') as dosya:
+                simdiki = dosya.read()
+        if simdiki != onceki:
+            raise OSError('settings.json bu sırada değişti; yeniden deneyin')
+    tanitici = os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with open(tanitici, 'w', encoding='utf-8') as dosya:
+            dosya.write(json.dumps(ayar, ensure_ascii=False, indent=2) + '\n')
+            dosya.flush()
+            os.fsync(dosya.fileno())
+        if os.name != 'nt' and os.path.exists(yol):
+            os.chmod(gecici, stat.S_IMODE(os.stat(yol).st_mode))
+        _patiently(os.replace, gecici, yol, recheck=degismedi)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(gecici)
+        raise
 
 
 def main(argv):

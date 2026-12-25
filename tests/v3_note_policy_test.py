@@ -418,12 +418,12 @@ class NoteRetryJournalTest(NoteFixture):
         h = self.engine.note_read('notes/pending.md')['sha256']
         request = dict(source='notes/pending.md', expected_sha256=h, edits=[dict(old='alpha', new='ALPHA')],
                        idempotency_key='pending')
-        original = beyin_v3_sync._safe_replace
+        original = os.replace
         def interrupted(src, dst):
             if Path(dst).name == 'pending.md':
                 raise OSError('synthetic interruption before source replace')
             return original(src, dst)
-        with patch.object(beyin_v3_sync, '_safe_replace', interrupted):
+        with patch.object(os, 'replace', interrupted):
             with self.assertRaises(OSError):
                 self.engine.note_edit(request)
         self.assertEqual((self.vault / 'notes/pending.md').read_bytes(), b'alpha\n')

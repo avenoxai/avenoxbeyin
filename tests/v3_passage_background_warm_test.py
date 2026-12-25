@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from v3_file_writes_test import held
 from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -283,14 +284,7 @@ class BackgroundWarmTest(unittest.TestCase):
 
     def refusing(self, times):
         """os.replace of the cache refused `times` times, as while a prompt or Defender has it open."""
-        original, left = os.replace, [times]
-
-        def replace(source, target):
-            if Path(target).name == passage.CACHE_NAME and left[0]:
-                left[0] -= 1
-                raise PermissionError('open elsewhere')
-            return original(source, target)
-        return patch.object(passage.os, 'replace', replace)
+        return held(times, name=passage.CACHE_NAME)
 
     def test_a_cache_held_open_for_a_moment_is_still_saved(self):
         with self.refusing(2):
@@ -300,19 +294,20 @@ class BackgroundWarmTest(unittest.TestCase):
 
     def test_a_prompt_does_not_wait_for_a_held_cache(self):
         store = runtime.MemoryStore(self.state, self.vault, read_only=True)
-        with self.refusing(99), patch.object(passage.time, 'sleep', side_effect=AssertionError('waited')):
+        with self.refusing(99) as (calls, waits):
             found = store.context_for('claude', 'quartz observatory calibration', strict=True,
                                       deadline=time.monotonic() + 60)
+        self.assertEqual((len(calls) > 0, waits), (True, []))
         self.assertTrue(found['records'])
         self.assertFalse(self.cache.exists())
 
     def test_a_cache_refused_every_time_waits_an_hour_not_a_day(self):
-        with self.refusing(99), patch.object(passage, 'REPLACE_WAITS', (0, 0)):
+        with self.refusing(99):
             hook.warm_passages(self.vault, self.state)
         self.assertFalse(hook.passage_warm_due(self.state))
         with self.later(hook.WARM_RETRY_SECONDS + 60):
             self.assertTrue(hook.passage_warm_due(self.state))
-        self.assertEqual(list(self.state.glob('.passages-*')), [])
+        self.assertEqual(list(self.state.glob('.beyin-*')), [])
 
     def test_a_killed_run_is_tried_again_after_five_minutes(self):
         with patch.object(passage, 'warm', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):

@@ -317,12 +317,11 @@ class CommitAndFilesTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.vault.iterdir()), ['card.md'])
 
     def test_failed_fdopen_closes_descriptor_and_staging(self):
-        real, descriptors = y.tempfile.mkstemp, []
+        real, descriptors = os.open, []
         def created(*args, **kw):
-            fd, path = real(*args, **kw)
-            descriptors.append(fd)
-            return fd, path
-        with patch.object(y.tempfile, 'mkstemp', side_effect=created), \
+            descriptors.append(real(*args, **kw))
+            return descriptors[-1]
+        with patch.object(y.os, 'open', side_effect=created), \
                 patch.object(y.os, 'fdopen', side_effect=OSError('fdopen failed')):
             with self.assertRaises(OSError):
                 y.write_card(self.vault / 'a.md', {}, 'SECRET')

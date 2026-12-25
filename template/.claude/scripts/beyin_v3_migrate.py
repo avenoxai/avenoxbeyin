@@ -10,6 +10,11 @@ from pathlib import Path
 import shutil
 import stat
 import time
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 LEGACY_RUNNERS = ['.claude/scripts/flush.py', '.claude/scripts/compile.py'] + ['.claude/hooks/'+name+suffix for name in ('session-start', 'session-end', 'pre-compact', 'prompt-counter') for suffix in ('.sh', '.ps1')]
 
@@ -299,7 +304,7 @@ def finalize_migration(vault_root, state_dir, plan):
     except Exception:
         # Rollback partial state copy
         for path in written:
-            path.unlink(missing_ok=True)
+            remove_file(path)
         raise
 
 

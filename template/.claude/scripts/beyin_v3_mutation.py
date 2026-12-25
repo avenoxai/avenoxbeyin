@@ -31,10 +31,15 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import tempfile
 import time
 import unicodedata
 import uuid
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 MUTATION_QUEUE_FILE = "mutation-queue.jsonl"
 # The ids --clear-applied prunes, so a resend of a pruned mutation stays a no-op. Bounded: past
@@ -442,29 +447,11 @@ def _read_tombstones(state):
 
 def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
     """Atomically rewrite mutation-queue.jsonl with updated statuses."""
-    from beyin_v3_sync import _safe_replace
     state_dir = Path(state)
     state_dir.mkdir(parents=True, exist_ok=True)
     queue_file = _queue_path(state_dir)
 
-    fd, tmp = tempfile.mkstemp(prefix=".mqueue-", dir=state_dir)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            for item in mutations:
-                f.write(json.dumps(item, ensure_ascii=False) + "\n")
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                pass
-        # Retries a brief Windows sharing violation (a reader, an indexer) like other state writes.
-        _safe_replace(tmp, queue_file)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+    write_file(queue_file, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
 
 
 def _ack(state_dir, mutation):

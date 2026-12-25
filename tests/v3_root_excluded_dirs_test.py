@@ -226,11 +226,11 @@ class RootExclusionTest(unittest.TestCase):
         index_settings.save(self.state, self.vault, root_add=('tmp',))
         before = (self.state / 'index-root.json').read_bytes()
         # Killed between the write and the rename: neither the rename nor the cleanup ran.
-        with patch.object(index_settings.os, 'replace', side_effect=OSError('killed')), \
-                patch.object(index_settings.os, 'unlink'), self.assertRaises(OSError):
+        with patch.object(os, 'replace', side_effect=OSError('killed')), \
+                patch.object(os, 'unlink'), self.assertRaises(OSError):
             index_settings.save(self.state, self.vault, root_add=('target',))
         self.assertEqual((self.state / 'index-root.json').read_bytes(), before)
-        left = [path for path in self.state.iterdir() if path.name.startswith('.index-')]
+        left = [path for path in self.state.iterdir() if path.name.startswith('.beyin-')]
         self.assertEqual(len(left), 1)
         os.utime(left[0], (1_700_000_000, 1_700_000_000))
         self.assertEqual(retention.stale_temp_files(self.state), left)

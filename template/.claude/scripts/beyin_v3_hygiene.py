@@ -32,7 +32,6 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
 import time
 import unicodedata
 
@@ -40,6 +39,12 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 # Compatibility exports used by the sync/bridge/projection modules and Yakala checks.
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import (
     SENSITIVE_WORDS as SENSITIVE_WORDS,
     _is_closed_task,
@@ -214,6 +219,10 @@ def read_inbox_settings(state):
         return dict(INBOX_DEFAULTS), False
 
 
+def _settings_bytes(result):
+    return (json.dumps(dict(schema=1, **result), ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
 def save_inbox_settings(state, changes):
     current, valid = read_inbox_settings(state)
     if not valid:
@@ -221,17 +230,7 @@ def save_inbox_settings(state, changes):
     result = check_inbox_settings(dict(current, **changes))
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix='.inbox-', dir=state)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, state / INBOX_SETTINGS_FILE)
-    finally:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+    write_file(state / INBOX_SETTINGS_FILE, _settings_bytes(result))
     return result
 
 
@@ -259,17 +258,7 @@ def save_settings(state, changes):
     result = check_settings(dict(current, **changes))
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix='.hygiene-', dir=state)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, state / SETTINGS_FILE)
-    finally:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+    write_file(state / SETTINGS_FILE, _settings_bytes(result))
     return result
 
 
@@ -642,7 +631,7 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
             continue  # already asked in this quiet period; silence until the folder warms
         try:
             stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.write_text('', encoding='utf-8')
+            stamp.touch()
         except OSError:
             continue
         try:
@@ -689,9 +678,7 @@ def touch_log(state, vault, payload):
             out.write(''.join(rows))
         if log.stat().st_size > 2000 * 90:
             lines = log.read_text(encoding='utf-8').splitlines(True)
-            temporary = log.with_name(log.name + '.' + str(os.getpid()) + '.tmp')
-            temporary.write_text(''.join(lines[len(lines) // 2:]), encoding='utf-8')
-            os.replace(temporary, log)
+            write_file(log, ''.join(lines[len(lines) // 2:]).encode('utf-8'), durable=False)
     except OSError:
         pass
 

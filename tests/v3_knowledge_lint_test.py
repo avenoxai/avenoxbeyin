@@ -43,12 +43,12 @@ class KnowledgeLintTest(unittest.TestCase):
         # Obsidian does not take the vault lock: it saves after the snapshot, while the
         # replacement is being prepared. The last check before the rename must see it.
         target = self._owned_moc()
-        original_mkstemp = tempfile.mkstemp
+        original_urandom = os.urandom  # the temporary file's name: asked for after the snapshot
         def editor_saves(*args, **kwargs):
             with open(target, 'a', encoding='utf-8') as handle:
                 handle.write('Concurrent user text\n')
-            return original_mkstemp(*args, **kwargs)
-        with patch.object(tempfile, 'mkstemp', editor_saves):
+            return original_urandom(*args, **kwargs)
+        with patch.object(os, 'urandom', editor_saves):
             with self.assertRaisesRegex(ValueError, 'changed'):
                 linter.generate_moc(self.vault)
         text = target.read_text(encoding='utf-8')
