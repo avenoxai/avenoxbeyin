@@ -1,0 +1,40 @@
+Sorun: 18000 yazan bilgiye ana sayfada 18.500 yazılınca esas kayıt sessizce 18.5 oluyor.
+Düzeltme: tam sayı duran bilgiye yazılan binlik biçim (18.500) invalid_value ile bildiriliyor, kayda ve hücreye dokunulmuyor.
+Denenmedi: ondalık duran bilgiye (4000.5) yazılan 4.500 yine 4.5 olur, tabanda da öyle; bütün takım, Windows ve macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_homepages.py b/template/.claude/scripts/beyin_v3_homepages.py
+--- a/template/.claude/scripts/beyin_v3_homepages.py
++++ b/template/.claude/scripts/beyin_v3_homepages.py
+@@ -671,6 +671,8 @@
+                     _display(proposed)
+                     if type(proposed) is not type(base) and not {type(proposed), type(base)} <= {int, float}:
+                         raise ValueError('keep the selected fact scalar type')
++                    if type(base) is int and re.fullmatch(r'-?[1-9][0-9]{0,2}\.[0-9]{3}', displayed.strip()):
++                        raise ValueError('18.500 is eighteen thousand in Turkish, not 18.5')
+                 except ValueError:
+                     # One mistyped value ("4,5") must not hold back the page's other facts.
+                     if allowed is None:
+diff --git a/docs/v3/WORKSPACE-HOMEPAGES.md b/docs/v3/WORKSPACE-HOMEPAGES.md
+--- a/docs/v3/WORKSPACE-HOMEPAGES.md
++++ b/docs/v3/WORKSPACE-HOMEPAGES.md
+@@ -157,7 +157,7 @@
+ veya esas kayıttaki bilgiye yazar ve normal eşitleme çalıştırılır.
+ 
+ Sayı, doğru/yanlış ya da boş (`null`) bir bilgiye okunamayan bir değer yazıldıysa
+-(`4,5` gibi; ondalık `4.5` yazılır) `reason:invalid_value` yalnız o bilgi için
++(`4,5` gibi; ondalık `4.5`, binlik sayı noktasız `18500` yazılır) `reason:invalid_value` yalnız o bilgi için
+ döner. Esas kayıt ve hücredeki yazı değişmez, sayfadaki diğer bilgiler ilerler.
+ 
+ Salt okunur hücre elle değiştirildiyse `reason:read_only_field`, kaynak ve
+diff --git a/tests/v3_homepages_test.py b/tests/v3_homepages_test.py
+--- a/tests/v3_homepages_test.py
++++ b/tests/v3_homepages_test.py
+@@ -242,7 +242,7 @@
+         self.cli('homepage-create', '--file', str(request))
+         self.home = self.vault/'notes/Tarifler.md'
+         shown, minutes = '4', 30
+-        for typed in ('4,5', 'dört', 'true', '"5"', ''):
++        for typed in ('4,5', 'dört', 'true', '"5"', '4.500', '-18.500', ''):
+             with self.subTest(typed):
+                 self.home_edit(f'-->{shown}<!--', f'-->{typed}<!--')
+                 self.home_edit(f'-->{minutes} dk<!--', f'-->{minutes + 1} dk<!--')

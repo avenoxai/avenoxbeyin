@@ -1,0 +1,33 @@
+Sorun: madde işaretiyle aynı satırda açılan kod bloğundan (- ```) sonra gelen kapsam etiketi görülmüyor, bir projenin kuralı her projede çıkıyor.
+Düzeltme: kod bloğu madde işaretinden sonra da açılabiliyor.
+Denenmedi: iki satıra bölünmüş ters tırnaklı metinden sonra gelen etiket; bütün takım, Windows ve macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -1654,7 +1654,7 @@
+ 
+ LATEST_RULES = '<!-- beyin:rules-order=latest -->'
+ PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
+-ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
++ITEM_FENCE = re.compile(r'^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$')
+ INLINE_RUN = re.compile(r'`+')
+ 
+ 
+diff --git a/tests/v3_rules_scoping_test.py b/tests/v3_rules_scoping_test.py
+--- a/tests/v3_rules_scoping_test.py
++++ b/tests/v3_rules_scoping_test.py
+@@ -147,6 +147,13 @@
+                 self.assertIn('scope: openid', text)
+                 self.assertEqual('BETA-MARKER' in text, own)
+ 
++    def test_a_tag_after_a_fence_on_the_marker_line_counts(self):
++        for marker in ('-', '1.', '*'):
++            with self.subTest(marker):
++                text = f'{marker} ```\n  git push\n  ```\n  [kapsam: alpha] KURAL\n'
++                self.assertNotIn('KURAL', companion.filter_scoped_rules(text, 'beta'))
++                self.assertIn('KURAL', companion.filter_scoped_rules(text, 'alpha'))
++
+     def test_code_beside_a_scope_tag_makes_no_new_tag(self):
+         self.assertEqual(companion.rule_scopes('- Etikette kapsam: `proje` yaz'), set())
+         self.assertEqual(companion.rule_scopes('- `not` [kapsam: alpha] `scope: beta` kuralı'), {'alpha'})

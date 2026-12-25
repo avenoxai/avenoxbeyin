@@ -1,0 +1,79 @@
+Sorun: satırda önce geçen noktalı tarih arkasındaki 2026-12-20 tarihini gizliyor, güncel satır arşive gidebiliyor; "## 15.01.2027 için plan" ve "## Plan (14.03.2021)" başlıkları günlüğün en yeni ya da eski girdisi sayılıyor.
+Düzeltme: satırı açmayan ya da olmayan günü gösteren noktalı tarih atlanıp sonrakine bakılıyor; günlükte noktalı ya da yazıyla tarih yalnız başlığı açıyorsa ve ileri bir gün değilse sayılıyor.
+Denenmedi: "## Cuma, 25.12.2026" gibi gün adıyla başlayan başlık (tarihsiz kalır, 3.34.0 gibi); bütün takım, Windows ve macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_compact.py b/template/.claude/scripts/beyin_v3_compact.py
+--- a/template/.claude/scripts/beyin_v3_compact.py
++++ b/template/.claude/scripts/beyin_v3_compact.py
+@@ -468,12 +468,16 @@
+     line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update.
+     """
+     text = unicodedata.normalize('NFC', line.strip())
+-    date = DATE.search(text, 0, 48)
+-    iso = _iso(date) if date else None
++    date = iso = None
++    for date in DATE.finditer(text, 0, 48):
++        iso = _iso(date)
++        if '.' not in date[0] or iso and (heading or LEADING.match(text)):
++            break
++        iso = None  # "Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı": the later date is the entry's
+     if not iso:
+         return None
+     colon = text.find(':')
+-    if not heading and (0 <= colon < date.start() or '.' in date[0] and not LEADING.match(text)):
++    if not heading and 0 <= colon < date.start():
+         return None
+     clock = CLOCK.search(text, date.end(), date.end() + 12)
+     return iso, (clock[1].zfill(2) + ':' + clock[2]) if clock else ''
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -1213,10 +1213,14 @@
+     """Sortable (date, time) of a Journal header; an untimed entry sorts before timed ones."""
+     date = re.search(r'\d{4}-\d{2}-\d{2}', header)
+     if not (day := date and date[0]):
+-        # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`.
+-        from beyin_v3_compact import DATE, _iso
+-        written = DATE.search(unicodedata.normalize('NFC', header))
++        # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`. They date the entry they
++        # open; a plan for a coming day is not the newest one (a day ahead may be another time zone's today).
++        from datetime import date as calendar, timedelta
++        from beyin_v3_compact import LEADING, _iso
++        written = LEADING.match(unicodedata.normalize('NFC', header).lstrip('# \t'))
+         day = _iso(written) if written else None
++        if day and day > (calendar.today() + timedelta(days=1)).isoformat():
++            day = None
+     clock = re.search(r'(?<!\d)([01]?\d|2[0-3]):[0-5]\d(?!\d)', header)
+     return (day, clock[0].rjust(5, '0') if clock else '') if day else None
+ 
+diff --git a/tests/v3_companion_hygiene_test.py b/tests/v3_companion_hygiene_test.py
+--- a/tests/v3_companion_hygiene_test.py
++++ b/tests/v3_companion_hygiene_test.py
+@@ -1045,6 +1045,9 @@
+         self.assertEqual(compact_module.stamp('### 1.2026-12-20 x', heading=True), ('2026-12-20', ''))
+         for fact in ('- Ada 14.03.2021 doğumlu', '- [ ] 15.10.2026 beyannamesi verilmedi', '- vim 9.1.2141 kurulu'):
+             self.assertIsNone(compact_module.stamp(fact), fact)
++        # A dotted date that dates nothing does not hide the ISO date after it.
++        self.assertEqual(compact_module.stamp('- Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı'), ('2026-12-20', ''))
++        self.assertEqual(compact_module.stamp('## 31.02.2026 / 2026-12-20', heading=True), ('2026-12-20', ''))
+         for undated in ('31.02.2026', '12.13.2026', '1.12.10.2026', '192.168.10.2026', '12.10.20261',
+                         '9.1.2141', '1.2.2026.5', '12.10 2026', '12.Ekim.2026', '12 10 2026', '25.12'):
+             self.assertIsNone(compact_module.stamp('## ' + undated + ': x', heading=True), undated)
+diff --git a/tests/v3_companion_journal_test.py b/tests/v3_companion_journal_test.py
+--- a/tests/v3_companion_journal_test.py
++++ b/tests/v3_companion_journal_test.py
+@@ -44,6 +44,14 @@
+                     self.assertNotIn('OLDER_ENTRY', excerpt)
+             cards = f'# Son oturum\n\n## {days[0]} 10:00 · yeni\nLATEST_CARD\n\n## {days[1]} 09:00 · eski\nOLDER_CARD\n'
+             self.assertNotIn('OLDER_CARD', companion.latest_handoff(cards))
++
++    def test_a_heading_that_only_mentions_a_date_is_not_that_days_entry(self):
++        for plan in ('15.01.2099 için plan', '15 Ocak 2099 için plan', 'Doğum günü (14.03.2021)'):
++            with self.subTest(plan):
++                self.assertIsNone(companion.stamp('## ' + plan))
++                journal = f'# Journal\n## 2026-10-12\nLATEST_ENTRY\n## {plan}\nPLAN_ENTRY\n## 2026-10-09\nOLDER_ENTRY\n'
++                self.assertIn('LATEST_ENTRY', companion.excerpt('Journal.md', journal))
++        self.assertEqual(companion.stamp('## 14.03.2021 10:05 · eski'), ('2021-03-14', '10:05'))
+ 
+     def test_first_journal_entry_is_selected_after_a_bom(self):
+         latest = '## 2026-09-18\nLATEST_ENTRY\n'
