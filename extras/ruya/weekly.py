@@ -193,8 +193,9 @@ def _mask(text):
 
 def _scan(project, key, start, now, seen, allow_large, deferred):
     paths, links = ozet.dokumler(project)
-    messages, chars, private = [], 0, 0
+    messages, private = [], 0
     fresh, retained = set(), {}
+    rows, taken = {}, set()  # what a message was in its file, and what is closed or belongs to a session
     for file in paths:
         if file.lstat().st_nlink > 1:
             links += 1
@@ -238,18 +239,29 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             mid = last = _digest(session, uid, at, role, safe)
             if mid in deferred:
                 retained[mid] = dict(id=mid, session=session, at=at, role=role)
+            row = (uid, at, role, safe) if isinstance(uid, str) else mid
+            if mid in seen:
+                taken.add(row)
             if mid in seen or mid in fresh:
                 continue
             if marked:  # The reply to a message the person marked can repeat what it said.
                 private += 1
                 continue
             fresh.add(mid)
+            rows[mid] = row
             part.append(dict(id=mid, session=session, at=at, role=role, text=safe))
         if user:
-            chars += sum(len(msg["text"]) for msg in part)
-            if chars > LIMIT and allow_large is not True:
-                raise PermissionError("300.000 karakter aşıldı. Büyük özet için ayrı onay gerekli.")
             messages.extend(part)
+    # A forked session copies the history with the IDs and times of its rows. Such a message belongs to
+    # one session: a copy is no second evidence, and it stays closed when the first one was.
+    copies, messages = messages, []
+    for msg in copies:
+        if rows[msg["id"]] not in taken:
+            taken.add(rows[msg["id"]])
+            messages.append(msg)
+    chars = sum(len(msg["text"]) for msg in messages)
+    if chars > LIMIT and allow_large is not True:
+        raise PermissionError("300.000 karakter aşıldı. Büyük özet için ayrı onay gerekli.")
     messages.sort(key=lambda x: (x["at"], x["session"]))
     return messages, links, private, chars, retained
 
