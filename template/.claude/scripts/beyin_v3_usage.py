@@ -4,12 +4,16 @@ from contextlib import closing
 from datetime import datetime, timezone, timedelta
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
-import tempfile
 
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import _untrusted, effective_visibility, sensitive_fold, sensitive_source
 
 DATABASE = "note-usage.sqlite3"
@@ -151,12 +155,7 @@ def missed_delivery(state, session):
                 return  # No previous target could be mistaken for this delivery.
     except sqlite3.Error:
         pass  # An exclusive writer may even block the read.
-    with tempfile.NamedTemporaryFile(dir=state, delete=False) as marker:
-        pass
-    try:
-        os.replace(marker.name, _gap(state, session))
-    finally:
-        Path(marker.name).unlink(missing_ok=True)
+    write_file(_gap(state, session), b'', durable=False)
 
 
 def _gap_stat(state, session):

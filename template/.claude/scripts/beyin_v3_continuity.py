@@ -8,10 +8,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import unicodedata
 
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _tokens, pack_context
 
 TTL_SECONDS = 1200
@@ -280,7 +285,6 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
         previous = path.stat(follow_symlinks=False)
     except OSError:
         previous = None
-    temporary = None
     try:
         path = _path(store, harness, session, create=True)
         if path is None:
@@ -291,11 +295,7 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
                        key=lambda p: p.stat().st_mtime, reverse=True)
         for candidate in files[MAX_SESSIONS - 1:]:
             candidate.unlink(missing_ok=True)
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as handle:
-            temporary = handle.name
-            os.chmod(temporary, 0o600)
-            json.dump(value, handle)
-        os.replace(temporary, path)
+        write_file(path, json.dumps(value).encode('utf-8'), mode=0o600, durable=False)
     except (OSError, ValueError):
         # Prefer a miss to the earlier topic. If another turn has already
         # replaced the file, its successful write is not ours to invalidate.
@@ -304,6 +304,3 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
                 path.unlink(missing_ok=True)
         except OSError:
             pass
-    finally:
-        if temporary:
-            Path(temporary).unlink(missing_ok=True)

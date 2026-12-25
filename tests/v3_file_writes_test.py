@@ -453,6 +453,34 @@ def context_share(state, vault, busy):
 
 
 @place()
+def dedupe_settings(state, vault, busy):
+    import beyin_v3_dedupe as module
+    module.save_settings(state, False)
+    busy()
+    module.save_settings(state, True)
+    return state / module.SETTINGS_FILE
+
+
+@place()
+def dedupe_ledger(state, vault, busy):
+    import beyin_v3_dedupe as module
+    module.record_delivered(state, 'claude', 'oturum', [], notice='bir')
+    busy()
+    module.record_delivered(state, 'claude', 'oturum', [], notice='iki')
+    return module._session_file(state, 'claude', 'oturum')
+
+
+@place()
+def usage_gap(state, vault, busy):
+    import beyin_v3_usage as module
+    (state / module.DATABASE).write_bytes(b'sentetik, bir veritabani degil')
+    module._gap(state, 'oturum').write_bytes(b'eski')
+    busy()
+    module.missed_delivery(state, 'oturum')
+    return module._gap(state, 'oturum')
+
+
+@place()
 def passage_cache(state, vault, busy):
     import beyin_v3_passage as module
     module._write_cache(state / 'passages.json', {'records': {}, 'a': 1})
