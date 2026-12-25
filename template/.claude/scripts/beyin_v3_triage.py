@@ -25,17 +25,50 @@ from beyin_v3_hygiene import (
 DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?')
 
 
+_REPARSE_POINT_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+
+
+def _is_reparse_point(path: Path, st=None) -> bool:
+    """True when path is a symlink or Windows NTFS junction/reparse point."""
+    info = path.lstat() if st is None else st
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if getattr(info, 'st_reparse_tag', 0):
+        return True
+    if getattr(info, 'st_file_attributes', 0) & _REPARSE_POINT_ATTR:
+        return True
+    is_junction = getattr(os.path, 'isjunction', None)
+    return bool(is_junction and is_junction(path))
+
+
+def _is_plain_dir(path: Path, st=None) -> bool:
+    info = path.lstat() if st is None else st
+    return stat.S_ISDIR(info.st_mode) and not _is_reparse_point(path, info)
+
+
+def _is_plain_dir_safe(path: Path) -> bool:
+    try:
+        return _is_plain_dir(path)
+    except OSError:
+        return False
+
+
 def _is_safe_file(path: Path, onerror=None) -> bool:
     name = path.name
     if name.startswith('.') or name.endswith('~') or name == '.gitkeep':
         return False
     if onerror is not None:
         try:
-            return stat.S_ISREG(path.lstat().st_mode)
+            info = path.lstat()
+            return stat.S_ISREG(info.st_mode) and not _is_reparse_point(path, info)
         except OSError as exc:
             onerror(exc)
             return False
-    return path.is_file() and not path.is_symlink()
+    try:
+        info = path.lstat()
+        return stat.S_ISREG(info.st_mode) and not _is_reparse_point(path, info)
+    except OSError:
+        return False
 
 
 def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) -> dict[str, str]:
@@ -195,9 +228,8 @@ def _find_top_matching_dirs(vault: Path, matcher, extra_exact: tuple[str, ...] =
         if onerror is not None and not matches:
             continue
         try:
-            is_directory = (stat.S_ISDIR(entry.lstat().st_mode) if onerror is not None
-                            else entry.is_dir() and not entry.is_symlink())
-            if not is_directory:
+            info = entry.lstat()
+            if not _is_plain_dir(entry, info):
                 continue
         except OSError as exc:
             if onerror is None:
@@ -411,7 +443,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
             continue
         f = vault / starter
         try:
-            if stat.S_ISDIR(f.lstat().st_mode):
+            if _is_plain_dir(f):
                 res = f.resolve()
                 key = _path_key(res)
                 if key not in seen_dirs:
@@ -432,7 +464,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                         or dir_key(name) in excluded):
                     continue
                 try:
-                    if stat.S_ISDIR((Path(root) / name).lstat().st_mode):
+                    if _is_plain_dir(Path(root) / name):
                         readable_dirs.append(name)
                 except OSError as exc:
                     scan_error(exc)
@@ -565,7 +597,11 @@ def _threads_source(vault, state):
         current = vault
         for part in source.relative_to(vault).parts:
             current = current / part
-            if current.is_symlink():
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                continue
+            if _is_reparse_point(current, info):
                 return None, 'unsafe_source'
         if not source.resolve().is_relative_to(vault):
             return None, 'unsafe_source'
@@ -802,15 +838,15 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
     for starter in ('knowledge', '🧠 500-Knowledge', '500-Knowledge', 'decisions'):
         f = vault / starter
-        if f.is_dir() and not f.is_symlink():
-            try:
+        try:
+            if _is_plain_dir(f):
                 res = f.resolve()
                 key = _path_key(res)
                 if key not in seen_dirs:
                     seen_dirs.add(key)
                     knowledge_folders.append(res)
-            except OSError:
-                pass
+        except OSError:
+            pass
 
     for folder in knowledge_folders:
         for root, dirs, files in os.walk(folder):
@@ -852,6 +888,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                         'age_days': round(age, 1),
                         'date_source': date_source,
                     })
+            dirs[:] = [d for d in dirs if _is_plain_dir_safe(Path(root) / d)]
 
     outcomes_file = vault / 'outcomes.md'
     if _scan_allowed(outcomes_file, vault, excluded, root_excluded=root_excluded):
