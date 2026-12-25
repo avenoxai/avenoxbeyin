@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -87,6 +88,34 @@ class RepoSubfolderTest(unittest.TestCase):
         self.assertEqual(from_root, hashlib.sha256(json.dumps([str(self.repo), 'raw']).encode()).hexdigest()[:24])
         self.assertNotEqual(inner, from_root)
         self.assertNotEqual(elsewhere, from_root)
+
+    def test_a_root_typed_in_another_spelling_serves_the_same_folder(self):
+        # The client reports the folder as the disk spells it, the installed command keeps the typed root.
+        turkish = [unicodedata.normalize(form, 'Çalışmalarım') for form in ('NFD', 'NFC')]
+        tried = 0
+        for name, typed_name in (('Projeler', 'projeler'), turkish):
+            disk, typed = self.root / name, self.root / typed_name
+            (disk / 'app' / 'src').mkdir(parents=True)
+            (disk / 'app' / '.git').mkdir()
+            if not bridge._same_directory(disk, typed):
+                continue  # this volume keeps the two spellings apart
+            tried += 1
+            with self.subTest(disk=ascii(name), typed=ascii(typed_name)):
+                self.assertTrue(bridge.eligible(disk, self.vault, [typed]))
+                self.assertEqual(self.keys(disk / 'app', [typed]), self.keys(disk / 'app', [disk]))
+                # One repo keeps one identity, whichever of its folders the session stands in.
+                self.assertEqual(bridge.repo_root(disk / 'app' / 'src', [typed / 'app']), disk / 'app')
+                self.assertEqual(self.keys(disk / 'app' / 'src', [typed / 'app'])[0], ident(disk / 'app'))
+                self.assertIsNone(bridge.repo_root(disk / 'app' / 'src', [typed]))
+                self.assertFalse(bridge.eligible(self.plain, self.vault, [typed]))
+        if not tried:
+            self.skipTest('this volume tells letter case and Unicode forms apart')
+
+    def test_a_volume_without_file_identity_never_widens_a_root(self):
+        # os.path.samefile() is True for any two folders where the volume reports no inode.
+        with unittest.mock.patch.object(bridge.os.path, 'samefile', return_value=True):
+            self.assertFalse(bridge.eligible(self.plain, self.vault, [self.repo]))
+            self.assertIsNone(bridge.repo_root(self.plain / 'sub', [self.repo]))
 
     def test_session_start_project_lookup_uses_verified_git_root_for_subfolders(self):
         for name in ('repo', 'api', 'inner'):

@@ -40,6 +40,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 sys.dont_write_bytecode = True
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
@@ -147,6 +148,23 @@ def working_directory(payload, harness):
         return None
 
 
+def _held_by(cwd, root):
+    """root as cwd spells it when cwd is that folder or lies inside it, else None.
+
+    A root is kept as it was typed at install, the client reports the folder as the disk spells it:
+    another letter case or Unicode form of one folder is still that folder (Finder stores decomposed
+    names). Only the disk decides that, and only two names that read alike are put to it: some
+    volumes report no usable file identity, and a wrong match would open another folder to the bridge.
+    """
+    if cwd.is_relative_to(root):
+        return root
+
+    def key(path):
+        return unicodedata.normalize('NFC', str(path)).casefold()
+    return next((folder for folder in (cwd, *cwd.parents)
+                 if key(folder) == key(root) and _same_directory(folder, root)), None)
+
+
 def repo_root(cwd, roots):
     """The explicit --project-root that is one verified git repo and owns cwd, else None.
 
@@ -157,7 +175,7 @@ def repo_root(cwd, roots):
     """
     if cwd is None:
         return None
-    owners = [root for root in roots if cwd == root or cwd.is_relative_to(root)]
+    owners = [held for held in (_held_by(cwd, root) for root in roots) if held is not None]
     if not owners:
         return None
     owner = max(owners, key=lambda root: len(root.parts))
@@ -417,7 +435,7 @@ def vault_owned(path, vault):
 def eligible(cwd, vault, roots):
     if cwd is None or not cwd.is_dir() or vault_owned(cwd, vault):
         return False
-    return any(cwd.is_relative_to(root) for root in roots)
+    return any(_held_by(cwd, root) is not None for root in roots)
 
 
 # Print-config and ownership inspection can run with only this bridge module installed.
