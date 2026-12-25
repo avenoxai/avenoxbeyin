@@ -694,14 +694,16 @@ class Cikti:
             cards.append(f'<figure class="{html.escape(row.get("durum", ""))}">{body}'
                          f'<figcaption><b>{label}</b><br><small>{meta}</small></figcaption></figure>')
         title = html.escape(self.out.name)
-        (self.out / 'index.html').write_text(
+        gallery = (
             '<!doctype html><meta charset="utf-8"><title>' + title + '</title>'
             '<style>body{background:#111;color:#eee;font:14px system-ui,sans-serif;margin:24px}'
             'main{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px}'
             'figure{margin:0}img{width:100%;border-radius:6px;display:block}'
             'figcaption{padding:6px 2px;opacity:.85}.hata img,.kopya img{outline:3px solid #c33}'
             '.yok{aspect-ratio:16/9;display:grid;place-items:center;background:#222;border-radius:6px}</style>'
-            f'<h1>{title}</h1><main>' + ''.join(cards) + '</main>\n', encoding='utf-8')
+            f'<h1>{title}</h1><main>' + ''.join(cards) + '</main>\n'
+        )
+        yerine_yaz(self.out / 'index.html', gallery.encode('utf-8'))
 
 
 def satir(job, yol):
@@ -996,7 +998,7 @@ def cmd_api(args):
             row.update(durum='hata', hata=temizle(error, key), sure_sn=round(time.monotonic() - started, 1))
             return row
         try:
-            png.write_bytes(base64.b64decode(resp['data'][0]['b64_json']))
+            yerine_yaz(png, base64.b64decode(resp['data'][0]['b64_json']))
         except (KeyError, IndexError, TypeError, ValueError):
             row.update(durum='hata', hata='yanıtta görsel yok')
             return row
@@ -1678,7 +1680,7 @@ def png_yap(src, dst):
     with src.open('rb') as f:
         png = f.read(len(PNG_IMZA)) == PNG_IMZA  # uzantı yanıltabilir: .png adlı JPG de çevrilmeli
     if png:
-        shutil.copyfile(src, dst)
+        yerine_yaz(dst, src.read_bytes())
         return True, ''
     tool, binary = donusturucu()
     if tool == 'ffmpeg':
