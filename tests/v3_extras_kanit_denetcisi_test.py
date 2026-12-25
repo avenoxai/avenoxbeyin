@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -142,6 +143,16 @@ class KanitDenetcisiTest(unittest.TestCase):
                       '<system-reminder>That line came from a voice call earlier.</system-reminder> fatura geldi mi'):
             with self.subTest(istek=istek):
                 self.assertEqual(self.calistir(self.dokum(istek=istek)), {})
+
+    def test_kapanis_etiketli_secim_eski_istege_dondurmez(self):
+        kayit = lambda yazi: {'type': 'user', 'message': {'content': yazi}}
+        istek = kanit.son_istek([kayit('fatura geldi mi'),
+                                 kayit('<ide_selection>a</ide_selection> b</ide_selection>\nbunu çevir')])[0]
+        self.assertEqual(istek, 'bunu çevir')
+        basla = time.perf_counter()
+        kanit.yazilan('a' + ' ' * 60000 + 'b')
+        kanit.yazilan('x' + '<ide_selection>' * 10000)
+        self.assertLess(time.perf_counter() - basla, 2)
 
     def test_istekten_sonraki_kanit_gecer(self):
         self.yaz_kurallar('engelle')
