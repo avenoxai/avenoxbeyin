@@ -1506,6 +1506,8 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
 def _compact_files(vault, target, configured, dry_run=False, now=None, state=None,
                    protected_owners=None, overrides=None):
     now = now or datetime.now(timezone.utc)
+    # The archive month and the open-item window follow the local day, like the card headings and daily/v3 (#149).
+    now = now.astimezone() if now.tzinfo else now
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     archive_folder = archive_directory(target)
