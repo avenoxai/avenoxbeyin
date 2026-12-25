@@ -350,8 +350,10 @@ else { 'surum: DOSYA YOK, v1 vault' }
 
 🟢 `2.3.0`. 🟡 `2.2.0`, `2.1.0`, `2.0.0` veya dosya yok.
 Düzeltme: **`scripts/upgrade.sh`'i Windows'ta çalıştırma** — her kancayı ikiye katlar ve
-yüklenemeyen bir motora sürüm damgalar (bkz. `docs/WINDOWS-PORT.md`). Windows'ta yükseltme
-yolu yok: yeni bir vault kurup hafıza dosyalarını elle taşı.
+yüklenemeyen bir motora sürüm damgalar (bkz. `docs/WINDOWS-PORT.md`). Windows'ta doğrudan V3'e
+geç: güncel Beyin paketinin klasöründe önce
+`py -3 scripts/install_v3.py --vault "VAULT_YOLU" --plan`, plan uygunsa aynı komutu `--plan`
+olmadan çalıştır. Notlar ve günlükler yerinde kalır (bkz. paketteki `SETUP-V3.md`).
 
 ### 13. Kurallar dosyası
 

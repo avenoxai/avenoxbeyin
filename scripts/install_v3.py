@@ -138,6 +138,7 @@ V2_STOCK_DOCTOR_HASHES = (
     "1b818b6ad9e3103c8d69eeda1613bd290d4fb82021325d6653deccef3595c2a1",  # 2026-09-03
     "78682ba527ea0c43d91674fffc47b895881edf62ba47e38ab16e77c98f05178b",  # POSIX health.json + python3-missing fix
     "187d22395e621b15b9aa797413d098c1e2ca855ed56a1f36d3d1718513237539",  # Windows health.json + agy + python3-missing fix
+    "26aa6e9a473004dfaba981e1827deec7b99e92335423f9db9ccf1d90a51b85f7",  # Windows: an existing vault goes to V3
 )
 RETIRED_STUB = b"# BEYIN_V3_LEGACY_RETIRED: canonical source runtime owns new outcomes.\n"
 
