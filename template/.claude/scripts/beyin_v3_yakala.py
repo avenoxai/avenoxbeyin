@@ -953,7 +953,7 @@ def canonical(url):
     if not url or not isinstance(url, str):
         return ''
     try:
-        parts = urlparse(url.strip())
+        parts = urlsplit(url.strip())  # Keep path parameters such as /urun;id=42 in the page identity.
     except ValueError:
         return 'gecersiz:' + url.strip()
     parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
