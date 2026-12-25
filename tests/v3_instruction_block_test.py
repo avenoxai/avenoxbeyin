@@ -457,6 +457,19 @@ class InstructionBlockTest(unittest.TestCase):
         router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
         self.assertIn('var olan insan notlarını `note-read` ile oku, `note-edit` ile düzenle', router)
 
+    def test_block_names_every_starter_skill(self):
+        """Codex 0.180 lists skills by name only, so the block has to say what each one is for."""
+        self.seed('CLAUDE.md', CLAUDE)
+        self.install()
+        skills = sorted(path.name for path in (self.vault / '.agents/skills').iterdir())
+        self.assertIn('veri-cek', skills)
+        for name in skills:
+            with self.subTest(skill=name):
+                self.assertIn(f'`.agents/skills/{name}/SKILL.md`', self.block('AGENTS.md'))
+        asked = self.block('AGENTS.md').partition('Only when the user asks for it, read ')[2].partition('. Kiro ')[0]
+        self.assertIn('beyin-kontrol', asked)
+        self.assertIn('veri-cek', asked)
+
     def test_closing_protocol_indexes_concepts_before_final_receipt(self):
         self.seed('CLAUDE.md', CLAUDE)
         self.install()
