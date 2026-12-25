@@ -611,8 +611,7 @@ class _EgressGuard:
                 raise OSError('Yakala koruma proxy\'si kapandi.')
             if self.folder is None:
                 self.folder = tempfile.mkdtemp(prefix='beyin-yakala-vekil-')  # 0700
-            folder = self.folder
-        return _ytdlp_proxy_file(folder, self.url, '--proxy')
+            return _ytdlp_proxy_file(self.folder, self.url, '--proxy')
 
     def _track(self, sock, keep=True):
         with self.lock:
@@ -742,15 +741,15 @@ class _EgressGuard:
             reader.join(5)
 
     def close(self):
-        self.server.shutdown()
-        self.server.server_close()
         with self.lock:
-            self.closed, live = True, list(self.sockets)
+            self.closed, live, folder = True, list(self.sockets), self.folder
         for sock in live:
             _socket_end(sock)
+        self.server.shutdown()
+        self.server.server_close()
         self.thread.join(1)
-        if self.folder is not None:
-            shutil.rmtree(self.folder, ignore_errors=True)
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 class _HelperNetwork:
