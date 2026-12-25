@@ -62,6 +62,20 @@ _WITHHELD_SENTINEL = object()
 NOTE_READ_MAX_BYTES = 32 * 1024 * 1024
 
 
+def _is_link_or_junction(path):
+    """True for symlinks or Windows name-surrogate reparse points (junctions)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    is_junc = getattr(os.path, "isjunction", None)
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+        or (is_junc is not None and is_junc(path))
+    )
+
+
 def _norm_key(text):
     """Normalize string for cross-platform case-insensitive comparison."""
     if not isinstance(text, str):
@@ -387,7 +401,7 @@ def build_vault_index(vault_root, target_folder=None):
             d for d in dirs
             if not d.startswith(".")
             and d.casefold() not in EXCLUDED_DIR_NAMES
-            and not (Path(root) / d).is_symlink()
+            and not _is_link_or_junction(Path(root) / d)
         ]
         for f in files:
             if f.startswith("."):
@@ -399,7 +413,7 @@ def build_vault_index(vault_root, target_folder=None):
                     rel_path = full_path.relative_to(vault_root).as_posix()
                 except ValueError:
                     continue
-                if not full_path.is_symlink() and not _withheld_path(rel_path):
+                if not _is_link_or_junction(full_path) and not _withheld_path(rel_path):
                     attachments[_norm_key(f)].append(rel_path)
                 continue
             if f.casefold() in EXCLUDED_FILE_NAMES:
@@ -457,7 +471,7 @@ def _receipt_targets(vault_root):
     resolve when the file exists. Only names are listed; no receipt is read here.
     """
     receipts = Path(vault_root) / "receipts"
-    if receipts.is_symlink() or not receipts.is_dir():
+    if _is_link_or_junction(receipts) or not receipts.is_dir():
         return {}
     targets = {}
     try:
@@ -469,7 +483,7 @@ def _receipt_targets(vault_root):
         if name.startswith(".") or not name.lower().endswith(".md"):
             continue
         try:
-            if entry.is_symlink() or not entry.is_file():
+            if _is_link_or_junction(Path(entry.path)) or not entry.is_file(follow_symlinks=False):
                 continue
         except OSError:
             continue
@@ -1073,7 +1087,12 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
     notes_by_category = defaultdict(list)
     skipped = {"other_scope": 0, "narrower_visibility": 0, "untrusted": 0, "local_only": 0, "unlinkable": 0}
     for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d.casefold() not in EXCLUDED_DIR_NAMES]
+        dirs[:] = [
+            d for d in dirs
+            if not d.startswith(".")
+            and d.casefold() not in EXCLUDED_DIR_NAMES
+            and not _is_link_or_junction(Path(root) / d)
+        ]
         for f in files:
             if not f.lower().endswith(".md") or f.startswith("."):
                 continue
