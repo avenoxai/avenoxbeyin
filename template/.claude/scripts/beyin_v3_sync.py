@@ -1587,7 +1587,7 @@ class SyncEngine:
                 # replay is a note writer too. Never wait here while holding a DB
                 # transaction: another writer may hold the note lock and need it.
                 with ExitStack() as guard:
-                    if intent.get('kind') == 'note':
+                    if intent.get('kind') in ('note', 'task'):
                         try:
                             guard.enter_context(note_locked(self, timeout=0))
                         except NoteConflict:
@@ -2244,6 +2244,12 @@ class SyncEngine:
         return ValueError(message + (': ' + ', '.join(shown) if shown else ''))
 
     def update_task(self, id, expected_revision, changes):
+        # Share the vault-local write lock with note-edit/note-create/compact, even across
+        # different state roots. Acquire it before the DB transaction (note lock -> DB).
+        with note_locked(self):
+            return self._update_task_locked(id, expected_revision, changes)
+
+    def _update_task_locked(self, id, expected_revision, changes):
         allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if not isinstance(changes, dict) or set(changes) - allowed:
             raise self._unsupported_fields('unsupported task metadata changes',
@@ -2614,6 +2620,12 @@ class SyncEngine:
             return created_details
 
     def task_create(self, source, text, metadata):
+        # Share the vault-local write lock with note-edit/note-create/compact, even across
+        # different state roots. Acquire it before the DB transaction (note lock -> DB).
+        with note_locked(self):
+            return self._task_create_locked(source, text, metadata)
+
+    def _task_create_locked(self, source, text, metadata):
         if not isinstance(source, str) or not source.startswith('tasks/') or not source.endswith('.md'):
             raise ValueError('task-create source must be a tasks/ Markdown path')
         validate_source_name(source)
