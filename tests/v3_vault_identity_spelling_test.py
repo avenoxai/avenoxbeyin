@@ -182,10 +182,19 @@ class VaultSpellingTest(unittest.TestCase):
             link = None
         refused = run(moved, 'rollback')
         self.assertEqual(refused.returncode, 1, refused.stdout)
-        self.assertIn('belongs to another vault', json.loads(refused.stderr)['message'])
+        self.assertIn('belongs to another vault: ' + str(self.real), json.loads(refused.stderr)['message'])
+        # The same move with an update still unfinished: the refusal says how to finish it.
+        journal.write_bytes((self.state / 'last-update.json').read_bytes())
+        for command in (['recover'], ['update', '--package', package]):
+            refused = run(moved, *command)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            message = json.loads(refused.stderr)['message']
+            self.assertIn(str(self.real), message)
+            self.assertIn('move it back, run beyin.py recover', message)
         if link is not None:
             link.unlink()
         os.rename(moved, self.real)
+        done(run(self.typed, 'recover'), 'recovered')
         done(run(self.typed, 'rollback'), 'rolled_back')
         self.assertEqual((self.real / '.beyin-version').read_text(encoding='utf-8'), before)
 
