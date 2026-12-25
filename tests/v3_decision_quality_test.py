@@ -17,6 +17,7 @@ import beyin_v3_continuity as continuity
 import beyin_v3_jev as advisor
 import beyin_v3_jev_client as client
 from beyin_v3_memory_assessment import assess_memory
+from beyin_v3_sync import SyncEngine
 
 
 class DecisionQualityTest(unittest.TestCase):
@@ -66,6 +67,14 @@ class DecisionQualityTest(unittest.TestCase):
     def proposal(self, record, **kw):
         return dict(status='proposed', project='demo', claim=record['text'], evidence=[dict(
             record_id=record['id'], source_sha256=record['source_sha256'], quote=record['text'])], **kw)
+
+    def test_one_alias_written_without_a_list_is_searched(self):
+        for name, line in (('duz', 'aliases: zurnapa'), ('tirnak', 'aliases: "Kar, buz"'), ('json', '{"aliases": "Memoş"}')):
+            (self.vault / f'{name}.md').write_text(f'---\n{line}\n---\nBody.\n', encoding='utf-8')
+        SyncEngine(self.vault, self.state).sync()
+        for query, expected in (('zurnapa', 'duz'), ('buz', 'tirnak'), ('Memoş', 'json')):
+            found = self.store.retrieve(query)['records']
+            self.assertEqual([record['source'] for record in found], [expected + '.md'])
 
     def test_aliases_are_retrieved_and_private_aliases_stay_private(self):
         self.note('target', 'Klipler aynı karede kesilir.', aliases=['audio offset', 'ses ofseti'])

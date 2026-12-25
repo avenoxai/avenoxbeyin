@@ -2058,6 +2058,8 @@ class SyncEngine:
                     record.setdefault('id', 'md-' + _hash(relative)[:24])
                     if record.get('kind') is None:
                         record['kind'] = 'note'
+                    if isinstance(record.get('aliases'), str):
+                        record['aliases'] = [record['aliases']]  # `aliases: Ali`: search reads a list only
                     record = self.store._validate(record, _resolved_source=resolved)
                     if record['source_sha256'] != _hash(raw):
                         raise ValueError('source changed while scanning')
