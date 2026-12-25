@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -160,6 +161,37 @@ class InstalledEntryJsonModeTest(unittest.TestCase):
         error = json.loads(result.stderr.decode().strip())
         self.assertEqual(error['error'], 'SystemExit')
         self.assertIn('invalid choice', error['message'])
+
+    def test_help_and_an_unknown_command_name_what_beyin_py_runs_itself(self):
+        spec = importlib.util.spec_from_file_location('v3_entry_own_commands', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        names = {*entry._ENTRY_COMMANDS, 'web', 'yakala', 'launcher'}  # the commands main() dispatches before the CLI
+
+        def run(*args):
+            return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args], capture_output=True, env=self.env)
+
+        help_text = run('--help').stdout.decode('utf-8')
+        listed = help_text.partition('commands that beyin.py runs itself:')[2]
+        self.assertEqual({line.split()[0] for line in listed.splitlines() if line.strip()}, names, help_text)
+        guessed = run('guncelle')
+        self.assertEqual(guessed.returncode, 2)
+        self.assertIn(b"invalid choice: 'guncelle'", guessed.stderr)
+        named = guessed.stderr.decode('utf-8').partition('beyin.py also runs: ')[2]
+        self.assertEqual({name.strip() for name in named.split(',')}, names, guessed.stderr)
+        for name in sorted(names):
+            with self.subTest(command=name):
+                self.assertNotIn(b'invalid choice', run(name, '--help').stderr)
+        # An argument of a command is not a command: its message stays as it was.
+        self.assertNotIn(b'beyin.py also runs', run('workspace', 'guncelle').stderr)
+
+    def test_update_help_says_what_each_option_does(self):
+        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'update', '--help'], capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = result.stdout.decode('utf-8')
+        for option in ('--check', '--plan', '--package PACKAGE', '--metadata-only', '--dismiss DISMISS'):
+            with self.subTest(option=option):
+                self.assertRegex(text, r'(?m)^  ' + option + r'\s+[A-Z]')
 
     def test_installed_entry_json_mode_help_exits_zero(self):
         result = subprocess.run(

@@ -102,6 +102,16 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertEqual(usage.returncode, 2)
             self.assertIn('--summary or --summary-file is required', usage.stderr.decode('utf-8'))
 
+    def test_an_available_release_names_an_update_command_this_system_has(self):
+        spec = importlib.util.spec_from_file_location('v3_entry_available', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        result = {'status': 'available', 'current_version': '3.33.0', 'version': '3.33.1'}
+        for platform, command in (('darwin', 'python3'), ('linux', 'python3'), ('win32', 'py -3')):  # macOS has no `python`
+            with self.subTest(platform=platform), patch.object(entry.sys, 'platform', platform):
+                self.assertEqual(entry.human_result(result, 'update').splitlines(),
+                                 ['Yeni surum var: 3.33.0 -> 3.33.1', f'Guncellemek icin: {command} beyin.py update'])
+
     def test_trust_review_names_only_the_clients_whose_hooks_changed(self):
         spec = importlib.util.spec_from_file_location('v3_entry_trust_review', ROOT / 'scripts/beyin_entry.py')
         entry = importlib.util.module_from_spec(spec)

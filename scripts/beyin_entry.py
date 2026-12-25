@@ -2256,7 +2256,7 @@ def human_result(result, command, installed_version=None):
             message += ('\nSahipsiz kalmis ' + str(len(result['stale_legacy_locks'])) + ' V2 kilit klasoru var (prompt_count.*.lock,'
                         ' sekiz gunden eski); engel sayilmadi, dokunulmadi.')
     elif status == 'available':
-        message = 'Yeni surum var: ' + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) + '\nGuncellemek icin: python beyin.py update'
+        message = 'Yeni surum var: ' + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) + '\nGuncellemek icin: ' + py_cmd + ' beyin.py update'
     elif status == 'noop':
         message = 'Beyin guncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
@@ -2820,11 +2820,13 @@ def main(argv=None):
             parser = _UpdateArgumentParser()
             parser.add_argument('command', choices=('update', 'rollback', 'recover'))
             mode = parser.add_mutually_exclusive_group()
-            mode.add_argument('--check', action='store_true')
-            mode.add_argument('--plan', action='store_true')
-            parser.add_argument('--package', type=Path)
-            parser.add_argument('--metadata-only', action='store_true')
-            parser.add_argument('--dismiss')
+            mode.add_argument('--check', action='store_true',
+                              help='Say whether a newer release exists and check its package; the vault stays as it is')
+            mode.add_argument('--plan', action='store_true', help='List every file an update would change; changes nothing')
+            parser.add_argument('--package', type=Path, help='Use this release ZIP instead of downloading the newest one')
+            parser.add_argument('--metadata-only', action='store_true',
+                                help='With --check: read only the version number, download no package')
+            parser.add_argument('--dismiss', help='Stop the session notice for this version (X.Y.Z)')
             args = parser.parse_args(argv)
             if args.command != 'update' and (args.check or args.plan or args.package or args.metadata_only or args.dismiss is not None):
                 parser.error('update options require the update command')

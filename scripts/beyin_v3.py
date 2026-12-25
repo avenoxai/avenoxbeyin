@@ -2213,9 +2213,26 @@ def without_typed_values(message, typed):
     return message
 
 
+# beyin.py answers these before it loads this CLI, so argparse knows them only through this text.
+ENTRY_COMMANDS = {
+    "update": "Install the newest release; `update --check` and `update --plan` only look",
+    "rollback": "Go back to the release before the last update",
+    "recover": "Finish an update or rollback that was interrupted",
+    "web": "Local web view of tasks and results: beyin.py web ac",
+    "yakala": "Capture a link, a file or a text into the inbox",
+    "kapi": "Set up or remove the bridge that links project folders",
+    "bagla": "Link the project folder you are in to this vault",
+    "ayir": "Remove that link",
+    "durum": "Show whether this folder is linked",
+    "launcher": "Set up or remove the `beyin` terminal command",
+}
+
+
 def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     class ResultParser(argparse.ArgumentParser):
         def error(self, message):
+            if message.startswith("argument command: invalid choice"):
+                message += "; beyin.py also runs: " + ", ".join(ENTRY_COMMANDS)
             # argparse assigns the root command before parsing the subparser.
             # The shared namespace also covers unknown options reported by root.
             if (self.prog.endswith((" receipt-forget-preview", " receipt-forget")) or
@@ -2250,7 +2267,9 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
                     pass  # the stream keeps its encoding
             super().print_help(file)
 
-    root = ResultParser(description=__doc__)
+    root = ResultParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                        epilog="\n".join(["commands that beyin.py runs itself:",
+                                          *(f"    {name:<20}{text}" for name, text in ENTRY_COMMANDS.items())]))
     root.add_argument("--vault", required=True, type=Path, help="Existing vault directory")
     root.add_argument("--state", type=Path, help="Local state directory outside the vault")
     root.add_argument("--json", action="store_true", help="Format output as JSON")
