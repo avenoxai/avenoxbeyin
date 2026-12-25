@@ -279,8 +279,6 @@ OTHER_HOOK_FILES = {".claude/settings.local.json": "claude", ".claude/settings.j
 BEYIN_HOOK_KEYS = ("beyin-v3", "avenox-beyin")
 _V3_RUNNERS = (".claude/scripts/beyin_v3_hook.py", ".claude/scripts/beyin_v3_kiro.py")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_SCRIPT = re.compile(r"\.(?:py|pyw|sh|bash|zsh|fish|js|mjs|cjs|ts|ps1|psm1|rb|pl|php|lua|cmd|bat)$", re.I)
-_NOT_PROGRAM = {"env", "exec", "command", "nohup", "nice", "time", "test", "&&", "||", ";", "|", "&"}
 _LABEL = re.compile(r"[\w.+@-]{1,64}")
 OTHER_HOOKS_NOTE = (
     "Bu olaylarda Beyin'in kancası başka bir aracın kancasıyla birlikte çalışır; Beyin o kancalara dokunmaz. "
