@@ -12,6 +12,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -174,9 +175,36 @@ _NPM_NODE = [r'if exist "%dp0%\node.exe" (', r'set "_prog=%dp0%\node.exe"', ') e
 _NPM_NODE_EXEC = 'endlocal & goto #_undefined_# 2>nul || title %comspec% & "%_prog%"'
 
 
+def _is_link_or_reparse(path):
+    """True when path is a POSIX symlink or Windows reparse point (including NTFS junctions)."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & reparse)
+
+
+def _has_link_or_reparse(path, stop_at=None):
+    """True when path or any component below stop_at is a symlink or reparse point."""
+    current = Path(path)
+    stop = Path(stop_at) if stop_at is not None else None
+    while True:
+        if _is_link_or_reparse(current):
+            return True
+        if stop is not None and current == stop:
+            return False
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
 def npm_program(shim):
     """Return the executable argv prefix for a recognized npm shim and matching package bin."""
-    if shim.suffix.lower() != '.cmd' or shim.stat().st_size > 8192:
+    if _is_link_or_reparse(shim) or shim.suffix.lower() != '.cmd' or shim.stat().st_size > 8192:
         return None
     try:
         body = shim.read_bytes().decode('utf-8-sig')
@@ -199,6 +227,8 @@ def npm_program(shim):
         return None
     package = shim.parent.joinpath(*parts[:package_end])
     script = shim.parent.joinpath(*parts)
+    if _has_link_or_reparse(script, stop_at=shim.parent) or _has_link_or_reparse(package / 'package.json', stop_at=shim.parent):
+        return None
     try:
         manifest = json.loads((package / 'package.json').read_text(encoding='utf-8-sig'))
         bins = manifest['bin']
@@ -213,10 +243,14 @@ def npm_program(shim):
     if not uses_node:
         return [str(script)] if script.suffix.lower() == '.exe' else None
     node = shim.parent / 'node.exe'
-    return [str(node if node.is_file() else native('node', ('.exe',))), str(script)]
+    if node.is_file() and not _is_link_or_reparse(node):
+        return [str(node), str(script)]
+    return [str(native('node', ('.exe',))), str(script)]
 
 
 def wrapper(vault):
+    if not sys.executable or any(char in sys.executable for char in '\r\n\x00"'):
+        raise ValueError('Desteklenmeyen Python çalıştırıcı yolu')
     args = [sys.executable, '-I', str(vault / 'beyin.py'), 'user-launch']
     if os.name != 'nt':
         return ('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n').encode()
@@ -310,7 +344,9 @@ def manage(vault, argv, report=True):
 
 def manage_locked(vault, opt, directory, config, report):
     command = directory / ('beyin.exe' if os.name == 'nt' else 'beyin')
-    if config.is_symlink():
+    if _is_link_or_reparse(config.parent) or _is_link_or_reparse(directory):
+        raise ValueError('Mevcut başlatıcı klasörü bağlantı olamaz: ' + str(directory))
+    if _is_link_or_reparse(config):
         raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
     exists = config.is_file()
     data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
@@ -323,7 +359,7 @@ def manage_locked(vault, opt, directory, config, report):
         raise ValueError('Önce launcher install --default ile kurun')
     if opt.action == 'install' and not (opt.default or data.get('default')):
         raise ValueError('--default gerekli')
-    if command.is_symlink() or (command.exists() and (not exists or
+    if _is_link_or_reparse(command) or (command.exists() and (not exists or
             hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256'))):
         raise ValueError('Mevcut komut korundu: ' + str(command))
     if opt.action == 'uninstall':
