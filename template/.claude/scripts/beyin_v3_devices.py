@@ -901,6 +901,13 @@ def _run_sync_once(vault, state, *, push, sync_callback):
         rebased_proc = _git(vault, 'rebase', target, timeout=SYNC_TIMEOUT)
         if rebased_proc.returncode != 0:
             conflicts = _unmerged_files(vault)
+            if not conflicts and not _in_progress_conflict(vault):
+                # Git never started the rebase (a leftover index.lock, a file it cannot replace):
+                # there is nothing to resolve or continue, so give Git's own reason.
+                lines = [line.strip() for line in rebased_proc.stderr.splitlines()]
+                reason = next((line[:400] for line in lines if line.startswith(('error:', 'fatal:'))),
+                              _short_err(rebased_proc))
+                raise DevicesError('git rebase did not start: ' + reason)
             result = {
                 'status': 'conflict',
                 'phase': 'rebase',
