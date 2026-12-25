@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'template/.claude/scripts'))
@@ -1487,6 +1488,23 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(result['secrets_redacted'], 0)
                 content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
                 self.assertEqual([word for word in words if word not in content], [])
+
+    def test_a_receipt_an_earlier_release_stored_can_be_sent_again(self):
+        self.engine.note_create('notes/el.md', 'Gövde.')
+        summary = 'npm ayarı //registry.npmjs.org/:_authToken=Zq7Xw9Kt2Lm4Pq8R yapıldı'
+        links = ['https://ornek.example/x?_csrfToken=Zq7Xw9Kt2Lm4Pq8R']
+        send = lambda text, links, id='eski': self.engine.receipt(id, text, ['notes/el.md'], 'claude', links=links)
+        # Neither rule existed there: the text and the address were stored as given.
+        with patch.object(SyncEngine, '_links', lambda self, links, stored=False: links):
+            send(summary, links)
+        save(self.vault, {'secret_filter': True})
+        stored = {path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}
+        send(summary, links)
+        self.assertEqual({path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}, stored)
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            send(summary + ' başka', links)
+        with self.assertRaisesRegex(ValueError, 'link contains a secret'):
+            send('temiz', links, 'yeni')
 
     def test_field_name_that_completes_a_secret_and_note_source_are_redacted(self):
         save(self.vault, {'secret_filter': True})
