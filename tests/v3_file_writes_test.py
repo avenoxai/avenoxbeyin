@@ -704,6 +704,38 @@ def receipt_notice_off(state, vault, busy):
 
 
 @place(operation='unlink')
+def undone_workspace(state, vault, busy):
+    import beyin_v3_workspaces as module
+    (vault / 'a.md').write_bytes(b'x')
+    busy()
+    made = [{'path': vault / 'a.md', 'content': b'x', 'complete': True}]
+    try:
+        module._compensate(vault, 'sentetik', 'x', False, [], made, [], ValueError('sentetik'))
+    except ValueError:
+        pass  # what the caller reports
+    return vault / 'a.md'
+
+
+@place(operation='unlink')
+def undone_compaction(state, vault, busy):
+    import beyin_v3_compact as module
+    (vault / 'a.md').write_bytes(b'x')
+    busy()
+    module._undo(vault / 'a.md', None, 'x')
+    return vault / 'a.md'
+
+
+@place(operation='unlink')
+def archived_note(state, vault, busy):
+    import beyin_v3_writelog as module
+    (vault / 'a.md').write_bytes(b'x')
+    (vault / 'arsiv').mkdir()
+    busy()
+    module._move_without_replace(vault / 'a.md', vault / 'arsiv/a.md', hashlib.sha256(b'x').hexdigest())
+    return vault / 'a.md'
+
+
+@place(operation='unlink')
 def gemini_rules(state, vault, busy):
     import beyin_v3_bridge as module
     home = vault.parent / 'ev'

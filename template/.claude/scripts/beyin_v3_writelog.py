@@ -23,6 +23,11 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 AUDIENCES = ('public', 'internal')
 LOG_DATABASE = 'writes.sqlite3'
@@ -746,7 +751,7 @@ def _move_without_replace(source, destination, digest):
     if not source.samefile(destination):
         raise ValueError('archive destination occupied; existing files preserved')
     _checked_bytes(source, digest)
-    source.unlink()
+    remove_file(source)
     _fsync_parent(source)
 
 
@@ -778,7 +783,7 @@ def _rollback_restore(engine, folder, saved):
                 if archive.exists():
                     if path.exists() and path.samefile(archive):
                         _checked_bytes(path, row['before'])
-                        archive.unlink()
+                        remove_file(archive)
                     else:
                         _move_without_replace(archive, path, row['before'])
                 else:

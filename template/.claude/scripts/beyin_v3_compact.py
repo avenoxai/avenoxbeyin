@@ -35,6 +35,11 @@ from urllib.parse import unquote
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
                                  directory, headings, parked_sections, read_limits, thread_section, without_parked)
 from beyin_v3_notes import NoteConflict, vault_locked
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
 HEADING = re.compile(r'(#{1,6})[ \t]')
@@ -1185,7 +1190,7 @@ def _undo(path, previous, written):
     if path.exists() and path.read_bytes() == written.encode('utf-8'):
         if previous is None:
             try:
-                path.unlink(missing_ok=True)
+                remove_file(path)
             except OSError:
                 pass
         else:
