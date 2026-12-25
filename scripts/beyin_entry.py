@@ -1357,7 +1357,8 @@ def human_result(result, command, installed_version=None):
     if command == 'selftest':
         status = result.get('status')
         if status == 'error':
-            return 'Oz-denetim tamamlanamadi: ' + plain_text(result.get('message', ''))
+            return ('Oz-denetim tamamlanamadi: ' + plain_text(result.get('message', '')) +
+                    ('\n' + plain_text(result['hint']) if result.get('hint') else ''))
         if result.get('added'):
             return 'Soru eklendi: ' + plain_text(result.get('questions_path', ''))
         if status == 'no_questions':

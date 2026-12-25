@@ -11,6 +11,11 @@ import sys
 import time
 import unicodedata
 
+try:
+    from beyin_v3_files import about
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
 
 
 MAX_READ_BYTES = 4 * 1024 * 1024
@@ -139,7 +144,8 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
     rkeys = root_keys(report)
     if report and report.get('error'):
-        raise ValueError('Dizin gizlilik ayarları okunamadı.')
+        with about(Path(state) / ('index-root.json' if str(report['error']).startswith('index-root.json') else 'index.json')):
+            raise ValueError('Dizin gizlilik ayarları okunamadı.')
 
     def allowed(source, *, reference=False):
         relative = Path(source)

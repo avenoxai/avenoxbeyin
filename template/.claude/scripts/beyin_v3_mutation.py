@@ -36,6 +36,14 @@ import time
 import unicodedata
 import uuid
 
+try:
+    from beyin_v3_files import about, names_file
+except ImportError:  # not beside this module: an interrupted update
+    from contextlib import nullcontext as about
+
+    def names_file(_name):
+        return lambda read: read
+
 MUTATION_QUEUE_FILE = "mutation-queue.jsonl"
 # The ids --clear-applied prunes, so a resend of a pruned mutation stays a no-op. Bounded: past
 # TOMBSTONE_MAX_RECORDS the oldest are forgotten, and a resend that late is queued again.
@@ -400,7 +408,7 @@ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
         return []
 
     mutations = []
-    with open(queue_file, 'r', encoding='utf-8') as f:
+    with about(queue_file), open(queue_file, 'r', encoding='utf-8') as f:
         for number, line in enumerate(f, 1):
             if not line.strip():
                 continue
@@ -426,6 +434,7 @@ def _tombstone_path(state):
     return path
 
 
+@names_file(TOMBSTONE_FILE)
 def _read_tombstones(state):
     path = _tombstone_path(state)
     if not path.is_file():

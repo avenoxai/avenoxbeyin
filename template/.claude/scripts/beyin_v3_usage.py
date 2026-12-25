@@ -2,6 +2,7 @@
 """Machine-local note counters and session-bound feedback."""
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
+from functools import wraps
 import hashlib
 import json
 import os
@@ -78,6 +79,19 @@ def version_warnings(state, records):
                     if key in versions and verdict in ("wrong", "stale")}
     except (sqlite3.Error, ValueError):
         return {}  # Previous schema, contention or damaged counters cannot block retrieval.
+
+
+def _names_database(run):
+    """An unreadable or damaged counter database is named; a locked one is not damaged."""
+    @wraps(run)
+    def named(state, *args, **kwargs):
+        try:
+            return run(state, *args, **kwargs)
+        except sqlite3.DatabaseError as exc:
+            if 'locked' not in str(exc):
+                exc.beyin_file = str(state / DATABASE)
+            raise
+    return named
 
 
 def _connect(state, *, mode="rw", timeout=0):
@@ -275,6 +289,7 @@ def _delivered_version(db, session, note_id):
     return key if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) else None
 
 
+@_names_database
 def record_feedback(state, target, verdict, *, session):
     if not session or not (state / DATABASE).is_file():
         raise ValueError(NO_SESSION)
@@ -331,6 +346,7 @@ OPENING_MAX_FLAGGED_NOTES = 64
 OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 
 
+@_names_database
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
 

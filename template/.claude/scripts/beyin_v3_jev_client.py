@@ -40,6 +40,12 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
+
 DEFAULTS = dict(mode='off', model='jev-1.13.0', provider='typesafe',
                 base_url='https://api.typesafe.ai', rubric_version='retrieval-v1',
                 timeout=3.0, max_candidates=32, max_questions=96,
@@ -420,6 +426,7 @@ def killed(vault):
     return kill_source(vault) is not None
 
 
+@names_file('jev.json')
 def _supplied(vault):
     path = Path(vault) / 'jev.json'
     if not path.exists(): return {}
@@ -431,6 +438,7 @@ def _supplied(vault):
     return supplied
 
 
+@names_file('jev.json')
 def load_config(vault, kill=None):
     """kill: the kill switch already read for this request; None reads it here."""
     config = _validated(dict(DEFAULTS, **_supplied(vault)))
@@ -1535,6 +1543,11 @@ def probe(vault):
     return server
 
 
+@names_file('jev.json')
+def _damaged_block(vault):
+    raise ValueError('config_invalid')
+
+
 def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     """The only writer of jev.json. Valid keys a user added by hand are kept; _supplied rejects the rest.
 
@@ -1577,7 +1590,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         if not spec.custom_base and set(options) - {'model'}:
             raise ValueError('laya_option_requires_laya_provider')
         if not isinstance(supplied.get(name, {}), dict):
-            raise ValueError('config_invalid')
+            _damaged_block(vault)
         try:
             supplied[name] = _model_block(spec, dict(supplied.get(name, {}), **options))
         except ValueError as exc:
@@ -1588,7 +1601,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         raise ValueError('laya_option_requires_laya_provider')
     if supplied.get('provider')=='laya':
         import beyin_v3_laya as adapter
-        if not isinstance(supplied.get('laya',{}),dict): raise ValueError('config_invalid')
+        if not isinstance(supplied.get('laya',{}),dict): _damaged_block(vault)
         block=dict(supplied.get('laya',{}),**options)
         try: effective=adapter.validate(block)
         except ValueError: raise ValueError('laya_option_invalid' if options else 'config_invalid') from None

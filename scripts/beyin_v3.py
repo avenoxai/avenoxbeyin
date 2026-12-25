@@ -1227,6 +1227,10 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
+        if not isinstance(data, dict):
+            error = ValueError(name + " must hold a JSON object")
+            error.beyin_file = str(path)
+            raise error
         handlers = []
         if name == ".kiro/hooks/beyin-v3.json":
             for item in data.get("hooks", []) if isinstance(data.get("hooks"), list) else ():
@@ -1388,7 +1392,9 @@ def _local_hook_file(root, path):
     cursor = path
     while cursor != root:
         if cursor.is_symlink():
-            raise ValueError('hook configuration paths must not be symlinks')
+            error = ValueError('hook configuration paths must not be symlinks')
+            error.beyin_file = str(cursor)
+            raise error
         cursor = cursor.parent
     return path
 
@@ -1493,6 +1499,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                               for name, info in manifest.get("files", {}).items() if isinstance(info, dict)}
     except (OSError, ValueError):
         pass
+    except AttributeError as exc:  # a list where an object belongs
+        exc.beyin_file = str(state / "v3-install.json")
+        raise
     launcher_script = vault / ".claude/scripts/beyin_v3_launchers.py"
     if not launcher_script.is_file():
         launcher_script = Path(__file__).resolve().parent / "beyin_v3_launchers.py"
@@ -1881,6 +1890,10 @@ def explain_file(exc, state=None):
     try:
         _ensure_scripts_path()
         from beyin_v3_files import explain
+        database = Path(state or "") / "memory.sqlite3"
+        if (state is not None and str(exc) in ("unable to open database file", "read-only runtime is not initialized")
+                and (database.is_dir() or database.exists() and not os.access(database, os.R_OK))):
+            exc.beyin_file = str(database)
         return explain(exc, state)
     except Exception:  # an interrupted update: the error itself is still reported
         return {}
@@ -3502,6 +3515,9 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # a location report must never hide the rest of doctor
                 result['state_location'] = {'status': 'unavailable', 'error': type(exc).__name__, 'warnings': []}
             manifest_data = doctor_state_json(state / 'v3-install.json', damaged) or {}
+            if not isinstance(manifest_data.get('files', {}), dict):
+                damaged.append(damaged_entry('v3-install.json', 'state', ValueError('"files" is not a JSON object')))
+                manifest_data = {}
             # Only its one optional list is read on every sync; a damaged marker leaves receipt views as they are.
             doctor_state_json(state / 'v2-migration.json', damaged)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])

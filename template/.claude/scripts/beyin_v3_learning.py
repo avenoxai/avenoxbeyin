@@ -20,6 +20,11 @@ import stat
 import time
 import unicodedata
 
+try:
+    from beyin_v3_files import about
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
 LEARNING_STATE_FILE = "learning-state.jsonl"
 LEARNING_LOCK_FILE = "learning-state.lock"
 
@@ -629,7 +634,8 @@ def list_candidates(state: Path, session: str | None = None, status: str = "cand
     except _LedgerReadError as exc:
         # A failed read never returns the rows read before it.
         if strict:
-            raise OSError('learning candidate listing failed') from exc.__cause__
+            with about(Path(state) / LEARNING_STATE_FILE):
+                raise OSError('learning candidate listing failed') from exc.__cause__
         return []
 
 
@@ -667,7 +673,8 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
         except (FileNotFoundError, NotADirectoryError):
             return
         except OSError as exc:
-            raise OSError('learning candidate listing failed') from exc
+            with about(ledger):
+                raise OSError('learning candidate listing failed') from exc
         if not regular:
             return
     elif not ledger.is_file():
@@ -821,7 +828,8 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
         except (FileNotFoundError, NotADirectoryError):
             return 0
         except OSError as exc:
-            raise OSError('learning candidate resolution failed') from exc
+            with about(ledger):
+                raise OSError('learning candidate resolution failed') from exc
         if not regular:
             return 0
     elif not ledger.is_file():
@@ -859,6 +867,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
     except (OSError, UnicodeDecodeError) as exc:
         if strict:
             # Exception messages can contain private paths or ledger contents.
-            raise OSError('learning candidate resolution failed') from exc
+            with about(ledger):
+                raise OSError('learning candidate resolution failed') from exc
         return 0
     return count

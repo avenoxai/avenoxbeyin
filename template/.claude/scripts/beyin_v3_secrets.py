@@ -23,6 +23,11 @@ import json
 import re
 import unicodedata
 
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
 from beyin_v3_secret_health import OutsideSecretRefused, health, record, refusal
 
 
@@ -961,6 +966,7 @@ _PROVIDER_TOKEN_PATTERNS = (
 )
 
 
+@names_file('secret-patterns.txt')
 def _custom_literals(state):
     """Load bounded literal values, not executable regular expressions."""
     path = Path(state) / 'secret-patterns.txt'

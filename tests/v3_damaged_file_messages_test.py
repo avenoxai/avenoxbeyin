@@ -244,5 +244,56 @@ class InputFileTest(InstalledVault):
         self.assertNotIn(PRIVATE, done.stderr.decode('utf-8'))
 
 
+class StateFileTest(InstalledVault):
+    def test_damaged_chat_trace_setting_is_not_reported_as_plain_off(self):
+        write = lambda: self.beyin('--json', 'chat-trace', 'write', '--harness', 'claude', '--session', 'a' * 24, '--text', 'x')
+        self.assertEqual(sorted(json.loads(write().stderr)), ['error', 'message'])  # off, nothing damaged
+        self.check(self.state / 'chat-trace.json', write, step='beyin.py chat-trace on')
+
+    def test_mutation_queue_and_jev_and_backfill(self):
+        self.check(self.state / 'jev.json', lambda: self.beyin('--json', 'jev', 'on'), step=files.DEFAULTS)
+        self.assertEqual(self.beyin('--json', 'mutation-queue', '--enable').returncode, 0)
+        self.check(self.state / 'mutation-queue.jsonl', lambda: self.beyin('--json', 'mutation-queue', '--list'),
+                   breakages={'wrong encoding': BREAKAGES['wrong encoding'],
+                              'torn line': (b'{"' + PRIVATE.encode() + b'\n', 'geçersiz ya da eksik bir değer içeriyor')},
+                   step=files.RETRY)
+
+    def test_index_that_is_a_folder(self):
+        self.check(self.state / 'memory.sqlite3', lambda: self.beyin('--json', 'sync'),
+                   breakages={'folder': BREAKAGES['folder']}, step='beyin.py sync')
+
+    def test_selftest_questions(self):
+        path = self.vault / 'knowledge/v3/selftest.json'
+        run = lambda: self.beyin('--json', 'selftest')
+        code = 0
+        restore = self.break_file(path, b'')
+        try:
+            code = run().returncode
+        finally:
+            restore()
+        self.check(path, run, code=code, skip=('folder',))
+        self.check(path, lambda: self.beyin('--json', 'selftest', '--add-question', 'x', '--source', 'AGENTS.md'),
+                   skip=('folder',))
+
+    def test_ledgers_counters_and_literals(self):
+        wrong = {'wrong encoding': BREAKAGES['wrong encoding']}
+        self.check(self.state / 'learning-state.jsonl', lambda: self.beyin('--json', 'learn', '--list'), breakages=wrong)
+        self.check(self.state / 'secret-patterns.txt',
+                   lambda: self.beyin('--json', 'learn', '--candidate', 'elma'), breakages=wrong)
+        self.check(self.state / 'note-usage.sqlite3', lambda: self.beyin('--json', 'feedback', '--list'),
+                   breakages={'wrong type': (b'x' * 5000, 'geçersiz ya da eksik bir değer içeriyor')}, step='baştan başlar')
+        for name in ('index.json', 'index-root.json'):
+            self.check(self.state / name, lambda: self.beyin('--json', 'journey'),
+                       breakages={'cut off': BREAKAGES['cut off']}, step=files.RETRY)
+
+    def test_hook_reconcile_and_doctor_with_wrong_types(self):
+        wrong = {'wrong type': BREAKAGES['wrong type']}
+        for path in (self.vault / '.codex/hooks.json', self.state / 'v3-install.json'):
+            self.check(path, lambda: self.beyin('--json', 'hook-reconcile'), breakages=wrong)
+        self.addCleanup(self.break_file(self.state / 'v3-install.json', b'{"files": "x"}'))
+        done = self.beyin('--json', 'doctor')
+        self.assertIn('v3-install.json', [item['file'] for item in json.loads(done.stdout)['damaged_files']])
+
+
 if __name__ == '__main__':
     unittest.main()
