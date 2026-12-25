@@ -214,6 +214,17 @@ print(len(made))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertGreater(int(done.stdout), 100)
 
+    def test_the_secret_patterns_compile_only_when_a_text_asks_for_them(self):
+        code = ('import re, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_secrets as secrets\n'
+                'print([name for name, value in vars(secrets).items() if isinstance(value, re.Pattern)\n'
+                '       or type(value).__name__ == "_Later" and "pattern" in vars(value)])\n'
+                'print(secrets.redact("//registry.npmjs.org/:_authToken=${NPM_TOKEN}", sys.argv[2])[0])')
+        with tempfile.TemporaryDirectory(prefix='v3-secret-patterns-') as state:
+            done = subprocess.run([sys.executable, '-c', code, str(ROOT / 'template/.claude/scripts'), state],
+                                  capture_output=True, text=True)
+        self.assertEqual((done.stdout.splitlines(), done.stderr),
+                         (['[]', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}'], ''))
+
     def test_a_module_alone_in_a_folder_still_loads(self):
         with tempfile.TemporaryDirectory() as folder:
             alone = Path(folder) / 'beyin_v3_managed.py'

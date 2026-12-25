@@ -61,7 +61,7 @@ AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
 unpaired_marker_line = managed.unpaired_marker_line
 other_hooks, OTHER_HOOKS_NOTE = managed.other_hooks, managed.OTHER_HOOKS_NOTE
 beyin_registrations, beyin_registrations_in = managed.beyin_registrations, managed.beyin_registrations_in
-# Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
+# Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook_main.py (#903).
 ANTIGRAVITY_EDIT_MATCHER = "^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$"
 LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-end", "pre-compact", "prompt-counter") for suffix in (".sh", ".ps1"))
 LEGACY = tuple(".claude/hooks/" + name for name in LEGACY_HOOK_FILES)

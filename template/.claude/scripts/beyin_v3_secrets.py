@@ -314,16 +314,18 @@ _VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK
 # Every label starts with a Unicode word character, including Turkish
 # letters and an environment prefix's underscore. After a failed escaped
 # quote, reject punctuation before trying all label alternatives again.
-_ASSIGNMENT = _pattern(
+_ASSIGNMENT_SOURCE = (
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?P<name>""" + _SECRET_NAME +
     r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
     + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
+_ASSIGNMENT = _pattern(_ASSIGNMENT_SOURCE)
 # npm writes the name with a leading underscore: //registry.npmjs.org/:_authToken=X in .npmrc. A
 # rule of its own that runs last (_redact_secrets): among the names above, its value could be the
 # command or the label of another secret ("_authToken: redis-cli -a SECRET"), and one shared match
 # would leave that secret visible. A variable or a template (${NPM_TOKEN}) in its place stays text.
-_UNDERSCORE_ASSIGNMENT = re.compile(_ASSIGNMENT.pattern.replace(_SECRET_NAME, "_" + _SECRET_NAME))
-_UNDERSCORE_HINT = re.compile(r"_[a-z][A-Za-z0-9]*[A-Z]")
+_UNDERSCORE_SOURCE = _ASSIGNMENT_SOURCE.replace(_SECRET_NAME, "_" + _SECRET_NAME)
+_UNDERSCORE_ASSIGNMENT = _pattern(_UNDERSCORE_SOURCE)
+_UNDERSCORE_HINT = _pattern(r"_[a-z][A-Za-z0-9]*[A-Z]")
 _ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
 # A label written with Markdown markup: **şifre:** V, **şifre**: V, __password:__ V,
@@ -397,7 +399,7 @@ def _is_prose_token(match):
     colon that reaches eight characters only because its letters are decomposed (`değişti`), or
     a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
     value = match.group("value").strip("\\" + _VALUE_MARKS)
-    if value == '[REDACTED]' or match.re is _UNDERSCORE_ASSIGNMENT and _is_template(value.rstrip('.,;:!?)')):
+    if value == '[REDACTED]' or match.re.pattern == _UNDERSCORE_SOURCE and _is_template(value.rstrip('.,;:!?)')):
         return True
     if match.group("sep") != ":":
         return False
@@ -443,13 +445,13 @@ def _curl_credential(name, letter):
     """One of curl's two credentials, and a cheap search for its option. A command may hold both."""
     option = (r"(?:--" + name + "(?:" + _ARG_GAP + r"|=)|(?-i:-[0-46aBfgGiIjJklLMnNOpqRsSvZ#]*" + letter + ")"
               r"(?:" + _ARG_GAP + r"""|(?=\\{0,8}["']|[^\s"':;,\x60]{0,256}:)))""")
-    return re.compile(
+    return _pattern(
         r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
         r"""(?:""" + _ARG_GAP + r"""(?!""" + option + _CURL_USER_VALUE + r"""|&&|\|\||[;|&])"""
         r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
         r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
         + _ARG_GAP + option + "(?P<redact>" + _CURL_USER_VALUE + ")"
-    ), re.compile(r"(?i)(?:\s|\\n)" + option)
+    ), _pattern(r"(?i)(?:\s|\\n)" + option)
 
 
 _CURL_USER, _CURL_USER_HINT = _curl_credential("user", "u")
