@@ -299,6 +299,18 @@ class RecoveryExitsTest(unittest.TestCase):
         self.installed()
         self.assertEqual(json.loads(hooks.read_text(encoding='utf-8'))['benim'], 1)
 
+    def test_update_goes_on_after_a_rollback_that_stopped_with_the_older_helpers_back(self):
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        with patch.object(self.module, 'transaction_hook', side_effect=OSError('Synthetic interruption')), \
+                self.assertRaises(OSError):
+            self.module.rollback(self.vault, self.state)
+        # 3.36.0 and older have no installed_vault in beyin_v3_managed.py.
+        with patch.object(self.module, '_managed_helpers', return_value=object()):
+            self.module.update(self.vault, self.state, self.package)
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertEqual(self.version(), '3.0.1')
+
     def crash_after_cutover_receipt(self):
         """An update that cuts over again (its receipt was removed) and stops right after
         writing the new receipt, before the journal records it."""
