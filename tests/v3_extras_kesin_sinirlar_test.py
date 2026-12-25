@@ -90,6 +90,29 @@ class KesinSinirlarTest(unittest.TestCase):
             'git push --force-if-includes origin main', 'git reset -- --hard', 'timeout 60 git push', 'sudo -u git ls', '-f git push -f', 'ls # sonra; git push -f',
             'bash a.sh; git commit -F - <<E\ngit reset --hard anlatımı\nE', 'cat > a.md <<E; bash a.sh\ngit reset --hard\nE'))
 
+    def test_a_substitution_does_not_end_the_command_around_it(self):
+        self.hepsi('git-destructive', (
+            'git push origin $(git branch --show-current) --force', 'git push -u origin $(git branch --show-current) --force-with-lease',
+            'git push origin `git branch --show-current` -f', 'git push origin HEAD:$(git branch --show-current) -f',
+            'git -C $(git rev-parse --show-toplevel) reset --hard', 'git -C `pwd` clean -fd', 'git reset $(git merge-base main HEAD) --hard',
+            'git push origin $(echo $(echo `echo main`)) --force', 'git push origin v$((1 + 2)) -f', 'X=$(date) git push -f',
+            'git push origin $(case $a in x) echo b;; (y) echo c;; esac) --force', 'git push origin +`git branch --show-current`'))
+        self.hepsi('git-destructive', ('git push origin $(git branch --show-current) --force',
+                                       'git push origin (git branch --show-current) --force'), arac='PowerShell')
+        self.hepsi('git-destructive', (  # içerideki ve kapanıştan sonra gelen komut yine görülür
+            'git push origin $(git reset --hard)', 'echo `git push -f`', 'ls $(pwd); git push -f', 'ls `pwd` && git push -f',
+            'echo $(case x in a) ls;; b) git push -f;; esac)', 'echo $(case x in a) ls;; esac); git push -f', 'git push -f $(ls'))
+        self.hepsi('git-destructive', ('if (git status) { git fetch } elseif ($a) { git reset --hard }',), arac='PowerShell')
+        self.hepsi('no-code-in-vault', ('echo $(cd ..; pwd) > a.py', 'echo `cd ..` > a.py'))
+        self.hepsi(None, ('git push origin $(git branch --show-current)', 'echo $(date) git push --force', 'echo `date` git push -f',
+                          'echo x > $(date +%F).py', 'echo $(cd ../proje; echo x > a.py)'))
+
+    def test_deeply_nested_substitutions_are_quick(self):
+        for metin in ('$(' * 20000, '$(a `b` ' * 5000, 'case x in a) ' * 5000, 'git $(a) ' * 5000):
+            basla = time.monotonic()
+            self.assertIsNone(self.bak(metin))
+            self.assertLess(time.monotonic() - basla, 2, metin[:20])
+
     def test_commands_run_by_submodule_foreach_and_cmd_are_read(self):
         self.hepsi('git-destructive', (
             'git submodule foreach git reset --hard', 'git submodule foreach --recursive git clean -ffdx',

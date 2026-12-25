@@ -70,6 +70,7 @@ def parcala(komut, powershell=False):
     Tırnak içi tek sözcüktür, işleç sayılmaz. Tam bir kabuk çözümleyicisi değildir."""
     kacis = '`' if powershell else '\\'
     olaylar, sozcukler, sozcuk, tirnak, yaz = [], [], None, None, False
+    dis, desen = [], 0  # açık parantezlerin kapanışı ve dıştaki komutun durumu; açık case sayısı
     i, n = 0, len(komut)
 
     def bitir_sozcuk():
@@ -83,12 +84,19 @@ def parcala(komut, powershell=False):
         sozcuk = None
 
     def bitir_komut():
-        nonlocal sozcukler, yaz
+        nonlocal sozcukler, yaz, desen
         bitir_sozcuk()
         yaz = False
         if sozcukler:
             olaylar.append(('komut', sozcukler))
+            ilk = soy(sozcukler)[:1]
+            desen = max(0, desen + (ilk == ['case']) - (ilk == ['esac']))
         sozcukler = []
+
+    def disa_don():
+        nonlocal sozcukler, sozcuk, yaz, desen
+        olaylar.append((')',))
+        _, sozcukler, sozcuk, yaz, desen = dis.pop()
 
     while i < n:
         h = komut[i]
@@ -125,17 +133,29 @@ def parcala(komut, powershell=False):
                 yaz = True
         elif h == '&' and i + 1 < n and komut[i + 1] == '>':  # &> dosya
             bitir_sozcuk()
-        elif h in '()':
-            if h == '(' and sozcuk == '$':
-                sozcuk = None
+        elif h == '(' or (h == '`' and not powershell and not (dis and dis[-1][0] == h)):
+            # $(...) ve `...` dıştaki komutun sözcüğüdür, komut kapanıştan sonra sürer: git push origin $(...) --force.
+            # PowerShell'de argüman $ olmadan da yazılır: git push origin (git branch --show-current) --force
+            if h == '`' or (sozcuk or '').endswith('$') or powershell and 'git' in map(program, sozcukler[:1]):
+                sozcuk = (sozcuk or '').removesuffix('$') + '$'
+            else:
+                bitir_komut()
+            olaylar.append(('(',))
+            dis.append((')' if h == '(' else h, sozcukler, sozcuk, yaz, desen))
+            sozcukler, sozcuk, yaz, desen = [], None, False, 0
+        elif h == ')' or (h == '`' and not powershell):
             bitir_komut()
-            olaylar.append((h,))
-        elif h in ';|&\n' or (h == '`' and not powershell):
+            if dis and dis[-1][0] == h and not (desen and h == ')'):  # case içindeki 'desen)' bir şey kapatmaz
+                disa_don()
+        elif h in ';|&\n':
             bitir_komut()
         else:
             sozcuk = (sozcuk or '') + h
         i += 1
     bitir_komut()
+    while dis:  # kapanmayan $( dıştaki komutu yutmasın
+        disa_don()
+        bitir_komut()
     return olaylar
 
 
