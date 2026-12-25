@@ -470,6 +470,26 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(code, 1)
         self.assertIn("requires --level computers", err)
 
+    def test_missing_upstream_command_runs_for_a_tracked_and_for_an_unpushed_branch(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        for branch, expected in (("main", "git branch --set-upstream-to=origin/main"),
+                                 ("is-makinesi", "git push -u origin is-makinesi")):
+            with self.subTest(branch=branch):
+                git(vault, "checkout", "-q", "-B", branch)
+                if branch == "main":
+                    git(vault, "branch", "--unset-upstream")
+                code, _, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 1)
+                self.assertIn("run: " + expected, err)
+                planned = devices.plan(vault, state, {"level": "computers"})["manual_steps"]
+                self.assertIn("Track your remote branch: " + expected, planned)
+                needs = devices.detect(vault, state)["levels"]["computers"]["needs"]
+                self.assertIn("set an upstream tracking branch (%s)" % expected, needs)
+                git(vault, *expected.split()[1:])
+                code, _, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 0, err)
+
     def test_git_uses_the_selected_vault_even_when_called_from_another_git_process(self):
         _, (vault, _), (other, _) = self.setup_bare_pair()
         with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"),

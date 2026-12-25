@@ -480,9 +480,21 @@ def _computers_readiness(vault):
         'branch': branch,
         'remotes': remotes,
         'upstream': upstream,
+        'upstream_command': None if upstream else _upstream_command(vault, branch or 'main', remotes),
         'gitattributes': attrs,
         'in_progress_conflict': _in_progress_conflict(vault),
     }
+
+
+def _upstream_command(vault, branch, remotes):
+    """The command that gives `branch` an upstream. --set-upstream-to fails for a branch the remote
+    does not have yet (a first setup, a new local branch); that one has to be pushed."""
+    remote = 'origin' if 'origin' in remotes or not remotes else remotes[0]
+    tracked = _git(vault, 'rev-parse', '--verify', '--quiet', 'refs/remotes/%s/%s' % (remote, branch),
+                   local_only=True).returncode == 0
+    if tracked:
+        return 'git branch --set-upstream-to=%s/%s' % (remote, branch)
+    return 'git push -u %s %s' % (remote, branch)
 
 
 # ---------------------------------------------------------------- detection
@@ -553,7 +565,7 @@ def _eligibility(found):
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
         elif not comp.get('upstream'):
-            computers_needs.append('set an upstream tracking branch (e.g. git branch --set-upstream-to=origin/main)')
+            computers_needs.append('set an upstream tracking branch (%s)' % comp['upstream_command'])
     return {
         'solo': {'needs': []},
         'phone': {'needs_per_option': phone},
@@ -626,7 +638,7 @@ def _plan_computers(vault, location, manual, warnings):
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
         if not comp['upstream']:
-            manual.append('Track your remote branch: git branch --set-upstream-to=origin/' + (comp['branch'] or 'main'))
+            manual.append('Track your remote branch: ' + comp['upstream_command'])
     attrs = comp['gitattributes']
     scope = _archive_union_scope()
     if attrs['archive_union_conflict']:
@@ -875,7 +887,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     if not comp['branch']:
         raise DevicesError('HEAD is detached; checkout a branch before running devices --sync-once')
     if not comp['upstream']:
-        raise DevicesError('current branch has no upstream; run: git branch --set-upstream-to=origin/' + comp['branch'])
+        raise DevicesError('current branch has no upstream; run: ' + comp['upstream_command'])
 
     status_out = _git(vault, 'status', '--porcelain')
     if status_out.returncode != 0:
