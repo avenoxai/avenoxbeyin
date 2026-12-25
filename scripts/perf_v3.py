@@ -710,7 +710,7 @@ def profile_run(args):
 
 
 def report(path):
-    result = json.loads(Path(path).read_text(encoding='utf-8'))
+    result = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     print('| scenario | n | median ms | p95 ms | min | max |')
     print('| --- | ---: | ---: | ---: | ---: | ---: |')
     for name, row in result['scenarios'].items():
