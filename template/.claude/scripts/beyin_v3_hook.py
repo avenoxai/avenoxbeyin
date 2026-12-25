@@ -755,6 +755,24 @@ def _edits_knowledge(vault, payload):
     return False
 
 
+def _edits_only_session_notes(vault, payload):
+    """True when every path is the agent's own closing note: its companion folder or distilled knowledge.
+
+    Written after the receipt, the session card or the lesson of that same receipt is no new work to record.
+    """
+    from beyin_v3_companion import directory
+    from beyin_v3_hygiene import edited_paths
+    from beyin_v3_projections import DISTILLATION_ROOTS
+    try:
+        root, companion = Path(vault).resolve(), directory(vault)
+        paths = [path.resolve() for path in edited_paths(payload, limit=None, include_deleted=True)]
+        return bool(paths) and all(
+            path.relative_to(root).as_posix().startswith(DISTILLATION_ROOTS) or
+            companion is not None and path.is_relative_to(companion.resolve()) for path in paths)
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
 def _edits_only_outside_vault(vault, payload):
     """Only suppress when every identified editor path is known to be outside.
 
@@ -977,15 +995,17 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if event == "PostToolUse":
             if bridge_cli is None and _edits_only_outside_vault(vault, payload):
                 return None
+            last = time.time()
             if not edited.exists():
-                atomic(edited, {"at": time.time()})
+                atomic(edited, {"at": last})
+            elif vault is not None and _edits_only_session_notes(vault, payload):
+                last = edited.stat().st_mtime
             if vault is not None and _edits_knowledge(vault, payload):
                 marker = json.loads(edited.read_text(encoding="utf-8"))
                 if marker.get("knowledge") is not True:
                     atomic(edited, dict(marker, knowledge=True))
             # The file's own time is the last edit: parallel edits need no read and rewrite for it.
-            now = time.time()
-            os.utime(edited, (now, now))
+            os.utime(edited, (last, last))
             return None
         # A continued Stop gives no reminder, but it still closes a window that has its receipt.
         continued = payload.get("stop_hook_active") is True

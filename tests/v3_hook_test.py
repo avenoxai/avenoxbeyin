@@ -693,6 +693,22 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('late-2', 'Edited it again.', ['notes/task.md'], 'claude', session=session)
         self.assertEqual(self.lifecycle('Stop', 'late', 'claude'), {})
 
+    def test_the_session_card_or_the_lesson_after_the_receipt_needs_no_second_receipt(self):
+        engine = self.seed()
+        for number, (path, reminded) in enumerate((('🔮 850-Companion/Last-Session.md', False),
+                                                   ('knowledge/concepts/kilit.md', False), ('knowledge/index.md', False),
+                                                   ('notes/task.md', True))):
+            with self.subTest(path=path):
+                name = f'closing-{number}'
+                session = hashlib.sha256(name.encode()).hexdigest()[:24]
+                note = self.vault / path
+                note.parent.mkdir(parents=True, exist_ok=True)
+                self.lifecycle('PostToolUse', name, 'claude')
+                engine.receipt(name, 'Edited the task note.', ['notes/task.md'], 'claude', session=session)
+                note.write_text('# Not\n', encoding='utf-8')
+                self.lifecycle('PostToolUse', name, 'claude', tool_name='Write', tool_input={'file_path': str(note)})
+                self.assertEqual(bool(self.lifecycle('Stop', name, 'claude')), reminded)
+
     def test_an_unanswered_late_edit_reminder_does_not_silence_the_next_window(self):
         engine = self.seed()
         session = hashlib.sha256(b'unanswered').hexdigest()[:24]
