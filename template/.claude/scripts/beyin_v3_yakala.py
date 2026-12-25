@@ -2675,7 +2675,7 @@ def via_stdlib(url):
     parser.parts = [read.replace(_EDGE, '')]
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     title = ' '.join(parser.title.split())  # a heading is one line
-    return (('# ' + title + '\n\n') if title else '') + text if len(text) > 200 else None
+    return (('# ' + title + '\n\n') if title else '') + text if len(re.sub(r'[\s\x01\x02]+', ' ', text)) > 200 else None
 
 
 def _section(body, name):
