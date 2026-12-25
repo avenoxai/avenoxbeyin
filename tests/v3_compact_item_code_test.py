@@ -54,6 +54,10 @@ class ItemCodeTest(unittest.TestCase):
         for current in ('### Tez', 'danışmana yaz', 'ödeme yarın'):
             self.assertIn(current, live)
 
+    def test_a_block_after_one_that_never_closes_keeps_its_own_end(self):
+        text = '# Threads\n\n### Kurulum\n- ```sh\n  npm i\n\nÇıktı:\n```\nhata\n```\n\n### Tez\n- yaz\n'
+        self.assertEqual([text[at:].splitlines()[0] for at in companion.headings(text, 3)], ['### Kurulum', '### Tez'])
+
     def test_open_work_of_a_card_below_a_block_is_carried(self):
         cards = [f'## 2026-09-{day} 10:00 · iş · a000000{day % 10}\n{body}\n{FILLER}\n\n' for day, body in (
             (24, 'son'), (23, '- ```sh\n  npm i\n  ```'), (22, '**Açık:** kira faturası ödenecek'))]
