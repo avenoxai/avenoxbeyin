@@ -232,6 +232,7 @@ def run(a):
 
 
 if __name__ == "__main__":
+    ozet.komut_cikisi()
     try:
         data = run(parse())
         print(data if isinstance(data,str) else json.dumps(data,ensure_ascii=False,allow_nan=False,indent=2))
