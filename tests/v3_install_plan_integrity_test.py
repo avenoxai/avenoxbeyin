@@ -352,6 +352,46 @@ class CodexConfigTomlTest(InstallerCase):
         for text in ('model = "x"\n' + added, '[features.x]\na = 1\n' + added):
             self.assertEqual(installer.codex_hooks_enabled(bom + text), bom + text)
 
+    def test_a_table_added_below_a_file_without_a_last_line_break_keeps_its_own_line(self):
+        # The added table brought the only line break between the user's last line and a table added later:
+        # taken out with it, `# flag[mcp_servers.demo]` still parsed and the server became a feature.
+        spec = importlib.util.spec_from_file_location('beyin_codex_toml_joined_lines', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        later = '[mcp_servers.demo]\ncommand = "run"\n'
+        for text in ('[features]\nweb_search_request = true # flag', 'model = "x"\nfeatures.hooks = false # flag'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    original = ('\ufeff' + text).replace('\n', newline).encode()
+                    damaged = ('\ufeff' + text + '\n[features]\nhooks = true\n' + later).replace('\n', newline)
+                    expected = tomllib.loads(text + '\n' + later)
+                    item = {'original': base64.b64encode(original).decode()}
+                    after = installer.uninstalled_content('.codex/config.toml', item, damaged.encode(), [], ())
+                    self.assertEqual(tomllib.loads(after.decode('utf-8-sig')), expected)
+                    expected['features']['hooks'] = True
+                    repaired = installer.codex_hooks_enabled(damaged.replace('\r\n', '\n'))
+                    self.assertEqual(tomllib.loads(repaired.removeprefix('\ufeff')), expected)
+
+    def test_uninstall_changes_no_other_value_or_stops(self):
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_bytes(b'features.hooks = false')
+        self.installed(vault, state)
+        config.write_bytes(config.read_bytes() + b'[mcp_servers.demo]\ncommand = "run"\n')
+        self.installed(vault, state, '--uninstall')
+        self.assertEqual(config.read_bytes(), b'features.hooks = false\n[mcp_servers.demo]\ncommand = "run"\n')
+        # The same line inside the user's own text comes first: which one is the switch is not guessed.
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_bytes(b'[features]\nweb_search_request = true\n')
+        self.installed(vault, state)
+        config.write_bytes(b'[features]\nnote = """\nhooks = true\n"""\nhooks = true\nweb_search_request = true\n')
+        before = tree(vault)
+        self.assertIn('.codex/config.toml', self.refused(vault, state, '--uninstall'))
+        self.assertEqual(tree(vault), before)
+
     def test_form_that_cannot_take_the_switch_is_refused_unchanged(self):
         vault, state = self.fresh()
         config = vault / '.codex/config.toml'
@@ -510,6 +550,85 @@ class DeletedManagedFilesTest(InstallerCase):
                 back = tree(vault)
                 self.assertEqual({name: back.get(name) for name in managed}, {name: whole[name] for name in managed})
                 self.assertEqual(back['not.md'], whole['not.md'])
+
+    def shared(self):
+        """A vault whose shared files hold the user's own part, recorded by an installer run."""
+        vault, state = self.fresh()
+        settings = vault / '.claude/settings.json'
+        settings.parent.mkdir()
+        settings.write_text('{"model": "benim-modelim"}\n', encoding='utf-8')
+        self.installed(vault, state)
+        agents, local, config = (vault / name for name in ('AGENTS.md', '.claude/settings.local.json', '.codex/config.toml'))
+        agents.write_text(agents.read_text(encoding='utf-8') + '\n' + USER_RULES, encoding='utf-8')
+        data = json.loads(local.read_text(encoding='utf-8'))
+        data['permissions'] = {'deny': ['Bash(curl:*)']}
+        local.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        config.write_text('model = "x"\n' + config.read_text(encoding='utf-8'), encoding='utf-8')
+        self.installed(vault, state)
+        return vault, state, {path: path.read_bytes() for path in (agents, local, config, settings)}
+
+    def test_a_shared_file_comes_back_with_the_users_part(self):
+        # Written from nothing it held only Beyin's part, and the record, the last copy of the user's
+        # rules and deny list, was replaced with that.
+        vault, state, whole = self.shared()
+        self.lose(vault, *(path.relative_to(vault).as_posix() for path in whole))
+        names = sorted(path.relative_to(vault).as_posix() for path in whole)
+        left, record = tree(vault), tree(state)
+        self.assertEqual(self.installed(vault, state, '--plan')['restored_deleted'], names)
+        self.assertEqual((tree(vault), tree(state)), (left, record))
+        self.assertEqual(self.installed(vault, state)['restored_deleted'], names)
+        self.assertEqual({path: path.read_bytes() for path in whole}, whole)
+        files = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+        for path, content in whole.items():
+            self.assertEqual(base64.b64decode(files[path.relative_to(vault).as_posix()]['installed_content']), content)
+            if os.name != 'nt':
+                self.assertEqual(path.stat().st_mode & 0o077, 0, path)  # the mode it had is not recorded
+        self.installed(vault, state, '--uninstall')
+        self.assertIn(USER_RULES, (vault / 'AGENTS.md').read_text(encoding='utf-8'))
+        self.assertEqual(json.loads((vault / '.claude/settings.local.json').read_text(encoding='utf-8')),
+                         {'permissions': {'deny': ['Bash(curl:*)']}})
+        self.assertEqual((vault / '.codex/config.toml').read_text(encoding='utf-8').strip(), 'model = "x"')
+        self.assertEqual((vault / '.claude/settings.json').read_text(encoding='utf-8'), '{"model": "benim-modelim"}\n')
+
+    def test_a_shared_file_without_a_usable_recorded_copy_is_refused(self):
+        vault, state, whole = self.shared()
+        self.lose(vault, 'AGENTS.md')
+        path = state / 'v3-install.json'
+        for damage in (None, base64.b64encode(b'another text').decode()):
+            with self.subTest(damage=damage):
+                record = json.loads(path.read_text(encoding='utf-8'))
+                record['files']['AGENTS.md']['installed_content'] = damage
+                path.write_text(json.dumps(record), encoding='utf-8')
+                before = tree(vault), tree(state)
+                message = self.refused(vault, state)
+                self.assertIn('AGENTS.md (deleted)', message)
+                self.assertIn('restore that file from a backup', message)
+                self.assertEqual((tree(vault), tree(state)), before)
+
+    def test_the_record_of_another_vault_is_not_a_list_of_deleted_files(self):
+        vault, state, _ = self.shared()
+        other, _ = self.fresh()
+        before = tree(other), tree(vault), tree(state)
+        message = self.refused(other, state)
+        self.assertIn('this --state folder', message)
+        self.assertIn('AGENTS.md (deleted)', message)
+        self.assertEqual((tree(other), tree(vault), tree(state)), before)
+
+    def test_a_lost_exclusion_list_does_not_bring_the_excluded_parts_back(self):
+        vault, state = self.fresh()
+        self.installed(vault, state, '--exclude-component', 'adapters', '--exclude-component', 'harnesses/antigravity')
+        whole = tree(vault)
+        self.lose(vault, *(path.name for path in list(vault.iterdir()) if path.name.startswith('.')))
+        self.assertIn('.beyin-exclusions.json', self.installed(vault, state, '--plan')['restored_deleted'])
+        result = self.installed(vault, state)
+        self.assertEqual(result['excluded_components'], ['adapters', 'harnesses/antigravity'])
+        self.assertIn('.beyin-exclusions.json', result['restored_deleted'])
+        self.assertEqual(set(tree(vault)), {name for name in whole if not name.startswith('.beyin-note-write/')})
+        # An explicit wish still wins over the record.
+        self.lose(vault, '.beyin-exclusions.json')
+        result = self.installed(vault, state, '--include-component', 'adapters')
+        self.assertEqual(result['excluded_components'], ['harnesses/antigravity'])
+        self.assertTrue((vault / '.opencode').is_dir())
 
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()
