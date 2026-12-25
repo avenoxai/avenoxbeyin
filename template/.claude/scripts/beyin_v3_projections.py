@@ -24,6 +24,12 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
         except RecursionError:
             raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
 EXCLUDED_DIRS_ROW = 'index_excluded_dirs'
@@ -1998,7 +2004,7 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
             if recover_views:
                 try:
                     archive_path = _archive_receipt_view(engine, path, current, _hash)
-                    path.unlink()
+                    remove_file(path)
                 except (OSError, ValueError):
                     conflicts.append({'source': relative, 'reason': 'receipt view recovery failed; preserved'})
                     continue
@@ -2013,9 +2019,7 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
             if _hash(path.read_bytes()) != current:
                 conflicts.append({'source': relative, 'reason': 'receipt view changed during projection'})
                 continue
-            path.unlink()
-        except FileNotFoundError:
-            pass
+            remove_file(path)
         except OSError:
             conflicts.append({'source': relative, 'reason': 'stale receipt view could not be removed'})
             continue

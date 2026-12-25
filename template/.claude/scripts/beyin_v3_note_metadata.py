@@ -7,6 +7,13 @@ import stat
 import sys
 import tempfile
 import uuid
+try:
+    from beyin_v3_files import remove_file, rename_file, replace_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import rename as rename_file, replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 
 class NoteReplacementRefused(OSError):
@@ -20,8 +27,7 @@ def publish_new(staged, path):
     used after the last check is never replaced, and a reader sees nothing or the whole file.
     """
     if os.name == 'nt':
-        from beyin_v3_sync import _retry_sharing
-        _retry_sharing(os.rename, staged, path)  # Windows refuses every existing destination.
+        rename_file(staged, path)  # Windows refuses every existing destination.
         return
     try:
         if not hasattr(os, 'link'):  # Termux
@@ -32,13 +38,13 @@ def publish_new(staged, path):
         # taken, then replace only that reservation.
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         try:
-            os.replace(staged, path)
+            replace_file(staged, path)
         except BaseException:
-            os.unlink(path)
+            remove_file(path)
             raise
     else:
         with suppress(OSError):  # published; the caller's cleanup tries this name again
-            os.unlink(staged)
+            remove_file(staged)
 
 
 def create_note(path, text, *, newline=''):
@@ -51,7 +57,7 @@ def create_note(path, text, *, newline=''):
             os.fsync(out.fileno())
         publish_new(staged, path)
     finally:
-        staged.unlink(missing_ok=True)
+        remove_file(staged)
 
 
 def _staging_is_private(directory_mode, note_mode):
@@ -332,7 +338,6 @@ def _prepare_posix(source, staged, info, api):
 @contextmanager
 def staged_note(path, data, *, expected_exists=None):
     """Yield the rename so note-edit can journal before it and record success before cleanup."""
-    from beyin_v3_sync import _safe_replace
     path.parent.mkdir(parents=True, exist_ok=True)
     info = _snapshot(path)
     if expected_exists is not None and expected_exists != (info is not None):
@@ -403,7 +408,7 @@ def staged_note(path, data, *, expected_exists=None):
                 except OSError as exc:
                     raise NoteReplacementRefused(str(exc)) from exc
                 if info is not None:
-                    _safe_replace(name, path)
+                    replace_file(name, path)
                     return
                 try:
                     publish_new(name, path)
@@ -412,8 +417,7 @@ def staged_note(path, data, *, expected_exists=None):
 
             yield publish
         finally:
-            if os.path.exists(name):
-                os.unlink(name)
+            remove_file(name)
 
 
 def atomic_note(path, text, *, expected_exists=None):

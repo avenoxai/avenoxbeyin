@@ -570,6 +570,26 @@ def hook_edit_window(state, vault, busy):
     return pending
 
 
+@place()
+def note_rewrite(state, vault, busy):
+    import beyin_v3_note_metadata as module
+    path = vault / 'not.md'
+    path.write_bytes(b'eski')
+    busy()
+    module.atomic_note(path, 'yeni')
+    return path
+
+
+@place()
+def forgotten_receipt(state, vault, busy):
+    import beyin_v3_receipt_forget as module
+    path = vault / 'makbuz.md'
+    path.write_bytes(b'sentetik')
+    busy()
+    module._remove_checked(path, hashlib.sha256(b'sentetik').digest(), vault / '.bekleyen')
+    return path
+
+
 class PlacesTest(Folder):
     """Every place above still writes when another program holds its file for a moment."""
 
