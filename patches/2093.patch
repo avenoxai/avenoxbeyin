@@ -1,5 +1,5 @@
 Problem: a hand-written card that a union merge leaves inside this session's card is still deleted by the next checkpoint (the base does it too), and a card that only quotes another card's marker lines gets a new copy with every save.
-Fix: a card that still matches its own revision is whole and is replaced in place; otherwise any other level-2 heading inside it protects the text and the new card goes on top.
+Fix: a card that still matches its own revision is whole and is replaced in place; otherwise another card inside it, a hand-written one with a date in its heading too, protects the text and the new card goes on top.
 Untested: Windows, and what session start shows while an interleaved card and a fresh card of the same session stand in one file.
 diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/scripts/beyin_v3_checkpoint.py
 --- a/template/.claude/scripts/beyin_v3_checkpoint.py
@@ -10,8 +10,8 @@ diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/
  
 -# A card's opening heading or closing line; the group is the owner.
 -_CARD_MARKER = re.compile(r"^(?:## [^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->"
-+# A card's opening heading or closing line; the group is the owner. A hand-written card has none.
-+_CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->|[^\r\n]*)"
++# A card's opening heading or closing line; the group is the owner. A hand-written card has a date but no owner.
++_CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->|\d{4}-\d{2}-\d{2}[^\r\n]*)"
                            r"|<!-- /beyin-checkpoint:([a-f0-9]{64}) -->)\r?$", re.MULTILINE)
  
  
@@ -52,7 +52,7 @@ diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/
 diff --git a/tests/v3_checkpoint_test.py b/tests/v3_checkpoint_test.py
 --- a/tests/v3_checkpoint_test.py
 +++ b/tests/v3_checkpoint_test.py
-@@ -148,6 +148,30 @@
+@@ -148,6 +148,35 @@
                  text = checkpoint(session, "Yayınlandı.", "2026-12-25T15:00:00")
                  self.assertNotIn("Bitti.", text)
                  self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
@@ -73,6 +73,11 @@ diff --git a/tests/v3_checkpoint_test.py b/tests/v3_checkpoint_test.py
 +            text = checkpoint(quoted + f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
 +            self.assertEqual(text.count("Örnek kart:"), 1)
 +        self.assertIn("Tur 15.", text)
++        path.write_text(text.replace("Tur 15.", "Tur 15, elle düzeltildi."), encoding="utf-8")
++        text = checkpoint("## Yapılan\n- bir\n\nTur 15.", "2026-12-25T15:20:00")  # an edited card is still replaced
++        path.write_text(text.replace("- bir", "- [x] bir"), encoding="utf-8")
++        text = checkpoint("## Yapılan\n- iki\n\nTur 15.", "2026-12-25T15:25:00")
++        self.assertEqual(text.count("## Yapılan"), 1)
 +        # A union merge can leave a hand-written card inside this one; it has no marker.
 +        merged = text.replace("Tur 15.", "Tur 15.\n\n## 2026-12-25 15:30 · elle\nElle yazılan not.")
 +        path.write_text(merged, encoding="utf-8")

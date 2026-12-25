@@ -1,6 +1,6 @@
-Problem: in altının, romanın, sorunun, kadının the root itself ends in n, but the new rule also tries altı, Roma, soru, kadı: a question about gold brings "Altı aylık paket" and can push the gold note out.
+Problem: in altının, romanın, kadının the root itself ends in n, but the new rule also tries altı, Roma, kadı: a question about gold brings "Altı aylık paket" and can push the gold note out.
 Fix: a short list of such everyday words and names keeps its own stem, as before #2099.
-Untested: real vaults; words that can be both (kazanın, tavanın, dizinin) still go by which one the vault writes more often.
+Untested: real vaults; words that can be both (sorunun, kazanın, tavanın) still go by which one the vault writes more often.
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
 --- a/template/.claude/scripts/beyin_v3.py
 +++ b/template/.claude/scripts/beyin_v3.py
@@ -9,8 +9,8 @@ diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/bey
  # tries the root only where more passages use it than the inflected stem (as _query_roots does).
  _GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
 +# Here the root itself ends in n (gold, not six; novel, not Rome), however often the vault writes the other.
-+_ROOTS_IN_N = frozenset(("altin kadin yarin yakin insan zaman roman sorun koyun boyun neden duzen evren kalan gelen "
-+                         "bayan aslan yilan yasin selin baran turan").split())
++_ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin insan zaman roman koyun neden düzen "
++                         "duzen kalan gelen bayan aslan yılan yilan yasin selin baran turan").split())
  
  
  def _case_roots(query):
@@ -19,14 +19,14 @@ diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/bey
      for match in _GENITIVE_ON_FOUR.finditer(text):
          stem, second = _stem(_fold(match.group())), _stem(_fold(match[1]))
 -        if stem == second + "n":
-+        if stem == second + "n" and stem not in _ROOTS_IN_N:
++        if stem == second + "n" and match[1] + "n" not in _ROOTS_IN_N:
              found[stem] = second, match[1]
      for match in _CASE_AFTER_POSSESSIVE.finditer(text):
          name, root, possessive = match.groups()
 diff --git a/tests/v3_turkish_test.py b/tests/v3_turkish_test.py
 --- a/tests/v3_turkish_test.py
 +++ b/tests/v3_turkish_test.py
-@@ -420,6 +420,18 @@
+@@ -420,6 +420,23 @@
          self.assertEqual(self.context('balonun turu'), ['balon'])
          self.assertEqual(self.context('balonun salonu'), [])
  
@@ -38,7 +38,12 @@ diff --git a/tests/v3_turkish_test.py b/tests/v3_turkish_test.py
 +        for question in ('altının fiyatı ne', 'ALTININ FİYATI', 'romanın özeti', 'aslanın bakımı'):
 +            with self.subTest(question):
 +                self.assertEqual(self.context(question), [])
-+        self.assertEqual(self.context('kiranın bedeli ne'), ['kira'])
++        # The spelled word decides: köyünün is not koyunun, yaşının is not Yasin'in.
++        self.ingest('koy', 'Şirince köyü nüfusu 600 kişi.', 'knowledge/koy.md')
++        self.ingest('yas', 'Elif yaşı kaydı yenilendi.', 'knowledge/yas.md')
++        for question, note in (('kiranın bedeli ne', 'kira'), ('köyünün nüfusu kaç', 'koy'), ('yaşının kaydı', 'yas')):
++            with self.subTest(question):
++                self.assertEqual(self.context(question), [note])
 +        runtime = evaluator.load_runtime()
 +        self.assertEqual(runtime.query_term_coverage('altının fiyatı', [{'text': notes['paket']}])[1], ['altinin'])
 +
