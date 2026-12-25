@@ -122,8 +122,6 @@ def main():
         os.chdir(Path(__file__).resolve().parent)  # `claude` proje klasöründe aranmasın, orada çalışmasın
         stop(json.loads(sys.stdin.buffer.read()), durum, args.mod)
     except (Exception, SystemExit) as hata:
-        if hasattr(sys.stderr, 'reconfigure'):  # Windows'ta boru yerel kod sayfasıyla açılır
-            sys.stderr.reconfigure(encoding='utf-8', errors='replace')
         print(f'gecistirme-denetcisi: {hata}', file=sys.stderr)
 
 
