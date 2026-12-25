@@ -43,7 +43,7 @@ class LegacySyncEngine(subject.SyncEngine):
 
     def _scan(self):
         records, warnings, conflicts = {}, [], []
-        duplicate = set()
+        duplicate, owners = set(), {}
         for directory, dirs, files in os.walk(self.root, followlinks=False):
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in EXCLUDED_DIRS and not (Path(directory) / d).is_symlink())
             for name in sorted(files):
@@ -70,6 +70,7 @@ class LegacySyncEngine(subject.SyncEngine):
                         raise ValueError('source changed while scanning')
                     if record['id'] in records:
                         duplicate.add(record['id'])
+                    owners.setdefault(record['id'], []).append(relative)
                     records[record['id']] = record
                 except (ValueError, OSError, UnicodeError) as exc:
                     warnings.append({'source': relative, 'reason': str(exc)})
@@ -79,6 +80,8 @@ class LegacySyncEngine(subject.SyncEngine):
         for id in sorted(duplicate):
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
+            # The report's shape, not the scan: the engine names the files that share the id.
+            conflicts[-1].update(self._duplicate_sources(sorted(owners[id])))
         return records, warnings, conflicts
 
     def sync(self):

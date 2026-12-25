@@ -545,6 +545,11 @@ def _header_says_private(text):
     return any(_PRIVACY_WORD.search(_fold_privacy_token(line)) for line in lines[1:end])
 
 
+# An id conflict names its files. Each is read again for that, so the report stays bounded.
+DUPLICATE_IDS_NAMED = 20
+DUPLICATE_SOURCES_NAMED = 10
+
+
 def _check_source_size(size):
     if size > SOURCE_MAX_BYTES:
         raise ValueError(SOURCE_TOO_LARGE)
@@ -1514,15 +1519,38 @@ class SyncEngine:
                                     if hidden else {'source': relative, 'reason': reason})
                     unreadable.add(relative)
         self.source_ids = source_ids
-        for id in sorted(duplicate):
+        for position, id in enumerate(sorted(duplicate)):
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
+            if position < DUPLICATE_IDS_NAMED:
+                conflicts[-1].update(self._duplicate_sources(
+                    sorted(source for source, owner in source_ids.items() if owner == id)))
         if duplicate:
             # Every copy leaves the index, so none has a known visibility any more: like an
             # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
             # that copies a private note's id would open that note's receipts.
             unreadable.update(source for source, id in source_ids.items() if id in duplicate)
         return records, warnings, conflicts
+
+    def _duplicate_sources(self, sources):
+        """Which files share an id, for its conflict: without the paths nobody knows what to change.
+
+        The conflict also reaches agents (doctor, every write report), and in Obsidian a path is the
+        note's title. A note that is private, was meant to be, or cannot be read again is only counted."""
+        from beyin_v3 import effective_visibility
+        shown = []
+        for source in sources[:DUPLICATE_SOURCES_NAMED]:
+            try:
+                path, resolved = self._scan_path(source)
+                _, metadata, body, privacy_warnings = self._read_source(path, source_stat(resolved, follow_symlinks=False))
+                if not privacy_warnings and effective_visibility(dict(metadata, text=body)) in ('public', 'internal'):
+                    shown.append(source)
+            except (ValueError, OSError, UnicodeError, RecursionError):
+                continue
+        named = {'sources': shown}
+        if len(shown) < len(sources):
+            named['unnamed_source_count'] = len(sources) - len(shown)
+        return named
 
     def _copy_candidate(self, directory, name, original):
         """A numbered file beside its possible original, for the report; reads both only here."""
@@ -2118,6 +2146,9 @@ class SyncEngine:
                              for w in actionable_warnings[:100]],
                 'truncated': len(actionable_warnings) > 100,
             }
+            duplicate_ids = [c for c in conflicts if 'sources' in c]
+            if duplicate_ids:
+                sync_health['duplicate_ids'] = duplicate_ids  # doctor names the files, also after a CLI sync
             if not index_only and provenance_durable and not layout_issue:
                 sync_health['receipt_view_conflicts'] = [w for w in warnings if is_receipt_view_conflict(w)]
             else:

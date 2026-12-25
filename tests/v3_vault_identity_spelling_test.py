@@ -12,6 +12,7 @@ and names this same directory is this vault. A different folder, or the same fol
 through a link under another name, is still refused.
 """
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -129,6 +130,43 @@ class VaultSpellingTest(unittest.TestCase):
         self.assertEqual(list((self.state / 'hook-queue').glob('*.json')), [])
         self.assertEqual(binding(self.state), str(self.real))
         self.assertEqual(self.cli(self.typed, 'sync')['status'], 'succeeded')
+
+    def edit(self, session, harness, cwd, tool_input):
+        """One editor turn: the queued write facts, the edit window and the Stop answer."""
+        def run(event, **extra):
+            payload = dict({'hook_event_name': event, 'session_id': session, 'cwd': str(cwd)}, **extra)
+            done = self.run_python(self.real / '.claude/scripts/beyin_v3_hook.py', '--vault', self.typed,
+                                   '--state', self.state, '--harness', harness, stdin=json.dumps(payload))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+        queue = self.state / 'hook-queue'
+        before = set(queue.glob('*.json'))
+        run('PostToolUse', tool_name='apply_patch' if 'command' in tool_input else 'Edit', tool_input=tool_input)
+        event, = set(queue.glob('*.json')) - before
+        writes = [write['source'] for write in json.loads(event.read_text(encoding='utf-8')).get('writes', [])]
+        window = self.state / 'receipt-reminders' / (hashlib.sha256(session.encode()).hexdigest() + '.edited')
+        window = json.loads(window.read_text(encoding='utf-8')) if window.exists() else None
+        return writes, window, run('Stop').get('decision')
+
+    def test_an_editor_edit_counts_under_either_spelling(self):
+        # The hook is pinned to the typed spelling; a client reports the stored one as its cwd.
+        (self.real / 'knowledge/concepts').mkdir(parents=True, exist_ok=True)
+        (self.real / 'knowledge/concepts/zebra.md').write_text('# Zebra\nDamitilmis not.\n', encoding='utf-8')
+        outside = self.base / 'proje'
+        outside.mkdir()
+        (outside / 'zebra.md').write_text('x\n', encoding='utf-8')
+        for name, cwd in (('typed', self.typed), ('stored', self.real)):
+            for source in ('notes/zebra.md', 'knowledge/concepts/zebra.md'):
+                key = hashlib.sha256(source.encode()).hexdigest()[:24]
+                patch = f'*** Begin Patch\n*** Update File: {source}\n@@\n-x\n+y\n*** End Patch'
+                for harness, tool_input in (('codex', {'command': patch}), ('claude', {'file_path': str(cwd / source)})):
+                    with self.subTest(cwd=name, harness=harness, source=source):
+                        writes, window, decision = self.edit(f'{name}-{source}-{harness}', harness, cwd, tool_input)
+                        self.assertEqual((writes, decision), ([key], 'block'))
+                        self.assertEqual(window.get('knowledge') is True, source.startswith('knowledge/'))
+            with self.subTest(cwd=name, source='outside the vault'):
+                self.assertEqual(self.edit(name + '-outside', 'claude', cwd, {'file_path': str(outside / 'zebra.md')}),
+                                 ([], None, None))
 
     def test_an_interrupted_restore_saved_under_the_other_spelling_still_blocks_here(self):
         # session-undo journals record the vault as the plan saw it (str(store.vault_root)). One saved
