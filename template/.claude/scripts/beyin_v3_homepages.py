@@ -226,7 +226,7 @@ def _selections(engine):
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > SELECTIONS_MAX_BYTES:
             return {}
-        data = json.loads(path.read_bytes().decode('utf-8'))
+        data = json.loads(path.read_bytes().decode('utf-8-sig'))
     except (OSError, ValueError, UnicodeError, RecursionError):
         return {}
     pages = data.get('pages') if isinstance(data, dict) and data.get('version') == 1 else None
