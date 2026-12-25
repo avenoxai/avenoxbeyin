@@ -240,7 +240,14 @@ class ScratchDirectory(tempfile.TemporaryDirectory):
                 self._finalizer.detach()
                 _USED[key] = used
                 return
-        super().cleanup()
+        for wait in (0.1, 0.4, 1.5, None):
+            try:
+                return super().cleanup()
+            except PermissionError:
+                # Windows: a process that a test has just ended can hold its file for a moment longer.
+                if os.name != 'nt' or wait is None:
+                    raise
+            time.sleep(wait)
 
 
 _INSTALLED = {}

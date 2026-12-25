@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import v3_package_helpers as helpers
 
@@ -76,6 +77,23 @@ class InstallationTakenBackTest(unittest.TestCase):
                         pass  # no right to make links: the folder is only gone
                 self.next_test(change)
                 os.rename(self.base / 'next', self.base / ('done-' + name.replace('/', '-')))
+
+
+class ScratchCleanupTest(unittest.TestCase):
+    def test_windows_waits_for_a_file_that_an_ended_process_still_holds(self):
+        folder = helpers.ScratchDirectory(prefix='v3-helpers-held-')
+        self.addCleanup(folder.cleanup)
+        held = PermissionError(13, 'The process cannot access the file')
+        for name, answers, waits in (('nt', [held, held, None], 2), ('nt', [held] * 4, 3), ('posix', [held], 0)):
+            with self.subTest(system=name, answers=len(answers)), \
+                    mock.patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=answers) as cleanup, \
+                    mock.patch.object(helpers.os, 'name', name), mock.patch.object(helpers.time, 'sleep') as sleep:
+                if answers[-1] is None:
+                    folder.cleanup()
+                else:
+                    with self.assertRaises(PermissionError):
+                        folder.cleanup()
+                self.assertEqual((cleanup.call_count, sleep.call_count), (len(answers), waits))
 
 
 if __name__ == '__main__':
