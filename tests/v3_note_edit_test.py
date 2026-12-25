@@ -302,6 +302,25 @@ class NoteEditTest(unittest.TestCase):
         self.assertNotIn('rule_change', res)
         self.assertEqual((self.vault / source).read_bytes(), (new + '\n').encode())
 
+    def test_a_body_edit_does_not_parse_the_old_note_twice(self):
+        import beyin_v3_sync as sync
+        before = '---\ntitle: Yolculuk\n---\nİzmir gezisi.\n'
+        path = self.write(raw=before.encode())
+        request = self.request('İzmir', 'Aydın')
+        with patch.object(sync, 'parse', wraps=sync.parse) as parse:
+            self.engine.note_edit(request)
+        self.assertEqual(path.read_bytes(), before.replace('İzmir', 'Aydın').encode())
+        self.assertLessEqual(sum(call.args[0] == before for call in parse.call_args_list), 1)
+
+    def test_an_agent_can_replace_a_yaml_value_with_the_filter_mask(self):
+        source = 'notes/İş listesi.md'
+        before = '---\r\nParola: yenilenecek.\r\n---\r\nBugün.\r\n'.encode()
+        path = self.write(source, before)
+        request = self.request('yenilenecek.', '[REDACTED]', source)
+        result = self.run_cli('note-edit', request, cwd=self.temp.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), before.replace(b'yenilenecek.', b'[REDACTED]'))
+
     def test_a_secret_only_the_header_fields_show_is_refused(self):
         from beyin_v3_preferences import save
         save(self.vault, {'secret_filter': True})

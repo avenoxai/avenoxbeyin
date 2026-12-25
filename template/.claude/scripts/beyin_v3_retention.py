@@ -124,7 +124,7 @@ _VAULT_TEMP = re.compile(
 _VAULT_STAGE_DIR = re.compile(r'\.beyin-note-[a-z0-9_]{8}')
 _VAULT_STAGE_FILE = re.compile(r'\.?beyin-note-[a-z0-9_]{8}\.tmp')
 # Folders the engine writes whatever the index holds; the vault root holds its settings files.
-_VAULT_WRITTEN = ('', 'receipts', 'daily/v3', 'knowledge/v3')
+_VAULT_WRITTEN = ('', 'receipts', 'daily/v3', 'knowledge/v3', '.beyin-note-write', '.beyin-note-write/backups')
 # A live write renames its stage within moments; only a dead process leaves one this old.
 VAULT_TEMP_MAX_AGE_SECONDS = 15 * 60
 VAULT_SWEEP_LOCK_SECONDS = 5

@@ -131,6 +131,31 @@ class VaultStagingSweepTest(unittest.TestCase):
                 self.age(child, seconds)
         self.age(path, seconds)
 
+    def test_interrupted_writer_stages_expire_but_completed_backups_stay(self):
+        folder = self.vault / '.beyin-note-write'
+        folder.mkdir(exist_ok=True)
+        ignore = folder / '.gitignore'
+        ignore.write_bytes(b'')
+        killed = self.cli('note-read', 'notes/plan.md', check=False,
+                          kill=r'/\.beyin-note-write/\.beyin-[0-9a-f]{8}$')
+        self.assertEqual(killed.returncode, 9)
+        saved = self.vault / json.loads(self.edit(PRIVATE, 'İlk plan').stdout)['backup']
+        before = saved.read_bytes()
+        self.age(saved, 2 * HOUR)
+        note = self.vault / 'notes/plan.md'
+        original = note.read_bytes()
+        killed = self.edit('İlk plan', 'Son plan', kill=r'/backups/\.beyin-[0-9a-f]{8}$')
+        self.assertEqual(killed.returncode, 9)
+        dead = [*folder.glob('.beyin-*'), *saved.parent.glob('.beyin-*')]
+        self.assertEqual(len(dead), 2)
+        self.assertEqual(self.json('state-compact', '--dry-run')['stale_vault_temp_files'], 0)
+        for path in dead:
+            self.age(path, 2 * HOUR)
+        self.assertEqual(self.json('state-compact', '--dry-run')['stale_vault_temp_files'], 2)
+        self.json('state-compact')
+        self.assertFalse(any(path.exists() for path in dead))
+        self.assertEqual((note.read_bytes(), saved.read_bytes(), ignore.read_bytes()), (original, before, b'*\n'))
+
     def test_state_compact_removes_dead_staging_copies_and_nothing_else(self):
         # A note edit and a receipt die right before their final rename.
         killed = self.edit(PRIVATE + '\n', PRIVATE + '\nikinci satir\n', kill=r'beyin-note-[^/]*\.tmp$')
