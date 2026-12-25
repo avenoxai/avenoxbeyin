@@ -353,6 +353,8 @@ def locked(vault, state):
     try:
         # Use the same SQLite writer lock as participating runtime operations.
         for path in (state / 'update-lock.sqlite3', state / 'memory.sqlite3'):
+            if path.is_symlink():
+                raise ValueError('runtime/updater lock must not be a symlink: ' + path.name)
             if path.name == 'memory.sqlite3':
                 # The runtime creates its index on first sync; locking must not leave an empty
                 # one behind. mode=rw never creates the file, and as_uri() escapes '#', '?' and
