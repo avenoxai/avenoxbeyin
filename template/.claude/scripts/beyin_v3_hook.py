@@ -150,14 +150,14 @@ KNOWLEDGE_REMINDER = (
     "Learnings were reported in the receipt but no note under knowledge/ or 🧠 500-Knowledge/ was updated "
     "in this session. Distill lasting learnings into knowledge/concepts/<name>.md (or update an existing "
     "concept, then sync); "
-    "if no permanent note is required, state that in one sentence to proceed."
+    "if no permanent note is required, nothing more is needed."
 )
 NO_LEARNING_CHALLENGE_REMINDER = (
     "Receipt declared no learnings ('Öğrenilen: yok') but files were edited in this session. "
     "In V3, lasting lessons must be distilled into knowledge/ or staged as candidates: "
     'python3 beyin.py learn --session {session} --candidate "Lesson" --source PATH. PATH is the vault-relative '
     "file the lesson comes from; a later receipt of this session that lists it in refs closes the candidate. "
-    "If this edit was purely mechanical/routine without new lessons, state that in one sentence to proceed."
+    "If this edit was purely mechanical/routine without new lessons, nothing more is needed."
 )
 # Global bridge sessions run in another project, where a relative `beyin.py` does not exist and
 # no vault note may exist yet to cite, so the note comes first (#500). The command line is named
@@ -172,7 +172,12 @@ BRIDGE_RECEIPT_REMINDER = (
     '--event-id EVENT_ID --summary "Work result" --ref PATH --json, where PATH is that note or another existing '
     "vault-relative source. Receipt session={session}."
     + RECEIPT_LEARNING_GUIDANCE
-    + " If the edits left nothing worth keeping or the user asked for no memory, say so in one sentence instead."
+    + " If the edits left nothing worth keeping or the user asked for no memory, nothing more is needed."
+)
+# The turn's last message is what the user reads (and all that `claude -p` or a notification shows).
+STOP_CLOSING = (
+    " This check is not from the user: end with your full answer to their message. If the check made you create or "
+    "change a note, name it there in one short line; otherwise do not mention the check."
 )
 HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
     "<task-notification>",
@@ -891,6 +896,7 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
     if deferred:
         pending.unlink(missing_ok=True)
         return {"context": "Reminder from the previous turn: " + reason}
+    reason += STOP_CLOSING
     if harness == "antigravity":
         return {"decision": "continue", "reason": reason}
     return {"decision": "block", "reason": reason}

@@ -3114,7 +3114,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
-            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+                                            plain_notes=False)
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
             if due_fn is not None:

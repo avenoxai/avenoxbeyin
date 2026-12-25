@@ -312,7 +312,24 @@ class LearningCandidateLedgerTest(unittest.TestCase):
                 self.engine.receipt('old-cli-' + name, 'İş bitti.\n' + line, ['notes/task.md'], 'claude',
                                     session=session_hash)
                 res = hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'Stop', vault=self.vault)
-                self.assertEqual(res, {'decision': 'block', 'reason': hook._local_cli(reason)})
+                self.assertEqual(res, {'decision': 'block', 'reason': hook._local_cli(reason) + hook.STOP_CLOSING})
+
+    def test_a_stop_check_does_not_make_bookkeeping_the_last_message_the_person_reads(self):
+        # "state that in one sentence to proceed" ended a question about sleep with "this edit was
+        # routine, no lasting learning": the turn's last message, and all that `claude -p` prints.
+        for name, line in (('no-receipt', None), ('declared', 'Öğrenilen: WAL en az 5 sn'), ('bare-yok', 'Öğrenilen: yok')):
+            with self.subTest(name):
+                session_id = 'closing-' + name
+                hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'PostToolUse', vault=self.vault)
+                if line:
+                    time.sleep(0.02)
+                    self.engine.receipt('closing-' + name, 'İş bitti.\n' + line, ['notes/task.md'], 'claude',
+                                        session=hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:24])
+                reason = hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'Stop',
+                                               vault=self.vault)['reason']
+                self.assertNotIn('state that in one sentence', reason)
+                self.assertIn('end with your full answer to their message', reason)
+                self.assertIn('create or change a note, name it', reason)
 
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         from unittest import mock
