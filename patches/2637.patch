@@ -1,0 +1,37 @@
+Problem: when the inbox (for example "Inbox") is a Windows junction to another disk, the phone capture server refuses every capture (found through #2637).
+Fix: that folder is passed over, as a symlink already is, and the capture lands in the next inbox of the vault or in a new 000-Inbox; a junction inside the vault keeps working. "000-Inbox" itself as such a junction is still refused.
+Untested: a real junction on Windows; the test imitates one with a symlink.
+--- a/template/.claude/scripts/beyin_v3_ingest_server.py
++++ b/template/.claude/scripts/beyin_v3_ingest_server.py
+@@ -46,8 +46,8 @@
+     vault = Path(vault).resolve()
+     for candidate in INBOX_CANDIDATES:
+         candidate_path = vault / candidate
+-        if candidate_path.is_symlink():
+-            continue
++        if candidate_path.is_symlink() or not candidate_path.resolve().is_relative_to(vault):
++            continue  # also a junction to another disk
+         if candidate_path.is_dir():
+             return candidate_path
+     target = vault / "000-Inbox"
+--- a/tests/v3_ingest_server_test.py
++++ b/tests/v3_ingest_server_test.py
+@@ -226,6 +226,18 @@
+             self.skipTest('symlinks unavailable on host')
+         with self.assertRaises(ValueError):
+             ingest_server.save_capture(self.vault, 'capture')
++        self.assertEqual(list(outside.iterdir()), [])
++
++    def test_inbox_junction_to_another_disk_does_not_lose_the_capture(self):
++        outside = Path(self.tmp.name) / 'outside'
++        outside.mkdir()
++        try:
++            (self.vault / 'Inbox').symlink_to(outside, target_is_directory=True)
++        except OSError:
++            self.skipTest('symlinks unavailable on host')
++        with patch.object(Path, 'is_symlink', lambda path: False):  # as for a junction
++            target, _ = ingest_server.save_capture(self.vault, 'capture')
++        self.assertEqual(target.parent, self.vault / '000-Inbox')
+         self.assertEqual(list(outside.iterdir()), [])
+ 
+     def test_concurrent_captures_are_append_only(self):
