@@ -638,6 +638,9 @@ def project_rule_diagnosis_lines(diagnosis):
         return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): ayarlar geçersiz olduğu için ölçülemedi.']
     if status == 'context_off':
         return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): bağlam modu kapalı olduğu için ölçülemedi.']
+    if status == 'not_synced':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): kasa henüz eşitlenmediği için '
+                'ölçülemedi; önce beyin.py sync çalıştırın.']
     if status == 'unavailable':
         err = plain_text(diagnosis.get('error') or 'bilinmeyen hata')
         return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): tamamlanamadı ({err}).']

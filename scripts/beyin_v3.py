@@ -3574,6 +3574,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 elif prefs['context_mode'] == 'off':
                     result['companion_rules_opening'] = {'status': 'context_off'}
                     result['companion_opening'] = {'status': 'context_off'}
+                elif store is None and doctor_index_damage is None:  # no index before the first sync
+                    result['companion_rules_opening'] = {'status': 'not_synced'}
+                    result['companion_opening'] = {'status': 'not_synced'}
                 else:
                     from beyin_v3_hook import receipt_context
                     budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
@@ -3607,6 +3610,8 @@ def main(argv=None, return_result=False, outside_check=True):
                         diagnosis['status'] = 'preferences_invalid'
                     elif prefs['context_mode'] == 'off':
                         diagnosis['status'] = 'context_off'
+                    elif store is None and doctor_index_damage is None:
+                        diagnosis['status'] = 'not_synced'
                     else:
                         from beyin_v3_hook import receipt_context
                         diagnosis = companion.diagnose_project_rule_query(
