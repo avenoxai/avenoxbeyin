@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.36.0** "Kiranın" ve "vadenin" gibi sözcükler notunu buluyor. Bir kez yazdığın `[kaydetme]` bütün oturum boyunca geçerli. Web sayfaları daha okunur kaydediliyor. Beyin'in kaydı istemci ayarından silinmişse `doctor` bunu ve nasıl geri geleceğini söylüyor. Aynı kasayı iki bilgisayarda kullanırken öbür bilgisayarın devir kartı silinmiyor. [Sürüm notu](docs/v3/releases/3.36.0.md) · [Önceki sürüm](docs/v3/releases/3.35.0.md).
+> **V3.37.0** Beyin belirgin biçimde hızlandı: mesajdan önceki bekleme küçük kasada yarıya, büyük kasada üçte bir oranında indi. `özel: true` notu gizliyor, `up: [[Not]]` ve `tags: #proje` yazan notlar okunuyor. Görev ya da ana sayfa güncellenince başlıktaki yorumların silinmiyor. OneDrive ve Google Drive'daki kasalar için düzeltmeler var. [Sürüm notu](docs/v3/releases/3.37.0.md) · [Önceki sürüm](docs/v3/releases/3.36.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
