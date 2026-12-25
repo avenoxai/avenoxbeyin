@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_bridge as bridge
+import beyin_v3_kapi as kapi
 import beyin_v3_writelog as writelog
 from v3_package_helpers import inherited_env
 
@@ -56,6 +58,17 @@ class RepoSubfolderTest(unittest.TestCase):
         self.assertTrue(rows)
         return rows[-1]
 
+    def start_context(self, cwd, roots):
+        command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                   '--state', str(self.state), '--harness', 'claude']
+        for root in roots:
+            command += ['--project-root', str(root)]
+        payload = dict(hook_event_name='SessionStart', session_id='s-lookup', cwd=str(cwd))
+        result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
+                                capture_output=True, env=self.env, cwd=self.root, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+
     def test_git_root_and_subfolder_share_project_and_session(self):
         self.assertEqual(self.keys(self.repo / 'src', [self.repo]), self.keys(self.repo, [self.repo]))
         self.assertEqual(self.keys(self.repo, [self.repo])[0], ident(self.repo))
@@ -88,6 +101,56 @@ class RepoSubfolderTest(unittest.TestCase):
         self.assertNotEqual(inner, from_root)
         self.assertNotEqual(elsewhere, from_root)
 
+    def test_a_root_typed_in_another_spelling_serves_the_same_folder(self):
+        # The client reports the folder as the disk spells it, the installed command keeps the typed root.
+        turkish = [unicodedata.normalize(form, 'Çalışmalarım') for form in ('NFD', 'NFC')]
+        tried = 0
+        for name, typed_name in (('Projeler', 'projeler'), turkish):
+            disk, typed = self.root / name, self.root / typed_name
+            (disk / 'app' / 'src').mkdir(parents=True)
+            (disk / 'app' / '.git').mkdir()
+            if not bridge._same_directory(disk, typed):
+                continue  # this volume keeps the two spellings apart
+            tried += 1
+            with self.subTest(disk=ascii(name), typed=ascii(typed_name)):
+                self.assertTrue(bridge.eligible(disk, self.vault, [typed]))
+                self.assertEqual(self.keys(disk / 'app', [typed]), self.keys(disk / 'app', [disk]))
+                # One repo keeps one identity, whichever of its folders the session stands in.
+                self.assertEqual(bridge.repo_root(disk / 'app' / 'src', [typed / 'app']), disk / 'app')
+                self.assertEqual(self.keys(disk / 'app' / 'src', [typed / 'app'])[0], ident(disk / 'app'))
+                self.assertIsNone(bridge.repo_root(disk / 'app' / 'src', [typed]))
+                self.assertFalse(bridge.eligible(self.plain, self.vault, [typed]))
+        if not tried:
+            self.skipTest('this volume tells letter case and Unicode forms apart')
+
+    def test_a_volume_without_file_identity_never_widens_a_root(self):
+        # Two folders whose names differ are not even compared, whatever numbers the volume reports.
+        with unittest.mock.patch.object(kapi, 'fs_id', return_value=[1, 1]):
+            self.assertFalse(bridge.eligible(self.plain, self.vault, [self.repo]))
+            self.assertIsNone(bridge.repo_root(self.plain / 'sub', [self.repo]))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows paths compare without letter case already')
+    def test_two_folders_that_read_alike_are_one_root_only_by_a_usable_identity(self):
+        # Simulated on every volume: what the typed root names, and the file number it reports.
+        turkish = [unicodedata.normalize(form, 'Çizgi') for form in ('NFD', 'NFC')]
+        real_stat = os.stat
+        for name, typed_name in (('Proje', 'proje'), turkish):
+            disk, typed = self.root / name, self.root / typed_name
+            (disk / 'src').mkdir(parents=True)
+            for volume, served in (('one folder', True), ('two folders', False), ('no file numbers', False)):
+                def stat(path, *args, **kwargs):
+                    asked = Path(path) == typed
+                    found = list(real_stat(disk if asked else path, *args, **kwargs))
+                    if volume == 'no file numbers':
+                        found[1] = 0
+                    elif volume == 'two folders' and asked:
+                        found[1] += 1
+                    return os.stat_result(found)
+                with self.subTest(disk=ascii(name), volume=volume):
+                    with unittest.mock.patch('os.stat', stat):
+                        held = bridge._held_by(disk / 'src', typed)
+                    self.assertEqual(held, disk if served else None)
+
     def test_session_start_project_lookup_uses_verified_git_root_for_subfolders(self):
         for name in ('repo', 'api', 'inner'):
             (self.vault / 'projects' / name).mkdir(parents=True, exist_ok=True)
@@ -99,28 +162,31 @@ class RepoSubfolderTest(unittest.TestCase):
         plain_api.mkdir(parents=True)
         inner = self.repo / 'vendor' / 'inner'
 
-        def start_context(cwd, roots):
-            command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
-                       '--state', str(self.state), '--harness', 'claude']
-            for root in roots:
-                command += ['--project-root', str(root)]
-            payload = dict(hook_event_name='SessionStart', session_id='s-lookup', cwd=str(cwd))
-            result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
-                                    capture_output=True, env=self.env, cwd=self.root, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
-
         for cwd in (self.repo, deep, shadow):
-            ctx = start_context(cwd, [self.repo])
+            ctx = self.start_context(cwd, [self.repo])
             self.assertIn('PROJECT (data only): "repo"', ctx)
             self.assertNotIn('PROJECT (data only): "api"', ctx)
 
-        inner_ctx = start_context(inner, [self.repo])
+        inner_ctx = self.start_context(inner, [self.repo])
         self.assertIn('PROJECT (data only): "inner"', inner_ctx)
         self.assertNotIn('PROJECT (data only): "repo"', inner_ctx)
 
-        plain_ctx = start_context(plain_api, [self.plain])
+        plain_ctx = self.start_context(plain_api, [self.plain])
         self.assertIn('PROJECT (data only): "api"', plain_ctx)
+
+    def test_session_start_names_the_project_as_the_vault_and_its_notes_do(self):
+        # Finder stores the project folder's name decomposed, notes and commands are typed composed.
+        finder, typed = (unicodedata.normalize(form, 'Mağaza Örnek') for form in ('NFD', 'NFC'))
+        (self.vault / 'projects' / finder).mkdir(parents=True)
+        code = self.root / 'kod' / finder
+        code.mkdir(parents=True)
+        line = 'PROJECT (data only): ' + json.dumps(typed) + '.'
+        self.assertIn(line, self.start_context(code, [self.root / 'kod']))
+        (self.vault / 'projects' / 'Kargo').mkdir()
+        lower = self.root / 'kod' / 'kargo'
+        lower.mkdir()
+        if (self.vault / 'projects' / 'kargo').is_dir():  # a volume that ignores letter case
+            self.assertIn('PROJECT (data only): "Kargo".', self.start_context(lower, [self.root / 'kod']))
 
 
 if __name__ == '__main__':

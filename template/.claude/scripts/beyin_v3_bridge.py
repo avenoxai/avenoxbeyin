@@ -40,6 +40,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 sys.dont_write_bytecode = True
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
@@ -147,6 +148,28 @@ def working_directory(payload, harness):
         return None
 
 
+def _held_by(cwd, root):
+    """root as cwd spells it when cwd is that folder or lies inside it, else None.
+
+    A root is kept as it was typed at install, the client reports the folder as the disk spells it:
+    another letter case or Unicode form of one folder is still that folder (Finder stores decomposed
+    names). Only the disk decides that, by a file identity that Kapı trusts too, and only two names
+    that read alike are put to it: a volume without one (a network share) reports every folder as the
+    same, and a wrong match would open another folder to the bridge.
+    """
+    if cwd.is_relative_to(root):
+        return root
+
+    def key(path):
+        return unicodedata.normalize('NFC', str(path)).casefold()
+    alike = next((folder for folder in (cwd, *cwd.parents) if key(folder) == key(root)), None)
+    if alike is None:
+        return None
+    from beyin_v3_kapi import fs_id
+    identity = fs_id(alike)
+    return alike if identity is not None and identity == fs_id(root) else None
+
+
 def repo_root(cwd, roots):
     """The explicit --project-root that is one verified git repo and owns cwd, else None.
 
@@ -157,7 +180,7 @@ def repo_root(cwd, roots):
     """
     if cwd is None:
         return None
-    owners = [root for root in roots if cwd == root or cwd.is_relative_to(root)]
+    owners = [held for held in (_held_by(cwd, root) for root in roots) if held is not None]
     if not owners:
         return None
     owner = max(owners, key=lambda root: len(root.parts))
@@ -217,7 +240,8 @@ def origin(payload, harness, vault=None):
         from beyin_v3_projects import resolve_active_project
         name = resolve_active_project(vault, cwd)
     if not name:
-        name = ''.join(c for c in cwd.name if c.isalnum() or c in ' ._-')[:80] or 'project'
+        # Composed first, as Kapı names a folder: a separate mark is not alphanumeric and would be dropped.
+        name = ''.join(c for c in unicodedata.normalize('NFC', cwd.name) if c.isalnum() or c in ' ._-')[:80] or 'project'
     return dict(project=name, project_id=hashlib.sha256(str(cwd).encode()).hexdigest()[:24])
 
 
@@ -417,7 +441,7 @@ def vault_owned(path, vault):
 def eligible(cwd, vault, roots):
     if cwd is None or not cwd.is_dir() or vault_owned(cwd, vault):
         return False
-    return any(cwd.is_relative_to(root) for root in roots)
+    return any(_held_by(cwd, root) is not None for root in roots)
 
 
 # Print-config and ownership inspection can run with only this bridge module installed.
@@ -1081,6 +1105,21 @@ def _bridge_owner(harness, state, settings, vault=None):
     return {'state': status, 'owner_state': None, 'vault': None}
 
 
+def python_gone(python):
+    """True when an installed command names a Python by full path and nothing is there any more.
+
+    Any other failure to look (no permission, an unreachable drive) is not proof that it is gone."""
+    if not isinstance(python, str) or not os.path.isabs(python):
+        return False
+    try:
+        os.stat(python)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) -> dict | None:
     """Read only global bridge paths owned by this state, without executing commands.
 
@@ -1131,7 +1170,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                     except (OSError, ValueError, RuntimeError):
                         continue
                     checked += 1
-                    for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
+                    for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+                                         ('python_missing', not python_gone(arguments[0]))):
                         entry = {'harness': harness, 'event': event, 'reason': reason}
                         if not same and entry not in stale:
                             stale.append(entry)
@@ -1157,7 +1197,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                 same_vault = Path(values['--vault']).resolve() == here
                 same_script = (Path(script).resolve() == (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
                                 and Path(script).is_file())
-                for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
+                for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+                                     ('python_missing', not python_gone(data.get('python')))):
                     entry = {'harness': 'opencode', 'event': 'global', 'reason': reason}
                     if not same and entry not in stale:
                         stale.append(entry)
@@ -1167,7 +1208,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
     if stale:
         result['stale'] = stale
         result['hint'] = ('From this vault, reinstall each affected global bridge with the original '
-                          '--project-root, --event and --context-chars choices. Global settings were not changed.')
+                          '--project-root, --event and --context-chars choices, or run `kapi kur` when Kapı '
+                          'installed it. Global settings were not changed.')
     return result
 
 def _decoded_command(command):
@@ -2162,6 +2204,8 @@ def _main(argv=None):
             from beyin_v3_projects import resolve_active_project
             project = resolve_active_project(vault, owner or cwd)
             if project:
+                # Notes carry composed letters; a project folder made in Finder has a decomposed name.
+                project = unicodedata.normalize('NFC', project)
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'

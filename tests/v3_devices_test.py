@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -197,6 +198,29 @@ class DetectTest(Base):
             self.skipTest(f"symlink not permitted here: {error}")
         found = devices.detect(link, state)["git"]
         self.assertEqual(found, {"repository": True, "git_dir_inside_vault": True, "git_file_in_vault": False})
+
+    @unittest.skipUnless(GIT, "git required")
+    def test_detect_knows_the_vault_repository_in_another_spelling(self):
+        # Git answers with the name on disk; Finder stores it decomposed, a person types it composed.
+        tried = 0
+        turkish = [unicodedata.normalize(form, "İkinci Beyin") for form in ("NFD", "NFC")]
+        for disk, typed in (("Beynim", "beynim"), turkish):
+            folder = self.tmp / "other" / disk
+            folder.mkdir(parents=True)
+            git(folder, "init", "-q", "-b", "main")
+            vault, state = folder.with_name(typed), self.tmp / "state"
+            if not vault.is_dir():
+                continue  # this volume keeps the two spellings apart
+            tried += 1
+            with self.subTest(typed=ascii(typed)):
+                self.assertEqual(devices.detect(vault, state)["git"],
+                                 {"repository": True, "git_dir_inside_vault": True, "git_file_in_vault": False})
+                planned = devices.plan(vault, state, {"level": "phone", "phone_sync": "other"})
+                self.assertTrue(any(".git folder is inside" in warning for warning in planned["warnings"]))
+                (folder / "alt").mkdir()  # a folder of the repository is not a repository of its own
+                self.assertEqual(devices.detect(vault / "alt", state)["git"], {"repository": False})
+        if not tried:
+            self.skipTest("this volume tells letter case and Unicode forms apart")
 
     @unittest.skipUnless(GIT, "git required")
     def test_detect_reports_a_separate_git_dir_file(self):
@@ -860,6 +884,69 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             result = devices.sync_once(vault, state)
         self.assertEqual(result["status"], "up_to_date")
         self.assertNotIn("stash_count", result)
+
+    def test_a_note_edited_during_the_fetch_is_not_called_a_conflict(self):
+        # The transfer may take minutes and the vault stays in use: git then refuses to start the rebase.
+        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "Ofis.md").write_text("# Ofis\n", encoding="utf-8")
+        git(vault_a, "add", "Ofis.md")
+        git(vault_a, "commit", "-q", "-m", "office")
+        git(vault_a, "push", "-q")
+        note = next(path for path in sorted(vault_b.glob("*.md")))
+        real_git = devices._git
+
+        def edit_after_fetch(vault, *args, **kwargs):
+            done = real_git(vault, *args, **kwargs)
+            if args[0] == "fetch":
+                note.write_text("edited meanwhile\n", encoding="utf-8")
+            return done
+        with mock.patch.object(devices, "_git", side_effect=edit_after_fetch):
+            result = devices.sync_once(vault_b, state_b)
+        self.assertEqual((result["status"], result["pushed"], result["rebased"]), ("dirty_worktree", False, False))
+        self.assertIn(note.name, " ".join(result["dirty_files"]))
+        self.assertNotIn("rebase --", " ".join(result["recovery_steps"]))
+        self.assertEqual(note.read_text(encoding="utf-8"), "edited meanwhile\n")
+
+    @unittest.skipUnless(GIT, "git required")
+    def test_a_slow_transfer_gets_more_time_and_is_not_called_a_rejection(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        (vault / "Tarama.md").write_text("# Tarama\n", encoding="utf-8")
+        git(vault, "add", "Tarama.md")
+        git(vault, "commit", "-q", "-m", "scan")
+        real_run, limits = subprocess.run, {}
+
+        def cut(command):
+            def run(args, *, timeout, **kwargs):
+                name = git_subcommand(args)[0]
+                limits[name] = timeout
+                if name == command:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return real_run(args, timeout=timeout, **kwargs)
+            return mock.patch.object(devices.subprocess, "run", side_effect=run)
+
+        spec = importlib.util.spec_from_file_location("devices_cli_timeout_test", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        engine = mock.Mock(spec_set=["sync"])
+        engine.sync.return_value = {"status": "ok"}
+        with (
+            mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+            mock.patch.object(cli, "load_sync", return_value=mock.Mock(return_value=engine)),
+            cut("push"),
+        ):
+            result, code = cli.main(["--vault", str(vault), "--state", str(state), "devices", "--sync-once", "--push"],
+                                    return_result=True)
+        self.assertEqual((result["status"], result["pushed"], code), ("push_timeout", False, 2))
+        self.assertIn("may still arrive", " ".join(result["recovery_steps"]))
+        self.assertNotIn("rebase", " ".join(result["recovery_steps"]))
+        self.assertEqual((limits["fetch"], limits["push"]), (devices.TRANSFER_TIMEOUT,) * 2)
+        self.assertGreaterEqual(devices.TRANSFER_TIMEOUT, 600)
+        with cut("fetch"), self.assertRaisesRegex(devices.DevicesError, "run `git fetch` in the vault yourself"):
+            devices.sync_once(vault, state, push=True)
+        self.assertEqual(devices.sync_once(vault, state, push=True)["status"], "synced")
 
     def test_pending_stash_plan_and_early_sync_results_preserve_detect_shape(self):
         self.patient_stash_probe()

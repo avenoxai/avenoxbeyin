@@ -92,6 +92,8 @@ ATTENTION_GRID = (
     ('pending events', {'status': 'pending', 'pending_events': 2}, 1),
     ('stale hook paths', {'hook_paths': {'status': 'stale', 'stale': [{'file': '.codex/hooks.json', 'reason': 'unreadable'}]}}, 1),
     ('stale bridges', {'global_bridge_paths': {'status': 'stale', 'stale': [{'harness': 'codex'}]}}, 1),
+    ('bridge without its Python', {'global_bridge_paths': {'status': 'stale', 'stale': [
+        {'harness': 'codex', 'event': 'Stop', 'reason': 'python_missing'}]}}, 1),
     ('stale omp copy', {'omp_global_hook': {'path': '/home/u/.omp/agent/hooks/pre/beyin-v3.ts', 'stale': True}}, 1),
     ('skill conflict', {'skill_conflicts': ['beyin']}, 1),
     ('instruction conflict', {'instruction_conflicts': [{'file': 'AGENTS.md', 'snippet': 'derle'}]}, 1),

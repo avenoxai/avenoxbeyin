@@ -142,6 +142,17 @@ def run_python(script, args, cwd, env, payload=None):
                           capture_output=True, timeout=HANG_GUARD)
 
 
+# Runs a script while sys.executable names another file, as when a Python that is removed later runs it.
+_AS_PYTHON = ('import runpy, sys; sys.executable = sys.argv[1]; del sys.argv[:2]; '
+              'runpy.run_path(sys.argv[0], run_name="__main__")')
+
+
+def run_as_python(python, script, args, cwd, env):
+    """The result of `script` run by an interpreter that will be gone: what it writes names `python`."""
+    return subprocess.run([sys.executable, '-c', _AS_PYTHON, str(python), str(script), *map(str, args)],
+                          cwd=cwd, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=HANG_GUARD)
+
+
 def patient_hook(folder, hook):
     """A launcher in `folder` for the script `hook` whose waits outlast a stalled runner.
 
