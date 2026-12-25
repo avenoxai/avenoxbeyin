@@ -641,6 +641,7 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
                           names).fetchall()
     finally:
         db.close()
+    since -= 1e-6  # created_at is written in whole microseconds; the time of an edit is finer
     found = []
     for (raw,) in rows:
         try:
