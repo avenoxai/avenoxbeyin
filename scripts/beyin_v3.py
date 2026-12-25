@@ -840,6 +840,10 @@ RECOVERY_REQUIRED = {"status": "recovery_required", "command": "beyin.py recover
 RECOVERY_REQUIRED_HINT = (
     "Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. "
     "Kurtarmak icin: beyin.py recover")
+# Kept equal to beyin_entry._MISSING_FILES_HINT, which covers what fails before this module runs.
+MISSING_FILES_HINT = (
+    "Kasadaki .claude/scripts klasorunde Beyin dosyalari eksik. Geri getirmek icin resmi paketin kurucusunu "
+    "(scripts/install_v3.py) ayni --vault ve --state ile calistirin; notlariniza dokunmaz.")
 # The way out for each settings or state file doctor can find damaged. Never a key of the file itself.
 DAMAGED_REPAIRS = {
     '.beyin-preferences.json': ('Dosyayi duzeltin ya da yerine bir profil yazin: beyin.py preferences --profile normal '
@@ -4771,6 +4775,10 @@ def main(argv=None, return_result=False, outside_check=True):
             for key, value in RECOVERY_REQUIRED.items():
                 error.setdefault(key, value)  # a note command keeps its status: error contract
             error["hint"] = RECOVERY_REQUIRED_HINT
+        elif (isinstance(exc, ModuleNotFoundError) and str(exc.name).startswith("beyin_v3") or
+              isinstance(exc, FileNotFoundError) and
+              re.search(r"[\\/]\.claude[\\/]scripts[\\/]beyin_v3\w*\.py$", str(exc.filename))):
+            error["hint"] = MISSING_FILES_HINT
         if return_result:
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)

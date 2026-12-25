@@ -572,8 +572,19 @@ class DeletedManagedFilesTest(InstallerCase):
                                     capture_output=True, text=True, encoding='utf-8', timeout=300)
             self.assertEqual(result.returncode, 1, result.stdout)
             return result.stderr
+        # Whichever module is missing, also one that only the CLI or a single command loads.
+        for module, command in (('beyin_v3_update', 'rollback'), ('beyin_v3', 'doctor'), ('beyin_v3_companion', 'sync'),
+                                ('beyin_v3_releases', 'update')):
+            with self.subTest(module=module):
+                path = vault / '.claude/scripts' / (module + '.py')
+                kept = path.read_bytes()
+                self.lose(vault, '.claude/scripts/' + path.name)
+                self.assertIn('install_v3.py', json.loads(said('--json', command))['hint'])
+                self.assertIn('install_v3.py', said('--human', command))
+                path.write_bytes(kept)
+        # A missing file of the user's is not one of them, whatever its name and whatever else is missing.
         self.lose(vault, '.claude/scripts/beyin_v3_update.py')
-        self.assertIn('install_v3.py', json.loads(said('--json', 'rollback'))['hint'])
+        self.assertNotIn('hint', json.loads(said('--json', 'receipt', '--file', 'beyin_v3_is.json')))
         self.lose(vault, '.claude')
         for command in ('doctor', 'update'):
             self.assertIn('install_v3.py', json.loads(said('--json', command))['hint'])

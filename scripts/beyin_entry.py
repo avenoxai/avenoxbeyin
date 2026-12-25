@@ -2473,9 +2473,12 @@ def with_recovery_hint(error):
     except (OSError, ValueError, RuntimeError):
         pending = False
     if not pending:
-        # A deleted .claude folder, or a vault copied without its hidden files.
-        scripts = Path(__file__).resolve().parent / '.claude/scripts'
-        if all((scripts / name).is_file() for name in ('beyin_v3.py', 'beyin_v3_cli.py', 'beyin_v3_update.py')):
+        # A deleted .claude folder, or a vault copied without its hidden files. Only a Beyin module that the
+        # error names and the folder lacks: a missing note or package of the user's is no reason to install.
+        import re
+        named = re.search(r"No module named '(beyin_v3\w*)'|[\\/]\.claude[\\/]+scripts[\\/]+(beyin_v3\w*)\.py",
+                          str(error.get('message')))
+        if not named or (Path(__file__).resolve().parent / '.claude/scripts' / ((named[1] or named[2]) + '.py')).is_file():
             return error
         return dict(error, hint=_MISSING_FILES_HINT)
     if error['error'] == 'FileNotFoundError':
