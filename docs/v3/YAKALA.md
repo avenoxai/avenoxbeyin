@@ -412,7 +412,8 @@ ayrı sayfa sayılır. Bülten ve reklamların adrese eklediği izleme parametre
 `utm_campaign`, `utm_term`, `utm_content`, `utm_id`, `fbclid`, `gclid`) ile Türkçe harfin yüzde kodlu yazımı da fark yaratmaz; diğer parametreler
 sayfayı ayırır. Kartta yazılı adres değişmez. Gmail'de açık mail adresin yalnız `#` kısmında durduğu için her mail kendi kartını alır;
 aynı mail gelen kutusundan da aramadan da yakalansa tek kartta kalır. Bir mail kartına sonradan metin
-seçerek yapılan yakalama, kart yeniden işlenince ilk seçimle birlikte okunur.
+seçerek yapılan yakalama, kart yeniden işlenince ilk seçimle birlikte okunur. Diğer mail adreslerinde ve Telegram Web'de
+`#` sonrasının tamamı açık iletiyi ya da sohbeti gösterir; her biri kendi kartını alır.
 
 **Tek aktif popup:** tekrar kısayol yeni pencere açmaz, mevcut metni ve kaynak seçimini
 koruyarak açık popup'a odak isteği gönderir. Dinleyici ile warm pencere, instance/schema/
@@ -478,6 +479,10 @@ ABI kaynakları, sınırlamalar ve gerçek masaüstü kabul komutları:
 1. **Yakala.** Kısayola bas. Pencere neyin kaydedileceğini gösterir: tarayıcıdaki sayfa
    (yukarıdaki platform matrisi), Finder'da seçili dosya ya da panodaki metin.
    İstersen tek satır "neden" yaz, Enter. Esc vazgeçer.
+
+   Finder'daki seçimden ve panoya kopyalanan dosya listesinden bir seferde en çok 20 dosya alınır.
+   Fazlası varsa pencere ve kartın `Dosyalar` bölümü kaç öğenin dışarıda kaldığını yazar; kalanları
+   ayrıca seçip yakala. `yakala ekle DOSYA ...` ve Windows'taki Gönder > Beyne At bu sınırı uygulamaz.
 
    Windows'ta panoda görüntü varsa pencere onu küçük önizlemesiyle gösterir. Son başarılı kayıttan
    sonra panoya kopyalanan görüntü (ör. `Win+Shift+S`) eklenmeye hazır gelir: Enter onu kartların
@@ -1829,6 +1834,11 @@ elde olanla devam edilir.
   X gönderisi sayfada yoksa gönderi adresini FxTwitter API'sine sorar.
 - Mail, pano metni ve dosya kartları `visibility: private` ile yazılır. Seçilen ek
   bağlantılardan biri mail adresiyse ana kaynak herkese açık olsa da aynı kural uygulanır.
+  Mail sayılan adresler: Gmail, Outlook (`outlook.live.com`, `outlook.office.com`,
+  `outlook.office365.com`, `outlook.cloud.microsoft`), Yahoo, Yandex, Proton ve iCloud Mail
+  (`icloud.com/mail`). Listede olmayan bir webmail sayfası normal sayfa gibi `internal` yazılır;
+  kartın `visibility` alanını `private` yap ya da mailin metnini seçip yakala. Eski sürümün
+  `internal` yazdığı mail kartı kendiliğinden değişmez (`isle` adresini yine de istemez), aynı mail yeniden yakalanınca `private` olur.
 - Kaldırmak için `python3 beyin.py yakala kaldir`: kısayol, skill ve bildirim gider, kartların kalır.
 
 ## Komutlar
@@ -1851,6 +1861,13 @@ beyin.py yakala ajan-devam | ajan-serbest ID
 beyin.py yakala kisayol ['cmd+"']
 beyin.py yakala kaldir | durum | sablon
 ```
+
+`ekle` birden çok öğe alır. İlk adres kartın kaynağı olur; sonraki adresler aynı kartın `Ek bağlantılar`
+bölümüne yazılır. Aynı sayfanın yalnız `#` bölümü ya da videonun yalnız dakikası farklı olan adresi ikinci kaynak
+sayılmaz, kartta `Aynı sayfanın diğer adresleri` altında durur. `isle` yalnız ana adresi işler: her video ya da sayfa işlensin istiyorsan her biri için ayrı
+`ekle` çalıştır. `--metin` yanındaki öğeler de metne eklenir. Dosyalar kopyalanır (`file:///...` adresi de olur), kalan öğeler metin sayılır. Klasör ve orada olmayan bir dosya ya da klasörün tam yolu
+reddedilir, kart yazılmaz; uzantısız ve boşluklu bir yol cümleden ayırt edilemez, metin sayılır. Bulunmayan göreli yol da metindir; böyle görünen bir metni `--metin` ile ver. Windows'ta Gönder > Beyne At,
+reddedilen öğeyi küçük bir pencerede söyler.
 
 ### Kaynak güvenliği
 
