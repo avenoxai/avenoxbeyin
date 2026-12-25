@@ -136,6 +136,21 @@ class KnowledgeLintTest(unittest.TestCase):
                     self.assertIn(b'knowledge/a.md', data)
                     self.assertEqual(linter.generate_moc(self.vault)['status'], 'unchanged')
 
+    def test_moc_orders_equal_titles_the_same_on_every_disk(self):
+        target = self._owned_moc()
+        for name in ('toplanti-1', 'toplanti-2', 'toplanti-3'):
+            (self.vault / f'knowledge/{name}.md').write_text('# Toplantı', encoding='utf-8')
+        walk = os.walk
+        written = []
+        for reverse in (False, True):
+            def ordered(*args, **kwargs):
+                for root, dirs, files in walk(*args, **kwargs):
+                    yield root, dirs, sorted(files, reverse=reverse)
+            with patch.object(linter.os, 'walk', ordered):
+                linter.generate_moc(self.vault)
+            written.append(target.read_text(encoding='utf-8'))
+        self.assertEqual(*written)
+
     def test_moc_without_changes_does_not_touch_the_file(self):
         target = self._owned_moc()
         self.assertEqual(linter.generate_moc(self.vault)['status'], 'updated')
