@@ -157,7 +157,7 @@ def main():
     test_times = []
     if args.timings:
         print(f'Python {sys.version.split()[0]}, CPUs={os.cpu_count()}, '
-              f'temp={stdout_text(tempfile.gettempdir())}', flush=True)
+              f'temp={stdout_text(fast_temp().get("TEMP") or tempfile.gettempdir())}', flush=True)
     report_dir = tempfile.TemporaryDirectory() if args.timings else nullcontext()
     with report_dir as tmp, ThreadPoolExecutor(max_workers=jobs) as pool:
         reports = {name: Path(tmp) / (name + '.json') if args.timings else None for name in order}

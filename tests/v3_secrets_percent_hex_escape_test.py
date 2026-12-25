@@ -86,6 +86,29 @@ class SecretsPercentHexEscapeTest(unittest.TestCase):
                 self.assertNotIn('Qw7r', out)
                 self.assertNotIn('Zx9kLm', out)
 
+    def test_a_coded_label_or_tag_hides_the_value_below_a_blank_line(self):
+        # Every reading covers the whole text: one paragraph at a time is faster and loses each of these.
+        far = 'Düz bir paragraf.\n\n' * 5
+        for text in ('şifre%3D\n\nQw7rT2Zx9kLm4Pv8', 'parola\\u003d\r\n \r\nQw7rT2Zx9kLm4Pv8',
+                     '&lt;password&gt;\n\nQw7rT2Zx9kLm4Pv8\n\n&lt;/password&gt;'):
+            with self.subTest(text=text):
+                out, _ = secrets.redact(far + text + '\n\n' + far, self.state)
+                self.assertNotIn('Qw7r', out)
+                self.assertEqual((out.count(far), out.startswith(far)), (2, True))
+
+    def test_a_coded_character_elsewhere_changes_nothing_for_a_secret(self):
+        for text, value in (('-----BEGIN&nbsp;PRIVATE KEY-----\n\n' + 'QUJDQUJDQUJD\n\n' * 6 + '-----END PRIVATE KEY-----', 'QUJD'),
+                            ('<password>&lt;![CDATA[\n\nTest987654]]></password>', 'Test9'),
+                            ('Private-Lines%3A 1\r\nQUJDQUJDQUJD\r\n\r\nson', 'QUJD'),
+                            ('password&#37;3DTest987654\n\n100%25 tamam', 'Test9')):
+            with self.subTest(text=text):
+                self.assertNotIn(value, secrets.redact(text, self.state)[0])
+
+    def test_a_coded_word_of_the_user_is_hidden_in_every_paragraph(self):
+        with tempfile.TemporaryDirectory() as state:
+            Path(state, 'secret-patterns.txt').write_text('Mavi%20Kuş99\n', encoding='utf-8')
+            self.assertNotIn('Kuş99', secrets.redact('Mavi Kuş99\n\nmerhaba&nbsp;dünya', state)[0])
+
 
 if __name__ == '__main__':
     unittest.main()

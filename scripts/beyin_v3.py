@@ -1230,7 +1230,7 @@ def state_write_refused(exc, state):
     if getattr(exc, "winerror", None) not in (5, 19) and exc.errno not in STATE_PERMISSION_REFUSALS:
         return False
     names = [name for name in (exc.filename, getattr(exc, "filename2", None)) if name is not None]
-    if any(os.path.splitext(name)[1] and Path(name) != Path(state) and os.path.isdir(name) for name in names):
+    if any(str(name).endswith((".json", ".jsonl", ".sqlite3")) and os.path.isdir(name) for name in names):
         return False  # a folder where a file belongs: Windows refuses that with the same code, explain_file names it
     return any(_at_or_around(name, state) for name in names)
 

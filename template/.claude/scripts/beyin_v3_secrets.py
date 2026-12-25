@@ -1269,7 +1269,6 @@ def _without_format(text, positions=None, kept=()):
     return visible
 
 
-_BLANK_LINES = _pattern(r"\n(?:[^\S\n]*\n)+")
 _CODED = _pattern(r"(?:%|\\x)[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}")
 _PERCENT_OR_HEX_ESCAPE = _pattern(r"(?:%|\\{1,2}x)([0-9A-Fa-f]{2})")
 
@@ -1823,28 +1822,16 @@ def _redact_all(text, state, *, preserve_status=False, late=True):
         raise ValueError('secret filter input must be text')
     # A label or a blank may be written as &nbsp;, \\u003d or %20, and a value may hold one of these: a decoded
     # one would cut it in two. Such a text is read as written and decoded; what any reading finds is hidden.
-    # Decoded only the paragraphs that hold one, so a long note with a single %20 costs no second reading.
-    if not (_NAMED_ENTITY.search(text) or _CODED.search(text)):
+    readings = [()]
+    for kind, pattern in (('named', _NAMED_ENTITY), ('coded', _CODED)):
+        if pattern.search(text):
+            readings += [kept + (kind,) for kept in readings]
+    if len(readings) == 1:
         return _redact_reading(text, state, preserve_status, late)
     masks = []
-    _redact_reading(text, state, preserve_status, late, ('named', 'coded'), masks)
-    for start, stop in _paragraphs(text):
-        part = text[start:stop]
-        kinds = [kind for kind, pattern in (('named', _NAMED_ENTITY), ('coded', _CODED)) if pattern.search(part)]
-        for kept in [()] * bool(kinds) + ([('named',), ('coded',)] if len(kinds) == 2 else []):
-            found = []
-            _redact_reading(part, state, preserve_status, late, kept, found)
-            masks += [(start + left, start + right, value) for left, right, value in found]
+    for kept in readings:
+        _redact_reading(text, state, preserve_status, late, kept, masks)
     return _restore_original(text, masks)
-
-
-def _paragraphs(text):
-    """(start, stop) of the parts of a text between its blank lines."""
-    start = 0
-    for blank in _BLANK_LINES.finditer(text):
-        yield start, blank.start()
-        start = blank.end()
-    yield start, len(text)
 
 
 def _redact_reading(text, state, preserve_status, late, kept=(), masks=None):
