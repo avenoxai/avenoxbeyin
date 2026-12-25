@@ -3,7 +3,7 @@ Fix: _following_open_list steps over such a line, which carries itself, and keep
 Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), Windows and macOS.
 
 diff --git a/template/.claude/scripts/beyin_v3_compact.py b/template/.claude/scripts/beyin_v3_compact.py
-index 642fd0e..2ae456a 100644
+index 642fd0e..2823efb 100644
 --- a/template/.claude/scripts/beyin_v3_compact.py
 +++ b/template/.claude/scripts/beyin_v3_compact.py
 @@ -975,8 +975,8 @@ def _following_open_list(lines, start, moved):
@@ -17,7 +17,7 @@ index 642fd0e..2ae456a 100644
      for index in range(start, len(lines)):
          if index not in moved:
              break
-@@ -994,10 +994,12 @@ def _following_open_list(lines, start, moved):
+@@ -994,10 +994,13 @@ def _following_open_list(lines, start, moved):
          column = _column(line)
          if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
              fence, child = _open_fence(body), ITEM.match(body)
@@ -27,11 +27,12 @@ index 642fd0e..2ae456a 100644
                  nested = True
              elif child:
 -                text = _open_box_below(items[-1], body)
-+                text = None if OPEN_ITEM.match(body) else _open_box_below(items[-1], body)
++                own = OPEN_ITEM.match(body)
++                text = None if own and own[1] else _open_box_below(items[-1], body)
                  nested = text is None
                  if not nested:
                      items[-1] += ' ' + text
-@@ -1008,6 +1010,10 @@ def _following_open_list(lines, start, moved):
+@@ -1008,6 +1011,10 @@ def _following_open_list(lines, start, moved):
          if not bullet or column > 3 or (indent is not None and indent != column) or RULE.match(line):
              break
          item = body[bullet.end():].strip()
@@ -43,10 +44,10 @@ index 642fd0e..2ae456a 100644
              break
          indent, nested = column, False
 diff --git a/tests/v3_compact_open_items_test.py b/tests/v3_compact_open_items_test.py
-index b8e7e9f..98892b7 100644
+index b8e7e9f..7e6696b 100644
 --- a/tests/v3_compact_open_items_test.py
 +++ b/tests/v3_compact_open_items_test.py
-@@ -107,6 +107,18 @@ class OpenItemCarryTest(unittest.TestCase):
+@@ -107,6 +107,26 @@ class OpenItemCarryTest(unittest.TestCase):
          self.assertIn('- [ ] **Karar:** BOXED_DECISION', ledger)
          self.assertIn('- [x] **Decision:** TICKED_DECISION', ledger)
  
@@ -61,6 +62,14 @@ index b8e7e9f..98892b7 100644
 +            self.assertEqual(threads.count(item), 1, item)
 +        self.assertNotIn('ITEM_DONE', threads)
 +        self.assertEqual(report['open_items_carried'], 5)
++
++    def test_a_nested_boxed_label_whose_text_is_on_the_next_line_is_not_lost(self):
++        cards = ('# Son oturum\n\n' + card(24, 18, 'a0000001', 'En yeni kart.')
++                 + card(23, 10, 'b0000002', '**Açık:**', '- [x] Site', '  - [ ] **Açık:**', '    LOGO_ITEM', '- [ ] ITEM_B'))
++        self.write(self.last, cards)
++        self.compact()
++        threads = self.threads.read_text(encoding='utf-8')
++        self.assertEqual((threads.count('LOGO_ITEM'), threads.count('ITEM_B')), (1, 1))
 +
      def test_a_carried_item_is_not_a_dated_entry_that_threads_compaction_would_move(self):
          line = ('- Açık: OPEN_B render the second shot again. '
