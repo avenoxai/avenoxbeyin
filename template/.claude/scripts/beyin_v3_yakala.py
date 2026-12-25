@@ -2554,7 +2554,9 @@ def _completeness_check(html, markdown):
 
 
 # What a text box that asks who you are is called: ASP.NET writes most of them as type=text.
-_IDENTITY_FIELD = re.compile(r'mail|e-?posta|phone|telefon|gsm|user.?name|kullan[ıi]c[ıi]|kimlik|one-time|captcha|g[üu]venlik', re.I)
+_IDENTITY_FIELD = re.compile(r'mail|e-?posta|phone|telefon|gsm|sms|user.?name|login|kullan[ıi]c[ıi]|kimlik|tckn|one-time|\botp|verif|'
+                             r'do[ğg]rulama|onay.?kod|captcha|g[üu]venlik', re.I)
+_NEWSLETTER_FIELD = re.compile(r'b[üu]lten|newsletter|footer', re.I)  # an e-mail box that any page can carry
 _NO_TEXT_BOX = {'hidden', 'submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'search', 'file'}
 
 
@@ -2568,7 +2570,9 @@ def via_stdlib(url, info=None):
         def __init__(self):
             super().__init__()
             self.parts, self.size, self.depth, self.title, self.in_title = [], 0, 0, '', False
-            self.forms = []  # each open form: [`parts` and `size` before it, it holds the page, it asks who you are]
+            # Each open form: `parts` and `size` before it, whether it holds the page, whether it asks who you
+            # are, and what was seen since its last button: a field that asks this, a box to write a message in.
+            self.forms = []
             self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
 
         def end_form(self, closed=True):
@@ -2576,33 +2580,46 @@ def via_stdlib(url, info=None):
             wraps the whole body in one form, an article or main inside it, or no end tag (an old search form).
             Its length shows nothing, a login or consent page has a long privacy text. A form that asks for a
             password, an e-mail address or a phone number stays out even then: the page may be the login page."""
-            start, size, page, asks = self.forms.pop()
-            if asks or closed and not page or self.size - size <= 200:
-                del self.parts[start:]
-                self.size = size
+            self.end_fields()
+            form = self.forms.pop()
+            if form['asks'] or closed and not form['page'] or self.size - form['size'] <= 200:
+                del self.parts[form['start']:]
+                self.size = form['size']
+
+        def end_fields(self):
+            """A button ends a group of fields. Next to a message box they are a comment or contact form, which
+            asks for an e-mail address or a captcha on a public page too; a login never has such a box."""
+            form = self.forms[-1]
+            form['asks'] = form['asks'] or form['field'] and not form['message']
+            form['field'] = form['message'] = False
 
         def form_field(self, field):
             kind = (field.get('type') or '').lower()
             if (field.get('name') or '').startswith('__VIEWSTATE'):
-                self.forms[-1][2] = True
+                self.forms[-1]['page'] = True
             elif kind == 'password':
-                self.forms[-1][3] = True
+                self.forms[-1]['asks'] = True
             elif not self.depth:  # a newsletter box in the footer says nothing about the page
                 names = ' '.join(field.get(key) or '' for key in ('name', 'id', 'autocomplete', 'placeholder'))
-                if kind in ('email', 'tel') or kind not in _NO_TEXT_BOX and _IDENTITY_FIELD.search(names):
-                    self.forms[-1][3] = True
+                if (kind in ('email', 'tel') or kind not in _NO_TEXT_BOX and _IDENTITY_FIELD.search(names)) \
+                        and not _NEWSLETTER_FIELD.search(names):
+                    self.forms[-1]['field'] = True
 
         def handle_starttag(self, tag, attrs):
             if tag == 'form':
-                self.forms.append([len(self.parts), self.size, False, False])
+                self.forms.append(dict(start=len(self.parts), size=self.size, page=False, asks=False, field=False, message=False))
             if self.forms and tag == 'input':
                 self.form_field(dict(attrs))
             if self.forms and not self.depth and any(key == 'data-sitekey' for key, _ in attrs):
-                self.forms[-1][3] = True  # a captcha box: reCAPTCHA, hCaptcha or Turnstile
+                self.forms[-1]['field'] = True  # a captcha box: reCAPTCHA, hCaptcha or Turnstile
+            if self.forms and not self.depth and tag == 'textarea' and not {'readonly', 'disabled'} & dict(attrs).keys():
+                self.forms[-1]['message'] = True  # a read-only one holds terms to accept
+            if self.forms and (tag == 'button' or tag == 'input' and (dict(attrs).get('type') or '').lower() in ('submit', 'image')):
+                self.end_fields()
             if tag in ('article', 'main'):
                 self.regions += 1
                 if self.forms:
-                    self.forms[-1][2] = True
+                    self.forms[-1]['page'] = True
             if tag == 'header':
                 self.headers.append(not self.regions)  # an article's own header holds its title and lead
             if tag in self.skip or tag == 'header' and self.headers[-1]:

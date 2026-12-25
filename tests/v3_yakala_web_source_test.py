@@ -187,6 +187,25 @@ class PageShapeTest(WebSourceCase):
                 self.assertNotIn('Yorum yaz', text)
                 self.assertNotIn('Aydınlatma', text)
 
+    def test_newsletter_comment_and_contact_boxes_do_not_make_an_aspnet_page_a_login_page(self):
+        button, mail = '<input type="submit" value="Gönder">', '<input type="text" name="ctl00$txtEposta" placeholder="E-posta">'
+        for name, box in (('newsletter', '<input type="email" name="ctl00$txtBulten" placeholder="E-posta adresiniz">' + button),
+                          ('footer control', '<input type="text" name="ctl00$ucFooter$txtMail">' + button),
+                          ('comment', '<input name="txtAd">' + mail + '<textarea name="txtYorum"></textarea>' + button),
+                          ('contact, captcha', mail + '<TEXTAREA></TEXTAREA><div data-sitekey="x"></div><button>Gönder</button>')):
+            with self.subTest(name=name):
+                self.assertIn('herkese açık metni', self.text('<form>' + self.STATE + BODY + box + '</form>') or '')
+        # The same boxes on a login page change nothing: its own field has its own button.
+        contact = self.PRIVACY + '<input name="txtAd"><textarea></textarea>' + button
+        for name, html in (('contact box', mail + button + contact), ('password', '<input type="password">' + contact),
+                           ('newsletter', mail + button + self.PRIVACY + '<input type="email" name="txtBulten">' + button),
+                           ('terms', mail + '<textarea readonly>Koşullar</textarea>' + button + self.PRIVACY),
+                           ('code', '<input type="text" name="txtKod" placeholder="Doğrulama kodu">' + button + self.PRIVACY),
+                           ('sms', '<input type="text" name="txtSmsKod">' + button + self.PRIVACY),
+                           ('captcha on the button', '<button data-sitekey="x">Devam</button>' + self.PRIVACY)):
+            with self.subTest(login=name):
+                self.assertIsNone(self.text('<form>' + self.STATE + '<h1>Giriş yap</h1>' + html + '</form>'))
+
     def test_search_comment_and_login_forms_stay_out(self):
         search = '<form action="/ara"><label>Sitede ara</label><input name="q"><button>Bul</button></form>'
         login = ('<form><label>E-posta</label><input type="email"><label>Parola</label><input type=PASSWORD>'
