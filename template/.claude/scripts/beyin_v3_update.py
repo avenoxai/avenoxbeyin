@@ -25,6 +25,11 @@ MANAGED_SKILL_PATHS = frozenset(root + '/skills/' + name + '/SKILL.md' for root 
                                 for name in ('beyin', 'beyin-doktor', 'beyin-guncelle'))
 
 
+# beyin_entry.update_conflict_text knows this text by its first words.
+STATE_NOT_WRITABLE = ('cannot write to the state folder: the disk is full or this account may not write there; '
+                      'free some space or correct the permission of that folder, then run this again')
+
+
 def transaction_hook(phase, index=None):
     """Fault-injection seam; no behavior in normal use."""
 
@@ -375,9 +380,10 @@ def locked(vault, state):
                              ('it holds no data: move it out of that folder and run this again'
                               if path.name == 'update-lock.sqlite3' else
                               'run beyin.py doctor for its repair step, then run this again')) from exc
-        if code == sqlite3.SQLITE_FULL:
-            raise ValueError('the disk that holds the state folder is full; free some space, then run this again') from exc
-        if not isinstance(exc, sqlite3.OperationalError):
+        if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_IOERR):
+            # A full disk seldom answers FULL: the lock's own journal cannot be created (CANTOPEN).
+            raise ValueError(STATE_NOT_WRITABLE) from exc
+        if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         raise ValueError('runtime/updater busy; retry after active work finishes') from exc
     finally:

@@ -1439,6 +1439,12 @@ def plan_drift(updater, vault, state, operations):
     return moved
 
 
+LOST_SETTINGS_NOTICE = (
+    "Kasanın gizli ayar dosyaları silinmiş ve kurulum kaydında kopyaları yok: tercihler varsayılana döndü "
+    "(bağlam her mesajda, otomatik eşitleme açık, sır süzgeci kapalı){}; daha önce değiştirdiysen yeniden ayarla, "
+    "sır süzgecini beyin.py preferences --secret-filter on açar.")
+
+
 def backed_up_record(vault, state):
     """v3-install.json as the last install or update of this vault wrote it, from last-update.json; None
     without one. Doctor's way out of a damaged record is to move it aside and run the installer: planned
@@ -1603,6 +1609,18 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                       and not (all(_gone(owner) for owner in owners) and rebind_state if owners
                                else recorded_vault(state) is not None))
     restore_deleted = restore_deleted and not unproven_state
+    # The vault's own hidden files are gone together, its settings with them. Nothing outside the vault holds
+    # the preferences. Of .beyin-parts.json the record tells one thing: a client it holds no registration of
+    # was switched off, and stays so. Deleted alone, that file is the user's wish to have every part back.
+    lost_settings = restore_deleted and bool(manifest["files"]) and not any(
+        os.path.lexists(vault / name) for name in (".beyin-runtime.json", ".beyin-version"))
+    lost_parts = {}
+    if lost_settings and not os.path.lexists(vault / ".beyin-parts.json"):
+        for key, name in (("hooks/claude", ".claude/settings.local.json"), ("hooks/codex", ".codex/hooks.json")):
+            if name not in manifest["files"]:
+                lost_parts[key] = "replaced" if name in (manifest.get("retained_hooks") or {}) else "off"
+                ownership[key]["state"] = lost_parts[key]
+                inactive.update(dict.fromkeys(ownership[key]["files"], lost_parts[key]))
     planned = {}
     modes = {}
     if legacy_hashes is None:
@@ -1818,8 +1836,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         try:
             return raw.decode(encoding)
         except UnicodeError as exc:
-            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8; save it as UTF-8, then run "
-                             "the install or update again. This file was not changed.") from exc
+            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8 (" + str(exc) + "); save it as UTF-8, "
+                             "then run the install or update again. This file was not changed.") from exc
 
     def read_for_merge(path, encoding="utf-8", missing=""):
         raw = held(path)
@@ -1997,6 +2015,8 @@ On an empty local context search, use a configured note-language hint to retry w
             if name == "CLAUDE.md" and path.resolve() == (vault / "AGENTS.md").resolve():
                 continue
             merge_inputs[path.resolve()] = current_bytes
+            if name not in manifest.get("files", {}) and START.encode() not in current_bytes:
+                continue  # the user's own file, with no block to take out: its encoding is theirs too
             text = merge_text(path, current_bytes)
             item = manifest.get("files", {}).get(name)
             if item is None and unpaired_marker_line(text) is not None:
@@ -2050,6 +2070,7 @@ On an empty local context search, use a configured note-language hint to retry w
                 raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
             add(name, text.encode())
     conflicts, restored = [], [".beyin-exclusions.json"] if lost_excluded and user_excluded else []
+    if lost_parts: restored.append(".beyin-parts.json")
     preimage_hashes = {}
     seen = {}  # what each planned file held when it was checked; the journal's `old`
     for name in planned:
@@ -2228,6 +2249,12 @@ On an empty local context search, use a configured note-language hint to retry w
     # A missing stamp does not make the vault a new one: read as version 0.0.0, it would replace the
     # backup of the previous release.
     installed = manifest["version"] if stamp_target in deleted else updater.current_version(vault)
+    settings_notice = None
+    if lost_settings and not os.path.lexists(vault / ".beyin-preferences.json"):
+        settings_notice = LOST_SETTINGS_NOTICE.format(
+            "" if os.path.lexists(vault / ".beyin-parts.json") else
+            ", .beyin-parts.json yalnız kapattığın istemci kancalarıyla geri yazıldı" if lost_parts else
+            ", .beyin-parts.json ile kapattığın parçalar yeniden açıldı")
     if plan_only:
         # Information only, read from the merged files: handlers of other tools that will run on
         # the same events as Beyin's. The install keeps them as they are.
@@ -2269,6 +2296,8 @@ On an empty local context search, use a configured note-language hint to retry w
             plan["rebind"] = {"from": rebind, "to": str(vault)}
         if restored:
             plan["restored_deleted"] = sorted(restored)
+        if settings_notice:
+            plan["settings_notice"] = settings_notice
         return plan
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
@@ -2326,6 +2355,9 @@ On an empty local context search, use a configured note-language hint to retry w
         if moved:
             raise ValueError('Installation changed while this install was planned (' + ', '.join(moved[:3]) +
                              '); nothing was changed. Run the installer again.')
+        # First of all: once a hidden file is back, a run after a stop no longer sees that they were lost.
+        if lost_parts and not os.path.lexists(vault / ".beyin-parts.json"):
+            updater.atomic(vault / ".beyin-parts.json", jbytes({"version": 1, "parts": lost_parts}))
         for operation in operations:
             path = updater._destination(vault, state, operation)
             if path not in deleted: continue
@@ -2355,6 +2387,8 @@ On an empty local context search, use a configured note-language hint to retry w
         result['removed_bytecode'] = sorted(path.relative_to(vault).as_posix() for path in stale_bytecode)
     if restored:
         result['restored_deleted'] = sorted(restored)
+    if settings_notice:
+        result['settings_notice'] = settings_notice
     if rebound:
         result['rebound'] = rebound
     if repaired:
@@ -2664,6 +2698,7 @@ def plan_report(plan):
             **({"preserved_rollback_version": plan["preserved_rollback_version"]}
                if "preserved_rollback_version" in plan else {}),
             **({"restored_deleted": plan["restored_deleted"]} if plan.get("restored_deleted") else {}),
+            **({"settings_notice": plan["settings_notice"]} if plan.get("settings_notice") else {}),
             **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
 
 
