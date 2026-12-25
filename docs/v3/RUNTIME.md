@@ -438,8 +438,8 @@ görmek için bayraksız `project-scope list` kullan.
   Generated files have no separate exemption.
   Lint skips notes with unparseable frontmatter. Wikilinks and local Markdown links
   to these notes count in `withheld_targets_count` and are omitted from `broken_links`.
-  Notes that are not valid UTF-8 (ANSI, UTF-16) or cannot be opened are handled the same way;
-  `sync` names them in its warnings.
+  Notes that are not valid UTF-8 (ANSI, UTF-16) or cannot be read are handled the same way;
+  `sync` names them in its warnings unless their folder is left out of the index.
   Yerel Markdown bağlantıları `[Kılavuz](not.md#kurulum-kılavuzu)` biçiminde,
   `# Kurulum Kılavuzu` gibi bir başlıktan üretilen kısa adresi de kabul eder.
   Aynı kısa adresi üreten başlıklar `-1`, `-2` ekleriyle ayrılır.

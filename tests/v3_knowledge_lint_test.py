@@ -1217,6 +1217,20 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result['scanned_files_count'], 1)
         self.assertEqual((self.vault / 'ansi.md').read_bytes(), ansi)
 
+    def test_lint_does_not_call_a_link_to_an_unreadable_note_broken(self):
+        self._write_notes(self.vault, {'a.md': '# A\n\n[[bulut]]\n', 'bulut.md': '# Bulut\n'})
+        real = linter._read_note_text
+        for error, broken in ((PermissionError(13, 'held'), 0), (OSError(22, 'cloud file'), 0),
+                              (FileNotFoundError(2, 'gone'), 1)):
+            def read(path):
+                if path.name == 'bulut.md':
+                    raise error
+                return real(path)
+            with self.subTest(error=error), patch.object(linter, '_read_note_text', read):
+                result = linter.lint_vault(self.vault)
+                self.assertEqual(result['broken_links_count'], broken)
+                self.assertEqual(result['withheld_targets_count'], 1 - broken)
+
     def test_lint_and_moc_apply_retirement_without_exposing_replacements(self):
         self._write_notes(self.vault, {
             'knowledge/old.md': '---\nid: old-id\n---\n# OldCanary',
