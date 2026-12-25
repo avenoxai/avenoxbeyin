@@ -50,7 +50,7 @@ def kok_sorunu(kok):
     for kat in (gercek, *gercek.parents):
         for isaret in KASA_ISARETLERI:
             try:
-                var = (kat / isaret).exists()
+                var = os.path.lexists(kat / isaret)
             except OSError:
                 var = False
             if var:
