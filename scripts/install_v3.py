@@ -1146,7 +1146,13 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
         # edits: the same three-way merge rollback applies to these files.
         spec = importlib.util.spec_from_file_location("beyin_uninstall_merge", ROOT / "template/.claude/scripts/beyin_v3_update.py")
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
-        return updater._merge_json(jbytes(before), jbytes(rest), original)
+        try:
+            return updater._merge_json(jbytes(before), jbytes(rest), original)
+        except ValueError:
+            if retired or any(managed_handler(h, previous, kept, vault, resolve=False)
+                              for h in _hook_handlers(original) if isinstance(h, dict)):
+                raise
+            return jbytes(rest)  # only an empty "hooks" or event of the original overlaps: nothing to put back
     except (ValueError, UnicodeError, TypeError, AttributeError):
         raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
                          " (content differs)") from None

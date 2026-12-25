@@ -221,6 +221,22 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual(self.read_json('.claude/settings.local.json'),
                          dict(legacy, permissions={'allow': ['Bash(ls)', 'Bash(git status)']}))
 
+    def test_an_empty_hook_list_from_before_does_not_stop_the_uninstall(self):
+        mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
+        for name in ('.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json'):
+            for empty in ({}, {'Stop': []}, {'Stop': [{'hooks': []}]}):
+                with self.subTest(file=name, hooks=empty):
+                    self.fresh()
+                    path = self.vault / name
+                    path.parent.mkdir()
+                    path.write_text(json.dumps({'hooks': empty, 'model': 'm1'}), encoding='utf-8')
+                    self.install()
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    data.setdefault('hooks', {}).setdefault('Stop', []).append(mine)
+                    path.write_text(json.dumps(data), encoding='utf-8')
+                    self.uninstall()
+                    self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'model': 'm1', 'hooks': {'Stop': [mine]}})
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()
