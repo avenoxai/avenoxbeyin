@@ -17,7 +17,7 @@ import time
 import unicodedata
 import urllib.parse
 
-from beyin_v3_index import dir_key
+from beyin_v3_index import dir_key, turkish_order
 from beyin_v3_source_paths import EXCLUDED_FILES as EXCLUDED_FILE_NAMES
 
 # ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
@@ -1113,8 +1113,8 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
     if not notes_by_category:
         generated_lines.append("_Bu klasörde henüz indekslenecek not bulunmuyor._")
     else:
-        for cat in sorted(notes_by_category):
-            cat_notes = sorted(notes_by_category[cat], key=lambda x: x["title"].casefold())
+        for cat in sorted(notes_by_category, key=lambda name: (turkish_order(name), name)):
+            cat_notes = sorted(notes_by_category[cat], key=lambda x: (turkish_order(x["title"]), x["rel_path"]))
             generated_lines.append(f"### {cat}")
             for n in cat_notes:
                 generated_lines.append(f"- [[{n['rel_path']}|{n['title']}]]")

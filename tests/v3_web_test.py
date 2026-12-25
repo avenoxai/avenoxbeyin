@@ -1348,6 +1348,22 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
+    def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
+        words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for number, word in enumerate(reversed(words)):
+                metadata = {'id': f'g{number}', 'kind': 'task', 'title': word, 'revision': 1, 'status': 'active',
+                            'due_at': '2026-12-25'}
+                (vault / 'tasks' / f'g{number}.md').write_text(
+                    '---\n' + json.dumps(metadata) + '\n---\nSynthetic task.\n', encoding='utf-8', newline='\n')
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                self.assertEqual([row['baslik'] for row in core.tasks()['gorevler']], words)
+
 
 class WebTitleTest(unittest.TestCase):
     def test_a_tag_line_is_not_the_title(self):

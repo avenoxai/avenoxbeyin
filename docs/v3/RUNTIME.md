@@ -444,9 +444,10 @@ görmek için bayraksız `project-scope list` kullan.
   Başlıktaki satır içi kodun metni kısa adrese katılır. `İ` harfi için hem
   noktalı Unicode `i̇` hem düz `i` kabul edilir. Wikilinkler başlık metniyle eşleşir.
 - `moc [--folder knowledge] [--file MOC.md]` yalnız hedef klasördeki düz bir `.md` dosyasına
-  yazar. `CLAUDE.md`, `AGENTS.md`, `Kurallar.md` gibi talimat, companion veya kural dosyası
-  adları kabul edilmez. Dosya yoksa oluşturur. Varsa yalnız tek bir `<!-- beyin-moc:start -->` ve
-  `<!-- beyin-moc:end -->` çifti taşıdığında ve yalnız bu iki işaretin arasını yeniden üretir;
+  yazar; klasör başlıkları ve notlar Türk alfabesine göre sıralanır. `CLAUDE.md`, `AGENTS.md`,
+  `Kurallar.md` gibi talimat, companion veya kural dosyası adları kabul edilmez. Dosya yoksa
+  oluşturur. Varsa yalnız tek bir `<!-- beyin-moc:start -->` ve `<!-- beyin-moc:end -->`
+  çifti taşıdığında ve yalnız bu iki işaretin arasını yeniden üretir;
   işaretsiz dosyaya dokunmaz. Dizinin görüneceği yere işaret çiftini elle ekle. MOC yalnız
   kendi okuyucularının da görebildiği notları listeler: notun proje kapsamı (`project` alanı
   veya `.beyin-projects.json` klasörü) MOC dosyasının kapsamıyla aynı olmalı, görünürlüğü

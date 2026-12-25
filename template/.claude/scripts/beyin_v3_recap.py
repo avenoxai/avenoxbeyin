@@ -351,6 +351,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     try:
         from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
+        from beyin_v3_index import turkish_order
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
         return [], [], True
@@ -438,8 +439,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
                 'status': status,
             })
 
-    overdue_tasks.sort(key=lambda item: (item['due_date'], _turkish_key(item['title'])))
-    open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', _turkish_key(item['title'])))
+    overdue_tasks.sort(key=lambda item: (item['due_date'], turkish_order(item['title'])))
+    open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', turkish_order(item['title'])))
     return open_tasks, overdue_tasks, incomplete
 
 

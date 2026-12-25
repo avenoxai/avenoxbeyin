@@ -286,10 +286,11 @@ class Core:
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
         eligible, stale = store._eligible('internal', records=tasks)
         from beyin_v3 import _is_closed_task, _status_word
+        from beyin_v3_index import turkish_order
         order = {status: index for index, status in enumerate(self.statuses)}
         # Cut closed tasks before open ones, including open tasks with a custom status.
         eligible.sort(key=lambda r: (_is_closed_task(r), order.get(_status_word(r), len(order)),
-                                     str(r.get('due_at') or '9999'), _title(r).casefold()))
+                                     str(r.get('due_at') or '9999'), turkish_order(_title(r))))
         open_counts = Counter(_status_word(r) for r in eligible if not _is_closed_task(r))
         return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
                 'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
