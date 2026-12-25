@@ -1485,6 +1485,15 @@ class HivemindPackTest(unittest.TestCase):
         self.draft(self.a, "plan", "**Token:** bu hafta 3 kez yenilendi\n**Şifre**: kasada, 1Password içinde\n| token | 1.250.000 |\n"
                                    "| parola | açıklama |\n| şifre | 2026-12-03 |\n| token | kısa1 |")
 
+    def test_hyphenated_names_are_not_an_api_key(self):
+        self.draft(self.a, "plan", "Not: task-management-dashboard.md\nDal: fix/disk-cleanup-weekly-job\nhelpdesk-ticket-automation-notes\n"
+                                   "https://ornek.com/blog/risk-degerlendirme-raporu\ndisk-temizligi-nasil-yapilir notu")
+        key = "sk-" + "proj-" + "a1B2" * 5
+        for text in (key, "anahtar=" + key, "`" + key + "`", "https://ornek.com/?k=" + key, "ad_" + key, "anahtarım:" + key):
+            result = self.draft(self.a, "plan", text, ok=False)
+            self.assertNotEqual(result.returncode, 0, text)
+            self.assertIn("1. satırda anahtar var", result.stderr, text)
+
     def test_bad_topic_empty_and_oversized_messages_are_refused(self):
         for topic in ("../x", "Plan", "a b", "-a", "plañ"):
             self.assertNotEqual(self.draft(self.a, topic, "metin", ok=False).returncode, 0, topic)

@@ -210,8 +210,8 @@ TEMIZLENEN = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTOR
 
 # Kovana yazılan her şeyi karşı taraf ve depo sağlayıcısı okur. Liste tam değildir.
 GIZLI = (
-    ("anahtar", re.compile(
-        r"sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}"
+    ("anahtar", re.compile(  # sk- sözcük başında aranır: task-management-dashboard anahtar değildir
+        r"(?<![^\W_])sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}"
         r"|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}"
         r"|ya29\.[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
         r"|hooks\.slack\.com/services/|(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,}|SG\.[A-Za-z0-9_-]{16,}\."
