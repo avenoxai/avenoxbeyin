@@ -12,13 +12,20 @@ import posixpath
 from pathlib import Path
 import re
 import stat
-import tempfile
 import time
 import unicodedata
 import urllib.parse
 
 from beyin_v3_index import dir_key
 from beyin_v3_source_paths import EXCLUDED_FILES as EXCLUDED_FILE_NAMES
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, *, before_replace=None, **_):
+        from beyin_v3_update import atomic
+        if before_replace is not None:
+            before_replace(path)
+        atomic(path, data)
 
 # ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
 # Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
@@ -399,12 +406,11 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
     return (metadata, body, text) if include_content else metadata
 
 
-def build_vault_index(vault_root, target_folder=None):
+def build_vault_index(vault_root):
     """Build fast lookup table of markdown files in the vault."""
     from beyin_v3_sync import _hash
     vault_root = Path(vault_root)
-    start_dir = (vault_root / target_folder) if target_folder else vault_root
-    if not start_dir.exists():
+    if not vault_root.exists():
         return {"by_rel": {}, "by_basename": {}, "attachments": {}}
 
     files_by_rel = {}
@@ -413,7 +419,7 @@ def build_vault_index(vault_root, target_folder=None):
     records = []
     withheld_paths = []
 
-    for root, dirs, files in os.walk(start_dir):
+    for root, dirs, files in os.walk(vault_root):
         # Prune excluded dirs
         dirs[:] = [
             d for d in dirs
@@ -812,33 +818,6 @@ def lint_vault(vault_root, folder=None, *, state=None):
     return result
 
 
-def extract_note_title(full_path):
-    """Extract human-readable title from markdown note (frontmatter title, first # Heading, or stem)."""
-    from beyin_v3_sync import parse
-    path = Path(full_path)
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except Exception:
-        return path.stem
-
-    try:
-        metadata, body = parse(content)
-    except (ValueError, RecursionError):
-        metadata, body = {}, content
-        lines = content.splitlines()
-        if lines and lines[0].strip() == "---":
-            for idx, line in enumerate(lines[1:], 1):
-                stripped = line.strip()
-                if stripped == "---":
-                    body = "\n".join(lines[idx + 1:])
-                    break
-                if stripped.startswith("title:"):
-                    val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
-                    if val:
-                        return val
-    return _note_title(path.stem, metadata, body, content)
-
-
 def _note_title(stem, metadata, body, content):
     title = metadata.get("title")
     if isinstance(title, str):
@@ -973,20 +952,6 @@ def _snapshot(path):
     return data, (hashlib.sha256(data).hexdigest(), before.st_mtime_ns, before.st_size, before.st_ino)
 
 
-def _rename(source, destination):
-    from beyin_v3_sync import _safe_replace
-    _safe_replace(source, destination)
-
-
-def _write_temporary(directory, data):
-    fd, temporary = tempfile.mkstemp(prefix=".beyin-moc-", suffix=".tmp", dir=directory)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    return temporary
-
-
 def _read_held(fd):
     """((mtime, size), bytes) of the file behind an open descriptor."""
     after = os.fstat(fd)
@@ -1007,10 +972,11 @@ def _replace_if_unchanged(path, data, expected):
     again right before the rename. On POSIX the old file stays open across the rename: an
     in-place save that lands in the remaining window is detected and its bytes put back.
     """
-    temporary = _write_temporary(path.parent, data)
     held = None
-    try:
-        if os.name != "nt":  # Windows cannot rename over a file this process holds open.
+
+    def last_look(_):
+        nonlocal held
+        if os.name != "nt" and held is None:  # Windows cannot rename over a file this process holds open.
             try:
                 held = os.open(path, os.O_RDONLY)
             except FileNotFoundError:
@@ -1018,7 +984,9 @@ def _replace_if_unchanged(path, data, expected):
         current = _snapshot(path)
         if current is None or current[1] != expected or (held is not None and os.fstat(held).st_ino != expected[3]):
             raise MocConflict("MOC changed during update; nothing was replaced, rerun moc")
-        _rename(temporary, path)
+
+    try:
+        write_file(path, data, before_replace=last_look)
         if held is not None:
             state = _read_held(held)
             if (*state[0], hashlib.sha256(state[1]).hexdigest()) != (expected[1], expected[2], expected[0]):
@@ -1033,19 +1001,12 @@ def _replace_if_unchanged(path, data, expected):
                 user = state[1]
                 restored = _snapshot(path)
                 if restored is not None and restored[0] == data:
-                    back = _write_temporary(path.parent, user)
-                    try:
-                        _rename(back, path)
-                    finally:
-                        if os.path.exists(back):
-                            os.unlink(back)
+                    write_file(path, user)
                     raise MocConflict("MOC changed while it was being replaced; the edit was restored, rerun moc")
                 raise MocConflict("MOC changed while it was being replaced; the newest file was kept, rerun moc")
     finally:
         if held is not None:
             os.close(held)
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def _moc_region(text, body):

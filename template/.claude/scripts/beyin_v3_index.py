@@ -17,9 +17,14 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 import unicodedata
 
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3_companion import DEFAULT_DIRECTORY, directory as companion_directory
 
 CONFIG_NAME = 'index.json'
@@ -267,11 +272,6 @@ def last_applied(state):
     return _last_applied_rows(state)[0]
 
 
-def last_applied_root(state):
-    """Root-only directory keys the last committed sync kept out of the index, or none."""
-    return _last_applied_rows(state)[1]
-
-
 def _kept(state, keys, root_dir_keys, error, root_error):
     """(kept, root_kept): the names the last sync kept out that a damaged file may no longer list.
 
@@ -404,24 +404,7 @@ def plan(state, vault, add=(), remove=(), root_add=(), root_remove=()):
 def _write_json(state, filename, document):
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    # One prefix for both files: the temp sweep (beyin_v3_retention) knows this name in every release.
-    fd, temporary = tempfile.mkstemp(prefix='.index-', dir=state)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as out:
-            json.dump(document, out, ensure_ascii=False, indent=2)
-            out.write('\n')
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, state / filename)
-        if os.name != 'nt':  # the rename itself survives a crash; Windows has no directory fsync here
-            directory = os.open(state, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(state / filename, (json.dumps(document, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
 def save(state, vault, add=(), remove=(), root_add=(), root_remove=()):

@@ -10,6 +10,15 @@ import stat
 import sys
 import time
 import unicodedata
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
+
+try:
+    from beyin_v3_files import about
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
 
 
 
@@ -29,7 +38,7 @@ _TR_ASCII = str.maketrans({
     '—': '-', '–': '-', '“': '"', '”': '"', '’': "'",
 })
 
-_NEXT_LINE = re.compile(
+_NEXT_LINE = _pattern(
     r'(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?'
     r'(?:next(?:[ \t]+step)?|sonraki(?:[ \t]+ad[ıi]m)?|s[ıi]radaki(?:[ \t]+ad[ıi]m)?)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$'
@@ -38,13 +47,7 @@ _NEXT_LINE = re.compile(
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
 # The `(kart: …; arşiv: …)` source note companion-compact adds to an open item it carries.
-_CARRIED_FROM = re.compile(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
-
-_CLOSED_STATUSES = frozenset({
-    'done', 'cancelled', 'canceled', 'kapandi', 'kapali', 'completed',
-    'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved',
-    'archived', 'arsivlendi',
-})
+_CARRIED_FROM = _pattern(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
 
 _STATUS_TR = {
     'waiting': 'beklemede',
@@ -53,7 +56,7 @@ _STATUS_TR = {
 }
 
 _TR_CASE = str.maketrans({'I': 'ı', 'İ': 'i'})
-_DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+_DAY_RE = _pattern(r'^\d{4}-\d{2}-\d{2}$')
 
 
 def _turkish_key(text: str) -> str:
@@ -139,7 +142,8 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
     rkeys = root_keys(report)
     if report and report.get('error'):
-        raise ValueError('Dizin gizlilik ayarları okunamadı.')
+        with about(Path(state) / ('index-root.json' if str(report['error']).startswith('index-root.json') else 'index.json')):
+            raise ValueError('Dizin gizlilik ayarları okunamadı.')
 
     def allowed(source, *, reference=False):
         relative = Path(source)
@@ -358,7 +362,7 @@ def _unreadable_day(raw) -> str | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
+        from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
@@ -369,7 +373,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     except Exception:
         return [], [], True
 
-    closed_statuses = _CLOSED_STATUSES | RETIRED_STATUSES
+    closed_statuses = CLOSED_TASK_STATUSES | RETIRED_STATUSES
     open_tasks = []
     overdue_tasks = []
     seen_sources = set()

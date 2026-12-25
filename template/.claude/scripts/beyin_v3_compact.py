@@ -35,7 +35,13 @@ from urllib.parse import unquote
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
                                  directory, headings, item_line_fence, parked_sections, read_limits, thread_section,
                                  without_parked)
+from beyin_v3_note_metadata import NoteReplacementRefused
 from beyin_v3_notes import NoteConflict, vault_locked
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
 HEADING = re.compile(r'(#{1,6})[ \t]')
@@ -1321,11 +1327,15 @@ def _undo(path, previous, written):
 
     #193: a concurrent writer that already replaced the file is never reverted.
     """
+    def ours():
+        if path.read_bytes() != written.encode('utf-8'):
+            raise ValueError('changed')
+
     if path.exists() and path.read_bytes() == written.encode('utf-8'):
         if previous is None:
             try:
-                path.unlink(missing_ok=True)
-            except OSError:
+                remove_file(path, recheck=ours)
+            except (OSError, ValueError):
                 pass
         else:
             _write(path, previous.decode('utf-8'))
@@ -1781,7 +1791,19 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # bytes this move was planned from; otherwise keep that save and undo this run's
         # archive and ledger appends. A carried open item stays: it is still on its live
         # card, and a retry does not carry it twice.
-        if _current_bytes(path) != raw:
+        changed = _current_bytes(path) != raw
+        if not changed:
+            try:
+                _write(path, result['live'])
+            except NoteReplacementRefused:
+                changed = _current_bytes(path) != raw  # saved while the write waited
+                if not changed:
+                    raise
+            except PermissionError as exc:
+                # The archive copy stays: the next run finds it and does not append the text again.
+                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
+                continue
+        if changed:
             for ledger, before, after in ledger_written:
                 _undo(ledger, before, after)
             if added:
@@ -1789,12 +1811,6 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             for key in ('backup', 'decisions_added'):
                 report.pop(key, None)
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
-            continue
-        try:
-            _write(path, result['live'])
-        except PermissionError as exc:
-            # The archive copy stays: the next run finds it and does not append the text again.
-            files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
             continue
         files[name] = dict(report, status='compacted')
     statuses = {entry['status'] for entry in files.values()}

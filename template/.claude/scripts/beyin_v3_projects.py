@@ -5,7 +5,6 @@ from pathlib import Path
 import posixpath
 import re
 import sys
-import tempfile
 import unicodedata
 
 try:
@@ -13,6 +12,15 @@ try:
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
     def read_settings_bytes(path):
         return Path(path).read_bytes()
+try:
+    from beyin_v3_files import names_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
 
@@ -143,6 +151,7 @@ def _classify_scope_entries(vault_root, folders, warn):
             "invalid_entries": invalid, "duplicate_folders": duplicate, "missing_folders": missing}
 
 
+@names_file(PROJECT_SCOPES_FILE)
 def read_project_scopes(vault_root):
     """None when the vault has no scope file: every gate keeps its exact-field behavior.
 
@@ -257,19 +266,7 @@ def check_project_scopes(vault_root):
 def _save_project_scopes(vault_root, data):
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    fd, temp_path = tempfile.mkstemp(prefix=".beyin-projects-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp_path, path)
-    finally:
-        if os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+    write_file(path, content, keep_edits=True)
 
 
 def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
@@ -284,20 +281,10 @@ def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
         return _manage(vault_root, action, folder, project, shared_unscoped)
 
 
-def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
-    """CLI handler for beyin.py project-scope list|add|remove|prune."""
-    if shared_unscoped is not None and action != "add":
-        raise ValueError("--shared-unscoped is only supported with project-scope add; "
-                         "use project-scope add --folder <existing-folder> --project <project> "
-                         "--shared-unscoped on|off")
-    vault_root = Path(vault_root)
+@names_file(PROJECT_SCOPES_FILE)
+def _check_before_edit(vault_root, action):
+    """Never replace malformed user configuration with an empty object."""
     path = vault_root / PROJECT_SCOPES_FILE
-
-    if action == "list":
-        report = check_project_scopes(vault_root)
-        report["action"] = "list"
-        return report
-
     if path.is_symlink():
         raise ValueError('project scopes must be a regular vault-local file')
     if path.exists():
@@ -323,6 +310,23 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
                 raise ValueError(f"project scope names must be non-empty strings: "
                                  f"{_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
                                  "fix it or run project-scope prune")
+
+
+def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
+    """CLI handler for beyin.py project-scope list|add|remove|prune."""
+    if shared_unscoped is not None and action != "add":
+        raise ValueError("--shared-unscoped is only supported with project-scope add; "
+                         "use project-scope add --folder <existing-folder> --project <project> "
+                         "--shared-unscoped on|off")
+    vault_root = Path(vault_root)
+    path = vault_root / PROJECT_SCOPES_FILE
+
+    if action == "list":
+        report = check_project_scopes(vault_root)
+        report["action"] = "list"
+        return report
+
+    _check_before_edit(vault_root, action)
 
     if action == "add":
         if not folder or not isinstance(project, str) or not project.strip():
@@ -542,7 +546,6 @@ def resolve_active_project(vault, cwd):
 def _project_rule_triggers(store, query):
     """Read opted-in triggers only from current, agent-visible Markdown rule records."""
     from beyin_v3 import _status_allowed
-    from beyin_v3_recap import source_filter
     allowed = None
     superseded = None
     with store._connect() as db:
@@ -565,6 +568,7 @@ def _project_rule_triggers(store, query):
         ):
             continue
         if allowed is None:
+            from beyin_v3_recap import source_filter  # only a vault with rule triggers needs it
             allowed = source_filter(store.vault_root, store.state_dir)
         if allowed(source):
             if superseded is None:

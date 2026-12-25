@@ -7,8 +7,21 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-import tempfile
 import time
+try:
+    from beyin_v3_files import names_file, remove_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, *, before_replace=None, **_):
+        from beyin_v3_update import atomic
+        if before_replace is not None:
+            before_replace(path)
+        atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 
 PROFILES = {
     'normal': dict(auto_sync=True, interval_minutes=0, context_mode='turn', context_chars=5000, secret_filter=False),
@@ -19,17 +32,6 @@ CONTEXT_SHARE_FILE = 'context-share.json'
 CONTEXT_SHARE_MODES = ('top', 'balanced')
 _CONTEXT_SHARE_MAX_BYTES = 4096
 _PERSON_TEMPLATE_MAX_BYTES = 1024
-
-
-def replace_file(source, destination):
-    """os.replace; a target another program holds open for a moment on Windows gets the core's short retries."""
-    try:
-        os.replace(source, destination)
-    except PermissionError as exc:
-        if getattr(exc, 'winerror', None) not in (5, 32, 33):
-            raise
-        from beyin_v3_sync import _safe_replace  # only then: this module loads without the engine
-        _safe_replace(source, destination)
 
 
 def validate(value):
@@ -95,6 +97,7 @@ def _load(path):
         raise json.JSONDecodeError(path.name + ' is not valid JSON: nesting is too deep', text, 0) from None
 
 
+@names_file('.beyin-preferences.json')
 def read(vault):
     path = preferences_path(vault)
     return validate(_load(path) if path.exists() else {})
@@ -106,6 +109,7 @@ def note_language_tag(value):
     return value
 
 
+@names_file('.beyin-note-language.json')
 def read_note_language(vault):
     path = Path(vault) / '.beyin-note-language.json'
     try:
@@ -134,6 +138,7 @@ def _daily_layout_path(vault):
     return path
 
 
+@names_file('.beyin-daily-layout.json')
 def read_daily_layout(vault):
     path = _daily_layout_path(vault)
     if not path.exists():
@@ -151,15 +156,7 @@ def save_daily_layout(vault, layout):
     if layout not in ('flat', 'v3', 'off'):
         raise ValueError('daily_layout must be flat, v3 or off')
     path = _daily_layout_path(vault)
-    fd, temporary = tempfile.mkstemp(prefix='.beyin-daily-layout-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump({'schema': 1, 'daily_layout': layout}, out, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        replace_file(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(path, (json.dumps({'schema': 1, 'daily_layout': layout}, indent=2) + '\n').encode('utf-8'))
     return layout
 
 
@@ -170,6 +167,7 @@ def _person_template_path(vault):
     return Path(vault) / '.beyin-person-template.json'
 
 
+@names_file('.beyin-person-template.json')
 def read_person_template(vault):
     """Missing file -> 'seed'. Present but redirected, non-regular, oversized or invalid -> ValueError."""
     path = _person_template_path(vault)
@@ -199,15 +197,7 @@ def save_person_template(vault, mode):
     if mode not in ('seed', 'off'):
         raise ValueError('person_template must be seed or off')
     path = _person_template_path(vault)
-    fd, temporary = tempfile.mkstemp(prefix='.beyin-person-template-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump({'schema': 1, 'person_template': mode}, out, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        replace_file(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(path, (json.dumps({'schema': 1, 'person_template': mode}, indent=2) + '\n').encode('utf-8'))
     return mode
 
 
@@ -242,7 +232,7 @@ def receipt_notice(state, setting=None):
         except FileExistsError:
             pass
     elif setting == 'off':
-        path.unlink(missing_ok=True)
+        remove_file(path)
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -304,15 +294,7 @@ def save_context_share(state, mode):
             raise ValueError(CONTEXT_SHARE_FILE + ' must be a regular file')
     except FileNotFoundError:
         pass
-    fd, temporary = tempfile.mkstemp(prefix='.context-share-', dir=folder)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump({'schema': 1, 'context_share': mode}, out)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        replace_file(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(path, (json.dumps({'schema': 1, 'context_share': mode}) + '\n').encode('utf-8'))
     return mode
 
 
@@ -407,21 +389,22 @@ def replace_invalid(vault, changes, profile):
         except (ValueError, OSError, RecursionError):
             pass
     result = validate(dict(PROFILES[profile], **changes))  # a refused value changes nothing
-    fd, temporary = tempfile.mkstemp(prefix='.beyin-preferences-', dir=path.parent)
+    kept = []
+
+    def keep(_):
+        if not kept or kept[-1].read_bytes() != path.read_bytes():  # once, not after each wait
+            kept.append(_keep_beside(path))
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(result, out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        kept = _keep_beside(path)
-        try:
-            replace_file(temporary, path)
-        except BaseException:
-            os.unlink(kept)  # the damaged file is still in place; drop the extra name
-            raise
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return result, kept.name
+        write_file(path, _settings_bytes(result), before_replace=keep)
+    except OSError:
+        for extra in kept:
+            remove_file(extra)  # the damaged file is still in place; drop the extra name
+        raise
+    return result, ', '.join(extra.name for extra in kept)
+
+
+def _settings_bytes(result):
+    return (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
 
 def save(vault, changes, profile=None):
@@ -431,16 +414,7 @@ def save(vault, changes, profile=None):
     # profiles must not silently enable or disable it.
     base = dict(PROFILES[profile], secret_filter=current['secret_filter']) if profile else current
     result = validate(dict(base, **changes))
-    path = preferences_path(vault)
-    fd, temporary = tempfile.mkstemp(prefix='.beyin-preferences-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(result, out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        replace_file(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(preferences_path(vault), _settings_bytes(result), keep_edits=True)
     return result
 
 

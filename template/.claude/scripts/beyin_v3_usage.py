@@ -2,14 +2,22 @@
 """Machine-local note counters and session-bound feedback."""
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
+from functools import wraps
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
-import tempfile
 
+try:
+    from beyin_v3_files import remove_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import _untrusted, effective_visibility, sensitive_fold, sensitive_source
 
 DATABASE = "note-usage.sqlite3"
@@ -78,6 +86,19 @@ def version_warnings(state, records):
                     if key in versions and verdict in ("wrong", "stale")}
     except (sqlite3.Error, ValueError):
         return {}  # Previous schema, contention or damaged counters cannot block retrieval.
+
+
+def _names_database(run):
+    """An unreadable or damaged counter database is named; a locked one is not damaged."""
+    @wraps(run)
+    def named(state, *args, **kwargs):
+        try:
+            return run(state, *args, **kwargs)
+        except sqlite3.DatabaseError as exc:
+            if 'locked' not in str(exc):
+                exc.beyin_file = str(state / DATABASE)
+            raise
+    return named
 
 
 def _connect(state, *, mode="rw", timeout=0):
@@ -157,12 +178,7 @@ def missed_delivery(state, session):
                 return  # No previous target could be mistaken for this delivery.
     except sqlite3.Error:
         pass  # An exclusive writer may even block the read.
-    with tempfile.NamedTemporaryFile(dir=state, delete=False) as marker:
-        pass
-    try:
-        os.replace(marker.name, _gap(state, session))
-    finally:
-        Path(marker.name).unlink(missing_ok=True)
+    write_file(_gap(state, session), b'', durable=False)
 
 
 def _gap_stat(state, session):
@@ -183,7 +199,7 @@ def record_injected(state, records, *, session, turn, now=None, keep_target=Fals
         raise
     # A replay, older delivery or failed commit cannot restore a binding.
     if won and gap and gap == _gap_stat(state, session):
-        _gap(state, session).unlink(missing_ok=True)
+        remove_file(_gap(state, session))
 
 
 def _record_injected(state, records, session, turn, now, keep_target):
@@ -281,6 +297,7 @@ def _delivered_version(db, session, note_id):
     return key if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) else None
 
 
+@_names_database
 def record_feedback(state, target, verdict, *, session):
     if not session or not (state / DATABASE).is_file():
         raise ValueError(NO_SESSION)
@@ -337,6 +354,7 @@ OPENING_MAX_FLAGGED_NOTES = 64
 OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 
 
+@_names_database
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
 

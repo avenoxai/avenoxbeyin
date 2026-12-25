@@ -226,11 +226,11 @@ class RootExclusionTest(unittest.TestCase):
         index_settings.save(self.state, self.vault, root_add=('tmp',))
         before = (self.state / 'index-root.json').read_bytes()
         # Killed between the write and the rename: neither the rename nor the cleanup ran.
-        with patch.object(index_settings.os, 'replace', side_effect=OSError('killed')), \
-                patch.object(index_settings.os, 'unlink'), self.assertRaises(OSError):
+        with patch.object(os, 'replace', side_effect=OSError('killed')), \
+                patch.object(os, 'unlink'), self.assertRaises(OSError):
             index_settings.save(self.state, self.vault, root_add=('target',))
         self.assertEqual((self.state / 'index-root.json').read_bytes(), before)
-        left = [path for path in self.state.iterdir() if path.name.startswith('.index-')]
+        left = [path for path in self.state.iterdir() if path.name.startswith('.beyin-')]
         self.assertEqual(len(left), 1)
         os.utime(left[0], (1_700_000_000, 1_700_000_000))
         self.assertEqual(retention.stale_temp_files(self.state), left)
@@ -312,7 +312,7 @@ class RootExclusionTest(unittest.TestCase):
 
 
 class ResilienceAndFallbackTest(unittest.TestCase):
-    """Invalid root config never drops excluded_dirs, and last_applied_root preserves root scope."""
+    """Invalid root config never drops excluded_dirs, and the last applied root names preserve root scope."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-resilience-')
@@ -379,7 +379,7 @@ class ResilienceAndFallbackTest(unittest.TestCase):
         first = self.engine.sync()
         self.assertEqual(first['status'], 'succeeded')
         self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin.md'])
-        self.assertEqual(index_settings.last_applied_root(self.state), frozenset({'tmp', 'wallet'}))
+        self.assertEqual(index_settings._last_applied_rows(self.state)[1], frozenset({'tmp', 'wallet'}))
 
         for damaged in (
             b'{not json',
@@ -404,7 +404,7 @@ class ResilienceAndFallbackTest(unittest.TestCase):
                 self.assertEqual(doc['root_kept'], ['tmp', 'wallet'])
                 self.assertNotIn('sensitive_review', doc, 'Wallet in root_kept must stay omitted from sensitive_review')
 
-        # Partially valid file keeps readable entry AND falls back to last_applied_root for dropped entry.
+        # Partially valid file keeps readable entry AND falls back to the last applied root names for dropped entry.
         (self.state / 'index-root.json').write_text(
             json.dumps({'schema': 1, 'root_excluded_dirs': ['tmp', 'bad/entry']}), encoding='utf-8')
         partial = self.engine.sync()
@@ -643,7 +643,7 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
             transition = transition_engine.sync()
             self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
         self.assertEqual(transition['index_exclusions']['pruned_dirs'], ['bos', 'tmp'])
-        self.assertEqual(index_settings.last_applied_root(self.state), frozenset({'bos', 'tmp'}))
+        self.assertEqual(index_settings._last_applied_rows(self.state)[1], frozenset({'bos', 'tmp'}))
 
         # A change to the depth list alone is noticed the same way.
         index_settings.save(self.state, self.vault, add=('bos',), root_remove=('bos',))

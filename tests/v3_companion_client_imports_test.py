@@ -1,7 +1,7 @@
 """Import references do not prove client delivery or permit dropping companion context.
 
-Real temporary files only; no Claude process or live instruction-loading claim. The parser
-remains a diagnostic helper, while openings keep their normal source and budget gates.
+Real temporary files only; no Claude process or live instruction-loading claim. Openings keep
+their normal source and budget gates whatever CLAUDE.md imports.
 """
 import io
 import json
@@ -63,128 +63,6 @@ class ClientImportsTest(unittest.TestCase):
         self.write(f'{DIRECTORY}/Last-Session.md', '# Son oturum\n## 2026-11-01 10:00 · a · 11111111\nKART_A '
                    + 'devir. ' * 120 + '\n## 2026-10-31 09:00 · b · 22222222\nKART_B ' + 'devir. ' * 120 + '\n')
 
-    def imports(self, cwd=None, harness='claude'):
-        loaded = companion.client_imports(self.vault, harness, self.vault if cwd is None else cwd)
-        names = set()
-        for key in loaded:
-            for path in self.vault.rglob('*.md'):
-                if companion.file_key(path) == key:
-                    names.add(path.relative_to(self.vault).as_posix())
-        return names
-
-    def rules_path(self):
-        return f'{DIRECTORY}/Kurallar.md'
-
-    def test_symlinked_imports_from_the_issue_are_detected(self):
-        self.seed()
-        self.link('.claude/core.md', f'../{DIRECTORY}/Core.md')
-        self.link('.claude/kurallar.md', f'../{DIRECTORY}/Kurallar.md')
-        self.write('CLAUDE.md', '# Vault\n\n@.claude/core.md\n@.claude/kurallar.md\n')
-        names = self.imports()
-        self.assertIn(f'{DIRECTORY}/Core.md', names)
-        self.assertIn(self.rules_path(), names)
-        self.assertNotIn(f'{DIRECTORY}/Threads.md', names)
-
-    def test_import_syntax_follows_claude_code(self):
-        self.seed()
-        escaped = DIRECTORY.replace(' ', chr(92) + ' ')
-        cases = {
-            # Claude Code imports a path only when it starts with ./ ~/ / or [A-Za-z0-9._-]:
-            # the default folder starts with an emoji, so a bare path is not imported.
-            'escaped space, emoji first': (f'@{escaped}/Kurallar.md\n', False),
-            'escaped space after ./': (f'@./{escaped}/Kurallar.md\n', True),
-            'inline in prose': (f'Kurallar: @./{escaped}/Kurallar.md burada.\n', True),
-            'list item': (f'- Kurallar: @./{escaped}/Kurallar.md\n', True),
-            'fragment is cut': (f'@./{escaped}/Kurallar.md#Genel\n', True),
-            'table without a delimiter row is prose': (f'| Kurallar | @./{escaped}/Kurallar.md |\n', True),
-            'table cell (older clients skip it)': (f'| Kurallar | @./{escaped}/Kurallar.md |\n|---|---|\n', False),
-            'unescaped space ends the path': (f'@./{DIRECTORY}/Kurallar.md\n', False),
-            'backslash ends the path': (f'@.\\{escaped}\\Kurallar.md\n', False),
-            'quoted path': (f'@"{DIRECTORY}/Kurallar.md"\n', False),
-            'code span': (f'`@./{escaped}/Kurallar.md`\n', False),
-            'code span over two lines': (f'Bkz. `kural\n@./{escaped}/Kurallar.md` dosyası\n', False),
-            'fenced block': (f'```\n@./{escaped}/Kurallar.md\n```\n', False),
-            'indented code': (f'Örnek:\n\n    @./{escaped}/Kurallar.md\n', False),
-            'html comment': (f'<!-- @./{escaped}/Kurallar.md -->\n', False),
-            'html block': (f'<details>\n@./{escaped}/Kurallar.md\n</details>\n', False),
-            'link title': (f'[Kurallar](x.md "bkz @./{escaped}/Kurallar.md") burada\n', False),
-            'not an import': (f'mail me@./{escaped}/Kurallar.md\n', False),
-            'missing file': ('@.claude/yok.md\n', False),
-        }
-        for name, (text, expected) in cases.items():
-            with self.subTest(name):
-                self.write('CLAUDE.md', '# Vault\n' + text)
-                self.assertEqual(self.rules_path() in self.imports(), expected)
-        with self.subTest('frontmatter'):
-            self.write('CLAUDE.md', f'---\nkurallar: @./{escaped}/Kurallar.md\n---\n# Vault\n')
-            self.assertNotIn(self.rules_path(), self.imports())
-
-    def test_turkish_first_letter_is_not_imported_bare(self):
-        self.seed()
-        self.write('Şablonlar/Kurallar.md', '- Şablon kuralı.\n')
-        self.write('CLAUDE.md', '@Şablonlar/Kurallar.md\n')
-        self.assertNotIn('Şablonlar/Kurallar.md', self.imports())
-        self.write('CLAUDE.md', '@./Şablonlar/Kurallar.md\n')
-        self.assertIn('Şablonlar/Kurallar.md', self.imports())
-
-    def test_oversized_and_non_text_files_do_not_count(self):
-        self.seed()
-        escaped = DIRECTORY.replace(' ', chr(92) + ' ')
-        self.write('CLAUDE.md', f'@./{escaped}/Kurallar.md\n')
-        self.assertIn(self.rules_path(), self.imports())
-        with patch.object(companion, 'IMPORT_SIZE', 100):  # the client skips a larger file
-            self.assertNotIn(self.rules_path(), self.imports())
-        self.write('notes.pdf', f'@./{escaped}/Kurallar.md\n')
-        self.write('CLAUDE.md', '@./notes.pdf\n')
-        self.assertNotIn(self.rules_path(), self.imports())
-
-    def test_other_instruction_files_and_nested_imports_up_to_four_hops(self):
-        self.seed()
-        target = f'@../{DIRECTORY.replace(" ", chr(92) + " ")}/Kurallar.md\n'
-        self.write('docs/hop4.md', target)
-        self.write('docs/hop3.md', '@hop4.md\n')
-        self.write('docs/hop2.md', '@hop3.md\n')
-        self.write('docs/hop1.md', '@hop2.md\n')
-        self.write('CLAUDE.local.md', '@docs/hop2.md\n')  # hop 4 for Kurallar.md: loaded
-        self.assertIn(self.rules_path(), self.imports())
-        (self.vault / 'CLAUDE.local.md').write_text('@docs/hop1.md\n', encoding='utf-8')  # hop 5: not loaded
-        self.assertNotIn(self.rules_path(), self.imports())
-        self.write('.claude/CLAUDE.md', '@../docs/hop4.md\n')
-        self.assertIn(self.rules_path(), self.imports())
-
-    def test_cycles_terminate(self):
-        self.seed()
-        self.write('a.md', '@b.md\n')
-        self.write('b.md', '@a.md\n@CLAUDE.md\n')
-        self.write('CLAUDE.md', '@a.md\n')
-        self.assertEqual(self.imports(), {'CLAUDE.md', 'a.md', 'b.md'})
-
-    def test_external_imports_and_other_clients_do_not_count(self):
-        self.seed()
-        escaped = DIRECTORY.replace(' ', '\\ ')
-        self.write('CLAUDE.md', f'@./{escaped}/Kurallar.md\n')
-        self.write('AGENTS.md', f'@./{escaped}/Core.md\n')
-        project = self.vault / 'projects/Alfa'
-        project.mkdir(parents=True)
-        # Launched in a subfolder, the vault CLAUDE.md still loads but its import resolves
-        # outside the working directory: Claude Code waits for an approval the hook cannot see.
-        self.assertEqual(self.imports(cwd=project), {'CLAUDE.md'})
-        # A session outside the vault never loads the vault CLAUDE.md.
-        outside = self.root / 'elsewhere'
-        outside.mkdir()
-        self.assertEqual(companion.client_imports(self.vault, 'claude', outside), {})
-        # Codex reads AGENTS.md verbatim: no import syntax, every source stays.
-        for harness in ('codex', 'opencode', 'hermes', 'antigravity', 'kiro', 'omp'):
-            with self.subTest(harness=harness):
-                self.assertEqual(companion.client_imports(self.vault, harness, self.vault), {})
-
-    def test_project_instruction_file_in_the_working_directory_counts(self):
-        self.seed()
-        self.write('projects/Alfa/Kurallar.md', '- Alfa kuralı.\n')
-        self.write('projects/Alfa/CLAUDE.md', '@Kurallar.md\n')
-        self.assertIn('projects/Alfa/Kurallar.md', self.imports(cwd=self.vault / 'projects/Alfa'))
-        self.assertNotIn('projects/Alfa/Kurallar.md', self.imports())
-
     # Tiny budgets may truncate the receipt header, so keep its full real-sized
     # input deterministic instead of stripping output after budget allocation.
     @patch.object(companion, 'receipt_header',
@@ -192,27 +70,27 @@ class ClientImportsTest(unittest.TestCase):
     def test_import_candidates_cannot_replace_source_text_or_change_allocation(self):
         self.seed()
         escaped = DIRECTORY.replace(' ', chr(92) + ' ')
+        cases = [(harness, budget)
+                 for harness in ('claude', 'codex', 'hermes', 'antigravity', 'opencode', 'omp', 'kiro', 'pi')
+                 for budget in (0, 1, 200, 1000, 5000, 7500, 9500, 24000)]
+
+        def opening(harness, budget):
+            report = {}
+            return companion.context(self.store, budget, 's' * 24, harness, report=report), report
+        baselines = {case: opening(*case) for case in cases}
         self.write('CLAUDE.md', f'@./{escaped}/Kurallar.md\n@./{escaped}/Core.md\n')
-        loaded = companion.client_imports(self.vault, 'claude', self.vault)
-        self.assertIn(companion.file_key(self.vault / self.rules_path()), loaded)
         originals = {p: p.read_bytes() for p in self.vault.rglob('*.md')}
-        for harness in ('claude', 'codex', 'hermes', 'antigravity', 'opencode', 'omp', 'kiro', 'pi'):
-            for budget in (0, 1, 200, 1000, 5000, 7500, 9500, 24000):
-                with self.subTest(harness=harness, budget=budget):
-                    report, baseline_report = {}, {}
-                    text = companion.context(self.store, budget, 's' * 24, harness,
-                                             report=report, loaded=loaded)
-                    baseline = companion.context(self.store, budget, 's' * 24, harness,
-                                                 report=baseline_report)
-                    self.assertEqual(text, baseline)
-                    self.assertEqual(report, baseline_report)
-                    self.assertLessEqual(len(text), budget)
-                    self.assertNotIn('Loaded in full', text)
-                    self.assertNotIn('imported', report.get('Kurallar.md', {}))
-                    if budget >= 7500:
-                        for rule in self.rules:
-                            self.assertIn(rule, text)
-                        self.assertIn('CORE_CANARY', text)
+        for harness, budget in cases:
+            with self.subTest(harness=harness, budget=budget):
+                text, report = opening(harness, budget)
+                self.assertEqual((text, report), baselines[harness, budget])
+                self.assertLessEqual(len(text), budget)
+                self.assertNotIn('Loaded in full', text)
+                self.assertNotIn('imported', report.get('Kurallar.md', {}))
+                if budget >= 7500:
+                    for rule in self.rules:
+                        self.assertIn(rule, text)
+                    self.assertIn('CORE_CANARY', text)
         self.assertEqual({p: p.read_bytes() for p in originals}, originals)
 
     def run_hook(self, cwd, harness='claude', event='SessionStart', **extra):
@@ -306,15 +184,6 @@ class ClientImportsTest(unittest.TestCase):
                 self.assertIn(self.rules[0], text)
                 self.assertNotIn(POINTER, text)
 
-    def test_opening_and_doctor_do_not_scan_unverified_client_imports(self):
-        self.seed()
-        with patch.object(companion, 'client_imports', side_effect=AssertionError('not load evidence')) as scan:
-            self.assertIn(self.rules[0], self.run_hook(self.vault))
-            self.assertIn(self.rules[0], self.run_hook(self.vault, event='UserPromptSubmit',
-                                                    prompt='Where did we leave off?'))
-            self.assertNotIn('imported', companion.rules_opening(self.store, 5000))
-            scan.assert_not_called()
-
     def test_import_candidates_do_not_bypass_privacy_trust_or_freshness(self):
         self.seed()
         for filename, fields in (('Core.md', {'visibility': 'private'}),
@@ -330,10 +199,9 @@ class ClientImportsTest(unittest.TestCase):
         (self.vault / DIRECTORY / 'Last-Session.md').write_text('CHANGED_HANDOFF_CANARY')
         escaped = DIRECTORY.replace(' ', chr(92) + ' ')
         self.write('CLAUDE.md', ''.join(f'@./{escaped}/{name}\n' for name in companion.NAMES))
-        loaded = companion.client_imports(self.vault, 'claude', self.vault)
         for harness in ('claude', 'codex', 'hermes', 'antigravity', 'opencode', 'omp', 'kiro', 'pi'):
             with self.subTest(harness=harness):
-                text = companion.context(self.store, 9500, 's' * 24, harness, loaded=loaded)
+                text = companion.context(self.store, 9500, 's' * 24, harness)
                 for canary in ('CORE.MD_HIDDEN_CANARY', 'SOUL.MD_HIDDEN_CANARY',
                                'CHANGED_HANDOFF_CANARY', 'KART_A', 'KART_B'):
                     self.assertNotIn(canary, text)

@@ -32,7 +32,6 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
 import time
 import unicodedata
 
@@ -40,6 +39,12 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 # Compatibility exports used by the sync/bridge/projection modules and Yakala checks.
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import (
     SENSITIVE_WORDS as SENSITIVE_WORDS,
     _is_closed_task,
@@ -47,6 +52,10 @@ from beyin_v3 import (
     sensitive_excluded,
     sensitive_source as sensitive_source,
 )
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 # Companion memory files grow by design and are compacted by the
 # companion-compact protocol, so they are fully exempt from every scan here
@@ -67,20 +76,20 @@ INBOX_MAX_FOLDERS = 20
 # name: "📥 000-Inbox", "00_INBOX", "Gelen Kutusu", "GelenKutusu". "gelen" alone is an ordinary
 # word ("Gelen Belgeler"), so only the phrase counts. Any other layout is named by the user
 # (`--inbox-folder`); a personal folder name never enters the code.
-INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
+INBOX_WORDS = _pattern(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
 INBOX_FILE_LIMIT = 5000  # notes counted per inbox folder; the report says when it stopped early
 
 # Machine views and archives grow without being read into context, so they are
 # exempt from the word cap. Mirrors the MMS muafiyet list.
 CAP_EXCLUDED_DIRS = {'daily', 'knowledge', 'receipts', 'raw', 'tasks'}
-ARCHIVE_WORDS = re.compile(r'(?:arsiv|archive|archives|arsivler)')
-SKILL_OR_INDEX = re.compile(r'(?i)(skill\.md|index\.md|indeks\.md)$')
+ARCHIVE_WORDS = _pattern(r'(?:arsiv|archive|archives|arsivler)')
+SKILL_OR_INDEX = _pattern(r'(?i)(skill\.md|index\.md|indeks\.md)$')
 # Generated, template, archive or code-adjacent folders never carry residence
 # notes; matched against the folded words of a top-level name, so "📋 Templates"
 # and "📦 900-Archive" are skipped too. Generic product names only: a personal
 # vault layout never enters the code (#130 decision); kasa-class names are
 # covered by sensitive_excluded().
-SORU_SKIP_DIRS = re.compile(r'(?:daily|knowledge|receipts|tasks|notes|nodes|node_modules|raw|tmp|out|output|bin|'
+SORU_SKIP_DIRS = _pattern(r'(?:daily|knowledge|receipts|tasks|notes|nodes|node_modules|raw|tmp|out|output|bin|'
                             r'log|logs|scripts|tests|docs|templates?|sablon|sablonlar|attachments?|ekler|'
                             r'inbox|archives?|arsiv|arsivler)')
 # Kasa-class folders: personal or financial content that must never reach the
@@ -105,10 +114,10 @@ DEFAULT_CAP = 500
 # Handoff files outside the companion (e.g. projects/<proje>/Threads.md): over the cap they get
 # archive advice instead of split advice (#707). Companion copies stay exempt from the cap.
 HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is the same handoff file
-FRONT = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
+FRONT = _pattern(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 FRONT_LIMIT = 1024 * 1024  # characters; a header that has not closed by here is not read further
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
-PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
+PATCH_PATHS = _pattern(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
 # A folder or file name shown in a hook notice is not text the user wrote: a shared vault, a
 # synced device or an extracted archive can carry a line break in it (macOS and Linux allow one),
 # which would start a new, label-shaped line in the agent's context. json.dumps escapes the
@@ -118,10 +127,10 @@ PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s
 # space, word joiner, BOM, tag characters). str.splitlines() then finds no break inside a shown
 # name. ZWJ and ZWNJ stay as they are: emoji and some scripts need them.
 DISPLAY_NAME_LIMIT = 160
-_DISPLAY_ESCAPE = re.compile(r'[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e'
+_DISPLAY_ESCAPE = _pattern(r'[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e'
                              r'\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e007f]')
 # The touch log is one row per line for str.splitlines(): a path loses every break it honours.
-_ROW_BREAKS = re.compile(r'[\t\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
+_ROW_BREAKS = _pattern(r'[\t\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
 
 
 def display_name(value, limit=DISPLAY_NAME_LIMIT):
@@ -214,6 +223,10 @@ def read_inbox_settings(state):
         return dict(INBOX_DEFAULTS), False
 
 
+def _settings_bytes(result):
+    return (json.dumps(dict(schema=1, **result), ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
 def save_inbox_settings(state, changes):
     current, valid = read_inbox_settings(state)
     if not valid:
@@ -221,21 +234,7 @@ def save_inbox_settings(state, changes):
     result = check_inbox_settings(dict(current, **changes))
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix='.inbox-', dir=state)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        try:
-            from beyin_v3_preferences import replace_file
-        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
-            replace_file = os.replace
-        replace_file(temporary, state / INBOX_SETTINGS_FILE)
-    finally:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+    write_file(state / INBOX_SETTINGS_FILE, _settings_bytes(result))
     return result
 
 
@@ -263,21 +262,7 @@ def save_settings(state, changes):
     result = check_settings(dict(current, **changes))
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix='.hygiene-', dir=state)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        try:
-            from beyin_v3_preferences import replace_file
-        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
-            replace_file = os.replace
-        replace_file(temporary, state / SETTINGS_FILE)
-    finally:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+    write_file(state / SETTINGS_FILE, _settings_bytes(result))
     return result
 
 
@@ -650,7 +635,7 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
             continue  # already asked in this quiet period; silence until the folder warms
         try:
             stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.write_text('', encoding='utf-8')
+            stamp.touch()
         except OSError:
             continue
         try:
@@ -697,9 +682,7 @@ def touch_log(state, vault, payload):
             out.write(''.join(rows))
         if log.stat().st_size > 2000 * 90:
             lines = log.read_text(encoding='utf-8').splitlines(True)
-            temporary = log.with_name(log.name + '.' + str(os.getpid()) + '.tmp')
-            temporary.write_text(''.join(lines[len(lines) // 2:]), encoding='utf-8')
-            os.replace(temporary, log)
+            write_file(log, ''.join(lines[len(lines) // 2:]).encode('utf-8'), durable=False)
     except OSError:
         pass
 

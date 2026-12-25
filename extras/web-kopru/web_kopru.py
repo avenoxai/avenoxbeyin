@@ -19,6 +19,7 @@ import stat
 import sys
 import tempfile
 import textwrap
+import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -149,6 +150,48 @@ def _read_regular_bounded(path: Path, max_bytes: int = MAX_NOTE_BYTES) -> bytes:
     return b"".join(chunks)
 
 
+# beyin_v3_files.py ile aynı kalır (tests/v3_file_writes_test.py denetler): bu dosya tek başına da çalışır.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
+    """
+    for attempt, wait in enumerate((*waits, None)):
+        looking = attempt > 0 and recheck is not None
+        try:
+            if looking:
+                recheck()
+                looking = False
+            return operation(*paths)
+        except PermissionError as exc:  # while looking: the file cannot even be read yet
+            if os.name != 'nt' or not looking and getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
 def _atomic_write_private(out_path: Path, content: str) -> None:
     if _is_out_symlink(out_path):
         raise ValueError("out_symlink")
@@ -167,8 +210,8 @@ def _atomic_write_private(out_path: Path, content: str) -> None:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
-        os.replace(tmp_path, out_path)
-    except Exception:
+        _patiently(os.replace, tmp_path, out_path)
+    except BaseException:
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
@@ -252,7 +295,7 @@ def _pinned_state(vault: Path, core: dict[str, ModuleType]) -> tuple[Path | None
         return None, "runtime_pin_invalid"
     try:
         pin = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, "runtime_pin_invalid"
     saved = pin.get("state") if isinstance(pin, dict) else None
     if not isinstance(saved, str) or not saved.strip() or "\0" in saved:
@@ -373,6 +416,60 @@ def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
     return candidate
 
 
+def _dosya_mesaji(path: Path, bicim: str) -> str:
+    """Kullanılamayan dosya için yol, neden ve tek sonraki adım. Dosyanın içeriği yazılmaz.
+
+    `bicim`: dosya okunabiliyor ama kabul edilmiyorsa ne yapılacağı. Dosya yeniden okunduğu için
+    neden, kararı veren çekirdek hatasına değil dosyanın kendisine dayanır.
+    """
+    if _is_link_or_junction(path):
+        return f"{path} bir bağlantı. Yerine dosyanın kendisini koy."
+    if os.path.isdir(path):
+        return f"{path} bir dosya değil, klasör. Klasörü başka yere taşı."
+    try:
+        text = _read_regular_bounded(path, max_bytes=MAX_CONFIG_BYTES).decode("utf-8-sig")
+    except FileNotFoundError:
+        return f"{path} bulunamadı. Yolu denetle."
+    except UnicodeDecodeError:
+        return f"{path} UTF-8 değil. Dosyayı UTF-8 olarak kaydet."
+    except ValueError as exc:
+        if str(exc) == "file_too_large":
+            return f"{path} çok büyük (en çok {MAX_CONFIG_BYTES // 1024} KB). Dosyayı küçült."
+        return f"{path} okunamıyor. Dosyanın okuma iznini düzelt."
+    if path.suffix == ".json":
+        if not text.strip():
+            return f"{path} boş. {bicim}"
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            return f"{path} geçerli JSON değil (satır {exc.lineno}). Dosyayı düzelt."
+        except (ValueError, RecursionError):
+            return f"{path} geçerli JSON değil. Dosyayı düzelt."
+    return f"{path} beklenen biçimde değil. {bicim}"
+
+
+PIN_BICIM = "Kurulumu bu kasa için yeniden çalıştır; içindeki 'state' alanını o yazar."
+POLICY_BICIM = "Yalnız 'local_only_folders' ve 'local_only_files' alanlarını, metin listesi olarak ve bir kez yaz."
+CONFIG_BICIM = "kopru-config.example.json dosyasındaki biçime getir; 'ek_notlar' metin listesi olmalı."
+SIR_BICIM = "Her satıra 4-1000 karakterlik tek bir değer yaz, en çok 100 değer."
+
+
+def _state_mesaji(code: str | None, vault: Path, core: dict[str, ModuleType], explicit_state: str | None) -> str | None:
+    if code == "runtime_pin_invalid":
+        return _dosya_mesaji(vault / ".beyin-runtime.json", PIN_BICIM)
+    if code and code.startswith("secret_patterns_"):
+        st_dir = Path(explicit_state) if explicit_state else _pinned_state(vault.resolve(), core)[0]
+        if st_dir is None:
+            st_dir = Path(core["beyin_v3"].default_state(vault.resolve()))
+        return _dosya_mesaji(st_dir / "secret-patterns.txt", SIR_BICIM)
+    return None
+
+
+def _hata(code: str | None, mesaj: str | None = None) -> int:
+    print(json.dumps({"status": "error", "error": code, **({"mesaj": mesaj} if mesaj else {})}, ensure_ascii=False))
+    return 1
+
+
 def _load_config(config_path: Path | None) -> tuple[dict[str, object], str | None]:
     if config_path is None:
         return {}, None
@@ -388,6 +485,8 @@ def _load_config(config_path: Path | None) -> tuple[dict[str, object], str | Non
         data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, ValueError) as exc:
         return {}, f"config_invalid_json:{exc}"
+    except RecursionError:
+        return {}, "config_invalid_json:too_deep"
     if not isinstance(data, dict):
         return {}, "config_not_object"
     if "ek_notlar" in data:
@@ -685,20 +784,17 @@ def cmd_ozet(args: argparse.Namespace) -> int:
 
     state_dir, state_err = _resolve_state_dir(vault, core, getattr(args, "state", None))
     if state_err or state_dir is None:
-        print(json.dumps({"status": "error", "error": state_err or "invalid_state_dir"}, ensure_ascii=False))
-        return 1
+        return _hata(state_err or "invalid_state_dir", _state_mesaji(state_err, vault, core, getattr(args, "state", None)))
 
     try:
         policy = core["beyin_v3_jev"].read_remote_policy(vault)
     except ValueError as exc:
-        print(json.dumps({"status": "error", "error": f"remote_policy_invalid: {exc}"}, ensure_ascii=False))
-        return 1
+        return _hata(f"remote_policy_invalid: {exc}", _dosya_mesaji(vault / ".beyin-remote.json", POLICY_BICIM))
 
     config_path = Path(args.config) if args.config else None
     config, cfg_err = _load_config(config_path)
     if cfg_err is not None:
-        print(json.dumps({"status": "error", "error": cfg_err}, ensure_ascii=False))
-        return 1
+        return _hata(cfg_err, _dosya_mesaji(config_path, CONFIG_BICIM))
 
     included: list[str] = []
     skipped: list[dict[str, str]] = []
@@ -1060,11 +1156,10 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
     if args.file:
         p = Path(args.file)
         if _is_link_or_junction(p):
-            print(json.dumps({"status": "error", "error": "file_symlink"}, ensure_ascii=False))
-            return 1
+            return _hata("file_symlink", f"{p} bir bağlantı. Dosyanın kendisinin yolunu ver.")
         if not p.is_file():
-            print(json.dumps({"status": "error", "error": "file_not_found"}, ensure_ascii=False))
-            return 1
+            return _hata("file_not_found", f"{p} bir dosya değil, klasör. Klasör için --dir kullan." if p.is_dir()
+                         else f"{p} bulunamadı. Yolu denetle.")
         targets.append(p)
     elif args.dir:
         d = Path(args.dir)
@@ -1090,8 +1185,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
     secrets_mod = core["beyin_v3_secrets"]
     state_dir, state_err = _resolve_state_dir(vault_hint, core, getattr(args, "state", None))
     if state_err or state_dir is None:
-        print(json.dumps({"status": "error", "error": state_err or "invalid_state_dir"}, ensure_ascii=False))
-        return 1
+        return _hata(state_err or "invalid_state_dir", _state_mesaji(state_err, vault_hint, core, getattr(args, "state", None)))
 
     all_notes: list[dict[str, object]] = []
     redacted_total = 0
@@ -1148,6 +1242,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
 
     policy_status = "unknown"
     policy_ok = False
+    mesajlar: list[str] = []
     if vault_ok and core is not None:
         try:
             pol = core["beyin_v3_jev"].read_remote_policy(vault)
@@ -1155,6 +1250,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
             policy_ok = True
         except ValueError as exc:
             policy_status = f"invalid: {exc}"
+            mesajlar.append(_dosya_mesaji(vault / ".beyin-remote.json", POLICY_BICIM))
 
     config_path = Path(args.config) if args.config else None
     cfg_status = "not_specified"
@@ -1163,6 +1259,8 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
         _, cfg_err = _load_config(config_path)
         cfg_status = "valid" if cfg_err is None else cfg_err
         cfg_ok = cfg_err is None
+        if not cfg_ok:
+            mesajlar.append(_dosya_mesaji(config_path, CONFIG_BICIM))
 
     ok = vault_ok and core_err is None and comp_err is None and companion is not None and policy_ok and cfg_ok
     result = {
@@ -1177,10 +1275,14 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
             "rclone": shutil.which("rclone") is not None,
         },
     }
+    if mesajlar:
+        result["mesajlar"] = mesajlar
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"{result['status'].upper()}: kasa={vault_ok}, çekirdek={result['core_modules']}, politika={policy_status}, ayar={cfg_status}")
+        for mesaj in mesajlar:
+            print(mesaj)
     return 0 if ok else 1
 
 

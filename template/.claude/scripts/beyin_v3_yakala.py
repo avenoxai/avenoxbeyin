@@ -33,6 +33,7 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
         sys.path.append(_folder)
     del _guarded, _folder, _first
 import argparse
+import errno
 import ipaddress
 import socket
 from datetime import datetime
@@ -63,14 +64,152 @@ RECALL_SIDE_STATE_FILE = 'yakala-hatirla.json'
 RECALL_SIDE_SCHEMA = 1
 DEFUDDLE = 'defuddle@0.19.4'  # pinned: npx runs exactly this release
 LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
-MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
-WIN_HOTKEY = 'CTRL+ALT+B'
 STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor')
 # A new capture of the same source keeps these states: a bulk `isle` would replace `.ham/<id>.md`.
 # The user reprocesses the card by name (`yakala isle <id>`).
 DONE_STATUSES = ('cikarildi', 'islendi', 'hata')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
+
+
+# The same as in beyin_v3_files.py: `kur` copies this file alone next to the listener's state.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)  # seconds between the attempts; under one second in all
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
+    """
+    for attempt, wait in enumerate((*waits, None)):
+        looking = attempt > 0 and recheck is not None
+        try:
+            if looking:
+                recheck()
+                looking = False
+            return operation(*paths)
+        except PermissionError as exc:  # while looking: the file cannot even be read yet
+            if os.name != 'nt' or not looking and getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
+def replace_file(source, destination, waits=WAITS, recheck=None):
+    _patiently(os.replace, source, destination, waits=waits, recheck=recheck)
+
+
+def rename_file(source, destination):
+    _patiently(os.rename, source, destination)
+
+
+def remove_file(path, waits=WAITS, recheck=None):
+    def look():
+        if os.path.lexists(path):  # gone meanwhile: what the caller wanted
+            recheck()
+    try:
+        _patiently(os.unlink, path, waits=waits, recheck=recheck and look)
+    except FileNotFoundError:
+        pass
+
+
+def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_replace=None, keep_edits=False):
+    """Give `path` exactly the bytes `data`: a reader, a full disk or a kill sees the old file or the new one.
+
+    The bytes go to a temporary file in the same folder, which then takes the name. The file keeps its
+    permissions; a new one is private. `mode` sets them instead. A link at `path` is replaced, not
+    followed: resolve the path first to keep it. durable=False skips the disk flush, for a cache or
+    marker that can be made again; waits=() gives up at once, where a prompt is waiting.
+    before_replace(temporary) is the caller's last look, repeated after each wait; it may raise.
+    keep_edits=True is that look for a settings file: what somebody saves during the wait stays.
+    """
+    path = os.fspath(path)
+    if keep_edits:
+        def content():
+            try:
+                with open(path, 'rb') as stream:
+                    return stream.read()
+            except FileNotFoundError:
+                return None
+        before = content()
+
+        def before_replace(_):
+            if content() != before:
+                raise OSError(errno.EBUSY, 'Dosya bu sırada değişti ve olduğu gibi bırakıldı; yeniden deneyin', path)
+    folder = os.path.dirname(path) or os.curdir
+    # The retention sweep removes this exact name when a killed process left it behind.
+    temporary = os.path.join(folder, '.beyin-' + os.urandom(4).hex())
+    if mode is None:
+        try:
+            info = os.lstat(path)
+            mode = stat.S_IMODE(info.st_mode) & 0o777 if stat.S_ISREG(info.st_mode) else 0o600
+        except OSError:
+            mode = 0o600
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    created = False
+    try:
+        descriptor = os.open(temporary, flags, 0o600)
+        created = True
+        try:
+            opened = os.fdopen(descriptor, 'wb')
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with opened as out:
+            out.write(data)
+            if durable:
+                out.flush()
+                try:
+                    os.fsync(out.fileno())
+                except OSError as exc:  # a volume that has no flush; a full disk is still an error
+                    if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                        raise
+        if os.name != 'nt' and mode != 0o600:  # Windows would only mark the temporary file read-only
+            try:
+                os.chmod(temporary, mode)
+            except OSError:
+                pass  # a volume without permissions; the file is private there or as open as every other
+        if before_replace is not None:
+            before_replace(temporary)
+        replace_file(temporary, path, waits, before_replace and (lambda: before_replace(temporary)))
+    except BaseException as exc:
+        if created:
+            try:
+                remove_file(temporary)
+            except OSError:
+                pass  # held open as well; the retention sweep takes it
+        if isinstance(exc, OSError) and exc.errno is not None and exc.filename in (None, temporary):
+            exc.filename = path  # the person knows this file, not the temporary one
+            if exc.filename2 is not None:
+                del exc.filename2
+        raise
+    if durable and os.name != 'nt':  # the new name itself survives a power loss; Windows has no such call
+        try:
+            descriptor = os.open(folder, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        except OSError:
+            pass
 
 
 class _LocalAddress(ValueError):
@@ -1022,37 +1161,8 @@ def _kept_header(meta, original):
     return lines
 
 
-def _replace(source, destination):
-    """os.replace; a target another program holds open for a moment on Windows gets the core's short retries."""
-    try:
-        os.replace(source, destination)
-    except PermissionError as exc:
-        if getattr(exc, 'winerror', None) not in (5, 32, 33):
-            raise
-        try:
-            from beyin_v3_sync import _safe_replace  # loaded only when needed: the capture window starts without it
-        except ImportError:  # the hotkey copy that `yakala kur` makes has no vault modules beside it (#501)
-            raise exc from None
-        _safe_replace(source, destination)
-
-
-def _atomic_text(path, text, prefix='.yakala-'):
-    """Replace in the same directory; no plaintext staging file survives a failed write/replace."""
-    path = Path(path)
-    fd, temporary = tempfile.mkstemp(prefix=prefix, dir=path.parent)
-    stream = None
-    try:
-        stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
-        with stream:
-            stream.write(text)
-        _replace(temporary, path)
-    finally:
-        if stream is None:
-            os.close(fd)
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+def _atomic_text(path, text):
+    write_file(path, text.encode('utf-8'), durable=False)
 
 
 def write_card(path, meta, body):
@@ -1122,7 +1232,6 @@ class _LinkedFolder(ValueError):
 
 def _is_link(info):
     """A symlink, or on Windows any name-surrogate reparse point (junction); cloud placeholders are not links."""
-    import stat
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
 
 
@@ -1143,7 +1252,6 @@ def _confined_folder(vault, folder):
         parts = ()
     if not parts or '..' in parts:
         raise _LinkedFolder('Yakala klasoru vault\'un icinde olmali: ' + str(given))
-    import stat
     current = base
     for part in parts:
         current = current / part
@@ -1269,8 +1377,8 @@ class _WindowsCommitLock:
 ATTACHED_FILES = 'ekli_dosyalar'
 
 
-def _attached_files(meta):
-    value = meta.get(ATTACHED_FILES) or []
+def _meta_strings(meta, key):
+    value = meta.get(key) or []
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -1279,14 +1387,12 @@ def _attached_files(meta):
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
+def _attached_files(meta):
+    return _meta_strings(meta, ATTACHED_FILES)
+
+
 def _capture_ids(meta):
-    value = meta.get('yakalama_idleri') or []
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return []
-    return [item for item in value if isinstance(item, str) and re.fullmatch(r'[a-f0-9]{32}', item)] if isinstance(value, list) else []
+    return [item for item in _meta_strings(meta, 'yakalama_idleri') if re.fullmatch(r'[a-f0-9]{32}', item)]
 
 
 def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=()):
@@ -1482,7 +1588,6 @@ def _stored_name(name):
 def _capture_source(source):
     """Open a selected file for copying. A symlink is refused, not followed: its target is another
     file than the one whose name the user selected (an archive can carry `notlar.txt -> ~/.ssh/...`)."""
-    import stat
     try:
         info = os.lstat(source)
     except OSError:
@@ -1885,7 +1990,6 @@ def _defuddle_approval_granted(state):
     """Check if user has approved defuddle (npx defuddle@0.19.4) execution."""
     if state is None:
         return False
-    import stat
     try:
         path = _defuddle_approval_path(state)
         if not stat.S_ISREG(path.lstat().st_mode):
@@ -2278,7 +2382,7 @@ def via_audio(url, found, workdir, lang=None, problems=None):
     finally:
         for path in Path(workdir).glob('ses.*'):
             if path.suffix != '.txt':
-                path.unlink(missing_ok=True)
+                remove_file(path)
 
 
 def via_youtube(url, found, allow_audio=True, info=None, state=None):
@@ -2362,17 +2466,16 @@ FETCH_TIMEOUT = 30  # seconds per connect/read of the plain-HTTP fallback
 FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5 MB page
 
 
-def _fetch_html(url, complete=False, budget=None):
+def _fetch_html(url, complete=False, *, budget):
     """One bounded, guarded HTML request, shared by the check and the fallback.
 
-    Every request has a total deadline (`budget`, FETCH_BUDGET unless the caller names one): name
+    Every request has a total deadline (`budget`, in seconds): name
     lookup, the connection, every redirect, the headers and the body all count against it, so a
     server that drips bytes just under the per-read timeout cannot hold `isle`. A request that runs
     out of time answers None (unknown), never partial text or partial evidence.
     """
     from urllib.request import HTTPRedirectHandler, Request
 
-    budget = FETCH_BUDGET if budget is None else budget
     deadline = time.monotonic() + budget
 
     def late():
@@ -3072,8 +3175,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                     check = _completeness_check(html, text)
             except Exception:  # DNS refusal, parser edge cases: an optional check never discards a page
                 check = {}
-            if info is not None:
-                info.update(check)
+            info.update(check)
             return text, 'defuddle', check.get('uyari')
         text = via_stdlib(url)
         if text:
@@ -3084,9 +3186,9 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
     return _section(body, 'Secim') or None, 'metin', None
 
 
-def _write_raw(path, text, encoding='utf-8', newline='\n'):
+def _write_raw(path, text):
     """Replace `.ham/<id>.md` on every system: a planted link there is replaced, never written through."""
-    _atomic_text(path, text, '.yakala-ham-')
+    _atomic_text(path, text)
 
 
 def _extracted_unicode(text):
@@ -3218,7 +3320,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                     _confined_folder(vault, card['path'].parent)  # checked again right before writing
                     if raw_write:
                         _confined_folder(vault, raw_write[0].parent)
-                        _write_raw(*raw_write, encoding='utf-8', newline='\n')
+                        _write_raw(*raw_write)
                     write_card(card['path'], meta, body)
         except _LinkedFolder as exc:  # one linked folder must not stop the queue; nothing was written
             for key in ('ham', 'yontem', 'karakter'):
@@ -3801,7 +3903,6 @@ def _osascript(script, timeout=2.5, exact=False, args=()):
 
 
 def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
-    import time
     deadline = time.monotonic() + max(0, min(timeout, MAC_BROWSER_TIMEOUT))
     front = front or mac_frontmost()
     bundle = front.get('bundle') or ''
@@ -3939,11 +4040,10 @@ def _com_call(obj, index, *args, argtypes=(), restype=None):
     return ctypes.WINFUNCTYPE(restype or ctypes.HRESULT, ctypes.c_void_p, *argtypes)(vtable[index])(obj, *args)
 
 
-def _uia_address_bar(window, class_name):
-    """Text of the control of `class_name` under `window`, via IUIAutomation in-process (no PowerShell)."""
+def _uia_types():
+    """COM structures shared by the UIA and MSAA readers; ctypes stays unloaded until one of them runs."""
     import ctypes
     import uuid
-    from ctypes import wintypes
 
     class GUID(ctypes.Structure):
         _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
@@ -3956,6 +4056,14 @@ def _uia_address_bar(window, class_name):
         u = uuid.UUID(text)
         return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
 
+    return GUID, VARIANT, guid
+
+
+def _uia_address_bar(window, class_name):
+    """Text of the control of `class_name` under `window`, via IUIAutomation in-process (no PowerShell)."""
+    import ctypes
+    from ctypes import wintypes
+    _, VARIANT, guid = _uia_types()
     out = ctypes.POINTER(ctypes.c_void_p)
     oleaut32 = ctypes.windll.oleaut32
     oleaut32.SysAllocString.restype = ctypes.c_void_p
@@ -4014,8 +4122,7 @@ def _uia_address_bar(window, class_name):
         for obj in (element, uia):
             if obj:
                 _com_call(obj, 2)
-        if started >= 0:
-            ctypes.windll.ole32.CoUninitialize()
+        ctypes.windll.ole32.CoUninitialize()
 
 
 POST_PERMALINKS = (
@@ -4097,20 +4204,8 @@ def _uia_link_at_cursor(window, at=None, limit=4000, root=None, posts=False):
     first post link inside it, is returned; a second distinct one is the quoted post ('quote').
     """
     import ctypes
-    import uuid
     from ctypes import wintypes
-
-    class GUID(ctypes.Structure):
-        _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
-
-    class VARIANT(ctypes.Structure):
-        _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
-                    ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
-
-    def guid(text):
-        u = uuid.UUID(text)
-        return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
-
+    _, VARIANT, guid = _uia_types()
     user32 = ctypes.WinDLL('user32')
     try:
         user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -4324,18 +4419,9 @@ def _msaa_document(window):
     get_accRole=13 and get_accState=14 (Windows SDK oleacc.h).
     """
     import ctypes as C
-    import uuid
     from ctypes import wintypes as W
-
-    class GUID(C.Structure):
-        _fields_ = [('a', C.c_uint32), ('b', C.c_uint16), ('c', C.c_uint16), ('d', C.c_ubyte * 8)]
-
-    class VARIANT(C.Structure):
-        _fields_ = [('vt', C.c_ushort), ('r1', C.c_ushort), ('r2', C.c_ushort), ('r3', C.c_ushort),
-                    ('v1', C.c_void_p), ('v2', C.c_void_p)]
-
-    uid = uuid.UUID('618736e0-3c3d-11cf-810c-00aa00389b71')
-    iid = GUID(uid.time_low, uid.time_mid, uid.time_hi_version, (C.c_ubyte * 8)(*uid.bytes[8:]))
+    GUID, VARIANT, guid = _uia_types()
+    iid = guid('618736e0-3c3d-11cf-810c-00aa00389b71')
     out = C.POINTER(C.c_void_p)
     ole, auto, access = C.windll.ole32, C.windll.oleaut32, C.windll.oleacc
     ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [C.c_void_p, C.c_ulong], C.c_int32
@@ -4399,20 +4485,8 @@ def _uia_touch(window):
     MSAA document is there right after it. Nothing found here is read or returned.
     """
     import ctypes
-    import uuid
     from ctypes import wintypes
-
-    class GUID(ctypes.Structure):
-        _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
-
-    class VARIANT(ctypes.Structure):
-        _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
-                    ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
-
-    def guid(text):
-        u = uuid.UUID(text)
-        return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
-
+    _, VARIANT, guid = _uia_types()
     ole32 = ctypes.windll.ole32
     ole32.CoInitializeEx.argtypes, ole32.CoInitializeEx.restype = [ctypes.c_void_p, ctypes.c_ulong], ctypes.c_int32
     started = ole32.CoInitializeEx(None, 0)
@@ -5173,7 +5247,6 @@ def _win_window_png(hwnd):
 
 def window_image(context, at=None, cancel=None):
     """WGC then PrintWindow, never a desktop rectangle. All native waits live in disposable children."""
-    import time
     folder = None
     try:
         hwnd = _win_foreground(context)
@@ -5271,7 +5344,7 @@ def _clipboard_saved(vault, number, state=None, generation=None):
         path = Path(state or resolve_state(Path(vault))) / 'yakala' / 'pano-sira.txt'
         path.parent.mkdir(parents=True, exist_ok=True)
         value = dict(sequence=number, generation=generation) if generation else number
-        _atomic_text(path, json.dumps(value, ensure_ascii=True), '.pano-')
+        _atomic_text(path, json.dumps(value, ensure_ascii=True))
     except OSError:
         pass
 
@@ -7037,7 +7110,6 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
     gave, and its header has no V5 mask-offset ambiguity.
     """
     import ctypes
-    import time
     from ctypes import wintypes
     user32, kernel32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')  # private copies: prototypes stay local
     user32.OpenClipboard.argtypes, user32.OpenClipboard.restype = [wintypes.HWND], wintypes.BOOL
@@ -7136,7 +7208,6 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
 def _linux_image_payload(limit=IMAGE_LIMIT):
     """Read at most `limit` Wayland PNG bytes; stop a stalled or oversized clipboard owner."""
     import selectors
-    import time
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
     if not tool:
         return None
@@ -7197,7 +7268,6 @@ def clipboard_image(clip, context, at=None, payload=None, offered=False):
     exactly as before. Only a provably fresh screenshot starts switched on: its temp file is still there
     and younger than IMAGE_FRESH. Every other picture is shown and waits for Tab. Failure returns None.
     """
-    import time
     folder = None
     try:
         own = snip_path(clip)
@@ -8032,7 +8102,6 @@ def warm_popup(vault, state=None, instance=None):
 
 def _context_line_popup(vault, state=None):
     import queue
-    import threading
     import tkinter as tk
     root = tk.Tk()
     root.withdraw()
@@ -8676,7 +8745,6 @@ def _parse_read_packet(raw):
 
 def _process_packet(command, request, timeout, cancel=None):
     """No long-lived reader gate. A timeout/cancellation kills and reaps this one child."""
-    import time
     owned = None
     try:
         data = json.dumps(request, ensure_ascii=True).encode('ascii')
@@ -8995,7 +9063,6 @@ class _WGCSession:
     def capture(self, timeout):
         import ctypes as C
         import struct
-        import time
         T, void, out = self.types, C.c_void_p, C.POINTER(C.c_void_p)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -9147,7 +9214,6 @@ class _JsonPipe:
             return None
 
     def finish(self, timeout=0.25):
-        import time
         end = time.monotonic() + timeout
         while self.outgoing.unfinished_tasks and not self.failed.is_set() and time.monotonic() < end:
             time.sleep(0.005)
@@ -9240,7 +9306,6 @@ class _WindowsPopupBroker:
 
     def _drop(self):
         if self.stopping.is_set() and self.owned and self.pipe:
-            import time
             self.pipe.send(_protocol_message('STOP', self.instance))
             end = time.monotonic() + 0.8
             while self.owned.process.poll() is None and time.monotonic() < end:
@@ -9268,7 +9333,6 @@ class _WindowsPopupBroker:
                 pass
 
     def _run(self):
-        import time
         failures = []
         try:
             while not self.stopping.is_set():
@@ -9309,7 +9373,6 @@ class _WindowsPopupBroker:
                 pass
 
     def _run_popup(self):
-        import time
         instance = self._spawn()
         stage, deadline, sent_focus, capture_id = 'warming', time.monotonic() + self.WARM_TIMEOUT, 0, None
         done, exit_seen, pipe_deadline = False, False, None
@@ -9825,7 +9888,7 @@ def configure_recall_side(state, mode=None):
         enabled = mode == 'acik'
         state.mkdir(parents=True, exist_ok=True)
         payload = json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled}, ensure_ascii=False) + '\n'
-        _atomic_text(_recall_side_path(state), payload, prefix='.yakala-hatirla-')
+        _atomic_text(_recall_side_path(state), payload)
         return {'status': 'kaydedildi', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled, 'etkili': os.name == 'nt'}
     return {'status': 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': read_recall_side(state),
             'etkili': os.name == 'nt'}
@@ -9849,7 +9912,6 @@ def _bootstrap_with_retry(domain, agent, retries=5, delay=0.2):
     asynchronous. A rapid bootstrap call immediately afterwards may fail with
     EIO (5) until the previous job completely unbinds.
     """
-    import time
     for attempt in range(retries):
         proc = subprocess.run(['launchctl', 'bootstrap', domain, str(agent)], capture_output=True)
         if proc.returncode == 0:
@@ -9876,7 +9938,6 @@ def _listener_ok(wait=1.2):
     `launchctl print` also succeeds for a job that is loaded but stopped, so only
     `state = running` counts.
     """
-    import time
     time.sleep(wait)
     probe = subprocess.run(['launchctl', 'print', 'gui/' + str(os.getuid()) + '/' + LAUNCH_LABEL], capture_output=True)
     return probe.returncode == 0 and b'state = running' in probe.stdout
@@ -9916,7 +9977,6 @@ def _windows_listener_running(vault):
 def _windows_listener_ok(vault, process, timeout=8.0):
     """True once the listener holds this vault's mutex; False as soon as it has exited
     (the key is taken) or when the wait runs out."""
-    import time
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -9945,7 +10005,6 @@ def _windows_stop_listener(vault=None, timeout=5.0):
     vault only that vault's listener is asked (uninstall leaves another vault's alone); without
     one, whichever runs (`kur` moves the key to its vault, as the single LaunchAgent does).
     """
-    import time
     if vault is not None and not _windows_listener_running(vault):
         return
     _user32, kernel32 = _win32()
@@ -10038,16 +10097,15 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
         if not path.is_file() or not path.stat().st_size:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
         try:
-            os.replace(path, destination)
+            replace_file(path, destination)
         except OSError as exc:
             if exc.errno != errno.EXDEV and getattr(exc, 'winerror', None) != 17:
                 raise
             # The shell created the link in OS temp, which may be on another drive.
             # Stage its complete bytes in the destination directory, then rename there.
-            _atomic_bytes(destination, path.read_bytes())
+            write_file(destination, path.read_bytes())
     finally:
-        if path.exists():
-            path.unlink()
+        remove_file(path)
 
 
 def _argline(values):
@@ -10283,7 +10341,6 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
                   lambda found: prefix if found.group(0).startswith('python3') else shown, SKILL_MD)
     # Written only into real folders inside the vault, the rule `kaldir` uses: a skill folder or
     # SKILL.md that is a link (to another vault, the global skills, a missing file) is left alone.
-    import stat
     canonical, agents_real, ours, skipped = vault / '.agents/skills/beyin-yakala', False, False, []
     for root in ('.agents', '.claude'):
         skills = vault / root / 'skills'
@@ -10327,7 +10384,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         # The listener runs from a copy outside the vault: a synced folder may evict the original.
         runner = state / 'yakala' / script.name
         runner.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(script, runner)
+        write_file(runner, script.read_bytes())
         import plistlib
         plist = {'Label': LAUNCH_LABEL, 'RunAtLoad': True, 'KeepAlive': True,
                  'ProgramArguments': [sys.executable, str(runner), 'dinle', '--vault', str(vault),
@@ -10343,21 +10400,21 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         _launch_log().parent.mkdir(parents=True, exist_ok=True)
         domain = 'gui/' + str(os.getuid())
         subprocess.run(['launchctl', 'bootout', domain + '/' + LAUNCH_LABEL], capture_output=True)
-        agent.write_bytes(plistlib.dumps(plist))
+        write_file(agent.resolve(), plistlib.dumps(plist))
         _bootstrap_with_retry(domain, agent)
         done['kisayol'] = label
         done['kisayol_calisiyor'] = _listener_ok()
     elif hotkey and sys.platform.startswith('linux'):
         runner = state / 'yakala' / script.name  # copy outside the vault, like the macOS listener
         runner.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(script, runner)
+        write_file(runner, script.read_bytes())
         argv = [sys.executable, str(runner), 'pencere', '--vault', str(vault)]
         entry = _desktop_file()
         previous = _desktop_owner(entry)
         if previous and previous != str(vault):
             done['onceki_vault'] = previous  # the hotkey moves to this vault
         entry.parent.mkdir(parents=True, exist_ok=True)
-        entry.write_text(_desktop_entry(argv, vault), encoding='utf-8', newline='\n')
+        write_file(entry.resolve(), _desktop_entry(argv, vault).encode('utf-8'))  # a link into dotfiles stays one
         import shlex
         command = shlex.join(argv)
         running = _linux_hotkey_install(kde_key, qt_key, gnome_key, command)
@@ -10380,12 +10437,12 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         # One listener per logon session, like the single LaunchAgent: the key moves to this vault.
         runner = state / 'yakala' / script.name
         runner.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(script, runner)
+        write_file(runner, script.read_bytes())
         command = [str(part) for part in (runner, 'dinle', '--vault', vault, '--tus', spec)]
         _windows_shortcut(_windows_listener_link(vault), target, _argline(command))
         for other in startup.glob(WIN_LISTENER + '*.lnk'):
             if other != _windows_listener_link(vault):
-                other.unlink()
+                remove_file(other)
         # Null handles and a folder of its own: the listener outlives this command, and a process
         # that kept the caller's pipes or stood inside the vault would block both (no rename, no move).
         listener = subprocess.Popen([str(target)] + command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -10393,10 +10450,10 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         done.update(kisayol=label, gonder_menusu=True)
         done['kisayol_calisiyor'] = _windows_listener_ok(vault, listener)
     state.mkdir(parents=True, exist_ok=True)
-    _state_path(state).write_text(json.dumps({'schema': 1, 'session_notice': True, 'kisayol': done['kisayol'],
-                                              'tus': spec if done['kisayol'] else saved_hotkey(state),
-                                              'klasor': inbox_rel, **({'vault': str(vault)} if os.name == 'nt' else {})}, ensure_ascii=False) + '\n',
-                                  encoding='utf-8')
+    setup = {'schema': 1, 'session_notice': True, 'kisayol': done['kisayol'],
+             'tus': spec if done['kisayol'] else saved_hotkey(state),
+             'klasor': inbox_rel, **({'vault': str(vault)} if os.name == 'nt' else {})}
+    write_file(_state_path(state).resolve(), (json.dumps(setup, ensure_ascii=False) + '\n').encode('utf-8'))
     done['araclar'] = {name: bool(path) for name, path in tools().items()}
     done['pano_uyarisi'] = _clipboard_warning()
     return done
@@ -10410,10 +10467,10 @@ def uninstall(vault, state):
     if sys.platform == 'darwin' and _agent_vault() == str(Path(vault).resolve()):
         # Only the listener this vault installed: one hotkey serves one vault at a time.
         subprocess.run(['launchctl', 'bootout', 'gui/' + str(os.getuid()) + '/' + LAUNCH_LABEL], capture_output=True)
-        _launch_agent().unlink()
+        remove_file(_launch_agent())
         removed.append('LaunchAgent')
     elif sys.platform.startswith('linux') and _desktop_owner(_desktop_file()) == str(Path(vault).resolve()):
-        _desktop_file().unlink()
+        remove_file(_desktop_file())
         removed.append(DESKTOP_NAME)
         desktop = _linux_desktop()
         if desktop == 'kde':
@@ -10436,7 +10493,7 @@ def uninstall(vault, state):
         moved = not own.exists() and any(startup.glob(WIN_LISTENER + '*.lnk'))
         for link in ([] if moved else [programs / 'Beyne At.lnk', sendto / 'Beyne At.lnk']) + [own]:
             if link.exists():
-                link.unlink()
+                remove_file(link)
                 removed.append(str(link.name))
     vault_root = Path(vault).resolve()
     canonical = vault_root / '.agents/skills/beyin-yakala'
@@ -10449,12 +10506,12 @@ def uninstall(vault, state):
             mark = canonical / 'SKILL.md'
             if root != '.agents' and folder.resolve() == canonical and mark.resolve() == mark and mark.is_file() and \
                     SKILL_MARK in mark.read_text(encoding='utf-8', errors='ignore'):
-                folder.unlink()
+                remove_file(folder)
                 removed.append(root + '/skills/beyin-yakala')
             continue
         skill = folder / 'SKILL.md'
         if skill.resolve() == skill and skill.is_file() and SKILL_MARK in skill.read_text(encoding='utf-8', errors='ignore'):
-            skill.unlink()
+            remove_file(skill)
             try:
                 folder.rmdir()
             except OSError:
@@ -10471,14 +10528,14 @@ def uninstall(vault, state):
         else:  # an install from before the owner field: its own default folder is certainly its own
             owns_state = _same_folder(Path(state).resolve(), default_state(Path(vault).resolve()).resolve())
     runner = state / 'yakala' / Path(__file__).name
-    if owns_state and runner.exists():
-        runner.unlink()
+    if owns_state:
+        remove_file(runner)
     if owns_state and _state_path(state).exists():
-        _state_path(state).unlink()
+        remove_file(_state_path(state))
         removed.append(STATE_FILE)
     recall_side = _recall_side_path(state)
     if owns_state and (recall_side.is_symlink() or recall_side.is_file()):
-        recall_side.unlink(missing_ok=True)
+        remove_file(recall_side)
         removed.append(RECALL_SIDE_STATE_FILE)
     if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
@@ -10632,7 +10689,6 @@ def _agent_same_process(identity):
 
 def _agent_require_live_job(job):
     """Bridge authority expires independently of the worker's final status write."""
-    import time
     if job.get('state') != 'running':
         raise ValueError('This job is not running; its tools are no longer available.')
     identity, deadline = job.get('worker_identity'), job.get('runtime_deadline_ns')
@@ -10648,7 +10704,6 @@ def _agent_require_live_job(job):
 
 
 def _agent_prepare_runtime(vault, state, job):
-    import time
     identity = _agent_process_identity(os.getpid())
     if identity is None:
         raise ValueError('Ajan calisaninin surec kimligi dogrulanamadi.')
@@ -10718,8 +10773,6 @@ def _agent_guard_main(control, result_fd):
     """POSIX-only internal guardian. The CLI never inherits the lifetime/status pipes."""
     import select
     import signal
-    import stat
-    import time
     if (os.name == 'nt' or control < 3 or result_fd < 3 or control == result_fd or
             os.getpgrp() != os.getpid() or
             not all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (control, result_fd))):
@@ -10802,7 +10855,6 @@ class _AgentFileLock:
         try:
             if os.name == 'nt' and sys.platform == 'win32':
                 import msvcrt
-                import time
                 # Byte locks may extend past EOF. A pre-lock write can collide
                 # with a peer that acquired byte 0 after we observed an empty file.
                 while True:
@@ -10887,24 +10939,7 @@ def _agent_private_dir(path):
 def _agent_json(path, value):
     _agent_private_dir(Path(path).parent)
     path = _agent_no_links(path)
-    descriptor, temporary = tempfile.mkstemp(prefix='.ajan-', dir=path.parent)
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as stream:
-            stream.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        _replace(temporary, path)
-        if os.name != 'nt':
-            directory = os.open(path.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+    write_file(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'), mode=0o600)
 
 
 def _agent_vault_file(vault, relative):
@@ -11267,6 +11302,19 @@ def _agent_update_card(vault, job, status, reason='', **fields):
         write_card(path, meta, body)
 
 
+def _agent_queue_job(vault, state, card, job):
+    """Record the prepared job, hand it the card, then mark it queued; a crash between leaves 'preparing'."""
+    folder = _agent_job_dir(vault, state, job['id'])
+    _agent_json(folder / 'job.json', job)
+    meta = dict(card['meta'])
+    meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job['id'], ajan_oturum=job['session_id'],
+                ajan_asama='sirada', ajan_gonderildi=job['created'])
+    meta.pop('ajan_notu', None)
+    write_card(card['path'], meta, card['body'])
+    job['state'] = 'queued'
+    _agent_json(folder / 'job.json', job)
+
+
 def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=None):
     """Durable outbox, then detached wake-up. No URL/DNS/model work on the Tk thread."""
     import uuid
@@ -11328,15 +11376,7 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
             if music is not None:
                 job['music'] = music  # host-authored CLI consent, committed before worker wake-up
             _agent_validate_new_job(job)
-            folder = _agent_job_dir(vault, state, job_id)
-            _agent_json(folder / 'job.json', job)
-            meta = dict(card['meta'])
-            meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job_id, ajan_oturum=session_id,
-                        ajan_asama='sirada', ajan_gonderildi=job['created'])
-            meta.pop('ajan_notu', None)
-            write_card(card['path'], meta, card['body'])
-            job['state'] = 'queued'
-            _agent_json(folder / 'job.json', job)
+            _agent_queue_job(vault, state, card, job)
     try:
         _agent_spawn_worker(vault, state)
     except Exception as exc:
@@ -12049,9 +12089,10 @@ def _agent_write_journal(vault, state, job, terminal):
             # Another writer between our read and the replace keeps its text: re-read, never overwrite.
             _agent_no_links(journal)
             if exists:
-                if journal.read_bytes() != before:
-                    raise ValueError('Ajan gunlugu bu sirada degisti; girdi eklenmedi, sonuc ve receipt korundu.')
-                _atomic_bytes(journal, updated)
+                def unchanged(_):
+                    if journal.read_bytes() != before:
+                        raise ValueError('Ajan gunlugu bu sirada degisti; girdi eklenmedi, sonuc ve receipt korundu.')
+                write_file(journal, updated, before_replace=unchanged)
             else:
                 _agent_create_bytes(journal, updated)  # Exclusive atomic publication, including a creation race.
         if journal.read_bytes() != updated or marker.encode('utf-8') not in updated:
@@ -12098,23 +12139,6 @@ def _agent_insert_journal(before, entry):
     return b''.join(lines[:index]) + block + newline + b''.join(lines[index:])
 
 
-def _atomic_bytes(path, data):
-    path = Path(path)
-    fd, temporary = tempfile.mkstemp(prefix='.yakala-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        _replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
-
-
 def _agent_end(vault, state, job, status, reason):
     if status == 'cancelled':
         return _agent_end_cancelled(vault, state, job, reason)
@@ -12148,7 +12172,6 @@ def _agent_kill(owned):
 
 
 def _agent_run_job(vault, state, job):
-    import time
     folder = _agent_job_dir(vault, state, job['id'])
     config = job['config']
     owned = None
@@ -12232,7 +12255,6 @@ def _agent_run_job(vault, state, job):
 
 def _agent_codex_window_session(vault, started_ns):
     """Match one new rollout using only its bounded first-line session metadata."""
-    import time
     home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').expanduser()
     root = (Path(vault) / home).resolve() / 'sessions'  # relative homes use the CLI's cwd
     _agent_no_links(root)
@@ -12288,7 +12310,6 @@ def _agent_run_window(vault, state, job, command):
     so the conversation can go on. The worker only waits for the manifest, the window closing,
     the timeout or the agent being switched off; none of these closes the window.
     """
-    import time
     folder = _agent_job_dir(vault, state, job['id'])
     config = job['config']
     if not job.get('worker_identity'):
@@ -12373,7 +12394,6 @@ def _agent_worker(vault, state):
                     for job in stale:
                         reason = 'Onceki calisan kesildi veya surec kimligi eski; '
                         if job['state'] == 'running' and not _agent_windowed(job['config']):
-                            import time
                             # A replacement worker may acquire worker.lock a few milliseconds
                             # before the orphan guardian observes EOF. Wait only for that owned
                             # generation, never for an unrelated process reusing its PID.
@@ -12676,7 +12696,7 @@ def _agent_register_toast(state, vault=None):
     to prevent capture or agent work. No registry or machine-wide settings change.
     """
     import hashlib
-    temporary = marker_temp = None
+    temporary = None
     try:
         if sys.platform != 'win32' or vault is None:
             return False
@@ -12704,27 +12724,19 @@ def _agent_register_toast(state, vault=None):
         # Only this feature's own last-verified shortcut may be replaced.
         if path.exists() and not _agent_toast_registered(state):
             return False
-        os.replace(temporary, path)
+        replace_file(temporary, path)
         temporary = None
         data = {'aumid': AGENT_TOAST_AUMID, 'shortcut': str(path), 'sha256': digest}
-        fd, name = tempfile.mkstemp(prefix='.toast-', suffix='.json', dir=marker.parent)
-        marker_temp = Path(name)
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream, ensure_ascii=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(marker_temp, marker)
-        marker_temp = None
+        write_file(marker, json.dumps(data, ensure_ascii=True).encode('utf-8'))
         return True
     except Exception:
         return False
     finally:
-        for item in (temporary, marker_temp):
-            if item is not None:
-                try:
-                    item.unlink()
-                except OSError:
-                    pass
+        if temporary is not None:
+            try:
+                remove_file(temporary)
+            except OSError:
+                pass
 
 
 def _agent_notification_uri(vault, target):
@@ -12744,15 +12756,11 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
     import base64
     from html import escape
     messages = {
-        'queued': ('Beyne atıldı', 'İstek ajan kuyruğuna alındı.'),
         'started': ('Beyin ajanı başladı', 'İstek arka planda işleniyor.'),
         'completed': ('Beyin ajanı bitirdi', 'Sonuç ve kaynak bağlantısı vault hafızasına kaydedildi.'),
         'failed': ('Beyin ajanı tamamlayamadı', 'Kart ve günlükte hata bilgisi var.'),
         'approval': ('Beyin ajanı onay bekliyor', 'Devam etmek için kartı bir ajan oturumunda açın.'),
     }
-    aliases = {'start': 'started', 'running': 'started', 'success': 'completed',
-               'done': 'completed', 'error': 'failed', 'hata': 'failed',
-               'onay-bekliyor': 'approval', 'islendi': 'completed', 'ajanda': 'started'}
 
     def log(message):
         try:
@@ -12763,7 +12771,6 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
     try:
         if not isinstance(card_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', card_id):
             return False
-        event = aliases.get(event, event)
         if event not in messages:
             log('notification=unknown-event')
             return False
@@ -12887,7 +12894,6 @@ def _agent_disk_parts(root, parts):
 
 def _agent_reparse(path):
     """Junctions are reparse points too; is_symlink() alone misses them on Windows."""
-    import stat
     info = Path(path).lstat()
     return stat.S_ISLNK(info.st_mode) or bool((getattr(info, 'st_file_attributes', 0) or 0) & 0x400)
 
@@ -12979,7 +12985,6 @@ def _agent_note_origin(vault, path, job):
 
 def _agent_local_capture_store(path):
     """Recognize the existing local-only marker even after cards were moved elsewhere."""
-    import stat
     marker = Path(path) / '.gitignore'
     try:
         if _agent_reparse(marker):
@@ -13018,7 +13023,6 @@ def _agent_capture_folder(vault, folder, job=None, state=None, cache=None, store
             (job and _same_folder(folder, vault.joinpath(*_agent_parts(job['card_path'])[:-1])))):
         cache[folder] = True
         return True
-    import stat
     with os.scandir(folder) as entries:
         for count, entry in enumerate(entries, 1):
             if count > 2048:
@@ -13155,7 +13159,6 @@ def _agent_attachment_elsewhere(vault, card, target, text):
     spelling, decides. A copy of this same capture is not a rival. Every card is checked, as
     `cards()` reads them all; a card that cannot be read fails closed instead of losing its claim.
     """
-    import stat
     own, wanted = os.lstat(card), os.lstat(target)
     ids, stamp = _agent_capture_identity(_agent_card_text(text)[0])
     markers = (b'## Dosyalar', ATTACHED_FILES.encode('ascii'))
@@ -13189,7 +13192,6 @@ def _agent_attachment_elsewhere(vault, card, target, text):
 
 
 def _agent_read_text(path, limit=_AGENT_NOTE_BYTES):
-    import stat
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
     descriptor = os.open(str(path), flags)
     with os.fdopen(descriptor, 'rb') as handle:
@@ -13557,7 +13559,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
     import hashlib
     import http.client
     import ssl
-    from urllib.parse import quote, urljoin
+    from urllib.parse import urljoin
 
     if not isinstance(url, str) or len(url) > 8192:
         raise ValueError('Source URL is missing or too long.')
@@ -13833,7 +13835,7 @@ def _agent_rename_noreplace(source, target):
     """
     import errno
     if sys.platform == 'win32' and os.name == 'nt':
-        os.rename(source, target)
+        rename_file(source, target)
         return
     import ctypes as C
     libc = C.CDLL(None, use_errno=True)
@@ -13866,7 +13868,6 @@ def _agent_publish_file(source, target, identity):
     silently become a second write strategy. Callers retain/clean only their own source.
     """
     import errno
-    import stat
     source, target = Path(source), Path(target)
     _agent_no_links(source)
     _agent_no_links(target)
@@ -14181,7 +14182,6 @@ def _agent_music_permissions(job):
 
 def _agent_music_source(value):
     """Only a captured single-video URL, never a model-supplied search, playlist or path."""
-    from urllib.parse import parse_qs
     if not isinstance(value, str) or len(value) > 8192:
         raise ValueError('Bu kartta desteklenen tek video baglantisi yok.')
     _safe_source_url(value)
@@ -14227,8 +14227,7 @@ def _agent_music_allowed_url(url, platform):
 def _agent_music_connect(url, deadline, tls=True):
     """Reuse the bridge's public-address policy; only numeric validated IPs reach connect()."""
     import ssl
-    import time
-    parsed, addresses = _agent_music_addresses(url, deadline)
+    parsed, addresses = _agent_public_addresses_until(url, deadline)
     for family, address, port in addresses:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -14263,40 +14262,10 @@ def _agent_music_shutdown(channel):
         pass
 
 
-def _agent_music_addresses(url, deadline):
-    """A stalled OS resolver cannot stall the tool. At most four lingering DNS threads/process.
-
-    Python cannot cancel getaddrinfo portably. A daemon thread may finish later, but it has no
-    connect side effect; its slot stays occupied until that resolver returns. New calls fail
-    closed when slots are exhausted rather than growing an unbounded executor/thread queue.
-    """
-    import time
-    if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
-        raise TimeoutError('Muzik DNS sure/eszamanlilik siniri doldu.')
-    ready, result = threading.Event(), []
-
-    def resolve():
-        try:
-            result.append((True, _agent_public_addresses(url)))
-        except (OSError, ValueError) as exc:
-            result.append((False, exc))
-        finally:
-            _AGENT_MUSIC_DNS_SLOTS.release()
-            ready.set()
-
-    threading.Thread(target=resolve, daemon=True).start()
-    if not ready.wait(max(0, deadline - time.monotonic())):
-        raise TimeoutError('Muzik DNS sure siniri doldu.')
-    if result[0][0]:
-        return result[0][1]
-    raise result[0][1]
-
-
 def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content_type=None):
     """Bounded pinned HTTPS. AudD POST never redirects or puts credentials/URL in a query."""
     import http.client
-    import time
-    from urllib.parse import quote, urljoin
+    from urllib.parse import urljoin
     for turn in range(4):
         if platform:
             parsed = _agent_music_allowed_url(url, platform)
@@ -14378,8 +14347,6 @@ class _AgentMusicProxy:
     """
     def __init__(self, platform, deadline):
         import base64
-        import secrets
-        import threading
         self.platform, self.deadline = platform, deadline
         self.secret = secrets.token_hex(24)
         self.auth = 'Basic ' + base64.b64encode(('yakala:' + self.secret).encode('ascii')).decode('ascii')
@@ -14388,7 +14355,6 @@ class _AgentMusicProxy:
         self.channels, self.server, self.thread = set(), None, None
 
     def consume(self, amount=0, request=False):
-        import time
         with self.lock:
             if time.monotonic() >= self.deadline:
                 raise TimeoutError('Video aracinin ag suresi doldu.')
@@ -14407,8 +14373,6 @@ class _AgentMusicProxy:
     def __enter__(self):
         import select
         import socketserver
-        import threading
-        import time
         owner = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -14523,8 +14487,6 @@ def _agent_music_executable(name, vault, state):
 
 def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
     """Fixed argv only, bounded captured stdout, no stderr echo and no inherited stdin."""
-    import threading
-    import time
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if os.name == 'nt' else 0
     process = subprocess.Popen(command, shell=False, cwd=str(folder), env=_agent_music_process_env(),
                                stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
@@ -14582,7 +14544,6 @@ def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
 
 
 def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
-    import time
     _agent_require_live_job(_agent_load_job(vault, state, job['id']))
     executable = _agent_music_executable('yt-dlp', vault, state)
     folder = _agent_job_folder(vault, state, job['id'])
@@ -14723,7 +14684,6 @@ def _agent_music_cached(folder, name):
 
 
 def _agent_music_info(vault, state, job, deadline):
-    import time
     folder = _agent_job_folder(vault, state, job['id'])
     cached = _agent_music_cached(folder, 'music-info.json')
     if cached is not None:
@@ -14798,7 +14758,6 @@ def _agent_music_demuxer(data):
 
 def _agent_music_sample(vault, state, job, data, deadline):
     import io
-    import time
     import wave
     executable = _agent_music_executable('ffmpeg', vault, state)
     demuxer = _agent_music_demuxer(data)
@@ -14941,7 +14900,6 @@ def _agent_music_dpapi(data, protect):
 
 def _agent_music_key(vault, state):
     import base64
-    import stat
     path = _agent_music_credential_path(vault, state)
     if not path.exists():
         return None
@@ -14975,10 +14933,7 @@ def configure_agent_music(vault, state, provider='durum', key_file=None):
     path = _agent_music_credential_path(vault, state)
     if provider == 'kapali':
         with _AgentFileLock(path.parent / 'audd.lock'):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+            remove_file(path)
         return {'status': 'muzik_kapali', 'provider': None, 'message': 'Yeni tani yuklemesi yapilmaz; kart izinleri degismez.'}
     if provider == 'durum':
         return {'status': 'muzik_durumu', 'provider': 'audd' if path.exists() else None,
@@ -15079,7 +15034,6 @@ def _agent_music_audd(sample, token, deadline):
 
 
 def _agent_music_identify(vault, state, job, deadline):
-    import time
     folder = _agent_job_folder(vault, state, job['id'])
     cached = _agent_music_cached(folder, 'music-result.json')
     if cached is not None:
@@ -15161,7 +15115,6 @@ def _agent_music_identify(vault, state, job, deadline):
 
 
 def _agent_music_tool(vault, state, job, name):
-    import time
     folder = _agent_job_folder(vault, state, job['id'])
     with _AgentFileLock(folder / 'music.lock'):
         job = _agent_load_job(vault, state, job['id'])
@@ -15396,7 +15349,6 @@ AGENT_BATCH_BYTES = 4 * 1024 * 1024
 
 def _agent_next_created_ns(jobs):
     """Append to the durable FIFO even when the wall clock repeats or moves backwards."""
-    import time
     return max(time.time_ns(), max((job['created_ns'] for job in jobs), default=0) + 1)
 
 
@@ -15683,16 +15635,7 @@ def _agent_batch_commit(vault, state, batch, chosen, config, created_ns):
             _agent_no_links(card['path'])
             if hashlib.sha256(card['path'].read_bytes()).hexdigest() != card['snapshot']:
                 raise ValueError('Kart gonderim sirasinda degisti: ' + card['id'])
-            job_id, session_id = job['id'], job['session_id']
-            folder = _agent_job_dir(vault, state, job_id)
-            _agent_json(folder / 'job.json', job)
-            meta = dict(card['meta'])
-            meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job_id, ajan_oturum=session_id,
-                        ajan_asama='sirada', ajan_gonderildi=job['created'])
-            meta.pop('ajan_notu', None)
-            write_card(card['path'], meta, card['body'])
-            job['state'] = 'queued'
-            _agent_json(folder / 'job.json', job)
+            _agent_queue_job(vault, state, card, job)
         batch['state'] = 'submitted'
         _agent_json(_agent_batch_path(state, batch['id']), batch)
     except Exception as exc:

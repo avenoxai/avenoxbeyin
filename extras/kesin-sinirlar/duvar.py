@@ -381,8 +381,29 @@ def karar(olay, acik, kasa, serbest=(), powershell=False):
     return None
 
 
+class DosyaHatasi(Exception):
+    pass
+
+
+def kurallari_oku(yol):
+    try:
+        return kural_metni(yol)
+    except OSError as hata:
+        if os.path.islink(yol) and not os.path.exists(yol):
+            neden = 'olmayan bir dosyaya bağlantı. Bağlantıyı düzelt.'
+        elif os.path.isdir(yol):
+            neden = 'bir dosya değil, klasör. --kurallar ile Kurallar.md dosyasının yolunu ver.'
+        elif isinstance(hata, FileNotFoundError):
+            neden = 'bulunamadı. --kurallar yolunu düzelt.'
+        elif isinstance(hata, PermissionError):
+            neden = 'için okuma izni yok. Dosyanın iznini düzelt.'
+        else:
+            neden = f'okunamadı ({type(hata).__name__}). Diski ve yolu denetle.'
+        raise DosyaHatasi(f'{yol} {neden}') from None
+
+
 def kanca(args):
-    acik = {ad for _, ad in isaretler(kural_metni(args.kurallar))} & GUARDS.keys()
+    acik = {ad for _, ad in isaretler(kurallari_oku(args.kurallar))} & GUARDS.keys()
     if 'no-code-in-vault' in acik and not args.kasa:
         raise ValueError('no-code-in-vault için --kasa gerekli')
     neden = karar(json.loads(sys.stdin.buffer.read().decode('utf-8')), acik, args.kasa, args.serbest,
@@ -399,7 +420,7 @@ def kanca(args):
 
 
 def durum(args):
-    bulunan = isaretler(kural_metni(args.kurallar))
+    bulunan = isaretler(kurallari_oku(args.kurallar))
     for ad, aciklama in GUARDS.items():
         satirlar = ', '.join(str(no) for no, a in bulunan if a == ad)
         print(f'{ad}: ' + (f'işaretli (satır {satirlar})' if satirlar else 'işaret yok, yalnız metin') + f' - {aciklama}')
@@ -428,6 +449,9 @@ def main(argv=None):
         return args.islev(args)
     except SystemExit as cikis:  # argparse hatası 2 döner; Claude Code bunu engel sayardı
         return 1 if cikis.code else 0
+    except DosyaHatasi as hata:
+        print(f'kesin-sinirlar: denetlenemedi. {hata}', file=sys.stderr)
+        return 1
     except Exception as hata:
         print(f'kesin-sinirlar: denetlenemedi ({type(hata).__name__}: {hata})', file=sys.stderr)
         return 1

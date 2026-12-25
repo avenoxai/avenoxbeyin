@@ -832,7 +832,7 @@ class CommandTest(unittest.TestCase):
                 if (other / 'jev.json').exists():
                     self.assertEqual((self.state / 'jev.json').read_bytes(), (other / 'jev.json').read_bytes())
         status = self.ok('shadow', OPENROUTER_API_KEY=OR_KEY)
-        self.assertEqual((status['provider'], status['warning']), ('typesafe', load_cli().JEV_WARNING))
+        self.assertEqual((status['provider'], status['warning']), ('typesafe', 'TYPESAFE_API_KEY is not set; calls degrade to local results.'))
         self.assertNotIn('openrouter', json.dumps(status))
         both = self.ok('on', TYPESAFE_API_KEY=TS_KEY, OPENROUTER_API_KEY=OR_KEY)
         self.assertEqual((both['provider'], both['key_present']), ('typesafe', True))
@@ -861,7 +861,7 @@ class CommandTest(unittest.TestCase):
         # The key later disappears: the saved provider stays and the warning names its variable.
         missing = self.ok('status', TYPESAFE_API_KEY=TS_KEY)
         self.assertEqual((missing['provider'], missing['key_present']), ('openrouter', False))
-        self.assertEqual(missing['warning'], load_cli().OPENROUTER_WARNING)
+        self.assertEqual(missing['warning'], 'OPENROUTER_API_KEY is not set; calls degrade to local results.')
         self.assertIn('OPENROUTER_API_KEY yok: cagrilar yerel sonuca duser.', entry.human_result(missing, 'jev'))
         alias = self.ok('on', '--model', '~typesafe/jev-latest', OPENROUTER_API_KEY=OR_KEY)
         self.assertEqual(alias['calibration'], 'checked_per_answer')

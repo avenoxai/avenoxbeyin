@@ -2,7 +2,7 @@
 import sys,time,hashlib,traceback,re
 from contextlib import closing
 from collections import Counter
-from trial import ROOT,VAULT,STATE,HOME,db,gate,claim,get,put,log,dumps,save,local,VERSION
+from trial import VAULT,STATE,HOME,db,gate,claim,get,put,log,dumps,save,VERSION
 import research,sampler,modelio,ruya_settings as settings
 from corpus import Corpus
 from embedding import EmbeddingIndex

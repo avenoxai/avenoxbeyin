@@ -2,6 +2,7 @@
 import argparse,hashlib,html,json,os,re,sqlite3,time,uuid
 from pathlib import Path
 from contextlib import closing
+from ruya_files import rename_file,write_file
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
 
 OPEN=('ready','small','hold','offered')
@@ -39,10 +40,7 @@ def render(text):
 
 def write(path,body):
     if path.resolve()!=path:raise ValueError('redirected output')
-    tmp=path.with_name('.review-'+uuid.uuid4().hex)
-    with tmp.open('x',encoding='utf8',newline='\n') as f:
-        f.write(body);f.flush();os.fsync(f.fileno())
-    os.replace(tmp,path)
+    write_file(path,body.encode('utf8'))
 
 
 def remember(c,snapshot,path,raw):
@@ -324,7 +322,7 @@ def display(c,vault,home):
                 with tmp.open('xb') as f:
                     f.write(raw.encode('utf8'));f.flush();os.fsync(f.fileno())
                 # Windows rename refuses to overwrite a concurrent user edit.
-                if os.name=='nt':os.rename(tmp,p)
+                if os.name=='nt':rename_file(tmp,p)
                 else:os.link(tmp,p)
             if p.resolve()==p and not p.is_symlink() and p.read_bytes()==raw.encode():
                 if not c.execute("SELECT 1 FROM delivery_log WHERE kind='draft' AND json_extract(data,'$.id')=? LIMIT 1",(k,)).fetchone():

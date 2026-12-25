@@ -924,36 +924,6 @@ _HOOK_FILE_CLIENTS = {
 }
 
 
-def _client_detail_notes(details):
-    """Collect explicit error/warning text from a lifecycle entry, if present."""
-    notes = []
-    for key in ('error', 'warning'):
-        value = details.get(key)
-        if isinstance(value, str):
-            stripped = value.strip()
-            if stripped:
-                notes.append(plain_text(stripped))
-        elif value is True:
-            notes.append('hata' if key == 'error' else 'uyarı')
-        elif value and not isinstance(value, bool):
-            notes.append(plain_text(value))
-    for key in ('errors', 'warnings'):
-        items = details.get(key)
-        if isinstance(items, (list, tuple)):
-            for item in items:
-                if isinstance(item, str):
-                    stripped = item.strip()
-                    if stripped:
-                        notes.append(plain_text(stripped))
-                elif item and not isinstance(item, bool):
-                    notes.append(plain_text(item))
-        elif isinstance(items, str):
-            stripped = items.strip()
-            if stripped:
-                notes.append(plain_text(stripped))
-    return list(dict.fromkeys(notes))
-
-
 def _client_doctor_issues(result):
     """Map client names to active hook/config warnings reported elsewhere in doctor."""
     issues = {}
@@ -963,14 +933,6 @@ def _client_doctor_issues(result):
             bucket = issues.setdefault(client, [])
             if reason not in bucket:
                 bucket.append(reason)
-
-    hook_error = result.get('hook-error.json')
-    if isinstance(hook_error, dict):
-        client = hook_error.get('harness') or hook_error.get('client')
-        err = hook_error.get('error') or hook_error.get('message')
-        if isinstance(err, str):
-            err = err.strip()
-        add(client, 'kanca hatası: ' + plain_text(err) if err else 'kanca hatası')
 
     paths = result.get('hook_paths')
     if isinstance(paths, dict) and paths.get('status') == 'stale':
@@ -1070,9 +1032,6 @@ def lifecycle_lines(result):
     status_labels = {
         'observed_metadata': 'olay görüldü',
         'never_seen': 'henüz oturum gözlenmedi',
-        'error': 'hata',
-        'warning': 'uyarı',
-        'needs_attention': 'kontrol gerekiyor',
     }
     lines = []
     unused = []
@@ -1082,9 +1041,7 @@ def lifecycle_lines(result):
         client_status = details.get('status')
         if not isinstance(client_status, str) or not client_status:
             client_status = 'never_seen'
-        detail_notes = _client_detail_notes(details)
-        extra_notes = [note for note in doctor_issues.get(name, ()) if note not in detail_notes]
-        notes = detail_notes + extra_notes
+        notes = doctor_issues.get(name)
         events = details.get('events')
         has_events = isinstance(events, (list, tuple)) and any(events)
         if client_status == 'never_seen' and not notes and not has_events:
@@ -1351,7 +1308,10 @@ def human_result(result, command, installed_version=None):
             return update_conflict_text(result['message'])
         result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
-                ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
+                ('\n' + (plain_text if result.get('file') else ascii_text)(result['hint']) if result.get('hint') else '') +
+                # The hint names a file by its last part; the place it lies in is said once.
+                ('\nDosya: ' + plain_text(result['file']) if result.get('hint') and result.get('file') and
+                 str(result['file']) not in str(result.get('message')) else ''))
     if command == 'learn' and 'pending' in result:
         lines = [learning_review_line(result)]
         for item in result['items']:
@@ -1411,7 +1371,8 @@ def human_result(result, command, installed_version=None):
     if command == 'selftest':
         status = result.get('status')
         if status == 'error':
-            return 'Oz-denetim tamamlanamadi: ' + plain_text(result.get('message', ''))
+            return ('Oz-denetim tamamlanamadi: ' + plain_text(result.get('message', '')) +
+                    ('\n' + plain_text(result['hint']) if result.get('hint') else ''))
         if result.get('added'):
             return 'Soru eklendi: ' + plain_text(result.get('questions_path', ''))
         if status == 'no_questions':
@@ -2568,6 +2529,16 @@ def print_error(error):
         print(json.dumps(error, ensure_ascii=True), file=sys.stderr)
 
 
+def explain_file(exc, vault):
+    """{file, hint} when an error is about one settings file; {} otherwise."""
+    try:
+        _guard_scripts_folder(vault / '.claude/scripts')
+        from beyin_v3_files import explain
+        return explain(exc)
+    except Exception:  # an incomplete runtime folder: the error itself is still reported
+        return {}
+
+
 RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
@@ -2624,9 +2595,21 @@ def _guard_scripts_folder(directory):
         sys.path.append(folder)
 
 
+def _cache_modules(state, vault):
+    """Take compiled Beyin modules from the folder the hooks keep them in, under the hooks' rules
+    (beyin_v3_import_guard.cache_in). Without it every command compiles some 2 MB of source again."""
+    try:
+        sys.modules['beyin_v3_import_guard'].cache_in(state if isinstance(state, str) else None, str(vault))
+    except Exception:
+        pass  # an older runtime folder: compile, as before
+
+
 def load_cli(directory):
     """The installed CLI module, loaded from its file like every other entry-point command."""
     spec = importlib.util.spec_from_file_location('beyin_installed_cli', directory / 'beyin_v3_cli.py')
+    guard = sys.modules.get('beyin_v3_import_guard')
+    if getattr(guard, '_CACHE', [None])[0] is not None:
+        guard._use_cache(spec)
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
     return cli
@@ -2741,12 +2724,6 @@ def _refuse_other_vaults_state(cli, vault, state):
                          'bir klasor ya da bu kasanin klasorunu verin.')
 
 
-def _extract_command(argv):
-    """Extract the subcommand after leading global options, defaulting to 'doctor'."""
-    command, _ = _scan_leading_argv(argv)
-    return command if command is not None else 'doctor'
-
-
 def _print_version(as_json):
     """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
     import re
@@ -2769,6 +2746,10 @@ def main(argv=None):
     if argv[:1] in (['launcher'], ['user-launch']):
         vault = Path(__file__).resolve().parent
         module_path = vault / '.claude/scripts/beyin_v3_user_launcher.py'
+        try:
+            _guard_scripts_folder(module_path.parent)  # its messages come from the module beside it
+        except (OSError, ValueError):
+            pass
         spec = importlib.util.spec_from_file_location('beyin_user_launcher', module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -2809,17 +2790,22 @@ def main(argv=None):
         except (OSError, UnicodeError):
             installed_version = None
         config_path = vault / '.beyin-runtime.json'
-        if not config_path.is_file():
-            raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')
         try:
-            config = read_runtime_pin(vault)
-        except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
-            raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + '). '
-                             'Dosyayi silip resmi paketin kurucusunu ayni vault ve state ile calistirin.') from None
+            if not config_path.is_file():
+                raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')
+            try:
+                config = read_runtime_pin(vault)
+            except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
+                raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
+        except (OSError, ValueError) as exc:
+            if config_path.is_symlink() or config_path.exists():  # a missing one is an unfinished installation
+                exc.beyin_file = str(config_path)
+            raise
         directory = vault / '.claude/scripts'
         _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
+        _cache_modules(raw_state, vault)
         pinned_here = isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute()
         given, rest = _leading_values(argv)
         leading = command if given and rest[:1] == [command] else None
@@ -2966,6 +2952,7 @@ def main(argv=None):
         error = {'error': type(exc).__name__, 'message': str(exc)}
         if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
+        error.update(explain_file(exc, vault))
         if human:
             print_human(human_result(error, command, installed_version), sys.stderr)
         else:

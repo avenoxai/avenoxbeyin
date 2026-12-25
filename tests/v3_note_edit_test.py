@@ -1166,22 +1166,22 @@ class NoteEditTest(unittest.TestCase):
         import beyin_v3_notes as notes
         path = self.write()
         request = self.request()
-        original = notes.tempfile.mkstemp
+        original = tempfile.mkstemp
         def change_before(*args, **kwargs):
             result = original(*args, **kwargs)
             path.write_bytes(b'external before')
             return result
-        with patch.object(notes.tempfile, 'mkstemp', side_effect=change_before):
+        with patch.object(tempfile, 'mkstemp', side_effect=change_before):
             with self.assertRaisesRegex(NoteConflict, 'before replace'):
                 self.engine.note_edit(request)
         self.assertEqual(path.read_bytes(), b'external before')
         self.assertEqual(list(self.vault.glob('.beyin-note-*.tmp')), [])
         self.write()
-        original_replace = sync._safe_replace
+        original_replace = os.replace
         def change_after(src, dst):
             original_replace(src, dst)
             path.write_bytes(b'external after')
-        with patch.object(sync, '_safe_replace', side_effect=change_after):
+        with patch.object(os, 'replace', side_effect=change_after):
             with self.assertRaisesRegex(NoteConflict, 'after replace'):
                 self.engine.note_edit(request)
         self.assertEqual(path.read_bytes(), b'external after')

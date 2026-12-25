@@ -403,13 +403,12 @@ if fault == 'exit':
         os._exit(9)
     install_v3.install = install
 else:
-    import tempfile
-    real = tempfile.mkstemp
-    def mkstemp(*args, **kwargs):
-        if kwargs.get('prefix') == '.index-':  # beyin_v3_index.save, nothing else
+    real = os.replace
+    def replace(source, target):
+        if os.path.basename(target) == 'index.json':
             raise OSError(errno.ENOSPC, 'No space left on device')
-        return real(*args, **kwargs)
-    tempfile.mkstemp = mkstemp
+        return real(source, target)
+    os.replace = replace
 sys.argv = ['install_v3.py'] + sys.argv[3:]
 raise SystemExit(install_v3.main())
 '''

@@ -1215,6 +1215,48 @@ class ReviewRegressionTest(Base):
                 with self.subTest(separator=hex(ord(separator)), out=out):
                     self.assertEqual(uret.son_json(out.encode()), result)
 
+    def test_unreadable_inputs_say_what_is_wrong_and_what_to_do(self):
+        temel, acilar = write_example(self.tmp)
+        for data, reason in (("gizli-metin ş".encode("cp1254"), "UTF-8 değil"), ("gizli-metin ş".encode("utf-16"), "UTF-8 değil"),
+                             (None, "bir dosya değil, klasör"), (False, "dosya yok")):
+            with self.subTest(reason):
+                if data:
+                    temel.write_bytes(data)
+                elif data is None:
+                    temel.unlink()
+                    temel.mkdir()
+                else:
+                    temel.rmdir()
+                code, _, err = run_main(["api", "--temel", str(temel), "--acilar", str(acilar), "--out", str(self.tmp / "o"), "--kuru"])
+                self.assertEqual(code, 2)
+                self.assertIn(f"okunamadı: {temel} ({reason}; ", err)
+                self.assertNotIn("gizli-metin", err)
+
+    def test_deeply_nested_json_and_a_manifest_folder_do_not_trace_back(self):
+        deep = '{"a":' * 60000 + "1" + "}" * 60000
+        out, jobs = self.tmp / "o", self.tmp / "jobs.jsonl"
+        out.mkdir()
+        jobs.write_text(deep, encoding="utf-8")
+        argv = ["api", "--jobs", str(jobs), "--out", str(out)]
+        code, _, err = run_main(argv + ["--kuru"])
+        self.assertEqual((code, "jobs.jsonl:1 JSON değil" in err), (2, True), err)
+        jobs.write_text('{"id": "a", "prompt": "x"}', encoding="utf-8")
+        manifest = out / "manifest.json"
+        manifest.write_text('{"isler": [{"id": 5}]}', encoding="utf-8")
+        self.assertEqual(run_main(argv + ["--kuru"])[0], 0)
+        self.assertEqual(run_main(["denetle", str(out)])[0], 0)
+        manifest.write_text(deep, encoding="utf-8")
+        self.assertEqual(run_main(["denetle", str(out)])[0], 0)  # only reads
+        with self.assertRaisesRegex(SystemExit, "çok derin iç içe.*üzerine yazılmadı") as stop:
+            uret.Cikti(out, "api")
+        self.assertIn(str(manifest), str(stop.exception))
+        self.assertEqual(manifest.read_text(encoding="utf-8"), deep)
+        (out / "manifest.json").unlink()
+        (out / "manifest.json").mkdir()
+        code, _, err = run_main(argv + ["--api-url", "http://127.0.0.1:9"], env={"OPENAI_API_KEY": "sk-test-xxxxxxxxxxxxxxxxxxxx"})
+        self.assertEqual(code, 2)
+        self.assertIn("manifest.json bir dosya değil, klasör;", err)
+
     def test_jsonl_fields_of_the_wrong_type_fail_with_a_message(self):
         sub = self.tmp / "j"; sub.mkdir()
         for row in ({"prompt": "p", "size": 1024}, {"prompt": ["p"]}, {"prompt": "p", "refs": "r.png"}):

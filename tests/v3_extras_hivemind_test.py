@@ -73,6 +73,13 @@ def links_supported():
 LINKS = links_supported()
 
 
+def decrypt(module, root, path, previous, raw):
+    """One message, checked before it is decrypted, as konu_zinciri does: (plain bytes, tag)."""
+    parts = module.sifre_ayir(raw)
+    module.sifre_dogrula(root, path, previous, parts)
+    return module.sifre_ac(root, parts), parts[4]
+
+
 class KeyInputFeedbackTest(unittest.TestCase):
     def test_rejected_input_explains_the_last_attempt_without_echoing_it(self):
         module = load("hivemind_input", SCRIPT)
@@ -1103,16 +1110,16 @@ class HivemindPackTest(unittest.TestCase):
             blob, sent_tag = module.sifrele(root, "konular/plan/0001-ayse.md", bytes(32), "merhaba dünya".encode("utf-8"))
         self.assertEqual(module.hashlib.sha256(blob).hexdigest(),
                          "622ffbe6f22a409da11f6246112b81ecb39771ae9eb2f9177e366b7abf51056b")
-        plain, tag = module.sifre_coz(root, "konular/plan/0001-ayse.md", bytes(32), blob)
+        plain, tag = decrypt(module, root, "konular/plan/0001-ayse.md", bytes(32), blob)
         self.assertEqual(plain.decode("utf-8"), "merhaba dünya")
         self.assertEqual(tag, sent_tag)
         for path, previous in (("konular/plan/0002-ayse.md", bytes(32)), ("konular/baska/0001-ayse.md", bytes(32)),
                                ("konular/plan/0001-bora.md", bytes(32)), ("konular/plan/0001-ayse.md", tag)):
             with self.assertRaises(module.SifreHatasi):
-                module.sifre_coz(root, path, previous, blob)
+                decrypt(module, root, path, previous, blob)
         other = module.hmac.new(b"hivemind-anahtar-2", bytes(20), module.hashlib.sha256).digest()
         with self.assertRaises(module.SifreHatasi):
-            module.sifre_coz(other, "konular/plan/0001-ayse.md", bytes(32), blob)
+            decrypt(module, other, "konular/plan/0001-ayse.md", bytes(32), blob)
         written = module.anahtar_yaz(bytes(range(20)))
         self.assertRegex(written, r"^HM3(-[A-Z2-7]{4}){10}$")
         self.assertEqual(module.anahtar_coz(written.lower().replace("-", " ")), (bytes(range(20)), False))
@@ -1424,7 +1431,7 @@ class HivemindPackTest(unittest.TestCase):
         self.send(self.a, "plan", "eski dosyayla")
         raw = self.raw("konular/hat/0001-ayse.md")
         self.assertEqual(module.sifre_ayir(raw)[0], b"\0\0\0\x01")
-        plain, _ = module.sifre_coz(root, "konular/hat/0001-ayse.md", bytes(32), raw)  # as the first version reads it
+        plain, _ = decrypt(module, root, "konular/hat/0001-ayse.md", bytes(32), raw)  # as the first version reads it
         self.assertIn("eski dosyayla", plain.decode("utf-8"))
         self.assertIn(module.parmak_izi(root), self.hive(self.a, "anahtar").stdout)
         self.assertEqual(self.body_lines(self.hive(self.b, "oku").stdout), ["eski dosyayla"])
@@ -1641,6 +1648,80 @@ class HivemindPackTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("bir kovan değil", result.stderr)
         self.assertEqual(self.git(other, "rev-parse", "refs/heads/main").stdout, before)
+
+    def refuse(self, hive, *args):
+        result = self.hive(hive, *args, ok=False, stdin="merhaba")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("gizli-metin", result.stderr)
+        return result.stderr
+
+    def test_a_broken_local_file_is_named_with_its_reason(self):
+        deep = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
+        cases = ((b"", "boş"), (b'{"a": 1,\n"gizli-metin', "geçerli JSON değil (satır 2)"),
+                 ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"), (deep, "geçerli JSON değil, çok derin iç içe"),
+                 (None, "bir dosya değil, klasör"))
+        self.key(self.a, self.b)
+        self.send(self.b, "plan", "şifreli mesaj")
+        for name in ("hivemind-zincir.json", "hivemind-anahtar.json"):
+            path = self.a / name
+            for data, reason in cases:
+                with self.subTest(name=name, reason=reason):
+                    path.unlink(missing_ok=True)
+                    path.mkdir() if data is None else path.write_bytes(data)
+                    self.assertIn(f"{path} ({reason}", self.refuse(self.a, "oku"))
+                    if data is None:
+                        path.rmdir()
+
+    def test_a_folder_in_place_of_the_read_record_is_named(self):
+        self.send(self.a, "plan", "merhaba")
+        path = self.b / "hivemind-okundu.json"
+        path.unlink(missing_ok=True)
+        path.mkdir()
+        self.assertIn(f"{path} bir dosya değil, klasör", self.refuse(self.b, "oku"))
+        path.rmdir()
+        path.write_text("{", encoding="utf-8")  # an ordinary damaged record is tolerated as before
+        self.assertIn("merhaba", self.hive(self.b, "oku").stdout)
+
+    def test_a_too_deep_record_stops_instead_of_being_overwritten_as_empty(self):
+        self.send(self.a, "plan", "merhaba")
+        deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+        for name, args in (("hivemind-okundu.json", ("oku",)), ("hivemind-nobet.json", ("servis", "--calis", "--bir-kez")),
+                           ("hivemind-nobet.json", ("durum",))):
+            with self.subTest(name=name, args=args):
+                path = self.b / name
+                path.write_text(deep, encoding="utf-8")
+                self.assertIn(f"{path} (geçerli JSON değil, çok derin iç içe)", self.refuse(self.b, *args))
+                self.assertEqual(path.read_text(encoding="utf-8"), deep)
+                path.unlink()
+
+    def test_a_link_is_the_reason_only_where_links_are_refused(self):
+        target = self.base / "asil.json"
+        target.write_text("{", encoding="utf-8")
+        for name, reason in (("hivemind-zincir.json", "geçerli JSON değil (satır 1)"), ("hivemind-anahtar.json", "bir bağlantı")):
+            module, path = load("hivemind_link", SCRIPT), self.b / name
+            path.unlink(missing_ok=True)
+            try:
+                path.symlink_to(target)
+            except OSError:
+                self.skipTest("no links here")
+            read = module.zincir_oku if "zincir" in name else module.anahtar_oku
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                read(self.b)
+            self.assertIn(f"{path} ({reason})", err.getvalue())
+            path.unlink()
+
+    def test_a_message_file_that_cannot_be_opened_is_named(self):
+        module = load("hivemind_unreadable", SCRIPT)
+        path = self.base / "mesaj.txt"
+        path.write_text("gizli-metin", encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch.object(module, "open", mock.Mock(side_effect=PermissionError(13, "x")), create=True), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            module.dosya_bas(path, 100, "mesaj dosyası")
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn(f"mesaj dosyası okunamadı: {path} (okuma izni yok). Dosyanın iznini düzelt", err.getvalue())
 
     def test_state_stays_out_of_the_remote(self):
         self.send(self.a, "plan", "durum")

@@ -116,6 +116,15 @@ def connect(state):
     _private_store(db_path(state_dir))
     con = sqlite3.connect(str(db_path(state_dir)), timeout=30)
     con.row_factory = sqlite3.Row
+    try:
+        _prepare_store(con)
+    except BaseException:
+        con.close()  # açık kalan bağlantı Windows'ta bozuk dosyanın taşınmasını engeller
+        raise
+    return con
+
+
+def _prepare_store(con):
     row = None
     try:
         row = con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
@@ -140,7 +149,6 @@ def connect(state):
         con.execute('UPDATE files SET mtime=-1')
         con.execute("UPDATE meta SET value=? WHERE key='schema'", (str(SCHEMA_VERSION),))
         con.commit()
-    return con
 
 
 def _project_name(folder):
@@ -284,7 +292,7 @@ def _instruction_chars(files):
     return total
 
 
-def parse_file(path, session, project, agent_type):
+def parse_file(path, agent_type):
     """Bir transkripti satır satır okuyup metinsiz metrikleri döndürür; hiçbir şey yazmaz.
 
     Bozuk, aşırı derin ya da beklenmeyen türde alan taşıyan satır yalnız kendisi atlanır."""
@@ -444,7 +452,7 @@ def ingest(state, projects_dir=None):
             if known.get(f) == (st.st_mtime, st.st_size):
                 continue
             try:
-                data = parse_file(path, session, project, agent_type)
+                data = parse_file(path, agent_type)
             except Exception:
                 # Bir dosyanın okunamaması ya da beklenmeyen bozukluğu diğer transkriptleri durdurmaz;
                 # dosya kaydedilmediği için sonraki taramada yeniden denenir.

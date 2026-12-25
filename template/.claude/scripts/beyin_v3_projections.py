@@ -23,6 +23,16 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
             return json.loads(text, **kwargs)
         except RecursionError:
             raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
+
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -358,7 +368,7 @@ def prepare_receipt_privacy(db):
     return origins
 
 
-_PRIVATE_MARKER = re.compile(r'([0-9a-f]{64})\.md\.private-([0-9]{1,10})\.json')
+_PRIVATE_MARKER = _pattern(r'([0-9a-f]{64})\.md\.private-([0-9]{1,10})\.json')
 
 
 def private_ref_marker(engine, digest, index, proof, *, persist=True):
@@ -1598,8 +1608,8 @@ def receipt_view_plan(engine, db, warnings):
 
 _VOID_HTML_TAGS = frozenset({'br', 'hr'})
 # Markdown shows an escaped '<' as text already (C:\Users\<name>\); '\&lt;' would show as "&lt;".
-_BARE_OPEN_TAG = re.compile(r'(?<!\\)((?:\\\\)*)<([a-zA-Z][\w-]*)>')
-_CLOSE_TAG = re.compile(r'</([a-zA-Z][\w-]*)\s*>')
+_BARE_OPEN_TAG = _pattern(r'(?<!\\)((?:\\\\)*)<([a-zA-Z][\w-]*)>')
+_CLOSE_TAG = _pattern(r'</([a-zA-Z][\w-]*)\s*>')
 
 
 def _literal_unclosed_tags(summary):
@@ -1946,7 +1956,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
             if recover_views:
                 try:
                     archive_path = _archive_receipt_view(engine, path, old, _hash)
-                    atomic(path, content)
+                    atomic(path, content, before_replace=lambda: _still(path, old, _hash))  # the archive holds only `old`
                 except (OSError, ValueError):
                     conflicts.append({'source': relative, 'reason': 'receipt view recovery failed; preserved'})
                     continue
@@ -1960,15 +1970,24 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
             continue
         if old != desired_hash:
             # Recheck immediately before atomic replacement; remote writers still require reconciliation.
-            if (_hash(path.read_bytes()) if path.exists() else None) != old:
-                conflicts.append({'source': relative, 'reason': 'receipt view changed during projection'})
+            def unchanged():
+                if (_hash(path.read_bytes()) if path.exists() else None) != old:
+                    raise ValueError('receipt view changed during projection')
+            try:
+                atomic(path, content, before_replace=unchanged)
+            except ValueError as exc:
+                conflicts.append({'source': relative, 'reason': str(exc)})
                 continue
-            atomic(path, content)
         if tracked != desired_hash:
             db.execute(f'INSERT OR REPLACE INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, desired_hash))
     conflicts.extend(_retire_stale_views(engine, db, desired, _hash, recover_views=recover_views, recovered=recovered))
     refresh_gaps(engine, db)
     return conflicts
+
+
+def _still(path, digest, _hash):
+    if _hash(path.read_bytes()) != digest:
+        raise ValueError('receipt view changed during projection')
 
 
 def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recovered=None):
@@ -1998,7 +2017,7 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
             if recover_views:
                 try:
                     archive_path = _archive_receipt_view(engine, path, current, _hash)
-                    path.unlink()
+                    remove_file(path, recheck=lambda: _still(path, current, _hash))
                 except (OSError, ValueError):
                     conflicts.append({'source': relative, 'reason': 'receipt view recovery failed; preserved'})
                     continue
@@ -2010,12 +2029,13 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
             conflicts.append({'source': relative, 'reason': 'manual receipt view edit preserved; view no longer generated'})
             continue
         try:
-            if _hash(path.read_bytes()) != current:
-                conflicts.append({'source': relative, 'reason': 'receipt view changed during projection'})
-                continue
-            path.unlink()
+            _still(path, current, _hash)
+            remove_file(path, recheck=lambda: _still(path, current, _hash))
         except FileNotFoundError:
             pass
+        except ValueError as exc:
+            conflicts.append({'source': relative, 'reason': str(exc)})
+            continue
         except OSError:
             conflicts.append({'source': relative, 'reason': 'stale receipt view could not be removed'})
             continue
@@ -2025,8 +2045,8 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
 
 # YAML lines (updated: 2026-09-25) and one-line JSON frontmatter ("updated": "2026-09-25").
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
-_FRONTMATTER_GENERATED = re.compile(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
-_FRONTMATTER_UPDATED = re.compile(_FRONTMATTER_KEY % '(?:updated|modified)' +
+_FRONTMATTER_GENERATED = _pattern(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
+_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated|modified)' +
                                   r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
                                   r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
                                   # Don't salvage a shorter date/time prefix from an invalid timestamp.
@@ -2189,7 +2209,7 @@ def _fold_tr(text):
 
 # Only the V2 wording that hands knowledge/ to the compiler. Bare "compiler",
 # "derleyici" or "dokunma" also matched V3 rules such as "notlara dokunmadan önce".
-_V2_COMPILER_RULE = re.compile(r'derleyici\s+(?:yonetir|yazar|gunceller)|elle\s+duzenlemeyin|'
+_V2_COMPILER_RULE = _pattern(r'derleyici\s+(?:yonetir|yazar|gunceller)|elle\s+duzenlemeyin|'
                                r'managed\s+by\s+the\s+compiler|compiler[- ]managed')
 
 

@@ -32,6 +32,7 @@ if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", F
 
 import argparse
 import base64
+from contextlib import contextmanager
 import errno
 import hashlib
 import importlib.util
@@ -91,7 +92,7 @@ _ENV_BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e
 _ENV_VALUE_MAX_LEN = 64
 
 
-def _sanitize_env_value(raw: str, max_len: int = _ENV_VALUE_MAX_LEN) -> str:
+def _sanitize_env_value(raw: str) -> str:
     """Strip control/bidi/line-break chars and bound length for safe JSON and terminal output."""
     cleaned = "".join(
         " " if ch in "\r\n\t\u2028\u2029\x85" else
@@ -101,8 +102,8 @@ def _sanitize_env_value(raw: str, max_len: int = _ENV_VALUE_MAX_LEN) -> str:
     cleaned = " ".join(cleaned.split())
     if not cleaned:
         return "?"
-    if len(cleaned) > max_len:
-        return cleaned[:max_len - 3] + "..."
+    if len(cleaned) > _ENV_VALUE_MAX_LEN:
+        return cleaned[:_ENV_VALUE_MAX_LEN - 3] + "..."
     return cleaned
 
 
@@ -166,9 +167,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         folder.mkdir(parents=True, exist_ok=True)
 
         def put(path, value):
-            temporary = folder / (path.name + "." + str(os.getpid()) + ".tmp")
-            temporary.write_text(json.dumps(value), encoding="utf-8")
-            os.replace(temporary, path)
+            _files().write_file(path, json.dumps(value).encode("utf-8"), durable=False)
 
         has_knowledge = False
         if vault is not None and source:
@@ -666,6 +665,24 @@ def _guard_scripts_folder(directory):
         sys.path.append(folder)
 
 
+def _files():
+    """The shared way to write files; the updater's writer when an update stopped before that file."""
+    _ensure_scripts_path()
+    try:
+        import beyin_v3_files
+        return beyin_v3_files
+    except ImportError:
+        from beyin_v3_update import atomic
+
+        def write_file(path, data, *, before_replace=None, **_):
+            if before_replace is not None:
+                before_replace(path)
+            mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+            atomic(path, data)
+            path.chmod(mode)
+        return argparse.Namespace(write_file=write_file)
+
+
 def _ensure_scripts_path():
     """Put the runtime scripts directory on sys.path without importing the sync engine.
     Helpers that only need sibling modules (skills, preferences, the advisor client, compaction)
@@ -762,9 +779,7 @@ JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title an
 JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
                    "600 characters (from any section) of up to 8 candidate internal/public notes to the local Laya server, one request per note. "
                    "Private notes are never sent. Laya is shadow-only: its scores are only logged and never change the context.")
-JEV_WARNING = "TYPESAFE_API_KEY is not set; calls degrade to local results."
 # OpenRouter is used only when saved with --provider openrouter; a missing key never switches providers.
-OPENROUTER_WARNING = "OPENROUTER_API_KEY is not set; calls degrade to local results."
 OPENROUTER_NOTICE = ("provider openrouter (chosen with --provider openrouter): the prompt and candidate note titles and "
                      "excerpts go to {endpoint} (OpenRouter Decisions API, alpha), which forwards them to TypeSafe; "
                      "model {model}; key OPENROUTER_API_KEY.")
@@ -1234,6 +1249,10 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
+        if not isinstance(data, dict):
+            error = ValueError(name + " must hold a JSON object")
+            error.beyin_file = str(path)
+            raise error
         handlers = []
         if name == ".kiro/hooks/beyin-v3.json":
             for item in data.get("hooks", []) if isinstance(data.get("hooks"), list) else ():
@@ -1247,7 +1266,8 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                 for group in groups if isinstance(groups, list) else ():
                     if not isinstance(group, dict):
                         continue
-                    for handler in group.get("hooks", [group]) if "hooks" in group else [group]:
+                    grouped = group.get("hooks", [group])
+                    for handler in grouped if isinstance(grouped, list) else ():
                         for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
                             if isinstance(handler, dict) and isinstance(handler.get(field), str):
                                 if field == "commandWindows" and _windows_side_hook(handler[field]):
@@ -1369,7 +1389,6 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
 
 def _hook_commands(argv, guard=False):
     """Build POSIX and Windows command strings for hook invocations, the same as install_v3.commands."""
-    import base64
     import shlex
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
@@ -1400,7 +1419,9 @@ def _local_hook_file(root, path):
     cursor = path
     while cursor != root:
         if cursor.is_symlink():
-            raise ValueError('hook configuration paths must not be symlinks')
+            error = ValueError('hook configuration paths must not be symlinks')
+            error.beyin_file = str(cursor)
+            raise error
         cursor = cursor.parent
     return path
 
@@ -1427,17 +1448,19 @@ def _backup_hook_file(path, raw):
         return backup
 
 
+def _write_unchanged(path, original, data, message):
+    def look(_):
+        if path.read_bytes() != original:
+            raise RuntimeError(message)
+    _files().write_file(path, data, before_replace=look)
+
+
 def _write_hook_json(path, data):
-    import tempfile
-    fd, temporary = tempfile.mkstemp(prefix='.hook-reconcile-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(data, out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    _files().write_file(path, _hook_json(data))
+
+
+def _hook_json(data):
+    return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
 
 def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
@@ -1456,6 +1479,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     _local_hook_file(vault, hook_script)
     if not hook_script.is_file():
         raise RuntimeError(f"Hook script not found at {hook_script}. Reinstall or repair the vault first.")
+    main = hook_script.with_name("beyin_v3_hook_main.py")
+    if not main.is_file() and main.name.encode() in hook_script.read_bytes():  # before 3.36.0 it was one file
+        raise RuntimeError(f"Hook script not found at {main}. Reinstall or repair the vault first.")
     if (vault / ".kiro/hooks/beyin-v3.json").is_file():
         _local_hook_file(vault, kiro_script)
         if not kiro_script.is_file():
@@ -1505,6 +1531,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                               for name, info in manifest.get("files", {}).items() if isinstance(info, dict)}
     except (OSError, ValueError):
         pass
+    except AttributeError as exc:  # a list where an object belongs
+        exc.beyin_file = str(state / "v3-install.json")
+        raise
     launcher_script = vault / ".claude/scripts/beyin_v3_launchers.py"
     if not launcher_script.is_file():
         launcher_script = Path(__file__).resolve().parent / "beyin_v3_launchers.py"
@@ -1512,7 +1541,6 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             launcher_script = Path(__file__).resolve().parents[1] / "template/.claude/scripts/beyin_v3_launchers.py"
     if launcher_script.is_file():
         try:
-            import importlib.util
             spec = importlib.util.spec_from_file_location("beyin_reconcile_launchers", launcher_script)
             lmod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(lmod)
@@ -1648,8 +1676,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     for group in groups:
                         if not isinstance(group, dict):
                             continue
-                        handlers = group.get("hooks", [group]) if "hooks" in group else [group]
-                        for handler in handlers:
+                        handlers = group.get("hooks", [group])
+                        for handler in handlers if isinstance(handlers, list) else ():
                             if not isinstance(handler, dict):
                                 continue
                             old_cmd = handler.get("command", "")
@@ -1706,10 +1734,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 raise RuntimeError("Hook configuration changed during reconciliation; preserved")
             backup_path = _backup_hook_file(path, original_bytes)
             _local_hook_file(vault, path)
-            if path.read_bytes() != original_bytes:
-                raise RuntimeError("Hook configuration changed after backup; preserved")
+            _write_unchanged(path, original_bytes, _hook_json(data), "Hook configuration changed after backup; preserved")
             reconciled_originals[name] = original_bytes
-            _write_hook_json(path, data)
             reconciled_files.append({
                 "file": name,
                 "backup": str(backup_path.relative_to(vault).as_posix()),
@@ -1730,9 +1756,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     raise RuntimeError("Runtime configuration changed during reconciliation; preserved")
                 backup_path = _backup_hook_file(runtime_path, original_bytes)
                 _local_hook_file(vault, runtime_path)
-                if runtime_path.read_bytes() != original_bytes:
-                    raise RuntimeError("Runtime configuration changed after backup; preserved")
-                runtime_path.write_bytes(target_bytes)
+                _write_unchanged(runtime_path, original_bytes, target_bytes, "Runtime configuration changed after backup; preserved")
                 reconciled_originals[".beyin-runtime.json"] = original_bytes
                 reconciled_files.append({
                     "file": ".beyin-runtime.json",
@@ -1750,68 +1774,34 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except (OSError, ValueError, UnicodeError):
             pass
 
-    for lname, expected_bytes in planned_launchers.items():
-        lpath = vault / lname
-        if not lpath.is_file():
+    planned = [("launcher", *item) for item in planned_launchers.items()]
+    planned += [("adapter", *item) for item in planned_adapters.items()]
+    for kind, name, expected_bytes in planned:
+        path = vault / name
+        if not path.is_file():
             continue
         try:
-            original_bytes = lpath.read_bytes()
-            baseline = launcher_baselines.get(lname)
+            original_bytes = path.read_bytes()
+            baseline = launcher_baselines.get(name)
             if baseline is None or original_bytes.replace(b"\r\n", b"\n") != baseline.replace(b"\r\n", b"\n"):
-                continue  # A user-edited launcher remains user-owned, including with --force.
+                continue  # A user-edited launcher or adapter remains user-owned, including with --force.
             if original_bytes != expected_bytes or force:
-                if lpath.read_bytes() != original_bytes:
-                    raise RuntimeError("Launcher changed during reconciliation; preserved")
-                backup_path = _backup_hook_file(lpath, original_bytes)
-                _local_hook_file(vault, lpath)
-                if lpath.read_bytes() != original_bytes:
-                    raise RuntimeError("Launcher changed after backup; preserved")
-                lpath.write_bytes(expected_bytes)
-                reconciled_originals[lname] = original_bytes
+                if path.read_bytes() != original_bytes:
+                    raise RuntimeError(kind.capitalize() + " changed during reconciliation; preserved")
+                backup_path = _backup_hook_file(path, original_bytes)
+                _local_hook_file(vault, path)
+                _write_unchanged(path, original_bytes, expected_bytes, kind.capitalize() + " changed after backup; preserved")
+                reconciled_originals[name] = original_bytes
                 reconciled_files.append({
-                    "file": lname,
+                    "file": name,
                     "backup": str(backup_path.relative_to(vault).as_posix()),
                     "reconciled": 1,
                     "changes": [{
-                        "event": "launcher",
+                        "event": kind,
                         "old_command": "",
                         "new_command": "",
-                        "old_summary": lname,
-                        "new_summary": lname,
-                    }],
-                })
-                total_reconciled += 1
-        except OSError:
-            pass
-
-    for aname, expected_bytes in planned_adapters.items():
-        apath = vault / aname
-        if not apath.is_file():
-            continue
-        try:
-            original_bytes = apath.read_bytes()
-            baseline = launcher_baselines.get(aname)
-            if baseline is None or original_bytes.replace(b"\r\n", b"\n") != baseline.replace(b"\r\n", b"\n"):
-                continue  # A user-edited adapter remains user-owned, including with --force.
-            if original_bytes != expected_bytes or force:
-                if apath.read_bytes() != original_bytes:
-                    raise RuntimeError("Adapter changed during reconciliation; preserved")
-                backup_path = _backup_hook_file(apath, original_bytes)
-                _local_hook_file(vault, apath)
-                if apath.read_bytes() != original_bytes:
-                    raise RuntimeError("Adapter changed after backup; preserved")
-                apath.write_bytes(expected_bytes)
-                reconciled_originals[aname] = original_bytes
-                reconciled_files.append({
-                    "file": aname,
-                    "backup": str(backup_path.relative_to(vault).as_posix()),
-                    "reconciled": 1,
-                    "changes": [{
-                        "event": "adapter",
-                        "old_command": "",
-                        "new_command": "",
-                        "old_summary": aname,
-                        "new_summary": aname,
+                        "old_summary": name,
+                        "new_summary": name,
                     }],
                 })
                 total_reconciled += 1
@@ -1866,7 +1856,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 kept = []
                 for name, data in reconciled_originals.items():
                     try:
-                        (vault / name).write_bytes(data)
+                        _files().write_file(vault / name, data)
                     except OSError:
                         kept.append(name)
                 raise RuntimeError("v3-install.json could not be updated (" + str(exc) + "); " +
@@ -1888,7 +1878,47 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     return result
 
 
+def explain_file(exc, state=None):
+    """{file, hint} when an error is about one settings, state or input file; {} otherwise."""
+    try:
+        _ensure_scripts_path()
+        from beyin_v3_files import explain
+        database = Path(state or "") / "memory.sqlite3"
+        if (state is not None and str(exc) in ("unable to open database file", "read-only runtime is not initialized")
+                and (database.is_dir() or database.exists() and not os.access(database, os.R_OK))):
+            exc.beyin_file = str(database)
+        return explain(exc, state)
+    except Exception:  # an interrupted update: the error itself is still reported
+        return {}
+
+
+def input_file(exc, args):
+    """{file, hint} for a refused request that came from --file: which file was read. The reason
+    can also lie elsewhere (a changed note), so the hint does not blame the file."""
+    name = getattr(args, "file", None)
+    if (name in (None, "-") or args.command == "moc" or type(exc) not in (ValueError, KeyError, TypeError, AttributeError)
+            or str(exc).startswith(("chat trace is off", "mutation queue is off"))):
+        return {}
+    return {"file": str(name), "hint": "Okunan girdi dosyası: " + Path(name).name +
+            ". Yukarıdaki neden bu dosyadaysa orada düzeltip komutu yeniden çalıştırın."}
+
+
+@contextmanager
+def reading_input(name):
+    """Errors raised in this block are about the input file `name` ('-' for standard input)."""
+    try:
+        yield
+    except (OSError, ValueError, RecursionError) as exc:
+        exc.beyin_file, exc.beyin_input = str(name), True
+        raise
+
+
 def read_json(filename: str):
+    with reading_input(filename):
+        return _read_json(filename)
+
+
+def _read_json(filename: str):
     try:
         if filename == "-":
             if hasattr(sys.stdin, "reconfigure"):
@@ -1911,7 +1941,7 @@ def read_json(filename: str):
 def read_text_input(path, option, limit=-1, newline=None):
     """One caller-named text file, without a PowerShell BOM. A decode error names the option and the file."""
     try:
-        with Path(path).open(encoding="utf-8-sig", newline=newline) as stream:
+        with reading_input(path), Path(path).open(encoding="utf-8-sig", newline=newline) as stream:
             return stream.read(limit)
     except UnicodeDecodeError as exc:
         _ensure_scripts_path()
@@ -1950,7 +1980,7 @@ def _outside_inputs(args, receipt_flags):
     return None
 
 
-def _read_input(args, option, kind):
+def _read_input(args, kind):
     """Read one input exactly as its command does; the command then uses this value, never a second read."""
     if kind == "json":
         return read_json(args.file if args.file is not None else "-")
@@ -2049,7 +2079,7 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
     for option, kind in kinds.items():
         if found:
             break
-        inputs[option] = value = _read_input(args, option, kind)
+        inputs[option] = value = _read_input(args, kind)
         label = "stdin" if getattr(args, option[2:].replace("-", "_")) in (None, "-") else option
         found = secret_field(value, state, "" if isinstance(value, dict) else label)
     if found:
@@ -3140,7 +3170,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 try:  # a refused value from this command needs no hint; a damaged file gets the way out
                     preferences.read(vault)
                 except (ValueError, OSError):
-                    exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
+                    path = vault / '.beyin-preferences.json'
+                    exc.beyin_file = str(path)
+                    if path.is_file() and not path.is_symlink():  # a profile replaces only a plain file
+                        exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
                 raise
             if args.exclude_component or args.include_component:  # saved only after every value above is valid
                 result_excluded = exclusions.save_exclusions(vault, current_excluded)
@@ -3493,6 +3526,9 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # a location report must never hide the rest of doctor
                 result['state_location'] = {'status': 'unavailable', 'error': type(exc).__name__, 'warnings': []}
             manifest_data = doctor_state_json(state / 'v3-install.json', damaged) or {}
+            if not isinstance(manifest_data.get('files', {}), dict):
+                damaged.append(damaged_entry('v3-install.json', 'state', ValueError('"files" is not a JSON object')))
+                manifest_data = {}
             # Only its one optional list is read on every sync; a damaged marker leaves receipt views as they are.
             doctor_state_json(state / 'v2-migration.json', damaged)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])
@@ -4457,8 +4493,6 @@ def main(argv=None, return_result=False, outside_check=True):
             if also is not None and also.strip():
                 params["also"] = also
             if args.list_mode:
-                if args.jev:
-                    raise ValueError("--list is only available for local context")
                 if explicit_share is not None:
                     raise ValueError("--share cannot be combined with --list")
                 params["list_mode"] = True
@@ -4558,7 +4592,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 raw = sys.stdin.read(max_chars + 1)
             else:
                 # utf-8-sig, as every other --file reader: Windows PowerShell 5.1 writes a BOM.
-                with Path(args.file).open(encoding="utf-8-sig") as handle:
+                with reading_input(args.file), Path(args.file).open(encoding="utf-8-sig") as handle:
                     raw = handle.read(max_chars + 1)
             if len(raw) > max_chars:
                 raise ValueError("proposal_too_large")
@@ -4569,7 +4603,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.command == "jev-memory":
                 from beyin_v3_memory_assessment import assess_memory
                 handler = assess_memory
-            result = handler(sync.store, json.loads(raw), project=args.project)
+            with reading_input(args.file):
+                proposal = json.loads(raw)
+            result = handler(sync.store, proposal, project=args.project)
         elif args.command == "receipt-forget":
             _ensure_scripts_path()
             from beyin_v3_receipt_forget import apply, plan
@@ -4804,7 +4840,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["file"] = str(state / "memory.sqlite3")
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
         elif isinstance(getattr(exc, "beyin_hint", None), str):
-            error["hint"] = exc.beyin_hint
+            error.update(explain_file(exc) or {"hint": exc.beyin_hint})
         elif index_locked(exc):
             error["hint"] = INDEX_LOCKED_HINT
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
@@ -4819,6 +4855,8 @@ def main(argv=None, return_result=False, outside_check=True):
               isinstance(exc, FileNotFoundError) and
               re.search(r"[\\/]\.claude[\\/]scripts[\\/]beyin_v3\w*\.py$", str(exc.filename))):
             error["hint"] = MISSING_FILES_HINT
+        if "hint" not in error:
+            error.update(explain_file(exc, state) or input_file(exc, args))
         if return_result:
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)

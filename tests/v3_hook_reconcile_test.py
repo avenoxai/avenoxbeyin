@@ -523,6 +523,40 @@ class HookReconcileTest(unittest.TestCase):
         uninstall = self.uninstall_result()
         self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
 
+    def test_a_hook_file_saved_while_the_write_waits_is_kept(self):
+        import importlib.util
+        from unittest import mock
+        self.install()
+        self.moved_vault()
+        settings = self.vault / '.claude/settings.local.json'
+        spec = importlib.util.spec_from_file_location('v3_cli_busy_settings', CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        files = cli._files()
+        real, saved = os.replace, []
+
+        def busy(source, target):
+            if Path(target) == settings.resolve() and not saved:
+                saved.append(b'{"kullanici": true}')
+                settings.write_bytes(saved[0])
+                error = PermissionError(13, 'synthetic refusal', str(source))
+                error.winerror = 32
+                raise error
+            return real(source, target)
+
+        class Windows:
+            name = 'nt'
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        with clean_environ(**self.env), mock.patch.object(os, 'replace', busy), mock.patch.object(files, 'os', Windows()):
+            error, code = cli.main(['--vault', str(self.vault), '--state', str(self.state), 'hook-reconcile'],
+                                   return_result=True)
+        self.assertEqual(settings.read_bytes(), saved[0])
+        self.assertNotEqual(code, 0)
+        self.assertIn('preserved', error['message'])
+
     def test_hash_only_hook_record_follows_the_reconcile(self):
         self.install()
         record = self.state / 'v3-install.json'

@@ -328,7 +328,13 @@ class BackgroundWarmTest(unittest.TestCase):
         self.assertTrue(found['records'])
 
     def test_an_index_refused_every_time_waits_an_hour_not_a_day(self):
-        with patch.object(index_store.os, 'open', side_effect=PermissionError('refused')):
+        original = os.open
+
+        def refused(path, *args, **kwargs):
+            if Path(path).name == index_store.NAME:
+                raise PermissionError('refused')
+            return original(path, *args, **kwargs)
+        with patch.object(index_store.os, 'open', refused):
             hook.warm_passages(self.vault, self.state)
         self.assertFalse(self.log()['saved'])
         self.assertFalse(hook.passage_warm_due(self.state))

@@ -17,6 +17,14 @@ import time
 import unicodedata
 import zipfile
 
+try:
+    from beyin_v3_files import about, names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
+    def names_file(_name):
+        return lambda read: read
+
 MAX_PACKAGE = 32 * 1024 * 1024
 # Managed hook definitions whose change asks the client for a trust review (beyin_entry.TRUST_REVIEW).
 HOOK_FILES = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json')
@@ -49,6 +57,10 @@ def allowed(name):
     return name in ('scripts/install_v3.py', 'scripts/beyin_v3.py', 'scripts/beyin_entry.py', 'after-update.json') or bool(re.fullmatch(r'template/\.claude/scripts/beyin_v3(?:_[a-z]+)*\.py', name)) or bool(re.fullmatch(r'template/\.agents/skills/(beyin|beyin-doktor|beyin-guncelle)/SKILL\.md', name))
 
 
+# The same as in beyin_v3_files.py: recover and rollback must also run where that file is missing.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)  # seconds between the attempts; under one second in all
+
+
 def _read_only(path):
     """True only for a file that carries the Windows read-only attribute.
 
@@ -61,27 +73,50 @@ def _read_only(path):
         return False
 
 
-def _safe_replace(source, destination):
-    """os.replace, retried briefly only for a Windows sharing violation.
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
 
-    An antivirus scan, the search indexer or an editor can hold the target open for a few
-    milliseconds there (WinError 5/32/33): four retries, 225 ms in all. A POSIX
-    PermissionError is a real EACCES/EPERM and is raised at once, as is any other error and
-    WinError 5 for a read-only target, which no wait will lift (#230).
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
     """
-    attempts = 5 if os.name == 'nt' else 1
-    for attempt in range(attempts):
+    for attempt, wait in enumerate((*waits, None)):
+        looking = attempt > 0 and recheck is not None
         try:
-            os.replace(source, destination)
-            return
-        except PermissionError as exc:
-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
-                    or _read_only(destination)):
+            if looking:
+                recheck()
+                looking = False
+            return operation(*paths)
+        except PermissionError as exc:  # while looking: the file cannot even be read yet
+            if os.name != 'nt' or not looking and getattr(exc, 'winerror', None) not in (5, 32, 33):
                 raise
-            time.sleep(0.015 * (2 ** attempt))
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
 
 
-def atomic(path, data):
+def remove_file(path, waits=WAITS, recheck=None):
+    def look():
+        if os.path.lexists(path):  # gone meanwhile: what the caller wanted
+            recheck()
+    try:
+        _patiently(os.unlink, path, waits=waits, recheck=recheck and look)
+    except FileNotFoundError:
+        pass
+
+
+def _forget(path):
+    try:
+        remove_file(path)
+    except OSError:
+        pass
+
+
+def atomic(path, data, recheck=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.beyin-update-')
@@ -90,7 +125,7 @@ def atomic(path, data):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        _safe_replace(temporary, path)
+        _patiently(os.replace, temporary, path, recheck=recheck)
         try:
             fd = os.open(path.parent, os.O_RDONLY)
             try: os.fsync(fd)
@@ -98,7 +133,7 @@ def atomic(path, data):
         except OSError:
             pass
     finally:
-        if os.path.exists(temporary): os.unlink(temporary)
+        _forget(temporary)
 
 
 def encode(data):
@@ -145,6 +180,11 @@ def _this_vault(recorded, vault):
 def _read_journal(path):
     """A journal or backup from the state folder. A damaged one is named: the decoder's message
     ("Expecting value: line 1") says neither which file nor what to do."""
+    with about(path):
+        return _parse_journal(path)
+
+
+def _parse_journal(path):
     try:
         journal = json.loads(path.read_bytes())  # as bytes: a file saved with a BOM is not damaged
         if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
@@ -162,6 +202,7 @@ def _read_journal(path):
     return journal
 
 
+@names_file('.beyin-version')
 def current_version(vault):
     path = vault / '.beyin-version'
     try:
@@ -253,6 +294,11 @@ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
 
 
 def validate_package(package):
+    with about(package):
+        return _validate_package(package)
+
+
+def _validate_package(package):
     with zipfile.ZipFile(package) as archive:
         infos = archive.infolist()
         names = [entry.filename for entry in infos]
@@ -323,7 +369,7 @@ def validate_package(package):
         return manifest, files
 
 
-def _download(directory, with_metadata=False):
+def _download(directory):
     import beyin_v3_releases as releases
     metadata, tag = releases.fetch_metadata()
     if metadata is None: raise ValueError('release metadata missing')
@@ -347,9 +393,7 @@ def _download(directory, with_metadata=False):
         raise ValueError('release package has no external checksum')
     path = Path(directory) / metadata['asset_name']
     path.write_bytes(data)
-    if with_metadata:
-        return path, metadata['version'], metadata, tag
-    return path, metadata['version']
+    return path, metadata['version'], metadata, tag
 
 
 @contextmanager
@@ -377,10 +421,14 @@ def locked(vault, state):
         code = (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff
         if code in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
             # "file is not a database" names no file.
-            raise ValueError(path.name + ' in the state folder is damaged; ' +
-                             ('it holds no data: move it out of that folder and run this again'
-                              if path.name == 'update-lock.sqlite3' else
-                              'run beyin.py doctor for its repair step, then run this again')) from exc
+            with about(path):
+                raise ValueError(path.name + ' in the state folder is damaged; ' +
+                                 ('it holds no data: move it out of that folder and run this again'
+                                  if path.name == 'update-lock.sqlite3' else
+                                  'run beyin.py doctor for its repair step, then run this again')) from exc
+        if code == sqlite3.SQLITE_CANTOPEN and path.exists() and (path.is_dir() or not os.access(path, os.R_OK)):
+            with about(path):
+                raise ValueError(path.name + ' in the state folder cannot be opened') from exc
         if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_IOERR):
             # A full disk seldom answers FULL: the lock's own journal cannot be created (CANTOPEN).
             raise ValueError(STATE_NOT_WRITABLE) from exc
@@ -757,11 +805,13 @@ def _apply(vault, state, journal, migration=None):
         # A rollback restores the mode recorded before the update, as it restores the bytes.
         actual = path.read_bytes() if path.exists() else None
         if actual != after:
-            if actual != before:
-                # rollback can still cancel this journal: it leaves the changed file as it is.
-                raise ValueError('update conflict: managed target changed ' + operation['name'] +
-                                 ('' if journal['direction'] == 'uninstall' else
-                                  '; to cancel the stopped operation and keep this file, run beyin.py rollback'))
+            def unchanged():
+                if (path.read_bytes() if path.exists() else None) != before:
+                    # rollback can still cancel this journal: it leaves the changed file as it is.
+                    raise ValueError('update conflict: managed target changed ' + operation['name'] +
+                                     ('' if journal['direction'] == 'uninstall' else
+                                      '; to cancel the stopped operation and keep this file, run beyin.py rollback'))
+            unchanged()
             # Windows refuses to replace or delete a read-only file (WinError 5); POSIX does not.
             # Lift the flag for the replacement only and put it back below: a user who locked a
             # managed file keeps the lock, and rollback restores the recorded old mode anyway.
@@ -772,9 +822,9 @@ def _apply(vault, state, journal, migration=None):
                 except OSError:
                     pass
             if after is None:
-                path.unlink(missing_ok=True)
+                remove_file(path, recheck=unchanged)
             else:
-                atomic(path, after)
+                atomic(path, after, unchanged)
                 if new_mode is not None: path.chmod(new_mode)
                 if read_only:
                     path.chmod(stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
@@ -798,10 +848,10 @@ def _apply(vault, state, journal, migration=None):
     elif journal.get('source') != 'pending':
         # A rollback that cancelled a stopped update never used last-update.json: that is still
         # the backup of the previous successful update and stays.
-        (state / 'last-update.json').unlink(missing_ok=True)
+        remove_file(state / 'last-update.json')
     if left:
         left = _remove_search_index(state, 0)
-    (state / 'update-journal.json').unlink(missing_ok=True)
+    remove_file(state / 'update-journal.json')
     return left
 
 
@@ -827,7 +877,7 @@ def _remove_search_index(state, wait=None):
     for path in (state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')):
         while True:
             try:
-                path.unlink(missing_ok=True)
+                remove_file(path, waits=())
                 break
             except OSError:
                 if time.monotonic() < until:
@@ -840,12 +890,12 @@ def _remove_search_index(state, wait=None):
             break
     try:
         if left:
-            (state / INDEX_LEFT).write_text(
+            atomic(state / INDEX_LEFT, (
                 'Eski sürüme dönülürken bu arama dizini silinemedi, başka bir program onu açık tutuyordu. İçinde\n'
                 'notlarının kelimeleri var ve bu sürüm onu temizlemez. Açık istemcileri kapatıp dosyayı elle sil,\n'
-                'sonra bu notu da silebilirsin:\n\n' + '\n'.join(left) + '\n', encoding='utf-8')
+                'sonra bu notu da silebilirsin:\n\n' + '\n'.join(left) + '\n').encode('utf-8'))
         else:
-            (state / INDEX_LEFT).unlink(missing_ok=True)
+            remove_file(state / INDEX_LEFT)
     except OSError:
         pass
     return left
@@ -948,6 +998,14 @@ def _without_moved_hooks(vault, state, journal):
 
 def _recover_locked(vault, state):
     path = state / 'update-journal.json'
+    try:
+        return _resume(vault, state, path)
+    except KeyError:  # a field the journal has to hold
+        with about(path):
+            raise
+
+
+def _resume(vault, state, path):
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
     journal = _read_journal(path)
     if not _this_vault(journal.get('vault'), vault):
@@ -964,10 +1022,7 @@ def _recover_locked(vault, state):
                 (directory / Path(operation['name']).name).write_bytes(decode(operation['new']))
         with _migration_guard(vault, state, directory, journal.get('migration_plan')) as migration:
             left = _apply(vault, state, journal, migration)
-            try:
-                (state / 'release-cache.json').unlink(missing_ok=True)
-            except Exception:
-                pass
+            _forget(state / 'release-cache.json')
     result = {'status': 'recovered', 'version': current_version(vault)}
     return dict(result, search_index_left=left) if left else result
 
@@ -1052,7 +1107,7 @@ def update(vault, state, package=None, check=False, *, preview=False):
         expected = None
         release_meta = None
         release_tag = None
-        if package is None: package, expected, release_meta, release_tag = _download(temporary, with_metadata=True)
+        if package is None: package, expected, release_meta, release_tag = _download(temporary)
         manifest, files = validate_package(package)
         if expected and manifest['version'] != expected: raise ValueError('release tag/package mismatch')
         stage = Path(temporary) / 'package'
@@ -1196,6 +1251,10 @@ def _with_old_commands(base, current, target):
         if handler['command'] not in kept:
             handler['command'] = back.get((event, handler['command']), (event, handler['command']))[1]
     return jbytes(data), jbytes(edited)
+
+
+CHANGED_HINT = ('{} son guncellemeden sonra degismis; geri alma durdu, hicbir dosya degismedi. '
+                'Dosyayi guncellemenin yazdigi haline dondurup komutu yeniden calistirin.')
 
 
 def _merge_json(base, current, target):
@@ -1403,12 +1462,16 @@ def rollback(vault, state):
                     if item['scope'] == 'vault' and routers.get(item['name']) is not None:
                         restore = routers[item['name']]
                     elif actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
+                        with about(path):
+                            json.loads(actual)
                         restore = _merge_json(*_with_old_commands(decode(item['new']), actual, restore), restore)
                     else:
                         raise ValueError('rollback conflict: changed managed file ' + item['name'] +
                                          (' (deleted)' if actual is None else ' (content differs)'))
-                except ValueError:
+                except ValueError as exc:
                     if not from_pending:
+                        if getattr(exc, 'beyin_file', None) is None:
+                            exc.beyin_hint = CHANGED_HINT.format(item['name'])
                         raise
                     kept.append(item['name'])
                     continue
@@ -1446,9 +1509,14 @@ def rollback(vault, state):
         if recorded:
             actual = marker.read_bytes() if marker.exists() else None
             if actual != decode(migration_result):
-                raise ValueError('migration marker changed; rollback conflict')
+                error = ValueError('migration marker changed; rollback conflict')
+                error.beyin_hint = CHANGED_HINT.format(marker.name)
+                raise error
             operations.append({'scope':'state','name':'v2-migration.json','old':encode(actual),'new':original.get('migration_backup')})
-        operations.sort(key=lambda item: (item['name'] == '.beyin-version', not _writes_index(item)))
+        # The module that writes the search index goes first (see _apply). Any other module the older release does
+        # not have goes after the modules that import it are back; the version is last.
+        operations.sort(key=lambda item: 3 if item['name'] == '.beyin-version' else 0 if _writes_index(item) else
+                        2 if item['new'] is None and item['name'].startswith('.claude/scripts/') else 1)
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,
                    'source': 'pending' if from_pending and not _same_backup(state, original) else 'last-update'}
         found = hook_ownership(vault)
@@ -1466,10 +1534,7 @@ def rollback(vault, state):
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         left = _apply(vault, state, journal)
-        try:
-            (state / 'release-cache.json').unlink(missing_ok=True)
-        except Exception:
-            pass
+        _forget(state / 'release-cache.json')
         return _rolled_back(vault, kept, aside, left)
 
 

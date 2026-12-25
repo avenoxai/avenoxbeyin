@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-import tempfile
 import sys
 import time
 import unicodedata
@@ -23,14 +22,15 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
+from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+                      _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
-                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
+                      _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
 from beyin_v3_hygiene import FRONT_LIMIT, _nfc, read_head, sensitive_excluded, sensitive_source
-from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
+from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
@@ -46,21 +46,26 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
 try:
-    # the bounds MemoryStore._validate applies
-    from beyin_v3 import MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth
-except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback): same bounds
-    MAX_RECORD_DEPTH = 64
-    MAX_REVISION = 2 ** 53 - 1
+    from beyin_v3_files import remove_file, rename_file, replace_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import rename as rename_file, replace as replace_file
 
-    def _check_record_depth(record, label='record', limit=MAX_RECORD_DEPTH):
-        stack = [(record, 1)]
-        while stack:
-            value, depth = stack.pop()
-            if depth > limit:
-                raise ValueError('%s nested too deeply (at most %d levels)' % (label, limit))
-            children = value.values() if isinstance(value, dict) else value
-            stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
+    def write_file(path, data, *, before_replace, **_):
+        from beyin_v3_update import atomic as write
+        staged = path.with_name('.beyin-' + os.urandom(4).hex())
+        try:
+            write(staged, data)
+            before_replace(staged)
+            replace_file(staged, path)
+        finally:
+            remove_file(staged)
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 # One depth rule for frontmatter: the JSON decoder gives up (RecursionError) only far past
 # MAX_RECORD_DEPTH, so a note it cannot decode gets the same reason as one _check_record_depth refuses.
@@ -116,69 +121,25 @@ def _forgotten_here(state):
         return set()
 
 
-def _read_only(path):
-    """True only for a file that carries the Windows read-only attribute.
-
-    Read from the file's own attributes: os.access also answers False for a target it cannot
-    query at all, such as one pending deletion, and that one is worth a retry.
-    """
-    try:
-        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
-    except (OSError, AttributeError):
-        return False
-
-
-def _safe_replace(source, destination):
-    """os.replace with the retries of _retry_sharing."""
-    _retry_sharing(os.replace, source, destination)
+# A module of an older release beside this file still imports these two names (interrupted update, rollback).
+_safe_replace = replace_file
 
 
 def _retry_sharing(operation, source, destination):
-    """A rename, retried briefly only for a Windows sharing violation.
-
-    An antivirus scan, the search indexer or an editor can hold the target open for a few
-    milliseconds there (WinError 5/32/33): four retries, 225 ms in all. A POSIX
-    PermissionError is a real EACCES/EPERM and is raised at once, as is any other error and
-    WinError 5 for a read-only target, which no wait will lift (#230).
-    """
-    attempts = 5 if os.name == 'nt' else 1
-    for attempt in range(attempts):
-        try:
-            operation(source, destination)
-            return
-        except PermissionError as exc:
-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
-                    or _read_only(destination)):
-                raise
-            time.sleep(0.015 * (2 ** attempt))
+    (rename_file if operation is os.rename else replace_file)(source, destination)
 
 
 def atomic(path, text, *, prepare_replace=None, before_replace=None):
+    """Replace a file that only this user may read, whatever its mode was."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix='.beyin-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
-            handle.write(text)
-            handle.flush()
-            if prepare_replace is not None:
-                prepare_replace(Path(name))
-            os.fsync(handle.fileno())
+
+    def last_look(temporary):
+        if prepare_replace is not None:
+            prepare_replace(Path(temporary))
         if before_replace is not None:
             before_replace()
-        _safe_replace(name, path)
-        try:
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError:
-            # Windows does not expose directory fsync through this API.
-            pass
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    write_file(path, text.encode('utf-8'), mode=0o600, before_replace=last_look)
 
 
 def _yaml_scalar(value):
@@ -219,8 +180,8 @@ def _plain_scalar(value):
     return scalar
 
 
-_FLOW_ITEM = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''')
-_SPACES = re.compile(r'\s*')
+_FLOW_ITEM = _pattern(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''')
+_SPACES = _pattern(r'\s*')
 
 
 def _yaml_sequence(value):
@@ -304,10 +265,10 @@ _KEY = r'[^\W\d][\w\u0300-\u036f-]*'
 _MARK = re.compile(r'[\u0300-\u036f]')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
-_SPACED_PROPERTY = re.compile(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+_SPACED_PROPERTY = _pattern(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
 # The same rows, at any depth, where the header as a whole cannot be read.
-_PROPERTY = re.compile(r'[ \t]*(%s(?: +[\w\u0300-\u036f-]+)*):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
-_ITEM = re.compile(r'[ \t]*-[ \t]+(.*)')
+_PROPERTY = _pattern(r'[ \t]*(%s(?: +[\w\u0300-\u036f-]+)*):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+_ITEM = _pattern(r'[ \t]*-[ \t]+(.*)')
 _GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
 _GATE_VALUES = ('private', 'gizli', 'untrusted')
 
@@ -331,17 +292,17 @@ def _spaced_property(line):
 
 # The same caution for the rest of the line and the lines below it. A folded name that starts a word
 # with one of these speaks of privacy or trust, in any Turkish or English ending.
-_PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitiv|hassas'
+_PRIVATE_NAME = _pattern(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitiv|hassas'
                            r'|guven(?:il|siz|\b)|remote ?allow)')
 # These name many ordinary things (`özel gün: 2027-05-01`); only a yes or no makes them a mark.
-_OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
+_OPENNESS_NAME = _pattern(r'\b(?:ozel|kisisel|personal|public|herkes)')
 # Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
-_ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
-_VISIBILITY_NAME = re.compile(r'\b(?:gorun(?:ur|me)|gorebil|gorur\b|mahrem|sir\b|sakli\b|sahsi|hususi|kilitli\b|ic kullanim'
+_ACCESS_NAME = _pattern(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
+_VISIBILITY_NAME = _pattern(r'\b(?:gorun(?:ur|me)|gorebil|gorur\b|mahrem|sir\b|sakli\b|sahsi|hususi|kilitli\b|ic kullanim'
                               r'|(?:yalniz|sadece) ben\b|dahili\b|kisitli\b|ifsa|yasak|kimlere acik)')
 _NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
 _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
-_PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
+_PRIVATE_VALUE = _pattern(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
 
 
 def _plain(text):
@@ -629,8 +590,8 @@ SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it
 # Scan refusals of a value meant to gate visibility or trust (`visibility: gizli`, a nested
 # `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
 # title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
-_PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
-_PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)|'
+_PRIVACY_REFUSAL = _pattern(r'invalid visibility\b|nested \w+ is not applied\b')
+_PRIVACY_WORD = _pattern(r'(?<!\w)(?:private|gizli)(?!\w)|'
                            r'(?<!\w)visibility["\']?\s*:\W{0,8}(?!(?:public|internal)(?!\w))\w')
 
 
@@ -812,7 +773,7 @@ def _has_conflict_markers(text):
 # iCloud ("Note 2.md") and Google Drive or Windows ("Note (1).md") number the copy instead. A
 # person names notes like that too ("Sezon 2.md"), so such a file is indexed as usual and only
 # listed, with its sibling and whether the two hold the same bytes.
-_NUMBERED_COPY = re.compile(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\))\.md', re.IGNORECASE)
+_NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\))\.md', re.IGNORECASE)
 
 
 def numbered_copy_of(name, siblings):
@@ -1275,11 +1236,11 @@ class SyncEngine:
     def _source_identity(path):
         """One file under another spelling (case-insensitive volume) is one source."""
         try:
-            stat = path.stat()
+            info = os.stat(path)
         except (OSError, ValueError):
-            stat = None
-        if stat is not None and stat.st_ino:
-            return stat.st_dev, stat.st_ino
+            info = None
+        if info is not None and info.st_ino:
+            return info.st_dev, info.st_ino
         return unicodedata.normalize('NFC', os.path.normcase(str(path)))
 
     def _canonical_refs(self, metadata):
@@ -1501,7 +1462,7 @@ class SyncEngine:
                     # Same order as the ordinary scan: the alias check first, then the stat
                     # whose signature is looked up, so a replacement during the alias check
                     # shows up as a changed signature.
-                    if view_identities and self._source_identity(Path(entry.path)) in view_identities:
+                    if view_identities and self._source_identity(entry.path) in view_identities:
                         return None
                     st = source_stat(entry.path, follow_symlinks=False)
                     if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
@@ -1715,7 +1676,7 @@ class SyncEngine:
         """Keep a journal that must not be replayed for inspection: same bytes, outside the replay glob."""
         from uuid import uuid4
         saved = entry.with_suffix('.' + uuid4().hex + '.diverged')
-        entry.rename(saved)
+        rename_file(entry, saved)
         return saved.name
 
     def _recover(self, db, note_locks=None, warnings=None):
@@ -2039,6 +2000,14 @@ class SyncEngine:
     @staticmethod
     def _supersedes_issues(db):
         """Return diagnostics and whether exact ids suffice for topic lookup."""
+        try:
+            # An earlier sync certified aligned ids and no edge, and triggers end the certificate with
+            # any later write to either table: then every payload would be decoded to find that again.
+            from beyin_v3_learning import _verified_map
+            if _verified_map(db) == 'independent':
+                return [], True
+        except (ImportError, sqlite3.Error):
+            pass
         # Preserve full decoding and diagnostic order. An empty string is
         # itself a broken reference in legacy data, unlike an empty list.
         rows, aligned = [], True
@@ -2057,8 +2026,7 @@ class SyncEngine:
             db.execute('CREATE TABLE IF NOT EXISTS learning_map_epoch('
                        'singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce BLOB NOT NULL, entries INTEGER NOT NULL)')
             import beyin_v3_projections as projections
-            if hasattr(projections, 'prepare_receipt_privacy'):  # interrupted upgrade
-                self._receipt_origins = projections.prepare_receipt_privacy(db)
+            self._receipt_origins = projections.prepare_receipt_privacy(db)
             state_regression_warnings = []
             now_sec = int(time.time())
             stored_sync = db.execute("SELECT value FROM metadata WHERE key='last_sync_time'").fetchone()
@@ -2093,17 +2061,13 @@ class SyncEngine:
             if layout_issue is None:
                 # The same for the migration marker in the runtime state: only receipt views need it.
                 try:
-                    from beyin_v3_projections import historical_receipts
-                    historical_receipts(self.state)
-                except ImportError:
-                    pass  # a mixed install reads it the old way, in the views
+                    projections.historical_receipts(self.state)
                 except ValueError as exc:
                     layout_issue = {'source': 'v2-migration.json', 'reason': str(exc)}
-            plan = getattr(projections, 'receipt_view_plan', _receipt_view_contents)
             if gate is None:  # A worker already has the switches for this drain.
                 from beyin_v3_preferences import receipt_gate_enabled
                 gate = receipt_gate_enabled(self.root)
-            desired_views = {} if not gate or layout_issue else plan(self, db, receipt_warnings)
+            desired_views = {} if not gate or layout_issue else projections.receipt_view_plan(self, db, receipt_warnings)
             view_paths = set(desired_views)
             # First sync has no tracking table. Keep edited stale views excluded
             # even when no receipt currently produces them; unexpected tracking
@@ -2316,7 +2280,7 @@ class SyncEngine:
             else:
                 remember_verified_map(db, records, indexed, independent=independent)
         for entry in completed:
-            entry.unlink(missing_ok=True)
+            remove_file(entry)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
         if recover_views:
             result['recovered_views'] = recovered_views or []
@@ -2386,7 +2350,7 @@ class SyncEngine:
             except NoteReplacementRefused:
                 # The destination changed after staging, but no rename was attempted.
                 # A later sync must never revive this refused operation.
-                entry.unlink()
+                remove_file(entry)
                 _fsync_parent(entry)
                 raise
             if self.writes is not None:
@@ -2898,8 +2862,6 @@ class SyncEngine:
         only scan-eligible notes cited by this event, never an excluded subtree.
         """
         import beyin_v3_projections as projections
-        if not hasattr(projections, 'private_ref_marker'):  # interrupted upgrade
-            return
         from beyin_v3 import _untrusted, effective_visibility
         excluded_raw, report = index_exclusions(self.state, self.root)
         excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
@@ -2939,10 +2901,9 @@ class SyncEngine:
             if saved not in (proof, '-'):
                 raise ReceiptConflict('receipt privacy marker conflict')
         # The empty mapping also records that this writer checked the refs.
-        if hasattr(projections, '_origin_table'):
-            projections._origin_table(db)
-            db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
-                       (_hash(event['event_id']), _json(origins)))
+        projections._origin_table(db)
+        db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
+                   (_hash(event['event_id']), _json(origins)))
 
     def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():

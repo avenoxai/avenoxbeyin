@@ -336,10 +336,10 @@ class OpenBotClientContractTest(unittest.TestCase):
             self.assertEqual(before, snapshot(self.workspace))
         apply = openbot._apply
 
-        def fail_last(path, staged):
+        def fail_last(path, staged, *recheck):
             if path.name == 'SKILL.md' and '.claude' in path.parts:
                 raise OSError('synthetic write failure')
-            apply(path, staged)
+            apply(path, staged, *recheck)
 
         with patch.object(openbot, '_apply', side_effect=fail_last), self.assertRaises(OSError):
             openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])

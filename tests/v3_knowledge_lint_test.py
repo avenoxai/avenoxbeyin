@@ -32,6 +32,10 @@ class KnowledgeLintTest(unittest.TestCase):
         self.state = Path(self.tmp.name) / "state"
         self.state.mkdir()
 
+    def moc_title(self, path):
+        """The title generate_moc reads for one note."""
+        return linter._note_title(path.stem, *linter._note_metadata(self.vault, path, include_content=True))
+
     def _owned_moc(self, extra=''):
         (self.vault / 'knowledge').mkdir(exist_ok=True)
         (self.vault / 'knowledge/a.md').write_text('# A', encoding='utf-8')
@@ -44,12 +48,12 @@ class KnowledgeLintTest(unittest.TestCase):
         # Obsidian does not take the vault lock: it saves after the snapshot, while the
         # replacement is being prepared. The last check before the rename must see it.
         target = self._owned_moc()
-        original_mkstemp = tempfile.mkstemp
+        original_urandom = os.urandom  # the temporary file's name: asked for after the snapshot
         def editor_saves(*args, **kwargs):
             with open(target, 'a', encoding='utf-8') as handle:
                 handle.write('Concurrent user text\n')
-            return original_mkstemp(*args, **kwargs)
-        with patch.object(tempfile, 'mkstemp', editor_saves):
+            return original_urandom(*args, **kwargs)
+        with patch.object(os, 'urandom', editor_saves):
             with self.assertRaisesRegex(ValueError, 'changed'):
                 linter.generate_moc(self.vault)
         text = target.read_text(encoding='utf-8')
@@ -1437,7 +1441,7 @@ And another link on line 8: [[Components/Auth]].
         }
         for name, title in expected.items():
             with self.subTest(note=name):
-                self.assertEqual(linter.extract_note_title(self.vault / "knowledge" / name), title)
+                self.assertEqual(self.moc_title(self.vault / "knowledge" / name), title)
 
         linter.generate_moc(self.vault, "knowledge")
         moc = (self.vault / "knowledge/MOC.md").read_text(encoding="utf-8")
@@ -1459,7 +1463,7 @@ And another link on line 8: [[Components/Auth]].
                     "sharp.md": "C#", "only-code.md": "only-code"}
         for name, title in expected.items():
             with self.subTest(note=name):
-                self.assertEqual(linter.extract_note_title(folder / name), title)
+                self.assertEqual(self.moc_title(folder / name), title)
         linter.generate_moc(self.vault, "knowledge")
         moc = (folder / "MOC.md").read_text(encoding="utf-8")
         self.assertIn("- [[knowledge/indented.md|Gerçek Başlık]]", moc)
@@ -1471,16 +1475,16 @@ And another link on line 8: [[Components/Auth]].
         folder.mkdir(exist_ok=True)
         (folder / "empty-h1.md").write_text("# ##\n", encoding="utf-8")
         (folder / "empty-then-real.md").write_text("# #\n\n# Arşiv Başlığı\n", encoding="utf-8")
-        self.assertEqual(linter.extract_note_title(folder / "empty-h1.md"), "empty-h1")
-        self.assertEqual(linter.extract_note_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
+        self.assertEqual(self.moc_title(folder / "empty-h1.md"), "empty-h1")
+        self.assertEqual(self.moc_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
 
     def test_moc_title_takes_only_h1_and_strips_hashes_before_trailing_space(self):
         folder = self.vault / "knowledge"
         folder.mkdir(exist_ok=True)
         (folder / "h2-first.md").write_text("## Alt Başlık\n\n# Müşteri Notu\n", encoding="utf-8")
         (folder / "trailing.md").write_text("# Şifre Politikası ##  \n", encoding="utf-8")
-        self.assertEqual(linter.extract_note_title(folder / "h2-first.md"), "Müşteri Notu")
-        self.assertEqual(linter.extract_note_title(folder / "trailing.md"), "Şifre Politikası")
+        self.assertEqual(self.moc_title(folder / "h2-first.md"), "Müşteri Notu")
+        self.assertEqual(self.moc_title(folder / "trailing.md"), "Şifre Politikası")
 
     def test_moc_title_uses_the_same_snapshot_as_visibility(self):
         folder = self.vault / "knowledge"
@@ -1510,7 +1514,7 @@ And another link on line 8: [[Components/Auth]].
         linter.generate_moc(self.vault)
         self.assertIn("[[knowledge/unicode.md|Geçerli Başlık]]",
                       (folder / "MOC.md").read_text(encoding="utf-8"))
-        self.assertEqual(linter.extract_note_title(note), "Geçerli Başlık")
+        self.assertEqual(self.moc_title(note), "Geçerli Başlık")
 
     def test_moc_title_preserves_yaml_number_spelling(self):
         folder = self.vault / "knowledge"
@@ -1519,7 +1523,7 @@ And another link on line 8: [[Components/Auth]].
             note = folder / f"{name}.md"
             note.write_text(f"---\ntitle: {title}\n---\n", encoding="utf-8")
             with self.subTest(title=title):
-                self.assertEqual(linter.extract_note_title(note), title)
+                self.assertEqual(self.moc_title(note), title)
         linter.generate_moc(self.vault)
         moc = (folder / "MOC.md").read_text(encoding="utf-8")
         self.assertIn("[[knowledge/exponent.md|1e3]]", moc)
@@ -1559,7 +1563,7 @@ And another link on line 8: [[Components/Auth]].
             note = folder / f"{name}.md"
             note.write_text(f"---\n{line}\n---\nGövde.\n", encoding="utf-8", newline="\n")
             with self.subTest(note=name):
-                self.assertEqual(linter.extract_note_title(note), title)
+                self.assertEqual(self.moc_title(note), title)
         linter.generate_moc(self.vault)
         moc = (folder / "MOC.md").read_text(encoding="utf-8")
         self.assertIn('[[knowledge/double.md|Toplantı "önemli"]]', moc)
@@ -1585,7 +1589,6 @@ And another link on line 8: [[Components/Auth]].
         note.write_text(source, encoding="utf-8", newline="\n")
         # The decoder's nesting limit depends on the Python version and platform.
         with patch("beyin_v3_sync.parse", side_effect=RecursionError):
-            self.assertEqual(linter.extract_note_title(note), "Başlık")
             self.assertEqual(linter.generate_moc(self.vault)["indexed_notes_count"], 0)
 
 

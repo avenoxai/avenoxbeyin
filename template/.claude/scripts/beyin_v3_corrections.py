@@ -20,6 +20,15 @@ import stat
 import time
 
 from beyin_v3 import sensitive_fold
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 FOLDER = 'correction-cues'
 CUE_WINDOW_DAYS = 7
@@ -27,13 +36,13 @@ COMPANION_RULES = ('Kurallar.md', 'Core.md', 'Soul.md')
 PROJECT_RULES = ('Kurallar.md', '.rules.md', 'rules.md')  # the names project_rule_record reads
 MAX_CUE_BYTES = 65536
 TRANSCRIPT_TAIL = 262144  # bytes; each row names the entrypoint, so the newest whole row is enough
-_FILE = re.compile(r'([a-z]+)-([0-9a-f]{24})\.json')
+_FILE = _pattern(r'([a-z]+)-([0-9a-f]{24})\.json')
 # Matched on sensitive_fold text (Turkish letters folded to ASCII, lower case), as feedback_hint does.
 # Narrow on purpose: on one real user's typed messages, broad words (artik, asla, always, never,
 # do not) and pasted documents raised 142 of 702 sessions; this list raised 25, about three in
 # four of them a real correction or preference. A correction is a short typed line.
 # The apostrophe may be typographic (U+2019): macOS and iOS smart punctuation types it.
-CUES = re.compile(
+CUES = _pattern(
     r"^\W*hayir\b|\byanlis (anladin|yaptin|oldu|olmus|yazdin|soyledin)|\boyle degil\b|\bbundan sonra\b"
     r"|\bher zaman\b|\btercih ediyorum\b|\btercihim\b|\bistemiyorum\b|\bdemistim\b|\bsoylemistim\b"
     r"|^\W*no[,.!]|\bthat['’]?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
@@ -164,7 +173,7 @@ def record_prompt(vault, state, harness, payload, opt_out_only=False):
         _unlinked(path)  # never write or delete through a link or junction
     if opt_out:
         atomic(marker, {})
-        cue.unlink(missing_ok=True)
+        remove_file(cue)
     elif not marker.exists() and not _receipt_opt_out(state, raw):
         rules = rule_signature(vault)
         if rules is not None:

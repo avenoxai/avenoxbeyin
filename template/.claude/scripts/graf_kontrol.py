@@ -191,28 +191,21 @@ def _dosyalari_bul(kok: Path) -> tuple[list[Path], list[Path]]:
 def _hedef_haritasi(
     kok: Path,
     all_files: list[Path],
-) -> tuple[dict[str, set[Path]], dict[str, set[Path]]]:
+) -> dict[str, set[Path]]:
     by_path: dict[str, set[Path]] = {}
-    by_name: dict[str, set[Path]] = {}
 
-    def add(mapping: dict[str, set[Path]], key: str, path: Path) -> None:
-        mapping.setdefault(_anahtar(key), set()).add(path)
+    def add(key: str, path: Path) -> None:
+        by_path.setdefault(_anahtar(key), set()).add(path)
 
     for path in all_files:
         relative = path.relative_to(kok)
         for start in range(len(relative.parts)):
-            add(by_path, Path(*relative.parts[start:]).as_posix(), path)
-        add(by_name, path.name, path)
+            add(Path(*relative.parts[start:]).as_posix(), path)
         if path.suffix.casefold() == ".md":
             without_suffix = relative.with_suffix("")
             for start in range(len(without_suffix.parts)):
-                add(
-                    by_path,
-                    Path(*without_suffix.parts[start:]).as_posix(),
-                    path,
-                )
-            add(by_name, path.stem, path)
-    return by_path, by_name
+                add(Path(*without_suffix.parts[start:]).as_posix(), path)
+    return by_path
 
 
 def _cozumle(
@@ -220,7 +213,6 @@ def _cozumle(
     kaynak: Path,
     target: str,
     by_path: dict[str, set[Path]],
-    by_name: dict[str, set[Path]],
 ) -> set[Path]:
     key = _anahtar(target)
     candidates = set(by_path.get(key, set()))
@@ -228,8 +220,6 @@ def _cozumle(
         source_parent = kaynak.relative_to(kok).parent.as_posix()
         relative_key = _anahtar(posixpath.normpath(f"{source_parent}/{target}"))
         candidates.update(by_path.get(relative_key, set()))
-    if not candidates and "/" not in target:
-        candidates.update(by_name.get(key, set()))
     return candidates
 
 
@@ -237,7 +227,7 @@ def tara(kok: Path):
     """Return (scanned Markdown count, broken links, orphan notes)."""
     kok = kok.resolve()
     all_files, notes = _dosyalari_bul(kok)
-    by_path, by_name = _hedef_haritasi(kok, all_files)
+    by_path = _hedef_haritasi(kok, all_files)
     note_set = set(notes)
     gelen = {path: 0 for path in notes}
     kirik: list[tuple[Path, str]] = []
@@ -255,7 +245,7 @@ def tara(kok: Path):
                 or target.startswith(("http://", "https://"))
             ):
                 continue
-            candidates = _cozumle(kok, path, target, by_path, by_name)
+            candidates = _cozumle(kok, path, target, by_path)
             if not candidates:
                 kirik.append((path.relative_to(kok), target))
                 continue

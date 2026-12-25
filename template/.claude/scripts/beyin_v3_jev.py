@@ -7,10 +7,18 @@ from pathlib import Path, PurePosixPath
 import queue
 import re
 import stat
-import tempfile
 import threading
 import time
 
+try:
+    from beyin_v3_files import names_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
 from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
@@ -53,12 +61,7 @@ def load_audit_config(state_dir):
 def save_audit_config(state_dir, config):
     path = _audit_config_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as handle:
-        os.chmod(handle.name, 0o600)
-        json.dump(config, handle, ensure_ascii=False)
-        temporary = handle.name
-    os.replace(temporary, path)
-    os.chmod(path, 0o600)
+    write_file(path, json.dumps(config, ensure_ascii=False).encode('utf-8'), mode=0o600)
 
 
 def _write_audit_log(state_dir, entry):
@@ -211,6 +214,7 @@ def _policy_bytes(path):
     return raw
 
 
+@names_file(REMOTE_POLICY_FILE)
 def read_remote_policy(vault_root):
     """Vault-root paths whose records never reach a remote advisor (#1206); None when absent.
 
@@ -1101,7 +1105,7 @@ def review_candidate(store, proposal, *, project, transport=None):
     contexts = []
     if enabled:
         try:
-            contexts = _context(refs, evidence, context_limit(mode))
+            contexts = _context(refs, context_limit(mode))
             _safe(store, contexts)
         except (ValueError, OSError):
             return dict(status='advisory_only', approved=False, memory_written=False,
@@ -1161,7 +1165,7 @@ def context_size_detail(refs, limit):
                 oversized_records=list(oversized), oversized_record_chars=oversized)
 
 
-def _context(refs, citations, limit=CONTEXT_LIMIT):
+def _context(refs, limit):
     """A cancelled status or far-away correction must not disappear around a quote."""
     windows = list(dict.fromkeys(source_context(r) for r in refs))
     if sum(len(text) for text in windows) > limit:
@@ -1242,7 +1246,7 @@ def verify_answer(store, claims, *, project, transport=None):
             item.update(verdict='uncertain', diagnostics=['source_local_only'])
             continue
         try:
-            context = _context(refs, claim['citations'], context_limit(mode))
+            context = _context(refs, context_limit(mode))
         except ValueError as exc:
             item.update(verdict='uncertain', diagnostics=['source_context_incomplete'],
                         **getattr(exc, 'detail', {}))

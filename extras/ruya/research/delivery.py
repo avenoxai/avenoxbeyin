@@ -116,7 +116,6 @@ def _ruya3_inventory(vault):
 
 
 def _ruya3_read(vault,rel):
-    from pathlib import Path
     import re,stat
     if not isinstance(rel,str) or any(not x or x.startswith('.') or re.search(r'[:\\\x00-\x1f]',x) for x in rel.split('/')):
         raise ValueError('invalid path')

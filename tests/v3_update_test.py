@@ -673,6 +673,25 @@ class OfflineUpdateTest(unittest.TestCase):
         self.module.recover(self.vault, self.state)
         self.assertEqual(snapshot(self.vault), before)
 
+    def test_a_new_module_lands_before_its_neighbours_and_leaves_after_them(self):
+        # The installed release has no beyin_v3_files.py yet; the next one brings it and changes beyin_v3.py.
+        scripts = self.vault / '.claude/scripts'
+        (scripts / 'beyin_v3_files.py').unlink()
+        record = self.state / 'v3-install.json'
+        manifest = json.loads(record.read_text(encoding='utf-8'))
+        del manifest['files']['.claude/scripts/beyin_v3_files.py']
+        record.write_text(json.dumps(manifest), encoding='utf-8')
+        old, steps = (scripts / 'beyin_v3.py').read_bytes(), []
+
+        def look(phase, index=None):
+            steps.append(((scripts / 'beyin_v3_files.py').exists(), (scripts / 'beyin_v3.py').read_bytes() != old))
+        with patch.object(self.module, 'transaction_hook', side_effect=look):
+            self.module.update(self.vault, self.state, self.package)
+            self.module.rollback(self.vault, self.state)
+        self.assertNotIn((False, True), set(steps))  # a kill there leaves the new neighbour without the module
+        self.assertIn((True, True), set(steps))
+        self.assertEqual(steps[-1], (False, False))
+
     def test_recover_completes_after_a_user_note_changes_following_the_interruption(self):
         # The cutover receipt from the first install is already on disk, so recovery has no
         # migration left to prove; an edited note must not make it impossible.

@@ -164,7 +164,7 @@ hook.run_installed()
 
 def patient_install(vault):
     """patient_hook for a disposable installation whose hook runs behind a client adapter or the CLI."""
-    hook = Path(vault) / '.claude/scripts/beyin_v3_hook.py'
+    hook = Path(vault) / '.claude/scripts/beyin_v3_hook_main.py'
     source, changed = re.subn(rb'(?m)^(HOOK_BUDGET|SYNC_WAIT) = [0-9.]+', rb'\1 = 60', hook.read_bytes())
     if changed != 2:
         raise AssertionError('The hook no longer defines HOOK_BUDGET and SYNC_WAIT as expected')

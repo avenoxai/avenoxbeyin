@@ -524,7 +524,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                         'receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md']}))
                 flushed = set()
                 events = []
-                fsync, replace, unlink = os.fsync, os.replace, Path.unlink
+                fsync, replace, unlink = os.fsync, os.replace, os.unlink
                 def flush(fd):
                     if stat.S_ISDIR(os.fstat(fd).st_mode):
                         flushed.add(os.fstat(fd).st_ino)
@@ -546,10 +546,10 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                         before_destroy()
                     return replace(src, dst)
                 def removing(path, *args, **kwargs):
-                    if path.resolve() == self.view.resolve():
+                    if Path(path).resolve() == self.view.resolve():
                         before_destroy()
                     return unlink(path, *args, **kwargs)
-                with patch('os.fsync', flush), patch('os.replace', replacing), patch.object(Path, 'unlink', removing):
+                with patch('os.fsync', flush), patch('os.replace', replacing), patch('os.unlink', removing):
                     result = self.engine.sync(recover_views=True)
                 self.assertEqual(result['status'], 'succeeded', result)
                 self.assertIn(('destroy', None), events)
