@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import stat
 import sys
 import tempfile
 import unicodedata
@@ -25,6 +26,21 @@ def _scope_path(value):
     if not folder or value.strip().startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder) or ".." in parts or "." in parts:
         raise ValueError("project scope folder must be vault-relative")
     return folder
+
+
+def _plain_dir(path: Path) -> bool:
+    """True when path is an existing real directory, not a symlink or Windows junction/reparse point."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if (
+        stat.S_ISLNK(info.st_mode)
+        or getattr(info, 'st_reparse_tag', 0)
+        or (getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+    ):
+        return False
+    return stat.S_ISDIR(info.st_mode)
 
 
 def _scope_key(value):
@@ -442,7 +458,7 @@ def candidate_project_folders(vault_root=None) -> list[str]:
             root = Path(vault_root)
             if root.is_dir():
                 for entry in sorted(root.iterdir()):
-                    if entry.is_dir() and not entry.is_symlink():
+                    if _plain_dir(entry):
                         name = entry.name
                         lower = name.lower()
                         if (
@@ -505,7 +521,7 @@ def resolve_active_project(vault, cwd):
                 return next(iter(mapped)) if len(mapped) == 1 else None
             for folder in candidate_project_folders(vault_root):
                 target = vault_root / folder / cand
-                if target.is_dir() and not target.is_symlink():
+                if _plain_dir(target):
                     return cand
         return None
 
@@ -608,7 +624,7 @@ def _collect_known_projects(vault_root):
         if p_dir.is_dir():
             try:
                 for cand in p_dir.iterdir():
-                    if cand.is_dir() and not cand.is_symlink():
+                    if _plain_dir(cand):
                         folders.setdefault(_scope_key(cand.relative_to(vault_root).as_posix()), cand.name)
                         known.setdefault(_scope_key(cand.name), {cand.name})
             except OSError:
