@@ -2405,7 +2405,9 @@ def _fetch_html(url, complete=False, budget=None):
                 if complete:
                     return None  # never compare headings from a truncated response
                 raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
-            return raw.decode(response.headers.get_content_charset() or _meta_charset(raw), 'replace')
+            named = response.headers.get_content_charset()
+            # The server names it: `utf8mb4` is no codec and would lose the whole page.
+            return raw.decode(_web_charset(named) if named else _meta_charset(raw), 'replace')
 
     def run():
         try:

@@ -12,8 +12,10 @@ No request leaves the machine: names come from a stub resolver and the only list
 127.0.0.1. Run from the repository root:
 python -m unittest discover -s tests -p v3_yakala_agent_fetch_test.py -v
 """
+from email.message import Message
 from pathlib import Path
 import base64
+import io
 import socket
 import sys
 import threading
@@ -388,6 +390,19 @@ class SourceCharsetTest(unittest.TestCase):
                    'sha256': '0' * 64, 'content_type': content_type}
         with patch.object(yakala, '_agent_public_get', return_value=fetched):
             return yakala._agent_fetch_source(fetched['url'])['text']
+
+    def test_an_unknown_header_charset_does_not_lose_the_page_in_the_plain_http_fallback(self):
+        line = 'Uzun makale metni: çay, ışık. ' * 15
+        for charset, encoding in (('utf8mb4', 'utf-8'), ('utf8_general_ci', 'utf-8'), ('none', 'utf-8'),
+                                  ('windows-1254', 'cp1254'), ('UTF-8', 'utf-8')):
+            headers = Message()
+            headers['Content-Type'] = 'text/html; charset=' + charset
+            response = io.BytesIO(('<title>T</title><p>' + line + '</p>').encode(encoding))
+            response.headers = headers
+            with self.subTest(charset=charset), patch.object(yakala, '_safe_network_url'), \
+                    patch.object(yakala, '_public_opener') as opener:
+                opener.return_value.open.return_value = response
+                self.assertIn(line.strip(), yakala.via_stdlib('https://kaynak.example/sayfa') or '')
 
     def test_a_codec_that_is_not_a_web_text_encoding_falls_back_to_utf8(self):
         for charset, body in (('punycode', b'abc-def'), ('utf-7', b'+AGEAYgBj-'), ('unicode_escape', b'\\u0041'),
