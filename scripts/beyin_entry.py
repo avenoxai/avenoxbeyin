@@ -712,16 +712,17 @@ def missing_registration_lines(result):
         if not isinstance(row, dict) or row.get('client') not in names:
             continue
         file = plain_text(row.get('file'))
-        off = ('beyin.py preferences --exclude-component harnesses/antigravity çalıştırın'
+        own = ('Bilerek kaldırdıysanız beyin.py preferences --exclude-component harnesses/antigravity çalıştırın.'
                if row['client'] == 'antigravity' else
-               '.beyin-parts.json içinde ' + plain_text(row.get('part')) + ' için "off" yazın')
+               "Beyin'i kendi kancanızdan başlatıyorsanız .beyin-parts.json içinde " + plain_text(row.get('part')) +
+               ' için "replaced", bilerek kaldırdıysanız "off" yazın.')
         lines.append(names[row['client']] + ' kanca (hook) kaydı silinmiş: ' + file +
                      (' yok' if row.get('reason') == 'deleted' else ' içinde Beyin kaydı yok') +
-                     '; bu istemcide otomatik bağlam gelmez, oturumlar izlenmez. Geri getirmek için ' +
+                     '; otomatik bağlam gelmeyebilir, oturumlar izlenmeyebilir. Geri getirmek için ' +
                      ('' if row.get('reason') == 'deleted' else 'dosyanın adını değiştirin, sonra ') +
                      'kasadaki sürümle aynı paketin kurucusunu (scripts/install_v3.py) aynı --vault ve --state ile '
                      'çalıştırın' + ('' if row.get('reason') == 'deleted' else '; dosyadaki kendi ayarlarınızı yeni dosyaya taşıyın') +
-                     '. Bilerek kaldırdıysanız ' + off + '.')
+                     '. ' + own)
     return lines
 
 

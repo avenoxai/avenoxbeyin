@@ -59,6 +59,9 @@ class DoctorHookRegistrationTest(unittest.TestCase):
         self.assertIn('Claude Code kanca (hook) kaydı silinmiş: ' + CLAUDE + ' yok;', human)
         self.assertIn('Codex kanca (hook) kaydı silinmiş: ' + CODEX + ' içinde Beyin kaydı yok;', human)
         self.assertIn('--exclude-component harnesses/antigravity', human)
+        # The user's own dispatcher may still start Beyin: no certain claim, and its value is named.
+        self.assertIn('otomatik bağlam gelmeyebilir, oturumlar izlenmeyebilir', human)
+        self.assertIn('hooks/codex için "replaced"', human)
         self.assertNotIn('Her şey yolunda', human)
         self.assertIn('kanca kaydı yok', next(line for line in human.splitlines() if line.startswith('claude: ')))
         # The printed way back: move the two files that are still there, run the installer again.
