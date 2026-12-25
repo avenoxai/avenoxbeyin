@@ -774,6 +774,7 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         for front in ('visibility: gizli', 'visibility: özel', 'tags: [ev, #gizli]', 'tags: [ev, #private] # not',
                       'tags: [private] # bkz [[Aile]]', 'tags: [aile, gizli] # [taslak]', 'tags: [ev, #gizli] # [x]',
                       'tags: ["[iş]#acil", private] # not', "tags: ['a] # b', gizli]",
+                      'tags: [[Aile], "#gizli"] # not', "tags: [['a] # b', ev], gizli] # not", 'tags: [[gizli], ev]',
                       '{"ayar": {"remote_allowed": false}}', '{"ayar": {"visibility": "private"}}'):
             with self.subTest(front=front):
                 path = self.write('notes/r.md', f'---\n{front}\n---\nZirkon body\n')

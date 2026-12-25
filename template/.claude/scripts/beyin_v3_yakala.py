@@ -13217,9 +13217,11 @@ def _agent_index_private(metadata, text):
     return any(header.get('visibility', 'internal') not in ('public', 'internal') for header in (metadata, indexed))
 
 
-# One item of a one-line YAML list and what ends it; possessive, so a long broken header costs one pass.
+# One item of a one-line YAML list or of a list inside it, and what ends it; possessive, so a long broken
+# header costs one pass.
 _AGENT_LIST_ITEM = re.compile(
-    r'''\s*+("(?:\\.|[^"\\])*+"(?=\s*+[,\]])|'(?:''|[^'])*+'(?=\s*+[,\]])|[^,\]]*+)\s*+([,\]])''')
+    r'''[\s\[]*+("(?:\\.|[^"\\])*+"(?=\s*+[,\]])|'(?:''|[^'])*+'(?=\s*+[,\]])|[^,\]]*+)\s*+([,\]])''')
+_AGENT_LIST_END = re.compile(r'\s*+(?:$|(?<=\s)#)')
 
 
 def _agent_alias_private(text):
@@ -13255,15 +13257,16 @@ def _agent_alias_private(text):
                 continue
             key, raw, value = scalar(match.group(1)), scalar(match.group(2)), match.group(2).strip()
             # In `[ev, #gizli]` the # is a tag, not a comment, and a quoted tag or a comment can hold a `]` too.
-            # So a list is read item by item up to its own end, beside the plain reading below.
+            # So a list is read item by item up to its own end, beside the plain reading below. The `]` of a list
+            # inside it (`[[x], gizli]`) is not that end, and a list that never ends counts as far as it reads.
             if value.startswith('['):
                 parts, at = [], 1
                 while part := _AGENT_LIST_ITEM.match(value, at):
                     parts.append(scalar(part[1]))
                     at = part.end()
-                    if part[2] == ']':
-                        entries.append((key, parts))
+                    if part[2] == ']' and _AGENT_LIST_END.match(value, at):
                         break
+                entries.append((key, parts))
             if not raw:
                 items = []
                 entries.append((key, items))
