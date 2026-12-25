@@ -1507,12 +1507,18 @@ class SecretFilterTest(unittest.TestCase):
             send(summary, links)
         save(self.vault, {'secret_filter': True})
         stored = {path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}
-        send(summary, links)
+        self.assertEqual(send(summary, links)['secrets_redacted'], 0)
         self.assertEqual({path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}, stored)
         with self.assertRaisesRegex(ValueError, 'collision'):
             send(summary + ' başka', links)
         with self.assertRaisesRegex(ValueError, 'link contains a secret'):
             send('temiz', links, 'yeni')
+        # The person deleted the file: nothing brings the secret back.
+        for path in stored:
+            path.unlink()
+        with self.assertRaises(ValueError):
+            send(summary, links)
+        self.assertEqual(list((self.vault / 'receipts').glob('*.md')), [])
 
     def test_field_name_that_completes_a_secret_and_note_source_are_redacted(self):
         save(self.vault, {'secret_filter': True})

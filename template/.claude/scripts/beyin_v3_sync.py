@@ -2805,9 +2805,15 @@ class SyncEngine:
                 row = (_json(old),)
             if row:
                 old = json.loads(row[0])
-                # An earlier release masked less: a retry of what it stored is still the same receipt.
-                if not (_receipt_same_summary(old['summary'], summary)
-                        or _receipt_same_summary(old['summary'], self._protect(given, late=False)[0])) or old['refs'] != refs or old.get('links', []) != links:
+                same = _receipt_same_summary(old['summary'], summary)
+                if self._path(source).exists():
+                    # An earlier release masked less: a retry of what it stored is still the same receipt.
+                    if not same:
+                        earlier, redacted = self._protect(given, late=False)
+                        same = _receipt_same_summary(old['summary'], earlier)
+                else:
+                    self._links(given_links)  # this writes the file anew, so today's rules count
+                if not same or old['refs'] != refs or old.get('links', []) != links:
                     raise ReceiptConflict('event id collision')
                 event = old
                 summary = old['summary']  # Preserve legacy source bytes and first-writer attribution.
