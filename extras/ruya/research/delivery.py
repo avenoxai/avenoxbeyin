@@ -170,6 +170,8 @@ def _ruya3_survey(c,vault,state):
 
 def _ruya3_words(s):
     import re
+    import unicodedata
+    s = unicodedata.normalize('NFC', s)
     return {w[:7] for w in re.findall(r'[^\W_]{4,}',s.lower().replace('ı','i').replace('\u0307',''))
             if w not in ('icin','olan','daha','gibi','eden','yeni','sonra','gore','bunu','kadar','olarak','burada','links','created','modified','active','status','tags','section','title','type','note','guncel','proje','projeler','plan','yontem','karar','taslak','diger','with','from','this','that','2026') and not w.isdigit()}
 
@@ -238,10 +240,11 @@ def _ruya3_changed(c,snap,path,text):
 
 def _ruya3_conflict(item,path,parts,sibling):
     import re
+    import unicodedata
     from pathlib import Path
-    name=Path(path).name.casefold()
+    name=unicodedata.normalize('NFC',Path(path).name).casefold()
     if sibling and name in ('kurallar.md','rules.md'):return True
-    aliases=item['names']
+    aliases=[unicodedata.normalize('NFC',n).casefold() for n in item['names']]
     words=set(item['terms'])
     subject=_ruya3_words(item['target'])
     action=_ruya3_words(item.get('action',''))-{'önce','kontrol','sonra','denetle','gereken','tekrar'}
@@ -250,6 +253,9 @@ def _ruya3_conflict(item,path,parts,sibling):
     mention=r'(?i)(?:istisna|except)'
     wide=r'(?i)(?:önceki karar|bu (?:proje|klasör|dizin)|tüm (?:eski|yöntem|karar)|hepsi|all previous|supersed)'
     for heading,line,nearby in parts:
+        heading=unicodedata.normalize('NFC',heading)
+        line=unicodedata.normalize('NFC',line)
+        nearby=unicodedata.normalize('NFC',nearby)
         # Avoid sharing incidental terms across unrelated entries, links and filenames.
         text=re.sub(r'\]\((?:file:|[a-zA-Z]:/|https?://)[^)]*\)',']',line)
 
