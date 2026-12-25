@@ -28,7 +28,7 @@ from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_for
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
-from beyin_v3_hygiene import _nfc, read_head, sensitive_excluded, sensitive_source
+from beyin_v3_hygiene import FRONT_LIMIT, _nfc, read_head, sensitive_excluded, sensitive_source
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
@@ -673,7 +673,7 @@ def _note_says_private(path, refused=False):
             private = effective_visibility(parse(head)[0]) not in ('public', 'internal')
         except ValueError:
             private, refused = False, True
-        if private or refused and _header_says_private(head):
+        if private or refused and (_header_says_private(head) or len(head) >= FRONT_LIMIT):  # not read to its end
             return True
     return False
 

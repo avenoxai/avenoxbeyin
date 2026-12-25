@@ -344,7 +344,7 @@ def read_head(path, encoding='utf-8-sig', size=4096):
     """
     with path.open(encoding=encoding, errors='replace') as handle:
         head = handle.read(size)
-        if head.startswith('---'):
+        if (head.splitlines() or [''])[0].lstrip('\ufeff').strip().startswith('---'):  # as _front_header reads it
             while _front_header(head)[0] is None and len(head) < FRONT_LIMIT:
                 chunk = handle.read(len(head))  # doubling keeps the repeated header check linear
                 if not chunk:

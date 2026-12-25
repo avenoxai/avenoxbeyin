@@ -1012,6 +1012,9 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
             'notes/Maas Pazarligi.md': '---\nvisibility: private\nbaşlık: şey\n---\nZirkon.\n'.encode('cp1254'),
             'notes/Terapi Notu.md': '---\nGİZLİ: evet\n---\nZirkon.\n'.encode('cp1254'),
             'notes/Miras.md': '---\nerişim: gizli\nid: 2024\n---\nZirkon.\n'.encode(),  # no known field, but the word
+            'notes/Uzun Baslik.md': (' ---\n' + ''.join(f'k{n}: v\n' for n in range(900)) +
+                                     'visibility: private\nxx yy\n---\nZirkon.\n').encode(),
+            'notes/Kapanmayan.md': ('---\n' + 'k: v\n' * 230000 + 'visibility: private\n').encode(),  # over 1 MiB
             'notes/Vasiyet.md': '---\nvisibility: private\n---\nZirkon.\n'.encode('utf-16'),  # Notepad "Unicode"
         }
         named = {'notes/Gizli Bahce.md': '---\ntitle: Bahçe\nproject: [a]\n---\nZirkon.\n'.encode(),
