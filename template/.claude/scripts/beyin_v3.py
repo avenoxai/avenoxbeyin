@@ -689,6 +689,15 @@ def _is_closed_task(record):
     return _is_task(record) and _status_word(record) in CLOSED_TASK_STATUSES
 
 
+def _due_order(records):
+    """Due tasks for an opening that holds two or three: the longest overdue one, then today's and back in time.
+
+    By date alone two forgotten tasks would fill every opening and today's appointment would never show."""
+    oldest = sorted(records, key=lambda r: (str(r["due_at"])[:10], r["id"]))
+    newest = sorted(oldest, key=lambda r: str(r["due_at"])[:10], reverse=True)  # one day keeps its order
+    return oldest[:1] + [r for r in newest if r["id"] != oldest[0]["id"]]
+
+
 def is_due_task(record, today=None):
     if not _is_task(record):
         return False
@@ -1176,7 +1185,11 @@ _VOICELESS = frozenset("cfhkpst")
 # "kutuphanesi" needs one more pass than "kutuphane" to reach the same stem.
 # The n-buffered forms carry a stem floor of 5 because their n only ever follows a
 # possessive vowel, so "cobanin" reads as coban+in while "arabanin" reads as araba+n+in.
+# After o the n is mostly the root's own: telefonda, telefonun and simulasyondan are telefon+da, telefon+un and
+# simulasyon+dan. The words that do end in o are listed in _O_ROOTS: radyonun, videonda.
 _SUFFIXES = (
+    # -ki follows a locative (telefondaki, klinikteki); the locative itself peels in the next pass.
+    ("ki", 4, "locative"),
     # Verb endings (#430) peel only after l or n, which cover passive/reflexive forms:
     # kurulmali, kurulmasin, kurulur, kurulmus and kuruldu all reach "kurul". This is a
     # conservative spelling heuristic, not a voice classifier.
@@ -1196,9 +1209,9 @@ _SUFFIXES = (
     ("mis", 4, "verb"), ("mus", 4, "verb"),
     ("ir", 5, "aorist"), ("ur", 5, "aorist"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
-    ("nden", 5, "vowel"), ("ndan", 5, "vowel"),
+    ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
-    ("nin", 5, "vowel"), ("nun", 5, "vowel"), ("nde", 5, "vowel"), ("nda", 5, "vowel"),
+    ("nin", 5, "vowel"), ("nun", 5, "buffer"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
     ("miz", 4, "vowel"), ("muz", 4, "vowel"), ("niz", 4, "vowel"), ("nuz", 4, "vowel"),
     ("yla", 4, "vowel"), ("yle", 4, "vowel"),
     ("ler", 3, "any"), ("lar", 3, "any"),
@@ -1248,6 +1261,17 @@ _VOWEL_LOSS_AFTER = {
 }
 
 
+_O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
+                      "gazino disko bistro tempo dinamo avokado kakao stereo makro tiyatro kripto espresso trello intro ambargo "
+                      "plato mango turbo torpido casino promo nintendo arduino tokyo").split())
+# içindeki, üzerindeki, şu andaki only point at another word. Peeled, they would meet the "için", "üzerinde"
+# and "işte" of any note, so these keep their own stem, as before the -ki rule.
+_POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
+                          "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste "
+                          "sirada basta sonda altta ustte onde arkada ortada yanda karsida karsisinda tarafta tarafinda "
+                          "oncesinde sonrasinda icerisinde iceride disarida ileride yakinda uzakta suanda").split())
+
+
 def _attaches(stem, gate):
     previous = stem[-1]
     if gate == "vowel":
@@ -1260,6 +1284,10 @@ def _attaches(stem, gate):
         return previous not in _VOICELESS
     if gate == "ln":
         return previous in "ln"
+    if gate == "locative":
+        return stem[-2:] in ("da", "de", "ta", "te") and stem not in _POINTING_KI
+    if gate == "buffer":
+        return previous in _VOWELS and (previous != "o" or stem in _O_ROOTS)
     if gate == "passive":
         return previous in "ln" and stem[-2] in "iu"
     if gate == "verb":
@@ -2687,8 +2715,7 @@ class MemoryStore:
             return pack_context([], limit, budget_chars)
         superseded = self._superseded_ids()
         eligible, stale_count = self._eligible(audience=audience, project=project, records=records)
-        due_records = [r for r in eligible if r["id"] not in superseded]
-        due_records.sort(key=lambda r: (str(r.get("due_at", ""))[:10], r.get("id", "")))
+        due_records = _due_order([r for r in eligible if r["id"] not in superseded])
         return pack_context(due_records, limit, budget_chars, stale_count)
 
     def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
@@ -3538,6 +3565,12 @@ class MemoryStore:
                                          task_field_matches_only=field_only, due_tiebreak=due_tiebreak,
                                          link_terms=link_terms, dotted_scores=dotted_scores,
                                          guess_weights=guesses, day_hits=days)
+            if snapshot:
+                # Due tasks tie on weight and only a few fit: the order of due_tasks_context, not the last edit.
+                today_iso = str(today)[:10] if today else date.today().isoformat()
+                order = {r["id"]: i for i, r in enumerate(_due_order(
+                    [r for _, r in ranked if is_due_task(r, today_iso)]))}
+                ranked.sort(key=lambda item: order.get(item[1]["id"], len(order)))
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}
@@ -3654,9 +3687,12 @@ class PackedContext(dict):
     re-pack for the hook envelope from the originals instead of clipping a clip, and a
     source dropped there returns its share to the better sources. `wider` holds the wider
     version of a record (see pack_widened) that a later pack may use if its budget has room.
+    `seconds` holds that second passage on its own, for a session that was already given the
+    other one (beyin_v3_dedupe.drop_delivered).
     """
     sources = ()
     wider = {}
+    seconds = {}
     extensions = {}
     evidence = {}
     query = None

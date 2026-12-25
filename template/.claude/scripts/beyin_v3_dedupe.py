@@ -47,7 +47,7 @@ MAX_SESSIONS = 128
 MAX_AGE_SECONDS = 24 * 3600
 MAX_FILE_BYTES = 262144
 MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYTES
-MAX_WINDOWS = 16     # keys remembered per id, two for each section delivered
+MAX_WINDOWS = 16     # keys remembered per id, two for each section delivered, one more for a joined passage
 WHOLE = '*'          # stands for every window of a revision delivered in full
 SILENT_COMPACTION = frozenset(('hermes', 'kiro'))  # they compact without sending any event
 WINDOW_PREFIX = 150  # beyin_v3.MIN_CONTEXT_TEXT: clipping keeps at least this much of a window
@@ -149,6 +149,12 @@ def _exact(record):
     return '=' + hashlib.sha256(str(record.get('text')).encode('utf-8')).hexdigest()[:16]
 
 
+def _holds(record, passage):
+    """Whether the delivered text carries this passage; its heading may be shared, so only the body counts."""
+    text = str(passage.get('text'))
+    return (text.partition('\n\n')[2] or text) in str(record.get('text'))
+
+
 def receipt_key(receipt):
     """Stable key of a rendered receipt block: its text names the receipt source and carries its body."""
     return hashlib.sha256(receipt.encode('utf-8')).hexdigest()
@@ -230,9 +236,43 @@ def drop_delivered(state, harness, session, context, now=None):
     and `evidence` attributes of kept records (beyin_v3.PackedContext), so render_context repacks
     them from the originals and hands the budget of the held-back records to the new ones instead
     of re-clipping earlier clips.
+
+    A record that joins two passages opens with the earlier one in the note, so a session that
+    was given only that one would lose the other without a word. The one it lacks goes alone.
     """
-    records = list(context.get('records') or [])
-    return _without(context, filter_novel(state, harness, session, records, now=now)[1])
+    duplicates = filter_novel(state, harness, session, list(context.get('records') or []), now=now)[1]
+    passages = passages_of(context) if duplicates else {}
+    if passages:
+        delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
+        unseen = {}
+        for r in duplicates:
+            windows = delivered[r['id']]['windows']
+            missing = [p for p in passages.get(r['id'], ()) if _window(p) not in windows]
+            if missing and WHOLE not in windows and (_exact(r) not in windows or not _holds(r, missing[0])):
+                unseen[r['id']] = missing[0]
+        if unseen:
+            context = _swapped(context, unseen)
+            duplicates = [r for r in duplicates if r['id'] not in unseen]
+    return _without(context, duplicates)
+
+
+def passages_of(context):
+    """id -> (best passage, second passage), each a record of its own, for the records that have both."""
+    seconds = getattr(context, 'seconds', None) or {}
+    return {s['id']: (s, seconds[s['id']]) for s in getattr(context, 'sources', ()) if s.get('id') in seconds}
+
+
+def _swapped(context, replacements):
+    """The context with these records (id -> record) in place of its own, in the same rank order."""
+    swapped = type(context)(context)
+    swapped.__dict__.update(context.__dict__)
+    swapped['records'] = [replacements.get(r.get('id'), r) if isinstance(r, dict) else r
+                          for r in context['records']]
+    swapped.sources = tuple(replacements.get(s['id'], s) for s in getattr(context, 'sources', ()))
+    for name in ('wider', 'extensions'):  # both lead with the passage the session already has
+        setattr(swapped, name, {key: value for key, value in getattr(context, name, {}).items()
+                                if key not in replacements})
+    return swapped
 
 
 def drop_repeated(state, harness, session, context, shown, now=None):
@@ -258,7 +298,7 @@ def _without(context, duplicates):
     # Every per-record attribute travels with its kept record (#530, #574): the
     # final envelope repacks from these, so a dropped record must not take a
     # retained record's second passage, extensions or evidence ranges with it.
-    for name in ('wider', 'extensions', 'evidence', 'local_feedback'):
+    for name in ('wider', 'seconds', 'extensions', 'evidence', 'local_feedback'):
         value = getattr(context, name, None)
         if isinstance(value, dict):
             setattr(kept, name, {key: item for key, item in value.items() if key in kept_ids})
@@ -293,9 +333,10 @@ def learning_delivered(state, harness, session, now=None):
     return _read_ledger(_session_file(state, harness, session), now=now)[3]
 
 
-def record_delivered(state, harness, session, records, now=None, receipt=None, notice=None, *, learning=False):
+def record_delivered(state, harness, session, records, now=None, receipt=None, notice=None, *, learning=False, passages=None):
     """Update the session delivery ledger with newly delivered records and, when the turn
-    showed them, the receipt and notice keys.
+    showed them, the receipt and notice keys. `passages` (passages_of) names the passages a
+    delivered record may join, so each one it holds counts as given.
 
     Records and receipts are recorded only when context-dedupe is enabled; session notices
     are always recorded so they stay once-per-session even when dedupe is off (#960). Fail open.
@@ -321,7 +362,8 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         before = existing.pop(r['id'], None)  # re-insert: the dict order is the drop order
         windows = before['windows'] if before is not None and before['sha'] == r['source_sha256'] else []
         whole = r.get('text_truncated') is False and harness not in SILENT_COMPACTION
-        keys = [WHOLE] if whole else [_window(r), _exact(r)]
+        held = [_window(p) for p in (passages or {}).get(r['id'], ()) if _holds(r, p)]
+        keys = [WHOLE] if whole else list(dict.fromkeys([*held, _window(r), _exact(r)]))
         windows = ([w for w in windows if w not in keys] + keys)[-MAX_WINDOWS:]
         existing[r['id']] = {'sha': r['source_sha256'], 'windows': windows}
         changed = True

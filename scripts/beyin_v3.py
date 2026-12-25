@@ -195,7 +195,9 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
                 if has_knowledge:
                     marker['knowledge'] = True
                 if marker != previous:
+                    last = edited.stat().st_mtime if previous is not None else now
                     put(edited, marker)
+                    os.utime(edited, (last, last))  # the file's time is the last edit; the evidence alone is none
             except Exception:
                 pass  # one unreadable sibling marker cannot drop another present client's reminder
     except Exception:

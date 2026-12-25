@@ -1371,7 +1371,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
         if not terms:
             return pack_context([], limit, budget_chars, stale_count)
     from beyin_v3_evidence import reference, strict_extensions
-    records, wider, evidence, extensions = [], {}, {}, {}
+    records, wider, seconds, evidence, extensions = [], {}, {}, {}, {}
     topic, link_terms = _link_topic(query, terms)
     ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
                     rank_adjustments=adjustments, with_runner_up=True, cases=_query_cases(query, terms, ignored),
@@ -1393,7 +1393,10 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
             # first passages of every source left over (pack_widened), at each later pack too.
             wider[record["id"]] = dict(record, text=_excerpt(record, [first, second]),
                                        text_truncated=_partial(record, [first, second]))
-            evidence[record['id']]['variants'] += reference(record, [(p[1], p[2], p[3]) for p in (first, second)], 'strict')['variants']
+            seconds[record["id"]] = dict(record, text=_excerpt(record, [second]),
+                                         text_truncated=_partial(record, [second]))
+            for spans in ([second], [first, second]):  # the pair stays last: it is the advisor's card
+                evidence[record['id']]['variants'] += reference(record, [(p[1], p[2], p[3]) for p in spans], 'strict')['variants']
         selected = [first] + ([second] if second is not None else [])
         choices, variants = strict_extensions(record, [(p[1], p[2], p[3]) for p in selected], budget_chars)
         if choices:
@@ -1402,6 +1405,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
             evidence[record['id']]['variants'][0:0] = variants
     packed = pack_widened(records, wider, limit, budget_chars, stale_count, extensions=extensions)
     packed.evidence = {r['id']: evidence[r['id']] for r in packed['records']}
+    packed.seconds = seconds
     return packed
 
 

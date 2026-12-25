@@ -67,8 +67,11 @@ class WorkspacesTest(unittest.TestCase):
             first.start()
             self.assertTrue(first_entered.wait(2))
             second.start()
-            first.join(3)
-            second.join(3)
+            # Longer than the vault lock's own 15 second wait: a slow disk must not leave the
+            # assertions reading a registry the writers have not finished yet.
+            for thread in (first, second):
+                thread.join(30)
+                self.assertFalse(thread.is_alive(), 'a writer is still running')
         self.assertFalse(errors)
         self.assertEqual({item['id'] for item in workspaces.list_workspaces(self.vault)}, {'one', 'two'})
 

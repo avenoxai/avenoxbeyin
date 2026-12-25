@@ -755,6 +755,26 @@ def _edits_knowledge(vault, payload):
     return False
 
 
+def _edits_only_session_notes(vault, payload):
+    """True when every path is the agent's own closing note: its companion folder, distilled knowledge
+    or Claude's memory folder (the global bridge counts edits outside the vault too).
+
+    Written after the receipt, the session card or the lesson of that same receipt is no new work to record.
+    """
+    from beyin_v3_companion import directory
+    from beyin_v3_hygiene import edited_paths
+    from beyin_v3_projections import DISTILLATION_ROOTS
+    try:
+        root, companion = Path(vault).resolve(), directory(vault)
+        paths = [path.resolve() for path in edited_paths(payload, limit=None, include_deleted=True)]
+        return bool(paths) and all(
+            re.search(r"/\.claude/projects/[^/]+/memory/", path.as_posix()) or
+            companion is not None and path.is_relative_to(companion.resolve()) or
+            path.relative_to(root).as_posix().startswith(DISTILLATION_ROOTS) for path in paths)
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
 def _edits_only_outside_vault(vault, payload):
     """Only suppress when every identified editor path is known to be outside.
 
@@ -977,12 +997,17 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if event == "PostToolUse":
             if bridge_cli is None and _edits_only_outside_vault(vault, payload):
                 return None
+            last = time.time()
             if not edited.exists():
-                atomic(edited, {"at": time.time()})
+                atomic(edited, {"at": last})
+            elif vault is not None and _edits_only_session_notes(vault, payload):
+                last = edited.stat().st_mtime
             if vault is not None and _edits_knowledge(vault, payload):
                 marker = json.loads(edited.read_text(encoding="utf-8"))
                 if marker.get("knowledge") is not True:
                     atomic(edited, dict(marker, knowledge=True))
+            # The file's own time is the last edit: parallel edits need no read and rewrite for it.
+            os.utime(edited, (last, last))
             return None
         # A continued Stop gives no reminder, but it still closes a window that has its receipt.
         continued = payload.get("stop_hook_active") is True
@@ -996,12 +1021,19 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if shell is None:
                 return None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
+            os.utime(edited, (shell["at"], shell["at"]))
             _queue_observed_edit(vault, state, payload, harness, "shell", grant_origin=grant_origin)
         marker = json.loads(edited.read_text(encoding="utf-8"))
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
         receipts = _get_session_receipts(db_path, harness, session, since, session_id)
+        # An edit after the last receipt is work no receipt names. A continued Stop, the note a learning
+        # reminder asked for or a window already reminded closes as before: one left open would keep
+        # the next window's reminder from coming.
+        if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
+                not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
+            receipts = []
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
@@ -1032,10 +1064,11 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
-            kinds = {receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts}
+            kinds = [receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts]
             reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
-                      if 'bare_none' in kinds else None)
+                      # A later 'yok (gerekçe)' answers the bare one; a declared lesson stays due.
+                      if 'bare_none' in kinds and kinds[-1] != 'none' else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
                     not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):
@@ -2841,13 +2874,14 @@ def main(*, grant_origin=None, gate=None):
                     warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled)
                 if dedupe_enabled and (delivered.get("records") or receipt_only):
                     try:
-                        from beyin_v3_dedupe import record_delivered
+                        from beyin_v3_dedupe import passages_of, record_delivered
                         # Only a note or a receipt the client is shown in full counts as delivered.
                         shown = fit_client(args.harness, (notice + text)[:limit])
                         record_delivered(state, args.harness, topic_session,
                                          [r for r in delivered["records"]
                                           if json.dumps(r.get("text"), ensure_ascii=False) in shown],
-                                         receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None)
+                                         receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None,
+                                         passages=passages_of(context))
                     except Exception:
                         pass
                 usage_records = delivered.get("records", [])
