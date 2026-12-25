@@ -207,6 +207,6 @@ geçer, oturumlar etkilenmez. Skill'deki komutlar eski sürümde hata verir. Tem
 
 Vault'u kaldırınca (`install_v3.py --uninstall`, ya da temiz bir kurulumda `uninstalled` diyen
 `rollback`) Kapı da istemcilerden kaldırılır. Elle değiştirdiğin ya da başka bir ayar klasöründe
-duran dosyalar kalır, sonuç onları adıyla yazar. 3.33.0 ve öncesinin kurucusu bunu yapmaz: orada
+duran dosyalar kalır, sonuç onları adıyla yazar. 3.35.0'dan önceki kurucu bunu yapmaz: orada
 önce `beyin.py kapi kaldir` çalıştır. Sıra için
 [UPDATE.md](UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).
