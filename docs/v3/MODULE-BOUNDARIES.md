@@ -18,6 +18,7 @@ Katkı akışı ve test kuralları için tek kaynak [CONTRIBUTING.md](../../CONT
 | [`beyin_v3_yakala.py`](../../template/.claude/scripts/beyin_v3_yakala.py) | URL/taşıma güvenliği, kart/ek saklama, çıkarıcılar, platform yakalama, popup, listener ve `install` | Vault dışındaki tek dosya listener çalışabilmeli; aşağıdaki dağıtım kararı alınmadan modül taşıma yapılamaz. |
 | [`beyin_v3_projections.py`](../../template/.claude/scripts/beyin_v3_projections.py) | Receipt görünümleri, coverage/gaps, quarantine ve knowledge freshness | Türetilmiş görünüm sahipliği, kaynağın gerçekliği ve receipt izolasyonu. |
 | [`beyin_v3_hygiene.py`](../../template/.claude/scripts/beyin_v3_hygiene.py) | Boundary, dosya boyutu, inbox/knowledge denetimleri ve görev raporları | Salt okunur denetim yolları; mevcut preferences/exclusions modülleriyle ikinci bir ayar otoritesi oluşturulmamalı. |
+| [`beyin_v3_files.py`](../../template/.claude/scripts/beyin_v3_files.py) | Bozuk ayar, durum ya da girdi dosyasının adı, nedeni ve sonraki adımı; okuyucular `about` / `names_file` ile yolu işaretler, komutun bittiği yer `explain` ile söyler | Hata türü, metni ve çıkış kodu değişmez; dosyanın içeriği iletiye girmez. Yarım kalmış güncellemede modül yoksa komut yine çalışır. |
 | [`beyin_v3_hook.py`](../../template/.claude/scripts/beyin_v3_hook.py) | Hook protokolü, bağlam/receipt hatırlatması, kuyruk | Gecikme bütçesi, fail-open ve no-memory davranışı; `beyin_v3_hook_done.py` ile mevcut ayrım. |
 
 `beyin_v3_notes.py`, `beyin_v3_passage.py`, `beyin_v3_index.py`,

@@ -15,6 +15,11 @@ import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
 from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
                       effective_visibility, normalize_privacy_metadata, pack_context, pack_widened)
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
 
 
 AUTO_CONTEXT_AUDIT_FILE = 'jev-auto-context-audit.json'
@@ -211,6 +216,7 @@ def _policy_bytes(path):
     return raw
 
 
+@names_file(REMOTE_POLICY_FILE)
 def read_remote_policy(vault_root):
     """Vault-root paths whose records never reach a remote advisor (#1206); None when absent.
 

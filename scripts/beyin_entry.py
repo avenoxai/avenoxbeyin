@@ -1294,7 +1294,10 @@ def human_result(result, command, installed_version=None):
             return update_conflict_text(result['message'])
         result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
-                ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
+                ('\n' + (plain_text if result.get('file') else ascii_text)(result['hint']) if result.get('hint') else '') +
+                # The hint names a file by its last part; the place it lies in is said once.
+                ('\nDosya: ' + plain_text(result['file']) if result.get('hint') and result.get('file') and
+                 str(result['file']) not in str(result.get('message')) else ''))
     if command == 'learn' and 'pending' in result:
         lines = [learning_review_line(result)]
         for item in result['items']:
@@ -2487,6 +2490,16 @@ def print_error(error):
         print(json.dumps(error, ensure_ascii=True), file=sys.stderr)
 
 
+def explain_file(exc, vault):
+    """{file, hint} when an error is about one settings file; {} otherwise."""
+    try:
+        _guard_scripts_folder(vault / '.claude/scripts')
+        from beyin_v3_files import explain
+        return explain(exc)
+    except Exception:  # an incomplete runtime folder: the error itself is still reported
+        return {}
+
+
 RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
@@ -2728,12 +2741,17 @@ def main(argv=None):
         except (OSError, UnicodeError):
             installed_version = None
         config_path = vault / '.beyin-runtime.json'
-        if not config_path.is_file():
-            raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')
         try:
-            config = read_runtime_pin(vault)
-        except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
-            raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
+            if not config_path.is_file():
+                raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')
+            try:
+                config = read_runtime_pin(vault)
+            except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
+                raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
+        except (OSError, ValueError) as exc:
+            if config_path.is_symlink() or config_path.exists():  # a missing one is an unfinished installation
+                exc.beyin_file = str(config_path)
+            raise
         directory = vault / '.claude/scripts'
         _guard_scripts_folder(directory)
         cli = None
@@ -2884,6 +2902,7 @@ def main(argv=None):
         error = {'error': type(exc).__name__, 'message': str(exc)}
         if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
+        error.update(explain_file(exc, vault))
         if human:
             print_human(human_result(error, command, installed_version), sys.stderr)
         else:

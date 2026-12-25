@@ -1875,6 +1875,16 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     return result
 
 
+def explain_file(exc, state=None):
+    """{file, hint} when an error is about one settings, state or input file; {} otherwise."""
+    try:
+        _ensure_scripts_path()
+        from beyin_v3_files import explain
+        return explain(exc, state)
+    except Exception:  # an interrupted update: the error itself is still reported
+        return {}
+
+
 def read_json(filename: str):
     try:
         if filename == "-":
@@ -4765,6 +4775,8 @@ def main(argv=None, return_result=False, outside_check=True):
             for key, value in RECOVERY_REQUIRED.items():
                 error.setdefault(key, value)  # a note command keeps its status: error contract
             error["hint"] = RECOVERY_REQUIRED_HINT
+        if "hint" not in error:
+            error.update(explain_file(exc, state))
         if return_result:
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)

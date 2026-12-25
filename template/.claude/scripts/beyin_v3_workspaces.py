@@ -33,6 +33,11 @@ try:
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
     def read_settings_bytes(path):
         return Path(path).read_bytes()
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
 from beyin_v3_projects import (
     PROJECT_SCOPES_FILE,
     _save_project_scopes,
@@ -112,6 +117,7 @@ def _required_id(workspace_id):
     return workspace_id.strip()
 
 
+@names_file(WORKSPACES_FILE)
 def _read_registry(vault_root):
     """(registry, present). Fails closed on a symlink, invalid JSON or wrong field types."""
     path = Path(vault_root) / WORKSPACES_FILE

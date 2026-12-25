@@ -1,0 +1,218 @@
+"""A command that stops on a damaged settings, state or input file names the file, says what is
+wrong with it and gives the next step; exit codes and error names stay as they were."""
+import errno
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import INSTALLER, ROOT, install, isolated_env, run_python
+
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3_files as files
+
+PRIVATE = 'GIZLIMETIN'  # stands for note text: no message may repeat what a file holds
+BREAKAGES = {  # breakage -> (content, or None for a folder; what the sentence says)
+    'empty': (b'', 'boş'),
+    'cut off': (b'{"' + PRIVATE.encode() + b'": "' + PRIVATE.encode(), 'geçerli JSON değil (satır 1, sütun '),
+    'wrong type': (b'["' + PRIVATE.encode() + b'"]', 'geçersiz ya da eksik bir değer içeriyor'),
+    'wrong encoding': (('{"ğ": "' + PRIVATE + '"}').encode('utf-16'), 'UTF-8 kodlamasında değil'),
+    'folder': (None, 'bir dosya değil, klasör'),
+}
+
+
+class InstalledVault(unittest.TestCase):
+    """One installed vault for the module; every test puts back the file it breaks."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not hasattr(InstalledVault, 'vault'):
+            tmp = tempfile.TemporaryDirectory(prefix='v3-damaged-files-')
+            unittest.addModuleCleanup(delattr, InstalledVault, 'vault')
+            unittest.addModuleCleanup(tmp.cleanup)
+            root = Path(tmp.name).resolve()
+            InstalledVault.root, InstalledVault.state = root, root / 'state'
+            InstalledVault.home, InstalledVault.vault = root / 'home', root / 'vault'
+            root.joinpath('vault').mkdir()
+            InstalledVault.env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1')
+            done = install(root / 'vault', root / 'state', InstalledVault.env)
+            if done.returncode:
+                raise AssertionError(done.stderr.decode('utf-8', errors='replace'))
+
+    def beyin(self, *args, payload=None):
+        return run_python(self.vault / 'beyin.py', args, self.vault, self.env, payload)
+
+    def break_file(self, path, raw):
+        """Put raw (None: a folder) in the place of path until the test, or the block, ends."""
+        aside = None
+        if path.exists():
+            aside = path.with_name(path.name + '.aside')
+            os.replace(path, aside)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir() if raw is None else path.write_bytes(raw)
+
+        def restore():
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+            if aside is not None:
+                os.replace(aside, path)
+        return restore
+
+    def check(self, path, run, *, breakages=BREAKAGES, step='', code=1, skip=()):
+        for name, (raw, problem) in breakages.items():
+            if name in skip:
+                continue
+            with self.subTest(file=path.name, breakage=name):
+                restore = self.break_file(path, raw)
+                try:
+                    done = run()
+                finally:
+                    restore()
+                text = (done.stderr or done.stdout).decode('utf-8')
+                self.assertEqual(done.returncode, code, text)
+                error = json.loads(text)
+                self.assertEqual(Path(error['file']).name, path.name)
+                self.assertIn(path.name + ' ' + problem, error['hint'])
+                self.assertIn(step, error['hint'])
+                self.assertNotIn(PRIVATE, error['hint'])
+                self.assertNotIn('Traceback', text)
+
+
+class ExplainTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='v3-explain-')
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'ayar.json'
+
+    def hint(self, exc=None):
+        with self.assertRaises(type(exc or ValueError())) as caught, files.about(self.path):
+            raise exc or ValueError('refused')
+        found = files.explain(caught.exception)
+        self.assertEqual(found['file'], str(self.path))
+        return found['hint']
+
+    def test_each_breakage_has_its_own_sentence_and_one_step(self):
+        self.assertIn('ayar.json bulunamadı. ', self.hint())
+        for name, (raw, problem) in BREAKAGES.items():
+            with self.subTest(name):
+                if self.path.exists():
+                    self.path.unlink()
+                self.path.mkdir() if raw is None else self.path.write_bytes(raw)
+                hint = self.hint()
+                self.assertIn('ayar.json ' + problem, hint)
+                self.assertTrue(hint.endswith(files.RETRY), hint)
+                self.assertNotIn(PRIVATE, hint)
+
+    def test_newer_file_huge_file_and_merge_markers(self):
+        for raw, problem in ((b'{"schema": 99}', 'daha yeni bir Beyin sürümünden (şema 99). ' + files.UPDATE),
+                             (b' ' * files.LIMIT + b'{}', 'beklenenden çok büyük'),
+                             (b'<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> x\n', 'git çakışma işaretleri içeriyor'),
+                             (b'[' * 200_000, 'geçerli JSON değil')):
+            with self.subTest(problem):
+                self.path.write_bytes(raw)
+                self.assertIn('ayar.json ' + problem, self.hint())
+
+    def test_missing_field_is_named(self):
+        self.path.write_bytes(b'{"schema": 1}')
+        self.assertIn('ayar.json eksik: "vault" alanı yok', self.hint(KeyError('vault')))
+
+    def test_unreadable_file_asks_for_the_permission(self):
+        self.path.write_bytes(b'{}')
+        with patch('builtins.open', side_effect=PermissionError(13, 'Permission denied')):
+            hint = self.hint()
+        self.assertEqual(hint, 'ayar.json okunamadı: okuma izni yok. Dosyanın okuma iznini geri verin, '
+                               'sonra komutu yeniden çalıştırın.')
+
+    def test_a_write_that_failed_does_not_blame_a_healthy_file(self):
+        self.path.write_bytes(b'{}')
+        for code in (errno.ENOSPC, errno.EROFS, errno.EACCES):
+            for name in (self.path, self.path.with_name('.beyin-gecici')):
+                error = OSError(code, os.strerror(code), str(name))
+                error.beyin_file = str(name)
+                with self.subTest(code=code, name=name.name):
+                    self.assertEqual(files.explain(error), {})
+
+    def test_a_large_record_is_still_read(self):
+        path = self.path.with_name('v3-install.json')
+        path.write_bytes(b' ' * files.LIMIT + b'{"files":')
+        with self.assertRaises(ValueError) as caught, files.about(path):
+            raise ValueError('refused')
+        self.assertIn('geçerli JSON değil (satır 1', files.explain(caught.exception)['hint'])
+
+    def test_dangling_link(self):
+        try:
+            self.path.symlink_to(self.path.with_name('yok.json'))
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest('symlink unavailable: ' + str(exc))
+        self.assertIn('ayar.json olmayan bir dosyayı gösteren bir bağlantı', self.hint())
+
+    def test_an_error_about_no_file_gets_no_sentence(self):
+        for exc in (ValueError('invalid note title'), KeyError('x'), OSError(28, 'No space left on device'),
+                    PermissionError(13, 'Permission denied', str(self.path.parent))):
+            with self.subTest(exc=exc):
+                self.assertEqual(files.explain(exc), {})
+
+    def test_the_innermost_reader_names_the_file(self):
+        with self.assertRaises(ValueError) as caught, files.about('dis.json'), files.about(self.path):
+            raise ValueError('refused')
+        self.assertEqual(caught.exception.beyin_file, str(self.path))
+
+
+class SettingsFileTest(InstalledVault):
+    def test_vault_settings(self):
+        for name, args, step in (
+                ('.beyin-projects.json', ('context', 'elma'), files.RETRY),
+                ('.beyin-projects.json', ('project-scope', 'prune'), files.RETRY),
+                ('.beyin-projects.json', ('context', 'elma', '--project', 'p'), files.RETRY),
+                ('.beyin-workspaces.json', ('context', 'elma'), files.RETRY),
+                ('knowledge/v3/query-aliases.json', ('context', 'elma'), files.DEFAULTS)):
+            self.check(self.vault / name, lambda: self.beyin('--json', *args), step=step,
+                       skip=('wrong encoding',) if name.startswith('knowledge') else ())  # that reader takes UTF-16
+
+    def test_runtime_pin(self):
+        self.check(self.vault / '.beyin-runtime.json', lambda: self.beyin('--json', 'sync'), step=files.REINSTALL,
+                   skip=('wrong type',))  # without a state path the default folder is used, as before
+
+    def test_state_settings_named_only_by_their_message(self):
+        for name, args in (('companion-context.json', ('preferences', '--companion-context-chars', '2000')),
+                           ('hygiene.json', ('preferences', '--word-cap-warning', 'on')),
+                           ('context-share.json', ('preferences', '--context-share', 'top'))):
+            self.check(self.state / name, lambda: self.beyin('--json', *args), step=files.DEFAULTS)
+
+    def test_human_output_shows_the_sentence_in_turkish_and_the_place(self):
+        path = self.vault / '.beyin-projects.json'
+        self.addCleanup(self.break_file(path, b''))
+        done = self.beyin('context', 'elma', '--human')
+        text = done.stderr.decode('utf-8').replace('\r\n', '\n')
+        self.assertEqual(done.returncode, 1, text)
+        self.assertIn('\n.beyin-projects.json boş. ' + files.RETRY + '\nDosya: ' + str(path) + '\n', text)
+
+    def test_unfinished_installation_keeps_its_message(self):
+        path = self.vault / '.beyin-runtime.json'
+        aside = path.with_name('pin.aside')
+        os.replace(path, aside)
+        self.addCleanup(os.replace, aside, path)
+        error = json.loads(self.beyin('--json', 'sync').stderr)
+        self.assertEqual(sorted(error), ['error', 'message'])
+
+    def test_interrupted_update_without_the_shared_module_still_reports(self):
+        module = self.vault / '.claude/scripts/beyin_v3_files.py'
+        aside = self.root / 'files.aside'
+        os.replace(module, aside)
+        self.addCleanup(os.replace, aside, module)
+        self.addCleanup(self.break_file(self.vault / '.beyin-projects.json', b''))
+        done = self.beyin('--json', 'context', 'elma')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('invalid project scopes file', json.loads(done.stderr)['message'])
+
+
+if __name__ == '__main__':
+    unittest.main()

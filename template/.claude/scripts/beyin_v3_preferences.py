@@ -10,6 +10,12 @@ import stat
 import tempfile
 import time
 
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
+
 PROFILES = {
     'normal': dict(auto_sync=True, interval_minutes=0, context_mode='turn', context_chars=5000, secret_filter=False),
     'economical': dict(auto_sync=True, interval_minutes=15, context_mode='session', context_chars=2000, secret_filter=False),
@@ -84,6 +90,7 @@ def _load(path):
         raise json.JSONDecodeError(path.name + ' is not valid JSON: nesting is too deep', text, 0) from None
 
 
+@names_file('.beyin-preferences.json')
 def read(vault):
     path = preferences_path(vault)
     return validate(_load(path) if path.exists() else {})
@@ -95,6 +102,7 @@ def note_language_tag(value):
     return value
 
 
+@names_file('.beyin-note-language.json')
 def read_note_language(vault):
     path = Path(vault) / '.beyin-note-language.json'
     try:
@@ -123,6 +131,7 @@ def _daily_layout_path(vault):
     return path
 
 
+@names_file('.beyin-daily-layout.json')
 def read_daily_layout(vault):
     path = _daily_layout_path(vault)
     if not path.exists():
@@ -159,6 +168,7 @@ def _person_template_path(vault):
     return Path(vault) / '.beyin-person-template.json'
 
 
+@names_file('.beyin-person-template.json')
 def read_person_template(vault):
     """Missing file -> 'seed'. Present but redirected, non-regular, oversized or invalid -> ValueError."""
     path = _person_template_path(vault)
