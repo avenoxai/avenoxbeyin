@@ -888,8 +888,9 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 break
 
     if comp_dir:
+        excluded, root_excluded = _scan_exclusion_keys(vault, state)
         rules_file = comp_dir / 'Kurallar.md'
-        if eligible(rules_file):
+        if eligible(rules_file) and _scan_allowed(rules_file, vault, excluded, root_excluded=root_excluded):
             try:
                 text = rules_file.read_text(encoding='utf-8-sig')
                 info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
@@ -897,7 +898,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 unreadable.add(rules_file.name)
 
         threads_file = comp_dir / 'Threads.md'
-        if eligible(threads_file):
+        if eligible(threads_file) and _scan_allowed(threads_file, vault, excluded, root_excluded=root_excluded):
             try:
                 from beyin_v3_companion import without_parked
                 text = without_parked(threads_file.read_text(encoding='utf-8-sig'))
@@ -946,7 +947,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 unreadable.add(threads_file.name)
 
         session_file = comp_dir / 'Last-Session.md'
-        if eligible(session_file):
+        if eligible(session_file) and _scan_allowed(session_file, vault, excluded, root_excluded=root_excluded):
             try:
                 text = session_file.read_text(encoding='utf-8-sig')
                 m = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', text)
