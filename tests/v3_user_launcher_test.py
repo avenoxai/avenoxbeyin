@@ -226,6 +226,25 @@ class LauncherRecoveryTest(unittest.TestCase):
             self.launcher.register_windows_path(registry, directory, data, config, remove=True)
             registry.DeleteValue.assert_called_once_with(key, 'Path')
 
+    def test_windows_user_path_removal_matches_case_and_expanded_vars(self):
+        from unittest import mock
+        from unittest.mock import MagicMock
+        registry = MagicMock()
+        registry.REG_EXPAND_SZ = 2
+        key = registry.CreateKey.return_value.__enter__.return_value
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'config'
+            directory = r'C:\Users\TestUser\AppData\Local\Beyin\bin'
+            data = {'path_setup': 'windows', 'had_registry_path': True}
+            registry.QueryValueEx.return_value = (r'C:\Windows\System32;' + directory.lower() + ';later', 2)
+            self.launcher.register_windows_path(registry, directory, data, config, remove=True)
+            registry.SetValueEx.assert_called_with(key, 'Path', 0, 2, r'C:\Windows\System32;later')
+            with mock.patch.dict(os.environ, {'USERPROFILE': r'C:\Users\TestUser'}):
+                registry.QueryValueEx.return_value = (r'%USERPROFILE%\AppData\Local\Beyin\bin', 2)
+                data = {'path_setup': 'windows', 'had_registry_path': False}
+                self.launcher.register_windows_path(registry, directory, data, config, remove=True)
+            registry.DeleteValue.assert_called_once_with(key, 'Path')
+
 
 class WindowsNpmLauncherTest(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'real Windows npm wrappers')

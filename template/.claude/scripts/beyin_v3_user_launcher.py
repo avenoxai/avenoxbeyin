@@ -37,14 +37,16 @@ def register_windows_path(registry, directory, data, config, remove=False):
         except FileNotFoundError:
             value, kind, existed = '', registry.REG_EXPAND_SZ, False
         parts = value.split(';') if value else []
+        target = ntpath.normcase(str(directory))
         if remove:
-            if str(directory) not in parts:
+            remaining = [part for part in parts if ntpath.normcase(ntpath.expandvars(part)) != target]
+            if len(remaining) == len(parts):
                 return
-            parts.remove(str(directory))
+            parts = remaining
             if not parts and not data.get('had_registry_path', True):
                 registry.DeleteValue(key, 'Path')
                 return
-        elif any(ntpath.normcase(ntpath.expandvars(part)) == ntpath.normcase(str(directory)) for part in parts):
+        elif any(ntpath.normcase(ntpath.expandvars(part)) == target for part in parts):
             return
         else:
             parts.append(str(directory))
