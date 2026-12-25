@@ -8,9 +8,20 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import time
 import unicodedata
+
+
+def _is_link_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return (stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+            or bool(getattr(info, "st_file_attributes", 0) & reparse))
 
 from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _tokens, pack_context
 
@@ -77,13 +88,13 @@ def _path(store, harness, session, create=False):
     if harness not in HARNESSES or not isinstance(session, str) or session in ('', 'unknown') or len(session) > 512:
         return None
     folder = store.state_dir / 'topic-refs'
-    if folder.is_symlink():
+    if _is_link_or_reparse(folder):
         return None
     if create:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     digest = hashlib.sha256((harness + '\0' + session).encode()).hexdigest()
     path = folder / (digest + '.json')
-    return None if path.is_symlink() else path
+    return None if _is_link_or_reparse(path) else path
 
 
 def _read(path, now):
@@ -287,7 +298,7 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             return
         # This directory is owned by this feature; bound both lifetime and count. The prune runs
         # before the write, so it leaves room for this session's file: MAX_SESSIONS in all.
-        files = sorted((p for p in path.parent.glob('*.json') if not p.is_symlink() and p != path),
+        files = sorted((p for p in path.parent.glob('*.json') if not _is_link_or_reparse(p) and p != path),
                        key=lambda p: p.stat().st_mtime, reverse=True)
         for candidate in files[MAX_SESSIONS - 1:]:
             candidate.unlink(missing_ok=True)
