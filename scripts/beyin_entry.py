@@ -1109,6 +1109,8 @@ def unreadable_note_reason(reason):
     repeated = re.search(r'line (\d+) repeats the field of line (\d+)', low)
     if repeated:
         return f'üst bilgide aynı alan iki kez yazılı ({repeated[2]}. ve {repeated[1]}. satır); doğru olanı bırakıp diğerini silin'
+    if low == 'duplicate source id':
+        return "başka bir notla aynı kimliği (id) taşıyor; birinin üst bilgisindeki id satırını silin ya da değiştirin"
     if 'unsupported yaml metadata' in low:
         return 'desteklenmeyen veya bozuk YAML üst bilgisi; üst bilgiyi sade YAML veya JSON olarak düzeltin'
     if 'frontmatter must be an object' in low:
