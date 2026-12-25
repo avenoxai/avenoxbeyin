@@ -164,7 +164,8 @@ def _unread_privacy_wish(metadata):
         if (name in _PRIVACY_WISH_FLAGS and _is_privacy_truthy(value)
                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
                 or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
-                or name in PRIVACY_TAG_KEYS and isinstance(value, str) and "gizli" in _fold_privacy_token(value).split()):
+                or name in PRIVACY_TAG_KEYS and isinstance(value, str)
+                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())):
             return key
     return None
 

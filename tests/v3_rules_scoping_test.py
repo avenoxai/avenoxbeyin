@@ -147,6 +147,20 @@ class RulesScopingTest(unittest.TestCase):
                 self.assertIn('scope: openid', text)
                 self.assertEqual('BETA-MARKER' in text, own)
 
+    def test_nested_code_keeps_the_parent_rule_scope_at_opening(self):
+        self.seed('- [kapsam: Ankara] Önce çalıştır\n  - ```sh\n    echo Ankara\n    ```\n- Ortak kural\n')
+        for project in ('İzmir', 'Ankara'):
+            text = companion.context(self.store, 8000, 'session-1', 'claude', project=project)
+            self.assertIn('Ortak kural', text)
+            self.assertEqual('echo Ankara' in text, project == 'Ankara')
+
+    def test_adjacent_code_items_keep_their_own_project_scopes(self):
+        self.seed('- ```sh [kapsam: Ankara]\n  echo Ankara\n  ```\n'
+                  '- ```sh [kapsam: İzmir]\n  echo İzmir\n  ```\n')
+        text = companion.context(self.store, 8000, 'session-1', 'claude', project='İzmir')
+        self.assertIn('echo İzmir', text)
+        self.assertNotIn('echo Ankara', text)
+
     def test_a_tag_after_a_fence_on_the_marker_line_counts(self):
         for marker in ('-', '1.', '*'):
             with self.subTest(marker):

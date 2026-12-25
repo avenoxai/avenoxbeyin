@@ -1559,7 +1559,6 @@ def filter_scoped_rules(text, active_project=None):
     lines = text.split('\n')
     in_item = item_line_fence(lines)
     fence_end = -1
-    in_item_open = False
     filtered_lines = []
     current_rule = []
     is_rule = False
@@ -1580,13 +1579,12 @@ def filter_scoped_rules(text, active_project=None):
             (current_rule if is_rule else filtered_lines).append(line)
             continue
         if in_item(index):
-            if not in_item_open:
+            # Only a new top-level fenced item starts a rule. Nested examples keep their parent's scope.
+            if RULE.match(line) and ITEM_LINE_FENCE.match(line):
                 flush()
-                is_rule = True
-            in_item_open = True
+            is_rule = True
             current_rule.append(line)
             continue
-        in_item_open = False
         if match := FENCE.match(line):
             fence_end = _fence_end(lines, index, match[1])
             if fence_end > index:

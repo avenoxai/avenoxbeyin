@@ -120,6 +120,14 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                     self.assertEqual(warning.get('kind') != 'privacy_refused', shown)
                     self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
 
+    def test_a_quoted_privacy_hashtag_before_plain_words_still_warns_or_withholds(self):
+        self.write_note('notes/aile.md', '---\ntags: "#ÖZEL aile"\nup: [[Aile]]\n---\nZirkon piknik.\n')
+        self.write_note('notes/gezi.md', '---\ntags: "#gizli gezi"\n---\nZirkon yürüyüş.\n')
+        warnings = self.engine.sync()['warnings']
+        self.assertEqual([r['source'] for r in self.records()], ['notes/gezi.md'])
+        self.assertEqual({w['source']: w.get('kind') for w in warnings},
+                         {'notes/aile.md': 'privacy_refused', 'notes/gezi.md': 'privacy_frontmatter'})
+
     def test_private_looking_property_that_hides_nothing_is_said(self):
         hinted = {
             'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',
