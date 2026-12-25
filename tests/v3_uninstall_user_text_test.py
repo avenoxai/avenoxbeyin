@@ -299,6 +299,15 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         # An existing [features] table gets its own hooks value back; untouched files come back byte for byte.
         self.fresh()
         original = self.seed('.codex/config.toml', '[features]\nhooks = false\nweb_search = true\n')
+        # Rewritten in the plain form since, the line is still the user's.
+        self.fresh()
+        path = self.vault / '.codex/config.toml'
+        path.parent.mkdir()
+        path.write_text('features = { hooks = true }\n', encoding='utf-8')
+        self.install()
+        path.write_bytes(b'[features]\nhooks = true\n')
+        self.uninstall()
+        self.assertEqual(path.read_bytes(), b'[features]\nhooks = true\n')
         self.install()
         self.assertIn('hooks = true', self.path('.codex/config.toml').read_text(encoding='utf-8'))
         self.append('.codex/config.toml', profile)
