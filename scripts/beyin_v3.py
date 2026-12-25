@@ -91,7 +91,7 @@ _ENV_BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e
 _ENV_VALUE_MAX_LEN = 64
 
 
-def _sanitize_env_value(raw: str, max_len: int = _ENV_VALUE_MAX_LEN) -> str:
+def _sanitize_env_value(raw: str) -> str:
     """Strip control/bidi/line-break chars and bound length for safe JSON and terminal output."""
     cleaned = "".join(
         " " if ch in "\r\n\t\u2028\u2029\x85" else
@@ -101,8 +101,8 @@ def _sanitize_env_value(raw: str, max_len: int = _ENV_VALUE_MAX_LEN) -> str:
     cleaned = " ".join(cleaned.split())
     if not cleaned:
         return "?"
-    if len(cleaned) > max_len:
-        return cleaned[:max_len - 3] + "..."
+    if len(cleaned) > _ENV_VALUE_MAX_LEN:
+        return cleaned[:_ENV_VALUE_MAX_LEN - 3] + "..."
     return cleaned
 
 
@@ -1359,7 +1359,6 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
 
 def _hook_commands(argv):
     """Build POSIX and Windows command strings for hook invocations."""
-    import base64
     import shlex
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
@@ -1497,7 +1496,6 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             launcher_script = Path(__file__).resolve().parents[1] / "template/.claude/scripts/beyin_v3_launchers.py"
     if launcher_script.is_file():
         try:
-            import importlib.util
             spec = importlib.util.spec_from_file_location("beyin_reconcile_launchers", launcher_script)
             lmod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(lmod)
@@ -1891,7 +1889,7 @@ def _outside_inputs(args, receipt_flags):
     return None
 
 
-def _read_input(args, option, kind):
+def _read_input(args, kind):
     """Read one input exactly as its command does; the command then uses this value, never a second read."""
     if kind == "json":
         return read_json(args.file if args.file is not None else "-")
@@ -1992,7 +1990,7 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
     for option, kind in kinds.items():
         if found:
             break
-        inputs[option] = value = _read_input(args, option, kind)
+        inputs[option] = value = _read_input(args, kind)
         label = "stdin" if getattr(args, option[2:].replace("-", "_")) in (None, "-") else option
         found = secret_field(value, state, "" if isinstance(value, dict) else label)
     if found:
@@ -4377,8 +4375,6 @@ def main(argv=None, return_result=False, outside_check=True):
             if also is not None and also.strip():
                 params["also"] = also
             if args.list_mode:
-                if args.jev:
-                    raise ValueError("--list is only available for local context")
                 if explicit_share is not None:
                     raise ValueError("--share cannot be combined with --list")
                 params["list_mode"] = True
