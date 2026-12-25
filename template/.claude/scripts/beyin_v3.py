@@ -1251,6 +1251,12 @@ _VOWEL_LOSS_AFTER = {
 }
 
 
+# içindeki, üzerindeki, şu andaki only point at another word. Peeled, they would meet the "için", "üzerinde"
+# and "işte" of any note, so these keep their own stem, as before the -ki rule.
+_POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
+                          "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste").split())
+
+
 def _attaches(stem, gate):
     previous = stem[-1]
     if gate == "vowel":
@@ -1264,7 +1270,7 @@ def _attaches(stem, gate):
     if gate == "ln":
         return previous in "ln"
     if gate == "locative":
-        return stem[-2:] in ("da", "de", "ta", "te")
+        return stem[-2:] in ("da", "de", "ta", "te") and stem not in _POINTING_KI
     if gate == "buffer":
         return previous in _VOWELS and previous != "o"
     if gate == "passive":

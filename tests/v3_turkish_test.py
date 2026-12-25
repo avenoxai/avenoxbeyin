@@ -367,6 +367,16 @@ class TurkishLocativeKiTest(VaultTestCase):
                 self.assertEqual(self.context('depodaki anahtar nerede'), ['depo'])
                 self.assertEqual(self.context('telefondaki yedek ne zaman alınıyor'), ['telefon'])
 
+    def test_a_pointing_word_does_not_bring_notes_that_only_say_in_or_on(self):
+        # "içindeki" became "için" and "üzerindeki" became "üzer": one more everyday word brought any note.
+        self.ingest('masa', 'Metin masanın üzerinde kaldı, işte o kadar; kontrol yarın. Aynı anda iki iş var.', 'knowledge/masa.md')
+        for passages in (True, False):
+            self.store.STRICT_PASSAGES = passages
+            for query in ('şu üzerindeki yorumu kontrol et', 'bunun içindeki metni düzelt', 'şu andaki metni düzelt',
+                          'işteki kontrol listesi'):
+                with self.subTest(passages=passages, query=query):
+                    self.assertEqual(self.context(query), [])
+
     def test_a_root_in_on_survives_the_locative(self):
         for passages in (True, False):
             self.store.STRICT_PASSAGES = passages
