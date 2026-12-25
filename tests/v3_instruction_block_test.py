@@ -312,6 +312,25 @@ class InstructionBlockTest(unittest.TestCase):
         self.assertIn(' '.join(ENGLISH.split()), ' '.join(self.block().split()))
         self.assertIn(NOTE.strip(), path.read_text(encoding='utf-8'))
 
+    def test_user_lines_around_the_block_keep_their_line_endings_and_trailing_spaces(self):
+        for ending in ('\n', '\r\n'):
+            with self.subTest(ending=ending):
+                self.vault, self.state = self.base / f'vault-{len(ending)}', self.base / f'state-{len(ending)}'
+                self.vault.mkdir()
+                own = self.seed('AGENTS.md', RULES.replace('\n', '  \n').replace('\n', ending))
+                path = self.vault / 'AGENTS.md'
+                for _ in range(2):  # the second install finds its own block and changes nothing
+                    self.install()
+                    data = path.read_bytes()
+                    self.assertTrue(data.startswith(own))
+                    self.assertEqual(data.count(b'\n'), data.count(ending.encode()))
+                self.update()
+                self.assertTrue(path.read_bytes().startswith(own))
+                self.assertEqual(self.beyin('rollback')['status'], 'rolled_back')
+                self.assertEqual(path.read_bytes(), data)
+                self.install('--uninstall')
+                self.assertEqual(path.read_bytes(), own)
+
     def test_update_and_rollback_over_previous_block_keep_working(self):
         self.seed('CLAUDE.md', CLAUDE)
         self.install()

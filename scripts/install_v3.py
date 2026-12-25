@@ -2010,6 +2010,12 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             # Preserve read_text's universal newlines while comparing the original bytes.
             return io.StringIO(merge_text(path, raw, encoding), newline=None).read()
 
+    def router_bytes(path, text):
+        # The user's own lines share this file: one written with CRLF throughout stays that way.
+        raw = held(path) or b""
+        crlf = b"\r\n" in raw and raw.count(b"\n") == raw.count(b"\r\n")
+        return (text.replace("\n", "\r\n") if crlf else text).encode()
+
     def read_json_for_merge(path, missing=""):
         with about(path):
             text = read_for_merge(path, "utf-8-sig", missing)
@@ -2236,16 +2242,16 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
                     add(name, CLAUDE_IMPORT)
                     continue
                 if AGENTS_IMPORT.search(outside):
-                    if item is not None or has_block: add(name, outside.encode())
+                    if item is not None or has_block: add(name, router_bytes(path, outside))
                     continue
             if not has_block:
                 # A start marker left open above would pair with the end of the block added below.
                 unpaired_block_refusal(name, text, appending=True)
-            text = AGENTS_BLOCK.sub(lambda _: block, text) if has_block else text.rstrip() + "\n\n" + block + "\n"
+            text = AGENTS_BLOCK.sub(lambda _: block, text) if has_block else text.rstrip("\n") + "\n\n" + block + "\n"
             # The next run must find exactly this block, not a longer span that starts above it.
             if block not in AGENTS_BLOCK.findall(text):
                 raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
-            add(name, text.encode())
+            add(name, router_bytes(path, text))
     conflicts, changed_copies, restored = [], {}, [".beyin-exclusions.json"] if lost_excluded and user_excluded else []
     if lost_parts: restored.append(".beyin-parts.json")
     preimage_hashes = {}
