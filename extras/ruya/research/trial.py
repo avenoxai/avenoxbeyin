@@ -2,7 +2,7 @@
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
-import hashlib,json,os,sqlite3,time,uuid
+import hashlib,json,os,sqlite3,stat,time,uuid
 import ruya_settings as settings
 ROOT=settings.ROOT
 HOME=settings.path("trial")
@@ -28,7 +28,19 @@ def slot_key(start,number,interval=INTERVAL):
 
 def dumps(o):return json.dumps(o,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+def _is_link_or_reparse(path):
+    try:
+        info=Path(path).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_reparse_tag',0)) or bool(getattr(info,'st_file_attributes',0)&0x400)
+def _has_stop(home):
+    return os.path.lexists(Path(home)/'DUR')
 def save(p,obj):
+    p=Path(p)
+    if _is_link_or_reparse(p.parent) or _is_link_or_reparse(p):raise ValueError('file binding')
     tmp=p.with_name('.new-'+uuid.uuid4().hex)
     with tmp.open('x',encoding='utf8') as f:
         json.dump(obj,f,ensure_ascii=False,indent=2,allow_nan=False)
@@ -36,8 +48,9 @@ def save(p,obj):
     os.replace(tmp,p)
 def local(t):return datetime.fromtimestamp(t,TR)
 def db(home=HOME,mode='rw'):
+    home=Path(home)
     file=home/'trial.db'
-    if file.is_symlink() or file.resolve()!=file:raise ValueError('file binding')
+    if _is_link_or_reparse(home) or _is_link_or_reparse(file) or file.resolve()!=file:raise ValueError('file binding')
     c=sqlite3.connect(file.as_uri()+'?mode='+mode,uri=True,timeout=3)
     c.row_factory=sqlite3.Row
     return c
@@ -49,15 +62,17 @@ def log(c,run,event,**data):
     c.execute('INSERT INTO events(at,run,event,data) VALUES(?,?,?,?)',(time.time(),run,event,dumps(data)))
 def gate(c,home=HOME,now=None):
     t=time.time() if now is None else now
-    return (get(c,'mode')=='live' and get(c,'version')==VERSION and not (home/'DUR').exists()
+    return (get(c,'mode')=='live' and get(c,'version')==VERSION and not _has_stop(home)
             and get(c,'bind')==[str(VAULT.resolve()),str(STATE.resolve())]
             and get(c,'end',0)-get(c,'start',0)==WEEK
             and get(c,'start',0)<=t
             and (t<get(c,'end',0) or (get(c,'continuous') is True and get(c,'interval_hours')==48)))
 def init(home=HOME):
     import queue_store
+    home=Path(home)
+    if _is_link_or_reparse(home):raise ValueError('file binding')
     home.mkdir(parents=True,exist_ok=True)
-    if (home/'trial.db').exists():raise RuntimeError('already initialized')
+    if os.path.lexists(home/'trial.db'):raise RuntimeError('already initialized')
     with closing(db(home,'rwc')) as c,c:
         c.executescript("""
         CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
@@ -71,7 +86,7 @@ def init(home=HOME):
         log(c,'trial','init',version=VERSION)
 def begin(c,home=HOME,previous=0,now=None,*,continuous=False):
     c.execute('BEGIN IMMEDIATE')
-    if get(c,'start') or get(c,'mode')!='quiet' or (home/'DUR').exists():raise ValueError('already started or closed')
+    if get(c,'start') or get(c,'mode')!='quiet' or _has_stop(home):raise ValueError('already started or closed')
     start=time.time() if now is None else now
     win=dict(continuous=continuous,version=VERSION,interval_hours=INTERVAL//3600,start=start,end=start+WEEK,local_start=local(start).isoformat(),
              local_end=local(start+WEEK).isoformat(),previous_offer=previous,mode='live',
@@ -108,6 +123,7 @@ def start():
         win=begin(c,continuous=settings.allowed('continuous'))
         print(win['local_start'],win['local_end'])
 def stop():
+    if _is_link_or_reparse(HOME) or _is_link_or_reparse(HOME/'DUR'):raise ValueError('file binding')
     (HOME/'DUR').touch(exist_ok=True)
     with closing(db()) as c,c:
         put(c,'mode','off');log(c,'trial','stopped')
