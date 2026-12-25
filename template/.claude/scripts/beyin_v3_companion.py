@@ -1521,11 +1521,17 @@ def filter_scoped_rules(text, active_project=None):
     """Keep global rules and rules matching active_project; filter out rules for other projects.
 
     If active_project is None, all rules are retained for backwards compatibility.
+    Fenced code blocks (including item-line fences) stay whole with their owning rule or
+    surrounding prose so comments, list items, blank lines, and example scope tags inside
+    code never split a rule, leak another project's snippet, or break fence balance.
     """
     if not active_project or not isinstance(active_project, str):
         return text
     active = scope_key(active_project)
     lines = text.split('\n')
+    in_item = item_line_fence(lines)
+    fence = None
+    in_item_open = False
     filtered_lines = []
     current_rule = []
     is_rule = False
@@ -1541,7 +1547,32 @@ def filter_scoped_rules(text, active_project=None):
             current_rule = []
             is_rule = False
 
-    for line in lines:
+    for index, line in enumerate(lines):
+        match = FENCE.match(line)
+        if fence:
+            if is_rule:
+                current_rule.append(line)
+            else:
+                filtered_lines.append(line)
+            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+                    and not line[match.end():].strip()):
+                fence = None
+            continue
+        if in_item(index):
+            if not in_item_open:
+                flush()
+                is_rule = True
+            in_item_open = True
+            current_rule.append(line)
+            continue
+        in_item_open = False
+        if match:
+            if is_rule:
+                current_rule.append(line)
+            else:
+                filtered_lines.append(line)
+            fence = match[1]
+            continue
         if RULE.match(line):
             flush()
             is_rule = True
