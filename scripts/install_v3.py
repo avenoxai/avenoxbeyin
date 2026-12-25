@@ -1747,14 +1747,16 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                        "hook_ownership": {key: entry["state"] for key, entry in ownership.items() if entry["state"] != "on"}}
             if changed_copies:
                 result["restored_changed"] = keep_changed_copies(updater, state, changed_copies)
-            # The user command bound to this vault goes first: a changed command is refused and
-            # stops the uninstall before any vault file is touched. A profile whose PATH block was
-            # edited is not refused; it is left as it is.
-            user_launcher().uninstall_bound(vault, moved_from)
+            # Check the user command before removing Kapı so neither side is left half-removed on refusal.
+            launcher = user_launcher()
+            launcher.uninstall_bound(vault, moved_from, check_only=True)
             # Kapı's hooks and skill sit in the clients' own folders and call this vault: they go with it.
             kapi = _remove_kapi(vault, state)
             if kapi is not None:
                 result["kapi"] = kapi
+            # The user command bound to this vault goes after Kapı accepts removal: a refusal by Kapı
+            # leaves the command, its config and every vault file intact.
+            launcher.uninstall_bound(vault, moved_from)
             updater.atomic(journal_path, jbytes(journal))
             updater._apply(vault, state, journal)
         return finish_uninstall(vault, state, journal, result)

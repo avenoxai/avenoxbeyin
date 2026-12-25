@@ -1680,10 +1680,13 @@ def rollback(vault, state):
         if found is not None:
             journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
-        if removes:
-            _load_beside('beyin_v3_user_launcher').uninstall_bound(vault)  # the `beyin` command opens this vault
         managed = _managed_helpers()  # before the files go back: the older release may have none, or another one
+        launcher = _load_beside('beyin_v3_user_launcher') if removes else None
+        if launcher is not None:
+            launcher.uninstall_bound(vault, check_only=True)
         kapi = managed.remove_kapi(vault, state) if removes else None
+        if launcher is not None:
+            launcher.uninstall_bound(vault)  # the `beyin` command opens this vault
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         left = _apply(vault, state, journal)
