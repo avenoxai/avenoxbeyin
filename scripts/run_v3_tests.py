@@ -18,9 +18,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PATTERN = 'v3_*test.py'
-# Measured seconds per module, written by --record. It decides only the order and the split: a module
-# missing here still runs (as one of UNRECORDED seconds), and a wrong number costs time, never a test.
+# Measured seconds per module, written by --record: Windows has its own, some modules take ten times
+# longer there. They decide only the order and the split: a module missing here still runs (as one of
+# UNRECORDED seconds), and a wrong number costs time, never a test.
 SECONDS = Path(__file__).resolve().with_name('v3_test_seconds.json')
+SYSTEM = 'windows' if os.name == 'nt' else 'posix'
 UNRECORDED = 5
 
 
@@ -67,7 +69,8 @@ def run_tests(filename, report):
 def recorded_seconds():
     try:
         recorded = json.loads(SECONDS.read_text(encoding='utf-8'))
-        return {name: float(value) for name, value in recorded.items() if math.isfinite(value) and value > 0}
+        return {system: {name: float(value) for name, value in part.items() if math.isfinite(value) and value > 0}
+                for system, part in recorded.items()}
     except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
@@ -123,7 +126,8 @@ def main():
         parser.error(f'no tests matched {PATTERN}')
 
     # Longest first, so that no long module starts when the other workers are done.
-    seconds = recorded_seconds()
+    recorded = recorded_seconds()
+    seconds = recorded.get(SYSTEM, {})
     index, count = args.shard or (1, 1)
     if not 1 <= index <= count <= len(sizes):
         parser.error('--shard requires 1 <= INDEX <= COUNT <= number of modules')
@@ -183,10 +187,10 @@ def main():
         print(f'Tests over 10s: {sum(seconds > 10 for seconds, _ in test_times)}')
     if args.record:
         # Seconds of modules that no longer exist go; those of the other shards stay.
-        measured = {name: value for name, value in seconds.items() if name in sizes}
+        measured = {name: value for name, value in recorded.get(SYSTEM, {}).items() if name in sizes}
         measured.update((name, round(elapsed, 1)) for elapsed, name in module_times)
-        SECONDS.write_text(json.dumps(measured, ensure_ascii=False, indent=0, sort_keys=True) + '\n',
-                           encoding='utf-8', newline='\n')
+        SECONDS.write_text(json.dumps({**recorded, SYSTEM: measured}, ensure_ascii=False, indent=0, sort_keys=True)
+                           + '\n', encoding='utf-8', newline='\n')
     print(f'\n{len(order)} test modules, {len(failed)} failed in {time.monotonic() - started:.1f}s')
     if failed:
         print('Failed: ' + stdout_text(', '.join(sorted(failed))))
