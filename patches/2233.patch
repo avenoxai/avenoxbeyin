@@ -1,0 +1,255 @@
+Problem: #2231, #2233 and #2235 each add their own copy of the retry that beyin_v3_sync._safe_replace already has (also used by #2211, #2245 and #2247).
+Fix: scheduled and parallel use the shared one; exclusions keeps its copy, because the installer loads that file alone, without its siblings. The copied POSIX tests go with the copies.
+Untested: real Windows. No extra cost: the prompt hook loads beyin_v3_sync in the same run anyway (seen with -X importtime).
+--- a/template/.claude/scripts/beyin_v3_scheduled.py
++++ b/template/.claude/scripts/beyin_v3_scheduled.py
+@@ -31,7 +31,6 @@
+ import os
+ from pathlib import Path
+ import shutil
+-import stat
+ import subprocess
+ import sys
+ import tempfile
+@@ -82,28 +81,6 @@
+         return None
+ 
+ 
+-def _read_only(path):
+-    """True when the Windows read-only attribute is set on path; False elsewhere."""
+-    try:
+-        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+-    except (OSError, AttributeError):
+-        return False
+-
+-
+-def _safe_replace(source, destination):
+-    """os.replace, retried briefly only for a Windows sharing violation."""
+-    attempts = 5 if os.name == 'nt' else 1
+-    for attempt in range(attempts):
+-        try:
+-            os.replace(source, destination)
+-            return
+-        except PermissionError as exc:
+-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
+-                    or _read_only(destination)):
+-                raise
+-            time.sleep(0.015 * (2 ** attempt))
+-
+-
+ def _write(path, value):
+     path = Path(path)
+     if path.is_symlink():
+@@ -113,6 +90,7 @@
+         with os.fdopen(fd, 'w', encoding='utf-8') as out:
+             json.dump(value, out, ensure_ascii=True, indent=2)
+             out.write('\n'); out.flush(); os.fsync(out.fileno())
++        from beyin_v3_sync import _safe_replace
+         _safe_replace(temporary, path)
+     finally:
+         if os.path.exists(temporary):
+--- a/tests/v3_scheduled_replace_retry_test.py
++++ b/tests/v3_scheduled_replace_retry_test.py
+@@ -10,6 +10,7 @@
+ sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
+ 
+ import beyin_v3_scheduled as scheduled
++import beyin_v3_sync as sync
+ 
+ 
+ def _win_perm_error(winerror):
+@@ -37,8 +38,8 @@
+                 return real_replace(src, dst)
+ 
+             with (
+-                mock.patch.object(scheduled, 'os', windows_os(flaky_replace)),
+-                mock.patch.object(scheduled.time, 'sleep'),
++                mock.patch.object(sync, 'os', windows_os(flaky_replace)),
++                mock.patch.object(sync.time, 'sleep'),
+             ):
+                 scheduled._write(target, {'schema': 1, 'status': 'ok'})
+ 
+@@ -55,9 +56,9 @@
+                 raise _win_perm_error(5)
+ 
+             with (
+-                mock.patch.object(scheduled, 'os', windows_os(denied)),
+-                mock.patch.object(scheduled, '_read_only', return_value=True),
+-                mock.patch.object(scheduled.time, 'sleep') as sleep,
++                mock.patch.object(sync, 'os', windows_os(denied)),
++                mock.patch.object(sync, '_read_only', return_value=True),
++                mock.patch.object(sync.time, 'sleep') as sleep,
+             ):
+                 with self.assertRaises(PermissionError):
+                     scheduled._write(target, {'schema': 1, 'status': 'ok'})
+@@ -65,28 +66,6 @@
+             self.assertEqual(len(calls), 1)
+             sleep.assert_not_called()
+ 
+-    def test_does_not_retry_on_posix(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            src = Path(tmp) / 'src'
+-            dst = Path(tmp) / 'dst'
+-            src.write_text('x', encoding='utf-8')
+-            calls = []
+-
+-            def denied(source, target):
+-                calls.append(target)
+-                raise PermissionError(13, 'Permission denied')
+-
+-            with (
+-                mock.patch.object(scheduled.os, 'name', 'posix'),
+-                mock.patch.object(scheduled.os, 'replace', side_effect=denied),
+-                mock.patch.object(scheduled.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    scheduled._safe_replace(src, dst)
+-
+-            self.assertEqual(len(calls), 1)
+-            sleep.assert_not_called()
+-
+     def test_cleans_up_temp_file_after_exhausted_retries(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             target = Path(tmp) / scheduled.RECORD_FILE
+@@ -97,9 +76,9 @@
+                 raise _win_perm_error(33)
+ 
+             with (
+-                mock.patch.object(scheduled, 'os', windows_os(locked)),
+-                mock.patch.object(scheduled, '_read_only', return_value=False),
+-                mock.patch.object(scheduled.time, 'sleep') as sleep,
++                mock.patch.object(sync, 'os', windows_os(locked)),
++                mock.patch.object(sync, '_read_only', return_value=False),
++                mock.patch.object(sync.time, 'sleep') as sleep,
+             ):
+                 with self.assertRaises(PermissionError):
+                     scheduled._write(target, {'schema': 1, 'status': 'ok'})
+--- a/template/.claude/scripts/beyin_v3_parallel.py
++++ b/template/.claude/scripts/beyin_v3_parallel.py
+@@ -16,7 +16,6 @@
+ import math
+ import os
+ from pathlib import Path
+-import stat
+ import tempfile
+ import time
+ import re
+@@ -53,28 +52,6 @@
+     return read_settings(state)[0]
+ 
+ 
+-def _read_only(path):
+-    """True when the Windows read-only attribute is set on path; False elsewhere."""
+-    try:
+-        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+-    except (OSError, AttributeError):
+-        return False
+-
+-
+-def _safe_replace(source, destination):
+-    """os.replace, retried briefly only for a Windows sharing violation."""
+-    attempts = 5 if os.name == 'nt' else 1
+-    for attempt in range(attempts):
+-        try:
+-            os.replace(source, destination)
+-            return
+-        except PermissionError as exc:
+-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
+-                    or _read_only(destination)):
+-                raise
+-            time.sleep(0.015 * (2 ** attempt))
+-
+-
+ def save_settings(state, value):
+     state = Path(state)
+     state.mkdir(parents=True, exist_ok=True)
+@@ -86,6 +63,7 @@
+         with os.fdopen(fd, 'w', encoding='utf-8') as out:
+             json.dump({'schema': 1, 'enabled': bool(value)}, out)
+             out.write('\n'); out.flush(); os.fsync(out.fileno())
++        from beyin_v3_sync import _safe_replace
+         _safe_replace(temporary, path)
+     finally:
+         if os.path.exists(temporary):
+@@ -339,6 +317,7 @@
+             json.dump(value, handle)
+             handle.flush()
+             os.fsync(handle.fileno())
++        from beyin_v3_sync import _safe_replace
+         _safe_replace(temporary, path)
+         temporary = None
+         return True
+--- a/tests/v3_parallel_replace_retry_test.py
++++ b/tests/v3_parallel_replace_retry_test.py
+@@ -10,6 +10,7 @@
+ sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
+ 
+ import beyin_v3_parallel as parallel
++import beyin_v3_sync as sync
+ 
+ 
+ def _win_perm_error(winerror):
+@@ -37,8 +38,8 @@
+                 return real_replace(src, dst)
+ 
+             with (
+-                mock.patch.object(parallel, 'os', windows_os(flaky_replace)),
+-                mock.patch.object(parallel.time, 'sleep'),
++                mock.patch.object(sync, 'os', windows_os(flaky_replace)),
++                mock.patch.object(sync.time, 'sleep'),
+             ):
+                 saved = parallel.save_settings(state, True)
+ 
+@@ -59,8 +60,8 @@
+                 return real_replace(src, dst)
+ 
+             with (
+-                mock.patch.object(parallel, 'os', windows_os(flaky_replace)),
+-                mock.patch.object(parallel.time, 'sleep'),
++                mock.patch.object(sync, 'os', windows_os(flaky_replace)),
++                mock.patch.object(sync.time, 'sleep'),
+             ):
+                 ok = parallel._write(target, {'schema': 1, 'session': 'abc'})
+ 
+@@ -78,9 +79,9 @@
+                 raise _win_perm_error(5)
+ 
+             with (
+-                mock.patch.object(parallel, 'os', windows_os(denied)),
+-                mock.patch.object(parallel, '_read_only', return_value=True),
+-                mock.patch.object(parallel.time, 'sleep') as sleep,
++                mock.patch.object(sync, 'os', windows_os(denied)),
++                mock.patch.object(sync, '_read_only', return_value=True),
++                mock.patch.object(sync.time, 'sleep') as sleep,
+             ):
+                 with self.assertRaises(PermissionError):
+                     parallel.save_settings(state, True)
+@@ -88,28 +89,5 @@
+             self.assertEqual(len(calls), 1)
+             sleep.assert_not_called()
+ 
+-    def test_save_settings_does_not_retry_on_posix(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            src = Path(tmp) / 'src'
+-            dst = Path(tmp) / 'dst'
+-            src.write_text('x', encoding='utf-8')
+-            calls = []
+-
+-            def denied(source, target):
+-                calls.append(target)
+-                raise PermissionError(13, 'Permission denied')
+-
+-            with (
+-                mock.patch.object(parallel.os, 'name', 'posix'),
+-                mock.patch.object(parallel.os, 'replace', side_effect=denied),
+-                mock.patch.object(parallel.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    parallel._safe_replace(src, dst)
+-
+-            self.assertEqual(len(calls), 1)
+-            sleep.assert_not_called()
+-
+-
+ if __name__ == '__main__':
+     unittest.main()

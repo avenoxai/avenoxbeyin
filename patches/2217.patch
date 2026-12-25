@@ -1,0 +1,29 @@
+Problem: with #2217, "beyin_v3_bridge.py --harness openbot --uninstall" without --vault answers with a Python type error instead of "OpenBot bridge requires a vault and at least one project root".
+Fix: expand the path only when there is one; _prepare then gives its own clear message as before.
+Untested: real Windows and a real OpenBot installation.
+--- a/template/.claude/scripts/beyin_v3_openbot.py
++++ b/template/.claude/scripts/beyin_v3_openbot.py
+@@ -404,8 +404,8 @@
+ 
+ 
+ def uninstall_openbot_bridge(roots, *, vault, home=None):
+-    vault_path = Path(vault).expanduser().resolve()
+-    workspaces, changes = _prepare(vault_path, roots, home, True, False)
++    vault_path = None if vault is None else Path(vault).expanduser().resolve()
++    workspaces, changes = _prepare(vault_path, roots, home, True, False)  # refuses a missing vault
+     backups = _commit(workspaces, changes, vault_path, home)
+     removed = [c.path for c in changes if c.original != c.desired]
+     return dict(harness="openbot", status="uninstalled", backup_files=backups, project_roots=list(map(str, workspaces)),
+--- a/tests/v3_openbot_vault_tilde_test.py
++++ b/tests/v3_openbot_vault_tilde_test.py
+@@ -45,6 +45,10 @@
+                 self.assertEqual(removed["status"], "uninstalled")
+                 self.assertGreater(removed["removed_count"], 0)
+ 
++    def test_uninstall_without_a_vault_says_what_is_missing(self):
++        with self.assertRaisesRegex(ValueError, "requires a vault"):
++            openbot.uninstall_openbot_bridge(["proje-1"], vault=None)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
