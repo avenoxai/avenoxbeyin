@@ -1425,6 +1425,8 @@ class HookInstallerTest(unittest.TestCase):
                 ({'name': 'write_to_file', 'args': {'TargetFile': '/v/d.md', 'CodeContent': 'x'}}, '', {'file_path': '/v/d.md'}),
                 ({'name': 'replace_file_content', 'args': {'TargetFile': '/v/e.md'}}, '', {'file_path': '/v/e.md'}),
                 ({'name': 'multi_replace_file_content', 'args': {'TargetFile': '/v/f.md'}}, '', {'file_path': '/v/f.md'}),
+                ({'name': 'edit_file', 'args': {'Path': 'file:///v/not%20%C5%9F.md'}}, '', {'file_path': '/v/not ş.md'}),
+                ({'name': 'edit_file', 'args': {'Path': 'file:///C:/v/a.md'}}, '', {'file_path': 'C:/v/a.md'}),
                 ({'name': 'replace_file_content', 'args': {'TargetFile': '/v/e.md'}}, 'target content not found', None),
                 ({'name': 'view_file', 'args': {'AbsolutePath': '/v/a.md'}}, '', None),
                 ({'name': 'list_dir', 'args': {'DirectoryPath': '/v'}}, '', None),

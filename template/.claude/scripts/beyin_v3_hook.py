@@ -1541,6 +1541,10 @@ def antigravity_tool_input(payload):
     for key in ANTIGRAVITY_PATH_ARGS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():
+            if value.strip()[:8].lower() == 'file:///':  # the agent may name a file by URI (changelog 1.5.18)
+                from urllib.parse import unquote
+                value = unquote(value.strip()[7:])
+                value = value[1:] if re.match(r'/[A-Za-z]:', value) else value  # /C:/x is C:/x on Windows
             return {'file_path': value}
     return {}
 
