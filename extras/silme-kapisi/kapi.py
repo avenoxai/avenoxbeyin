@@ -12,6 +12,7 @@ Güvenlik sınırı değildir; dikkatsizliği yakalar. Dosya yazmaz, ağ ve mode
     python3 kapi.py                     (PreToolUse JSON'u stdin'den)
     python3 kapi.py --dene "<komut>"    (komutu çalıştırmadan kararı yazar)
 """
+import ast
 import itertools
 import json
 import os
@@ -361,6 +362,11 @@ def komutu_denetle(sozler, d, giris):
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
     if re.fullmatch(r'python[\d.]*', ad):
         _, kalan = ayir(args, {'-W', '-X'})
+        kod = _python_c_kodu(args)
+        if kod is not None:
+            if not python_kodu(kod, d):
+                argumanlari_denetle(args, d)
+            return Akis()
         if args and args[0].yazi == '-m':
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
@@ -701,6 +707,80 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
             **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
+
+
+def _python_c_kodu(args):
+    """python [-u|-W x|-X y] -c KOD biçimindeki satır içi kodu döndürür, yoksa None."""
+    i = 0
+    while i < len(args):
+        a = args[i].yazi
+        if a == '--':
+            return None
+        if a == '-c':
+            return args[i + 1].yazi if i + 1 < len(args) else ''
+        if a.startswith('-c'):
+            return a[2:]
+        if a in ('-W', '-X', '--check-hash-based-pycs'):
+            i += 2
+            continue
+        if re.match(r'^-[a-zA-Z]+$', a) and 'c' in a[1:]:
+            yer = a.index('c', 1)
+            return a[yer + 1:] if yer + 1 < len(a) else (args[i + 1].yazi if i + 1 < len(args) else '')
+        if not a.startswith('-') or a == '-':
+            return None
+        i += 1
+    return None
+
+
+def _python_silme_hedefi(node, d):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return silinebilir(node.value, d)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == 'Path' and len(node.args) == 1 and not node.keywords):
+        return _python_silme_hedefi(node.args[0], d)
+    return False
+
+
+def python_kodu(kod, d):
+    """AST ile python -c kodundaki silme çağrılarını denetler. Ayrıştırılabildiyse True."""
+    try:
+        agac = ast.parse(kod)
+    except SyntaxError:
+        return False
+    moduller, fonksiyonlar = {}, {}
+    silme_cagrilari = {'shutil.rmtree', 'os.remove', 'os.unlink', 'os.rmdir', 'os.removedirs'}
+    kabuk_cagrilari = {'os.system', 'os.popen', 'subprocess.run', 'subprocess.call',
+                       'subprocess.check_call', 'subprocess.check_output', 'subprocess.Popen'}
+    for dugum in ast.walk(agac):
+        if isinstance(dugum, ast.Import):
+            for ad in dugum.names:
+                moduller[ad.asname or ad.name.split('.')[0]] = ad.name
+        elif isinstance(dugum, ast.ImportFrom) and dugum.module:
+            for ad in dugum.names:
+                fonksiyonlar[ad.asname or ad.name] = f'{dugum.module}.{ad.name}'
+    for dugum in ast.walk(agac):
+        if not isinstance(dugum, ast.Call):
+            continue
+        hedef = None
+        if isinstance(dugum.func, ast.Name):
+            hedef = fonksiyonlar.get(dugum.func.id)
+        elif isinstance(dugum.func, ast.Attribute) and isinstance(dugum.func.value, ast.Name):
+            modul = moduller.get(dugum.func.value.id, dugum.func.value.id)
+            hedef = f'{modul}.{dugum.func.attr}'
+        if hedef in silme_cagrilari:
+            if not dugum.args or dugum.keywords or not _python_silme_hedefi(dugum.args[0], d):
+                raise Durdu('python ile silme')
+        elif isinstance(dugum.func, ast.Attribute) and dugum.func.attr in ('unlink', 'rmdir'):
+            if not _python_silme_hedefi(dugum.func.value, d):
+                raise Durdu('python ile silme')
+        elif hedef in kabuk_cagrilari and dugum.args:
+            ilk = dugum.args[0]
+            if isinstance(ilk, ast.Constant) and isinstance(ilk.value, str):
+                yaziyi_denetle(ilk.value, d)
+            elif (isinstance(ilk, (ast.List, ast.Tuple)) and ilk.elts
+                    and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in ilk.elts)):
+                komutu_denetle([Soz(e.value) for e in ilk.elts], d.kopya(), Akis())
+    return True
 
 
 def neden(komut, cwd=None):
