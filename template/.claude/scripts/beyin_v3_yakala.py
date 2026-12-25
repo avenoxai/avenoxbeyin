@@ -2898,7 +2898,7 @@ def via_stdlib(url, info=None):
         # ASP.NET Web Forms wraps the whole page in one <form>.
         # An unclosed list or box would swallow the rest of the article, so only closed ones are skipped.
         low = html.lower()
-        parser.skip = (Text.skip - {'form'}) | {tag for tag in ('select', 'textarea')
+        parser.skip = (Text.skip - {'select'}) | {tag for tag in ('select', 'textarea')
                                                 if low.count('<' + tag) == low.count('</' + tag)}
     parser.feed(html)
     while parser.forms:

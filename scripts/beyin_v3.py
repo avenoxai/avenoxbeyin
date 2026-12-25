@@ -2242,14 +2242,15 @@ def _read_json(filename: str):
 
 def read_text_input(path, option, limit=-1, newline=None):
     """One caller-named text file, without a PowerShell BOM. A decode error names the option and the file."""
-    try:
-        with reading_input(path), Path(path).open(encoding="utf-8-sig", newline=newline) as stream:
-            return stream.read(limit)
-    except UnicodeDecodeError as exc:
-        _ensure_scripts_path()
-        from beyin_v3_notes import Utf8InputError, utf8_problem
-        raise Utf8InputError(f"{option} {path} is not valid UTF-8: {utf8_problem(exc.object, exc.start)}; "
-                             "nothing was written, save the file as standard UTF-8 and run the command again") from exc
+    with reading_input(path):
+        try:
+            with Path(path).open(encoding="utf-8-sig", newline=newline) as stream:
+                return stream.read(limit)
+        except UnicodeDecodeError as exc:
+            _ensure_scripts_path()
+            from beyin_v3_notes import Utf8InputError, utf8_problem
+            raise Utf8InputError(f"{option} {path} is not valid UTF-8: {utf8_problem(exc.object, exc.start)}; "
+                                 "nothing was written, save the file as standard UTF-8 and run the command again") from exc
 
 
 class OutsideSecretRefused(ValueError):

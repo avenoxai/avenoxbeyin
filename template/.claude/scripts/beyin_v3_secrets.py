@@ -565,11 +565,11 @@ _EXE = r"(?:\.exe)?" + _PATH_QUOTE
 _OPTION_END = r"""(?=[\s;|&<>]|\\{1,8}(?-i:[nr])|["'\x60\\)}]+(?:[\s;|&<>,:\]]|\Z)|\Z)"""
 # The same word is a password when no .exe stands before it, when a login option does (mysql -u root -perm)
 # or when the tool itself is the command and no find or cmdlet names it: mysql.exe -perm -u root.
-_FIND_OPTION = re.compile(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
-_CMDLET_OPTION = re.compile(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
+_FIND_OPTION = _pattern(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
+_CMDLET_OPTION = _pattern(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
                             + _OPTION_END)
-_LOGIN_OPTION = re.compile(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
-_NAMES_A_FILE = re.compile(r"""(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps
+_LOGIN_OPTION = _pattern(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
+_NAMES_A_FILE = _pattern(r"""(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps
                           |(?:copy|get|join|move|new|remove|resolve|select|set|split|start|test|unblock|where)-[a-z]{2,32})
                           (?:\.exe)?(?=\s))(?:(?!&&|\|\||;)[^\r\n])*\Z""", re.X)
 # curl -u / --user and proxy credentials of one command (user:password, quoted
@@ -1379,31 +1379,31 @@ def _is_marked_text(value, qualified=False):
 
 
 _DATE = r"[0-9]{1,4}([-./])[0-9]{1,2}\1[0-9]{1,4}"
-_DIGIT_TEXT = re.compile(
+_DIGIT_TEXT = _pattern(
     r"(?i)(?:1password|(?:[0-9]{1,2}:[0-9]{2}|20[0-9]{2}-Q[1-4])(?=['\u2019]|\Z)|" + _DATE
     + r"(?:[-\u2013/]" + _DATE.replace(r"\1", r"\2") + r")?)(?:['\u2019t].{0,20})?")
 # Where a login or a key is kept, or the address it is for: a wikilink or a Markdown link, a path
 # from a root, a file by its ending, an IP address, a host with a common ending.
-_POINTER = re.compile(
+_POINTER = _pattern(
     r"(?i)!?\[\[.+|\[[^\[\]]+\]\(.+|(?:~|\.{1,2}|[a-z]:|\$home|\$\{home\}|%[a-z]+%)[/\\].+|%[a-z]+%\..+|/[a-z]+/.+"
     r"|[\w./\\-]+\.(?:md|txt|json|ya?ml|toml|ini|conf|cfg|env|key|pem|crt|kdbx?|pdf|docx?|xlsx?|csv|html?|php|py|js|ts|sh)"
     r"|(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:[:/][0-9]{1,5})?(?:/[\w./-]*)?"
     r"|(?:[a-z0-9-]+\.)+(?:com|net|org|io|ai|dev|app|co|tr|local|lan|home|internal|cloud)(?::[0-9]{1,5})?(?:/[\w./-]*)?")
 # The same words without a random part: "server1" and "id_ed25519", not "Kx7mQ2vLp9".
-_POINTER_WORD = re.compile(r"(?:[a-z\u00c0-\u024f]+|[A-Z\u00c0-\u024f][a-z\u00c0-\u024f]*|[A-Z]+)?[0-9]{0,8}")
+_POINTER_WORD = _pattern(r"(?:[a-z\u00c0-\u024f]+|[A-Z\u00c0-\u024f][a-z\u00c0-\u024f]*|[A-Z]+)?[0-9]{0,8}")
 # What a key or token label with a qualifier describes: numbers of a usage note ("48.213/12.500",
 # "200.000-1.000.000", "~12500000/ay", "128K-200K", "$15.00/milyon"), the name of a model, a type or an
 # algorithm ("gpt-6.2-sol", "AES-256-GCM"), a variable, and a key that is already cut short ("sk-...9f3a").
 _GROUPED = r"[0-9]{1,3}(?:[.,][0-9]{3})+(?![0-9])"
 _SHORT_COUNT = r"[0-9]{1,4}(?:[.,][0-9]{1,2})?[KkMm]"
-_COUNTS = re.compile(r"[~\u2248%]?(?:" + _GROUPED + r"|[0-9]+(?=/))(?:/[0-9]+(?![.,0-9])|[-\u2013/]" + _GROUPED
+_COUNTS = _pattern(r"[~\u2248%]?(?:" + _GROUPED + r"|[0-9]+(?=/))(?:/[0-9]+(?![.,0-9])|[-\u2013/]" + _GROUPED
                      + r")*(?:/[a-zçğıöşü]{1,10})?(?:['\u2019][a-zçğıöşü]{1,20})?"
                      r"|" + _SHORT_COUNT + r"(?:[-\u2013/]" + _SHORT_COUNT + r")*(?:/[a-zçğıöşü]{1,10})?"
                      r"|[$\u20ac\u20ba][0-9]+(?:[.,][0-9]+)*(?:/[a-zçğıöşü0-9]{1,10})?")
-_KEY_NAME_OR_PART = re.compile(r"[A-Z]+(?:_[A-Z]+[0-9]{0,2}|_[0-9]{1,2})+|[\w-]{0,8}(?:\.{3}|\u2026|\*{3,})[\w-]{0,6}")
-_KEY_LABEL = re.compile(r"(?i)(?:token|key|anahtar)[^ _-]*\Z")
+_KEY_NAME_OR_PART = _pattern(r"[A-Z]+(?:_[A-Z]+[0-9]{0,2}|_[0-9]{1,2})+|[\w-]{0,8}(?:\.{3}|\u2026|\*{3,})[\w-]{0,6}")
+_KEY_LABEL = _pattern(r"(?i)(?:token|key|anahtar)[^ _-]*\Z")
 _ALGORITHM = r"(?:AES|RSA|ECDSA|SHA|HMAC|PKCS|HS|RS|ES|PS|GCM|CBC|CTR|PEM|DER|JWT|JWE|GPT|GLM|API|SSH|TLS)[0-9]{0,4}"
-_MODEL_WORD = re.compile(r"[a-z]+[0-9]{0,2}|[A-Z]{1,2}[a-z]+[0-9]{0,2}|n8n|" + _ALGORITHM + "|[0-9]{1,4}[A-Za-z]{0,2}|20[0-9]{6}")
+_MODEL_WORD = _pattern(r"[a-z]+[0-9]{0,2}|[A-Z]{1,2}[a-z]+[0-9]{0,2}|n8n|" + _ALGORITHM + "|[0-9]{1,4}[A-Za-z]{0,2}|20[0-9]{6}")
 
 
 def _is_pointer(text):
@@ -1438,7 +1438,7 @@ def _is_described(name, value):
         and all(map(_MODEL_WORD.fullmatch, pieces)))
 
 
-_FIELD_FOLLOWS = re.compile(r"""\\{0,8}["']?""" + _SPACE + r"*[:=](?!=)")
+_FIELD_FOLLOWS = _pattern(r"""\\{0,8}["']?""" + _SPACE + r"*[:=](?!=)")
 
 
 def _is_login_text(match):
@@ -1575,10 +1575,10 @@ def _is_status_line(text, start, end):
 # so behind an escaped line break, or behind an outer label ("Token (panel): **Şifre:** V"), it may
 # hold the label of the next secret, whose value stands after the blank.
 _VALUE_GROUPS = {_ASSIGNMENT: 'value', _UNDERSCORE_ASSIGNMENT: 'value', _MARKED_ASSIGNMENT: 'redact', _LOGIN_PAIR: 'redact'}
-_ESCAPED_BREAK = re.compile(r"\\{1,8}[nrt]")
-_NEXT_LABEL = re.compile(r"(?i)[^\w\s]{0,6}(?=\w)(?:" + _SECRET_NAME + "|" + _LOGIN_LABEL + _LOGIN_SECRET
+_ESCAPED_BREAK = _pattern(r"\\{1,8}[nrt]")
+_NEXT_LABEL = _pattern(r"(?i)[^\w\s]{0,6}(?=\w)(?:" + _SECRET_NAME + "|" + _LOGIN_LABEL + _LOGIN_SECRET
                          + r")[^\w\s]{0,6}(?:" + _QUALIFIER + r")?[^\w\s]{0,6}" + _SPACE + r"*[:=][^\w\s]{0,6}")
-_LABEL_SIGN = re.compile(r"[:=][^\w\s]{0,6}\Z")
+_LABEL_SIGN = _pattern(r"[:=][^\w\s]{0,6}\Z")
 # Every value given back to the scan is read once more for each label in it. Beyond this length it
 # is masked whole instead, so a long run of labels without a blank stays linear.
 _REREAD_LIMIT = 8192
@@ -1724,6 +1724,8 @@ def _is_masked_field(match, value):
     name = match["name"].strip()
     if not (_OLD_MASK.fullmatch(value) or _is_masked(value)) or len(name) > 40:
         return False
+    if value.lstrip('\\')[:1] in ('"', "'") and _own_line(value).count(value.lstrip('\\')[0]) == 1:
+        return False  # an open quote: the rest of the value stands behind the mask
     for line in _ESCAPED_BREAK.split(value)[1:]:
         label, sign, rest = re.fullmatch(r'([^:=]*)([:=]?)(.*)', line, re.S).groups()
         word, rest = label.strip(_MASK_MARKS), rest.strip(_MASK_MARKS)

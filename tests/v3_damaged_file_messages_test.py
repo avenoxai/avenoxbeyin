@@ -380,13 +380,14 @@ class InstallerFileTest(InstalledVault):
         path = self.vault / '.beyin-runtime.json'
         restore = self.break_file(path, b'')
         try:
-            done = self.installer()
+            done, repaired = self.installer(), self.installer('--restore-changed')
+            pin = json.loads(path.read_bytes())
         finally:
             restore()
-        error = json.loads(done.stderr)
-        self.assertEqual((done.returncode, error['message']),
-                         (1, 'Reinstall conflict: managed file changed .beyin-runtime.json (content differs)'))
-        self.assertIn('kurucuyu yeniden çalıştırın', error['hint'])
+        self.assertEqual(done.returncode, 1)
+        self.assertRegex(json.loads(done.stderr)['message'], r'^Reinstall conflict: managed file changed '
+                         r'\.beyin-runtime\.json \(content differs\)\. Nothing was changed: .*--restore-changed')
+        self.assertEqual((repaired.returncode, pin['state']), (0, str(self.state)), repaired.stderr)
 
     def test_the_recommended_step_repairs_the_pin_and_the_install_record(self):
         for path in (self.vault / '.beyin-runtime.json', self.vault / '.beyin-version', self.state / 'v3-install.json'):
