@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
