@@ -48,7 +48,7 @@ sıfırlanmaz. Event/turn kimliği varsa anlık tekrar teslim sayılmaz.
 | İstemci | Sayılan köken | Sessiz kalan |
 | --- | --- | --- |
 | Claude | `CLAUDE_CODE_ENTRYPOINT=claude-desktop` veya attended=`1/true` | `sdk-cli`, `cli`, attended=`0/false`, bilinen sentetik istemler ve belirsiz köken |
-| Codex | Hook'un verdiği dosyanın ilk `session_meta` satırında eşleşen `id`, `originator=codex_cli_rs`, `source=cli` | `codex_exec`, alt ajan, diğer/belirsiz köken, yok/bozuk/aşırı büyük metadata |
+| Codex | Hook'un verdiği dosyanın ilk `session_meta` satırında eşleşen `id` ile `originator=codex-tui` ve `source=cli` ya da `vscode` (ortak app-server), veya eski ad `originator=codex_cli_rs` ve `source=cli` | `codex_exec`, alt ajan, diğer/belirsiz köken, yok/bozuk/aşırı büyük metadata |
 | Antigravity | `transcriptPath` dosyasının ilk ya da son 64 KiB'ında `type=USER_INPUT`, `source=USER_EXPLICIT` satırı | iç içe ajan ve uyanma turu, bağlantılı/kanonik olmayan yol, yok/bozuk metadata |
 
 Antigravity'de turu açan `PreInvocation` `UserPromptSubmit` sayılır; olay kimliği

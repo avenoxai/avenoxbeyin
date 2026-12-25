@@ -20,6 +20,9 @@ SESSIONS = 'chat-trace-sessions'
 MAX_PARAGRAPH = 450
 MAX_NOTE_BYTES = 256_000
 ANTIGRAVITY_META_LIMIT = 65_536
+# (originator, source) in the session metadata of the interactive Codex terminal. The TUI names itself codex-tui
+# (read in the 0.163.0 and 0.177.0 sources); its source is vscode when it runs through the shared app-server.
+CODEX_TERMINAL = (('codex_cli_rs', 'cli'), ('codex-tui', 'cli'), ('codex-tui', 'vscode'))
 
 
 def _read(path, limit=4096):
@@ -172,7 +175,7 @@ def human_turn(harness, payload):
         meta = record.get('payload', {})
         return (record.get('type') == 'session_meta' and isinstance(meta, dict)
                 and meta.get('id') == payload.get('session_id')
-                and meta.get('originator') == 'codex_cli_rs' and meta.get('source') == 'cli')
+                and (meta.get('originator'), meta.get('source')) in CODEX_TERMINAL)
     except (OSError, ValueError, AttributeError):
         return False
 
