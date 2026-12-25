@@ -2317,17 +2317,16 @@ FETCH_TIMEOUT = 30  # seconds per connect/read of the plain-HTTP fallback
 FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5 MB page
 
 
-def _fetch_html(url, complete=False, budget=None):
+def _fetch_html(url, complete=False, *, budget):
     """One bounded, guarded HTML request, shared by the check and the fallback.
 
-    Every request has a total deadline (`budget`, FETCH_BUDGET unless the caller names one): name
+    Every request has a total deadline (`budget`, in seconds): name
     lookup, the connection, every redirect, the headers and the body all count against it, so a
     server that drips bytes just under the per-read timeout cannot hold `isle`. A request that runs
     out of time answers None (unknown), never partial text or partial evidence.
     """
     from urllib.request import HTTPRedirectHandler, Request
 
-    budget = FETCH_BUDGET if budget is None else budget
     deadline = time.monotonic() + budget
 
     def late():
@@ -2914,8 +2913,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                     check = _completeness_check(html, text)
             except Exception:  # DNS refusal, parser edge cases: an optional check never discards a page
                 check = {}
-            if info is not None:
-                info.update(check)
+            info.update(check)
             return text, 'defuddle', check.get('uyari')
         text = via_stdlib(url)
         if text:
@@ -2926,7 +2924,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
     return _section(body, 'Secim') or None, 'metin', None
 
 
-def _write_raw(path, text, encoding='utf-8', newline='\n'):
+def _write_raw(path, text):
     """Replace `.ham/<id>.md` on every system: a planted link there is replaced, never written through."""
     _atomic_text(path, text, '.yakala-ham-')
 
@@ -3060,7 +3058,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                     _confined_folder(vault, card['path'].parent)  # checked again right before writing
                     if raw_write:
                         _confined_folder(vault, raw_write[0].parent)
-                        _write_raw(*raw_write, encoding='utf-8', newline='\n')
+                        _write_raw(*raw_write)
                     write_card(card['path'], meta, body)
         except _LinkedFolder as exc:  # one linked folder must not stop the queue; nothing was written
             for key in ('ham', 'yontem', 'karakter'):
@@ -3862,8 +3860,7 @@ def _uia_address_bar(window, class_name):
         for obj in (element, uia):
             if obj:
                 _com_call(obj, 2)
-        if started >= 0:
-            ctypes.windll.ole32.CoUninitialize()
+        ctypes.windll.ole32.CoUninitialize()
 
 
 POST_PERMALINKS = (
