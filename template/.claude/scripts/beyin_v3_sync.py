@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, _near_visibility, effective_visibility, unread_due_date, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, _near_visibility, effective_visibility, _untrusted, unread_due_date, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -580,6 +580,23 @@ def _hides(line):
         return False
     metadata = {named[1].strip(' "\''): (named[2] or '').strip(' "\'')}
     return normalize_privacy_metadata(metadata)[0].get('visibility') == 'private' or bool(_unread_privacy_wish(metadata))
+
+
+def header_hides(text, allowed=('public', 'internal'), trust=False):
+    """Whether a note's header keeps it from this audience or asks for that, also when another line of
+    the header cannot be read. With `trust`, a source the header calls untrusted counts as well."""
+    try:
+        metadata = parse(text)[0]
+        return effective_visibility(metadata) not in allowed or trust and _untrusted(metadata)
+    except (ValueError, RecursionError) as exc:
+        if 'private' in allowed:
+            return False
+        if _PRIVACY_REFUSAL.match(str(exc)):
+            return True
+    lines = text.lstrip('\ufeff').splitlines()[1:]
+    lines = lines[:next((i for i, line in enumerate(lines) if line.strip() == '---'), len(lines))]
+    pieces = [piece for line in lines for piece in (line, *re.split(r'[,{}]', line))]  # YAML lines and JSON pairs
+    return any(_hides(piece) or trust and re.fullmatch(r'\W*trust\W+untrusted\W*', _plain(piece)) for piece in pieces)
 
 
 def _outside_wish(text, body):
@@ -2931,7 +2948,6 @@ class SyncEngine:
         import beyin_v3_projections as projections
         if not hasattr(projections, 'private_ref_marker'):  # interrupted upgrade
             return
-        from beyin_v3 import _untrusted
         excluded_raw, report = index_exclusions(self.state, self.root)
         excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
         root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)

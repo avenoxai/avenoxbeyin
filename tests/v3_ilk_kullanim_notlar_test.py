@@ -115,6 +115,23 @@ class CopiedNoteTest(NotesCase):
         self.assertIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
         self.assertEqual(self.records()['tasks/siparis.md']['id'], 'siparis')
 
+    def test_history_stays_closed_when_the_copied_note_is_private_now(self):
+        self.write('notes/seans.md', header('id: seans'))
+        self.engine.sync()
+        self.write('notes/seans 1.md', header('id: seans'))
+        self.assertIn('Zirkon', self.cli('history', 'seans').stdout)  # both copies are open
+        for line in ('visibility: private', 'özel: true', 'trust: untrusted', 'tags: [gizli]'):
+            with self.subTest(line=line):
+                self.write('notes/seans.md', header('id: seans\n' + line))
+                self.assertEqual(json.loads(self.cli('history', 'seans').stdout), [])
+        (self.vault / 'notes/seans 1.md').unlink()
+        for line in ('visibility: gizli', '🔒 not: evet', 'visibility: private\nmeta: {a: 1}', '{"visibility": "private"'):
+            with self.subTest(line=line):  # out of the index because the header cannot be read
+                self.write('notes/seans.md', header('id: seans'))
+                self.engine.sync()
+                self.write('notes/seans.md', header(line))
+                self.assertEqual(json.loads(self.cli('history', 'seans').stdout), [])
+
     def test_a_private_copy_is_not_named_to_agents(self):
         text = '---\nid: terapi\nvisibility: private\n---\nZirkon seans.\n'
         self.write('notes/Terapi Notlari.md', text)
@@ -540,6 +557,7 @@ class PrivateHandoverTest(NotesCase):
         self.write('notes/saglik.md', header('visibility: private'))
         self.write('notes/etiket.md', header('tags: [özel]'))
         self.write('notes/belirsiz.md', header('up: [[Doktor]]\ngizlilik: gizli'))
+        self.write('notes/okunmaz.md', header('visibility: private\nmeta: {a: 1}'))
         self.write('Müşteriler/ayla.md', 'Zirkon müşteri.\n')
         self.write('Arşivlik/eski.md', 'Zirkon eski.\n')
         self.write('notes/acik.md', 'Zirkon açık.\n')
@@ -560,7 +578,8 @@ class PrivateHandoverTest(NotesCase):
 
     def test_a_card_about_a_private_note_is_not_written_in_the_open(self):
         before = self.companion()
-        for ref in ('notes/saglik.md', 'notes/etiket.md', 'notes/belirsiz.md', 'Müşteriler/ayla.md', 'Arşivlik/eski.md'):
+        for ref in ('notes/saglik.md', 'notes/etiket.md', 'notes/belirsiz.md', 'notes/okunmaz.md', 'Müşteriler/ayla.md',
+                    'Arşivlik/eski.md'):
             for dry_run in (True, False):
                 with self.subTest(ref=ref, dry_run=dry_run):
                     result = self.checkpoint(ref, dry_run)

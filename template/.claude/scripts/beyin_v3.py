@@ -2623,12 +2623,24 @@ class MemoryStore:
                     return []
             except (ValueError, OSError, TypeError):
                 return []
+        elif self._hidden_since(boundary.get("source"), allowed):
+            return []
         # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
                  "record": dict(record, remote_allowed=False) if local_only else record}
                 for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
                 row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
+
+    def _hidden_since(self, source, allowed):
+        """Whether the note of a record that left the index is still there and now hides itself. A copied
+        id or an unreadable header drops the record with its last open snapshot, so the note is asked."""
+        from beyin_v3_sync import header_hides
+        try:
+            text = (self.vault_root / self._source(source)).read_text(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            return False  # deleted: the audit trail stays
+        return header_hides(text, allowed, trust=True)
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()

@@ -480,11 +480,10 @@ def _withheld_refs(vault, state, refs):
     want to, and anything in a sensitive folder or one the user keeps out of the index."""
     if not refs:
         return []
-    from beyin_v3 import effective_visibility
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
     from beyin_v3_source_paths import EXCLUDED_DIRS
-    from beyin_v3_sync import _PRIVACY_REFUSAL, parse
+    from beyin_v3_sync import header_hides
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
@@ -494,11 +493,9 @@ def _withheld_refs(vault, state, refs):
             source = path.relative_to(vault).as_posix()
             hidden = sensitive_source(source) or path_excluded(source, names, root_names)
             if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
-                hidden = effective_visibility(parse(path.read_text(encoding="utf-8"))[0]) not in ("public", "internal")
-        except ValueError as exc:  # also a path outside the vault and bytes that are not UTF-8
-            hidden = bool(_PRIVACY_REFUSAL.match(str(exc)))
-        except (OSError, TypeError, RecursionError):
-            continue  # the receipt step says what is wrong with this ref
+                hidden = header_hides(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):  # missing, or outside the vault: its own step says so
+            continue
         if hidden:
             withheld.append(ref)
     return withheld
