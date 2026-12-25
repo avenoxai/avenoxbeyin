@@ -25,6 +25,8 @@ Plan dosya yollarını ve yapılacak işlemi gösterir. Mevcut talimatlar deği�
 
 Kurucu, satır sonları bütünüyle LF veya CRLF olan yönetilen `AGENTS.md` bloğunu ve `SKILL.md` dosyalarını tanır. `--install --replace` mevcut satır sonlarını korur.
 
+3.33.0 ve önceki sürümler bu dosyalara komutları `python` ile yazıyordu. macOS'ta ve çoğu Linux'ta bu ad yoktur ve komut `command not found` ile biter. Güncellemeden sonra aynı `--install` komutunu her ajan klasörü için bir kez daha çalıştır: blok ve beceriler `python3` (Windows için `py -3`) yazan metinle yenilenir. Kaldırma ve devir eski metni de tanır.
+
 Blok ve beceriler mutlak kasa veya çalışma alanı yolu içermez. Ajan, oturumda verilen kasa yolunu kullanır. Sahiplik işareti kasa yolunun özetidir. İkinci bir kasaya devir veya kasa taşındıktan sonra yeniden bağlama için yeni kasadan önce `--print-config --replace`, ardından `--install --replace` çalıştır. Devir yalnız tanınan kurucu şablonlarına uygulanır. Düzenlenmiş beceriler korunur. Önceki deneme sürümünün sahiplik bilgisi içermeyen bloğunu aşağıdaki elle temizleme adımlarıyla incele.
 
 Kurulum, plan ve kaldırma tüm hedefleri önceden denetler. Kasanın içini, kasayı kapsayan dizinleri, geniş kapsamlı kökleri, sembolik bağlantı ve junction içeren yolları reddeder. `AGENTS.md` değişecekse önce mevcut baytlar aynı klasörde `AGENTS.md.bak` veya numaralı bir yedeğe yazılır. Yedekler kişisel ajan talimatları içerebilir. Paylaşıma açmadan önce bunları ve varsa eski deneme sürümünün kaydettiği mutlak yolları gözden geçir.
@@ -44,14 +46,14 @@ Varsayılan sonuç `db_status: skipped` olur. Verilen yolda dosya yoksa sonuç `
 ## Güncelleme, kaldırma ve geri alma
 
 1. Güncelleme sonrası kasa kökünden `context --harness openbot` komutunu dene. Dış ajan klasörlerine köprü kurmak ayrı bir işlemdir.
-2. OpenBot desteği olmayan bir sürüme dönmeden önce, köprüyü kuran kasanın güncel CLI'ı ile **her** dış ajan klasöründen kaldır.
+2. OpenBot desteği olmayan bir sürüme ya da 3.33.0 veya öncesine dönmeden önce, köprüyü kuran kasanın güncel CLI'ı ile **her** dış ajan klasöründen kaldır. 3.33.0 ve öncesi yenilenmiş bloğu tanımaz, hiçbir dosyaya dokunmadan durur.
 
    ```sh
    python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --uninstall
    python3 beyin.py rollback
    ```
 
-3. Geri alma daha önce yapıldıysa eski CLI dış köprüyü tanımaz. Aynı kasayı destekli sürüme yeniden güncelleyip kaldırma komutunu çalıştırabilir ve sonra geri dönebilirsin. Elle temizlemek için önce `AGENTS.md` ile `.bak` dosyasını karşılaştır. Yalnız `<!-- beyin-v3-openbot:start -->` ile `<!-- beyin-v3-openbot:end -->` arasındaki bloğu ve kurulumun eklediği satır ayraçlarını kaldır. İlk kurulum sonrasında eklenen kullanıcı metnini koru. Yukarıdaki iki `SKILL.md` dosyasını ayrı ayrı incele. Yalnız tamamı kurucuya ait, `beyin-v3-openbot-skill` işaretli kopyaları kaldır. Boş dizinler ve yedekler kalabilir. Ayrı kurulan sağlayıcı köprüsünün kendi kaldırma komutu vardır.
+3. Geri alma daha önce yapıldıysa eski CLI dış köprüyü ya da yenilenmiş bloğunu tanımaz. Aynı kasayı destekli sürüme yeniden güncelleyip kaldırma komutunu çalıştırabilir ve sonra geri dönebilirsin. Elle temizlemek için önce `AGENTS.md` ile `.bak` dosyasını karşılaştır. Yalnız `<!-- beyin-v3-openbot:start -->` ile `<!-- beyin-v3-openbot:end -->` arasındaki bloğu ve kurulumun eklediği satır ayraçlarını kaldır. İlk kurulum sonrasında eklenen kullanıcı metnini koru. Yukarıdaki iki `SKILL.md` dosyasını ayrı ayrı incele. Yalnız tamamı kurucuya ait, `beyin-v3-openbot-skill` işaretli kopyaları kaldır. Boş dizinler ve yedekler kalabilir. Ayrı kurulan sağlayıcı köprüsünün kendi kaldırma komutu vardır.
 4. Eski CLI ile `sync` çalıştır. Kullanıcı notları ve makbuz kaynakları yerinde kalır.
 
 Olağan yazma hatasında kurucu bu işlemde değiştirdiği dosyaları geri yükler. İşlem veya makine aniden kapanırsa açık bir kurulum kalabilir. Çalışan başka bir köprü işlemi olmadığını doğrula, hedeflerle yedekleri karşılaştır ve yalnız yarım kalan işleme ait `.beyin-openbot.lock` dosyasını kaldır. Ardından aynı kasayla planı kontrol edip kurulumu veya kaldırmayı yeniden çalıştır.
