@@ -129,8 +129,7 @@ class TimeAndDrawingTest(unittest.TestCase):
         self.assertEqual(len(frames), 3)
         self.assertTrue(all(len(f) == 96 * 54 * 3 for f in frames))
         self.assertNotEqual(frames[0], frames[1])  # 0:59 then 1:00
-        canvas = kg.Tuval(96, 54, taban=frames[0])
-        lit = sum(1 for y in range(54) for x in range(96) if canvas.piksel(x, y) == kg.SAAT_YAZI)
+        lit = sum(tuple(frames[0][i:i + 3]) == kg.SAAT_YAZI for i in range(0, len(frames[0]), 3))
         self.assertGreater(lit, 50)
         with self.assertRaises(ValueError):
             kg.Tuval(10, 10).yazi("Q", 0, 0, 1, (255, 255, 255))

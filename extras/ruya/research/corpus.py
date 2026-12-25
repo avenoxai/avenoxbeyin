@@ -1218,7 +1218,7 @@ class Corpus(Permissions):
     def _identities(self):
         return self.identities(self.index_path.parent)
 
-    def remote_reason(self, rel, area, metadata, raw_text, raw_hash, record, policy_context, *, links=()):
+    def remote_reason(self, rel, area, metadata, raw_text, raw_hash, record, policy_context):
         gate, scopes, error = policy_context
         if error:
             return error
@@ -1297,7 +1297,7 @@ class Corpus(Permissions):
         combined = dict(record or {}, **meta)
         links = note_links(text)
         reason = ("local_record" if synthetic else "unusable_frontmatter" if invalid else
-                  self.remote_reason(rel, area, meta, text, raw_hash, record, policy_context, links=links))
+                  self.remote_reason(rel, area, meta, text, raw_hash, record, policy_context))
         if area in {"runtime", "receipt", "daily", "connections"} or rel.startswith("."):
             derived = True
         else:
@@ -1650,16 +1650,14 @@ class Corpus(Permissions):
             return set()
         return {row[0] for row in self.db.execute("SELECT id FROM remote_terms")}
 
-    def chunks(self, remote=False):
-        session = self.remote_session() if remote else None
+    def chunks(self):
         for doc in self.db.execute("SELECT * FROM docs ORDER BY locator"):
-            lines = self._live_remote(doc, session) if remote else self._source_now(doc)
+            lines = self._source_now(doc)
             if lines is None:
                 continue
             for row in self.db.execute("SELECT * FROM fragments WHERE doc_id=? ORDER BY start,offset",
                                        (doc["id"],)):
-                chunk = self._chunk(doc, row, lines)
-                yield self._safe_chunk(chunk, lines, session) if remote else chunk
+                yield self._chunk(doc, row, lines)
 
     def open_text(self):
         """Passage text as a prompt could show it now, by ID. The local E5 worker gets nothing else."""

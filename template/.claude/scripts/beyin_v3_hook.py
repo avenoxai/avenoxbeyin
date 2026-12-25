@@ -653,16 +653,6 @@ def _get_session_receipt(database, harness, session, since, own_id=None):
     return receipts[0] if receipts else None
 
 
-def _has_declared_learning(summary):
-    from beyin_v3_learning import receipt_learning
-    return receipt_learning(summary)[0] == 'declared'
-
-
-def _is_bare_no_learning(summary):
-    from beyin_v3_learning import receipt_learning
-    return receipt_learning(summary)[0] == 'bare_none'
-
-
 def _has_staged_candidates(state, session, since):
     """Candidates staged in this edit window; an older entry must not answer for a new session."""
     try:

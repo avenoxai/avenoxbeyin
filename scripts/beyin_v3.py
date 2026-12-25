@@ -92,7 +92,7 @@ _ENV_BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e
 _ENV_VALUE_MAX_LEN = 64
 
 
-def _sanitize_env_value(raw: str, max_len: int = _ENV_VALUE_MAX_LEN) -> str:
+def _sanitize_env_value(raw: str) -> str:
     """Strip control/bidi/line-break chars and bound length for safe JSON and terminal output."""
     cleaned = "".join(
         " " if ch in "\r\n\t\u2028\u2029\x85" else
@@ -102,8 +102,8 @@ def _sanitize_env_value(raw: str, max_len: int = _ENV_VALUE_MAX_LEN) -> str:
     cleaned = " ".join(cleaned.split())
     if not cleaned:
         return "?"
-    if len(cleaned) > max_len:
-        return cleaned[:max_len - 3] + "..."
+    if len(cleaned) > _ENV_VALUE_MAX_LEN:
+        return cleaned[:_ENV_VALUE_MAX_LEN - 3] + "..."
     return cleaned
 
 
@@ -777,9 +777,7 @@ JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title an
 JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
                    "600 characters (from any section) of up to 8 candidate internal/public notes to the local Laya server, one request per note. "
                    "Private notes are never sent. Laya is shadow-only: its scores are only logged and never change the context.")
-JEV_WARNING = "TYPESAFE_API_KEY is not set; calls degrade to local results."
 # OpenRouter is used only when saved with --provider openrouter; a missing key never switches providers.
-OPENROUTER_WARNING = "OPENROUTER_API_KEY is not set; calls degrade to local results."
 OPENROUTER_NOTICE = ("provider openrouter (chosen with --provider openrouter): the prompt and candidate note titles and "
                      "excerpts go to {endpoint} (OpenRouter Decisions API, alpha), which forwards them to TypeSafe; "
                      "model {model}; key OPENROUTER_API_KEY.")
@@ -1384,7 +1382,6 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
 
 def _hook_commands(argv):
     """Build POSIX and Windows command strings for hook invocations."""
-    import base64
     import shlex
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
@@ -1525,7 +1522,6 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             launcher_script = Path(__file__).resolve().parents[1] / "template/.claude/scripts/beyin_v3_launchers.py"
     if launcher_script.is_file():
         try:
-            import importlib.util
             spec = importlib.util.spec_from_file_location("beyin_reconcile_launchers", launcher_script)
             lmod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(lmod)
@@ -1761,64 +1757,34 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except (OSError, ValueError, UnicodeError):
             pass
 
-    for lname, expected_bytes in planned_launchers.items():
-        lpath = vault / lname
-        if not lpath.is_file():
+    planned = [("launcher", *item) for item in planned_launchers.items()]
+    planned += [("adapter", *item) for item in planned_adapters.items()]
+    for kind, name, expected_bytes in planned:
+        path = vault / name
+        if not path.is_file():
             continue
         try:
-            original_bytes = lpath.read_bytes()
-            baseline = launcher_baselines.get(lname)
+            original_bytes = path.read_bytes()
+            baseline = launcher_baselines.get(name)
             if baseline is None or original_bytes.replace(b"\r\n", b"\n") != baseline.replace(b"\r\n", b"\n"):
-                continue  # A user-edited launcher remains user-owned, including with --force.
+                continue  # A user-edited launcher or adapter remains user-owned, including with --force.
             if original_bytes != expected_bytes or force:
-                if lpath.read_bytes() != original_bytes:
-                    raise RuntimeError("Launcher changed during reconciliation; preserved")
-                backup_path = _backup_hook_file(lpath, original_bytes)
-                _local_hook_file(vault, lpath)
-                _write_unchanged(lpath, original_bytes, expected_bytes, "Launcher changed after backup; preserved")
-                reconciled_originals[lname] = original_bytes
+                if path.read_bytes() != original_bytes:
+                    raise RuntimeError(kind.capitalize() + " changed during reconciliation; preserved")
+                backup_path = _backup_hook_file(path, original_bytes)
+                _local_hook_file(vault, path)
+                _write_unchanged(path, original_bytes, expected_bytes, kind.capitalize() + " changed after backup; preserved")
+                reconciled_originals[name] = original_bytes
                 reconciled_files.append({
-                    "file": lname,
+                    "file": name,
                     "backup": str(backup_path.relative_to(vault).as_posix()),
                     "reconciled": 1,
                     "changes": [{
-                        "event": "launcher",
+                        "event": kind,
                         "old_command": "",
                         "new_command": "",
-                        "old_summary": lname,
-                        "new_summary": lname,
-                    }],
-                })
-                total_reconciled += 1
-        except OSError:
-            pass
-
-    for aname, expected_bytes in planned_adapters.items():
-        apath = vault / aname
-        if not apath.is_file():
-            continue
-        try:
-            original_bytes = apath.read_bytes()
-            baseline = launcher_baselines.get(aname)
-            if baseline is None or original_bytes.replace(b"\r\n", b"\n") != baseline.replace(b"\r\n", b"\n"):
-                continue  # A user-edited adapter remains user-owned, including with --force.
-            if original_bytes != expected_bytes or force:
-                if apath.read_bytes() != original_bytes:
-                    raise RuntimeError("Adapter changed during reconciliation; preserved")
-                backup_path = _backup_hook_file(apath, original_bytes)
-                _local_hook_file(vault, apath)
-                _write_unchanged(apath, original_bytes, expected_bytes, "Adapter changed after backup; preserved")
-                reconciled_originals[aname] = original_bytes
-                reconciled_files.append({
-                    "file": aname,
-                    "backup": str(backup_path.relative_to(vault).as_posix()),
-                    "reconciled": 1,
-                    "changes": [{
-                        "event": "adapter",
-                        "old_command": "",
-                        "new_command": "",
-                        "old_summary": aname,
-                        "new_summary": aname,
+                        "old_summary": name,
+                        "new_summary": name,
                     }],
                 })
                 total_reconciled += 1
@@ -1991,7 +1957,7 @@ def read_summary(path):
         return stream.read()
 
 
-def _read_input(args, option, kind):
+def _read_input(args, kind):
     """Read one input exactly as its command does; the command then uses this value, never a second read."""
     if kind == "json":
         return read_json(args.file if args.file is not None else "-")
@@ -2091,7 +2057,7 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
     for option, kind in kinds.items():
         if found:
             break
-        inputs[option] = value = _read_input(args, option, kind)
+        inputs[option] = value = _read_input(args, kind)
         label = "stdin" if getattr(args, option[2:].replace("-", "_")) in (None, "-") else option
         found = secret_field(value, state, "" if isinstance(value, dict) else label)
     if found:
@@ -4486,8 +4452,6 @@ def main(argv=None, return_result=False, outside_check=True):
             if also is not None and also.strip():
                 params["also"] = also
             if args.list_mode:
-                if args.jev:
-                    raise ValueError("--list is only available for local context")
                 if explicit_share is not None:
                     raise ValueError("--share cannot be combined with --list")
                 params["list_mode"] = True

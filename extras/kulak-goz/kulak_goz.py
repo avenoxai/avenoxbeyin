@@ -266,10 +266,6 @@ class Tuval:
     def ortala(self, metin, olcek, renk):
         self.yazi(metin, (self.en - yazi_eni(metin, olcek)) // 2, (self.boy - 7 * olcek) // 2, olcek, renk)
 
-    def piksel(self, x, y):
-        i = (y * self.en + x) * 3
-        return tuple(self.veri[i:i + 3])
-
     def bytes(self):
         return bytes(self.veri)
 

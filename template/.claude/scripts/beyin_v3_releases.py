@@ -55,7 +55,6 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
         return lambda read: read
 
 OFFICIAL = 'https://api.github.com/repos/avenoxai/avenoxbeyin/releases/latest'
-WEB = 'https://github.com/avenoxai/avenoxbeyin/releases/'
 # Exact official repository slugs. A GitHub rename (avenoxai/avenoxbeyin -> avenoxai/beyin)
 # keeps the old API URL working through a redirect, but the API then reports asset URLs under
 # the new name. Both names are accepted, nothing broader: the old name must never be recreated.

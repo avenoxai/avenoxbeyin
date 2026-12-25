@@ -13,8 +13,6 @@ from beyin_v3_hygiene import (
     fold,
     sensitive_excluded,
     companion_names,
-    INBOX_WORDS,
-    _inbox_folder,
     CODE_DIRS,
     inbox_report,
     read_head,
@@ -26,7 +24,7 @@ DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d
 
 def _is_safe_file(path: Path, onerror=None) -> bool:
     name = path.name
-    if name.startswith('.') or name.endswith('~') or name == '.gitkeep':
+    if name.startswith('.') or name.endswith('~'):
         return False
     if onerror is not None:
         try:
@@ -174,7 +172,7 @@ def _path_key(path: Path) -> tuple:
             return (str(path).lower(),)
 
 
-def _find_top_matching_dirs(vault: Path, matcher, extra_exact: tuple[str, ...] = (), onerror=None) -> list[Path]:
+def _find_top_matching_dirs(vault: Path, matcher, onerror=None) -> list[Path]:
     vault = Path(vault).resolve()
     matched = []
     seen = set()
@@ -190,7 +188,7 @@ def _find_top_matching_dirs(vault: Path, matcher, extra_exact: tuple[str, ...] =
         if name.startswith('.') or sensitive_excluded(name) or name in CODE_DIRS:
             continue
         folded = fold(name)
-        matches = matcher(name, folded) or folded in extra_exact
+        matches = matcher(name, folded)
         if onerror is not None and not matches:
             continue
         try:
@@ -380,8 +378,6 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     open_tasks = []
     stale_tasks = []
     undated_tasks = []
-    seen_dirs = set()
-    task_folders = []
     seen_files = set()
 
     # Only exception classes leave this scanner: unreadable source names or raw
@@ -395,15 +391,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
         return (dir_key(name) not in excluded and dir_key(name) not in root_excluded
                 and ('task' in folded or 'gorev' in folded))
 
-    for folder in _find_top_matching_dirs(vault, is_task_dir, onerror=scan_error):
-        try:
-            res = folder.resolve()
-            key = _path_key(res)
-            if key not in seen_dirs:
-                seen_dirs.add(key)
-                task_folders.append(res)
-        except OSError as exc:
-            scan_error(exc)
+    task_folders = _find_top_matching_dirs(vault, is_task_dir, onerror=scan_error)
+    seen_dirs = {_path_key(folder) for folder in task_folders}
 
     for starter in ('tasks', '500-Tasks', 'Görevler', '✅ 500-Tasks'):
         if dir_key(starter) in excluded or dir_key(starter) in root_excluded:
@@ -752,25 +741,13 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
     vault = Path(vault).resolve()
     excluded, root_excluded = _scan_exclusion_keys(vault, state)
     recent_items = []
-    seen_dirs = set()
-    knowledge_folders = []
     seen_files = set()
 
     def is_knowledge_dir(name: str, folded: str) -> bool:
         return 'knowledge' in folded or 'bilgi' in folded or 'decision' in folded or 'karar' in folded
 
-    for folder in _find_top_matching_dirs(
-        vault, is_knowledge_dir,
-        extra_exact=('knowledge', '500-knowledge', 'decisions', 'bilgiler', 'kararlar')
-    ):
-        try:
-            res = folder.resolve()
-            key = _path_key(res)
-            if key not in seen_dirs:
-                seen_dirs.add(key)
-                knowledge_folders.append(res)
-        except OSError:
-            pass
+    knowledge_folders = _find_top_matching_dirs(vault, is_knowledge_dir)
+    seen_dirs = {_path_key(folder) for folder in knowledge_folders}
 
     for starter in ('knowledge', '🧠 500-Knowledge', '500-Knowledge', 'decisions'):
         f = vault / starter
@@ -981,19 +958,12 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
     return info
 
 
-def generate_recommendations(inbox: dict, tasks: dict, digest: dict, companion: dict, vault: Path | None = None, has_yakala: bool | None = None, threads: dict | None = None) -> list[str]:
+def generate_recommendations(inbox: dict, tasks: dict, digest: dict, companion: dict, threads: dict | None = None) -> list[str]:
     recs = []
     if tasks.get('status') == 'partial':
         recs.append('Gorev taramasi eksik; sayilar yalniz okunabilen kaynaklari kapsiyor. Dosya/klasor erisimini kontrol edip triage komutunu yeniden calistirin.')
     if inbox.get('count', 0) > 0:
-        yakala_ready = has_yakala if has_yakala is not None else inbox.get('has_yakala', False)
-        if not yakala_ready and vault is not None:
-            try:
-                v = Path(vault)
-                yakala_ready = any((v / p / 'SKILL.md').is_file() for p in ('.agents/skills/beyin-yakala', '.claude/skills/beyin-yakala', '.kiro/skills/beyin-yakala'))
-            except OSError:
-                yakala_ready = False
-        if yakala_ready:
+        if inbox.get('has_yakala', False):
             recs.append(
                 f"Gelen kutusunda bekleyen {inbox['count']} kaynak var. Kalici bilgi notlarina donusturmek icin 'beyin-yakala' kullanin."
             )
@@ -1047,7 +1017,7 @@ def triage(
     digest_report = scan_knowledge_digest(vault, now_ts, digest_days=digest_days, state=state)
     companion_report = scan_companion(vault, state, now=now_ts)
     threads_report = scan_stale_threads(vault, now_ts, stale_days=stale_days, state=state)
-    recs = generate_recommendations(inbox_report_res, tasks_report, digest_report, companion_report, vault=vault, threads=threads_report)
+    recs = generate_recommendations(inbox_report_res, tasks_report, digest_report, companion_report, threads=threads_report)
     if review and review.get('due_count', 0):
         recs.append(f"{review['due_count']} notun yeniden bakma tarihi (review_at) geldi; kaynaklari gozden gecirin. Bu bir gorev veya otomatik terfi degildir.")
 

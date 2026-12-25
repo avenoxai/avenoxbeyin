@@ -887,36 +887,6 @@ _HOOK_FILE_CLIENTS = {
 }
 
 
-def _client_detail_notes(details):
-    """Collect explicit error/warning text from a lifecycle entry, if present."""
-    notes = []
-    for key in ('error', 'warning'):
-        value = details.get(key)
-        if isinstance(value, str):
-            stripped = value.strip()
-            if stripped:
-                notes.append(plain_text(stripped))
-        elif value is True:
-            notes.append('hata' if key == 'error' else 'uyarı')
-        elif value and not isinstance(value, bool):
-            notes.append(plain_text(value))
-    for key in ('errors', 'warnings'):
-        items = details.get(key)
-        if isinstance(items, (list, tuple)):
-            for item in items:
-                if isinstance(item, str):
-                    stripped = item.strip()
-                    if stripped:
-                        notes.append(plain_text(stripped))
-                elif item and not isinstance(item, bool):
-                    notes.append(plain_text(item))
-        elif isinstance(items, str):
-            stripped = items.strip()
-            if stripped:
-                notes.append(plain_text(stripped))
-    return list(dict.fromkeys(notes))
-
-
 def _client_doctor_issues(result):
     """Map client names to active hook/config warnings reported elsewhere in doctor."""
     issues = {}
@@ -926,14 +896,6 @@ def _client_doctor_issues(result):
             bucket = issues.setdefault(client, [])
             if reason not in bucket:
                 bucket.append(reason)
-
-    hook_error = result.get('hook-error.json')
-    if isinstance(hook_error, dict):
-        client = hook_error.get('harness') or hook_error.get('client')
-        err = hook_error.get('error') or hook_error.get('message')
-        if isinstance(err, str):
-            err = err.strip()
-        add(client, 'kanca hatası: ' + plain_text(err) if err else 'kanca hatası')
 
     paths = result.get('hook_paths')
     if isinstance(paths, dict) and paths.get('status') == 'stale':
@@ -1029,9 +991,6 @@ def lifecycle_lines(result):
     status_labels = {
         'observed_metadata': 'olay görüldü',
         'never_seen': 'henüz oturum gözlenmedi',
-        'error': 'hata',
-        'warning': 'uyarı',
-        'needs_attention': 'kontrol gerekiyor',
     }
     lines = []
     unused = []
@@ -1041,9 +1000,7 @@ def lifecycle_lines(result):
         client_status = details.get('status')
         if not isinstance(client_status, str) or not client_status:
             client_status = 'never_seen'
-        detail_notes = _client_detail_notes(details)
-        extra_notes = [note for note in doctor_issues.get(name, ()) if note not in detail_notes]
-        notes = detail_notes + extra_notes
+        notes = doctor_issues.get(name)
         events = details.get('events')
         has_events = isinstance(events, (list, tuple)) and any(events)
         if client_status == 'never_seen' and not notes and not has_events:
@@ -2672,12 +2629,6 @@ def _refuse_other_vaults_state(cli, vault, state):
         raise ValueError('Bu state klasoru baska bir kasaya ait, hicbir sey yazilmadi: ' + str(state) +
                          '. Kasa tasindiysa kurucuyu ayni --state ve --rebind-state ile calistirin; degilse bos '
                          'bir klasor ya da bu kasanin klasorunu verin.')
-
-
-def _extract_command(argv):
-    """Extract the subcommand after leading global options, defaulting to 'doctor'."""
-    command, _ = _scan_leading_argv(argv)
-    return command if command is not None else 'doctor'
 
 
 def _print_version(as_json):

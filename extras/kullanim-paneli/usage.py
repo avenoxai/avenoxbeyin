@@ -291,7 +291,7 @@ def _instruction_chars(files):
     return total
 
 
-def parse_file(path, session, project, agent_type):
+def parse_file(path, agent_type):
     """Bir transkripti satır satır okuyup metinsiz metrikleri döndürür; hiçbir şey yazmaz.
 
     Bozuk, aşırı derin ya da beklenmeyen türde alan taşıyan satır yalnız kendisi atlanır."""
@@ -451,7 +451,7 @@ def ingest(state, projects_dir=None):
             if known.get(f) == (st.st_mtime, st.st_size):
                 continue
             try:
-                data = parse_file(path, session, project, agent_type)
+                data = parse_file(path, agent_type)
             except Exception:
                 # Bir dosyanın okunamaması ya da beklenmeyen bozukluğu diğer transkriptleri durdurmaz;
                 # dosya kaydedilmediği için sonraki taramada yeniden denenir.

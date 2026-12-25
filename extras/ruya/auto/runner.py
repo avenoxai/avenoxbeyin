@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from datetime import date, datetime, timezone, timedelta, time
 from contextlib import contextmanager
-import hashlib, os, sys, json, uuid, re, argparse
+import hashlib, os, sys, json, re, argparse
 
 HERE = Path(__file__).resolve().parent
 V3 = HERE.parent / "research"

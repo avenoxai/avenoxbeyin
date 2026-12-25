@@ -363,7 +363,7 @@ def _validate_package(package):
         return manifest, files
 
 
-def _download(directory, with_metadata=False):
+def _download(directory):
     import beyin_v3_releases as releases
     metadata, tag = releases.fetch_metadata()
     if metadata is None: raise ValueError('release metadata missing')
@@ -387,9 +387,7 @@ def _download(directory, with_metadata=False):
         raise ValueError('release package has no external checksum')
     path = Path(directory) / metadata['asset_name']
     path.write_bytes(data)
-    if with_metadata:
-        return path, metadata['version'], metadata, tag
-    return path, metadata['version']
+    return path, metadata['version'], metadata, tag
 
 
 @contextmanager
@@ -1046,7 +1044,7 @@ def update(vault, state, package=None, check=False, *, preview=False):
         expected = None
         release_meta = None
         release_tag = None
-        if package is None: package, expected, release_meta, release_tag = _download(temporary, with_metadata=True)
+        if package is None: package, expected, release_meta, release_tag = _download(temporary)
         manifest, files = validate_package(package)
         if expected and manifest['version'] != expected: raise ValueError('release tag/package mismatch')
         stage = Path(temporary) / 'package'

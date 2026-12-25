@@ -450,8 +450,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                         try:target.symlink_to(os.path.relpath(source,target.parent),target_is_directory=True)
                         except OSError:_copy(source,target,None,vault,cache=cache)
                     else:_copy(source,target,current,vault,cache=cache)
-                if h:
-                    db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h;result['synced'].append(name)
+                db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h;result['synced'].append(name)
             except SkillTooLarge:
                 # Left as it is, never read whole or copied; the reason stays visible.
                 result['unmanaged'].append(name);result.setdefault('too_large',[]).append(name)

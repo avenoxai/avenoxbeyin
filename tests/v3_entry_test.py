@@ -701,10 +701,10 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_extract_command_skips_leading_global_options(self):
-        entry = self.load_entry_module('v3_entry_extract_cmd')
+    def test_leading_scan_skips_leading_global_options(self):
+        entry = self.load_entry_module('v3_entry_leading_scan')
         cases = (
-            ([], 'doctor'),
+            ([], None),
             (['doctor'], 'doctor'),
             (['--vault', '/v', 'doctor'], 'doctor'),
             (['--vault=/v', 'doctor'], 'doctor'),
@@ -713,22 +713,22 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
             (['--json', '--vault', '/v', 'note-read', 'notes/a.md'], 'note-read'),
             (['--human', '--vault=/v', 'note-edit', '--file', '-'], 'note-edit'),
             (['--vault', '/v', '--human', 'homepage-create', '--file', 'req.json'], 'homepage-create'),
-            (['--vault', '/v'], 'doctor'),
-            (['--vault=/v', '--state=/s'], 'doctor'),
-            (['--vault', 'note-read'], 'doctor'),
+            (['--vault', '/v'], None),
+            (['--vault=/v', '--state=/s'], None),
+            (['--vault', 'note-read'], None),
             (['--vault', 'doctor', 'triage'], 'triage'),
             (['--vault', '/v', '--', 'note-read', 'notes/a.md'], 'note-read'),
             (['--', 'triage'], 'triage'),
-            (['--'], 'doctor'),
-            (['-h'], 'doctor'),
-            (['--help'], 'doctor'),
-            (['--version'], 'doctor'),
-            (['--vault'], 'doctor'),
-            (['--state'], 'doctor'),
+            (['--'], None),
+            (['-h'], None),
+            (['--help'], None),
+            (['--version'], None),
+            (['--vault'], None),
+            (['--state'], None),
         )
         for argv, expected in cases:
             with self.subTest(argv=argv):
-                self.assertEqual(entry._extract_command(argv), expected)
+                self.assertEqual(entry._scan_leading_argv(argv)[0], expected)
 
     def test_vault_before_doctor_matches_direct_human_output(self):
         direct = self.run_entry('doctor', '--human')

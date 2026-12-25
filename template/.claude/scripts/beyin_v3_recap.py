@@ -45,12 +45,6 @@ _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)',
 # The `(kart: …; arşiv: …)` source note companion-compact adds to an open item it carries.
 _CARRIED_FROM = re.compile(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
 
-_CLOSED_STATUSES = frozenset({
-    'done', 'cancelled', 'canceled', 'kapandi', 'kapali', 'completed',
-    'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved',
-    'archived', 'arsivlendi',
-})
-
 _STATUS_TR = {
     'waiting': 'beklemede',
     'blocked': 'engelli',
@@ -355,7 +349,7 @@ def _parse_iso_day(raw) -> date | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
+        from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
@@ -366,7 +360,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     except Exception:
         return [], [], True
 
-    closed_statuses = _CLOSED_STATUSES | RETIRED_STATUSES
+    closed_statuses = CLOSED_TASK_STATUSES | RETIRED_STATUSES
     open_tasks = []
     overdue_tasks = []
     seen_sources = set()

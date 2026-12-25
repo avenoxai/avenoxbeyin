@@ -532,13 +532,6 @@ def _names_vault(prefix, vault, resolve=True):
         return False
 
 
-def _gone(path):
-    try:
-        return not os.path.lexists(path)
-    except (OSError, ValueError):
-        return False
-
-
 def beyin_runner(text, vault, kept=(), legacy=True, resolve=True):
     """The Beyin runner a hook command starts: (path, True) when it is this vault's, (path, False)
     for a stale one of another location, None for any other command.
@@ -593,9 +586,9 @@ def managed_handler(handler, previous, kept=(), vault=None, foreign=None, resolv
     return found is not None
 
 
-def encoded_beyin_hook(handler, vault=None, foreign=None, resolve=True):
+def encoded_beyin_hook(handler, vault=None, foreign=None):
     """True for a Windows -EncodedCommand handler that starts the V3 hook (#204)."""
-    found = beyin_runner(encoded_script(handler.get("command", "")), vault, legacy=False, resolve=resolve)
+    found = beyin_runner(encoded_script(handler.get("command", "")), vault, legacy=False)
     if found and not found[1] and foreign is not None:
         foreign(found[0])
     return found is not None

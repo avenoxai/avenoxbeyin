@@ -237,10 +237,10 @@ class LearningCandidateLedgerTest(unittest.TestCase):
                             'claude', session=session_hash)
         self.assertIsNone(hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'Stop',
                                                 vault=self.vault))
-        self.assertFalse(hook._is_bare_no_learning('Öğrenilen:'))
+        self.assertNotEqual(learning.receipt_learning('Öğrenilen:')[0], 'bare_none')
         for bare in ('Öğrenilen: yok', 'ÖĞRENİLEN: YOK', 'Ogrenilen: hiçbiri', 'Learned: none'):
-            self.assertTrue(hook._is_bare_no_learning('İş bitti.\n' + bare), bare)
-        self.assertFalse(hook._is_bare_no_learning('Öğrenilen: yok (rutin kontrol)'))
+            self.assertEqual(learning.receipt_learning('İş bitti.\n' + bare)[0], 'bare_none', bare)
+        self.assertNotEqual(learning.receipt_learning('Öğrenilen: yok (rutin kontrol)')[0], 'bare_none')
 
     def test_staged_candidate_satisfies_learning_contract(self):
         session_id = 'test-staged-candidate'

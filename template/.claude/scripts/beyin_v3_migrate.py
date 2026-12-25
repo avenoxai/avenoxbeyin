@@ -310,8 +310,3 @@ def finalize_migration(vault_root, state_dir, plan):
         for path in written:
             remove_file(path)
         raise
-
-
-def migrate_v2(vault_root, state_dir):
-    with migration_guard(vault_root, state_dir) as plan:
-        return finalize_migration(vault_root, state_dir, plan)
