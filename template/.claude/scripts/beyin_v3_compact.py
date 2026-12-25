@@ -466,13 +466,15 @@ def stamp(line, heading=False):
     The date (ISO, or written out as in MONTHS) must be among the first 48 characters and,
     outside headings, before any colon: `**Status:** active, 2026-10-01` is a field,
     `2026-09-24 14:05: ...` and `12 Ekim 2026: ...` are entries. A dotted date also opens the
-    line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update.
+    line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update. One of a
+    coming day dates a plan, as in companion.stamp (a day ahead may be another time zone's today).
     """
     text = unicodedata.normalize('NFC', line.strip())
     date = iso = None
     for date in DATE.finditer(text, 0, 48):
         iso = _iso(date)
-        if '.' not in date[0] or iso and (heading or LEADING.match(text)):
+        if '.' not in date[0] or iso and (heading or LEADING.match(text)) and (
+                iso <= (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')):
             break
         iso = None  # "Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı": the later date is the entry's
     if not iso:
