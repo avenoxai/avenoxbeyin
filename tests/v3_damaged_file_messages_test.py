@@ -295,5 +295,37 @@ class StateFileTest(InstalledVault):
         self.assertIn('v3-install.json', [item['file'] for item in json.loads(done.stdout)['damaged_files']])
 
 
+class ClientFileTest(InstalledVault):
+    def test_kapi_registry_and_record(self):
+        project = self.root / 'proje'
+        project.mkdir(exist_ok=True)
+        for name, args, step in (('kapi.json', ('ayir', str(project)), 'beyin.py bagla'),
+                                 ('kapi.json', ('kapi', 'baglam', str(project)), 'beyin.py bagla'),
+                                 ('kapi-kur.json', ('kapi', 'kaldir'), files.RETRY)):
+            self.check(self.state / name, lambda: self.beyin('--json', *args), step=step)
+        restore = self.break_file(self.state / 'kapi.json', b'{"schema": 9}')
+        self.addCleanup(restore)
+        done = self.beyin('ayir', str(project), '--human')
+        self.assertIn('kapi.json daha yeni bir Beyin sürümünden (şema 9). ' + files.UPDATE, done.stderr.decode('utf-8'))
+
+    def test_client_settings_of_the_bridge(self):
+        project = self.root / 'proje'
+        project.mkdir(exist_ok=True)
+        self.check(self.home / '.claude/settings.json',
+                   lambda: self.beyin('--json', 'bridge', '--harness', 'claude', '--install', '--project-root', project),
+                   breakages=dict(BREAKAGES, hooks=(b'{"hooks": []}', 'geçersiz ya da eksik bir değer içeriyor')))
+
+    def test_launcher_settings(self):
+        import beyin_v3_user_launcher as launcher
+        config = self.root / 'launcher.json'
+        with patch.object(launcher, 'directories', return_value=(self.root, config)):
+            for name in ('empty', 'cut off', 'wrong type', 'wrong encoding'):
+                with self.subTest(name):
+                    config.write_bytes(BREAKAGES[name][0])
+                    with self.assertRaises(ValueError) as caught:
+                        launcher.manage(self.vault, ['status'], report=False)
+                    self.assertIn('launcher.json ' + BREAKAGES[name][1], files.explain(caught.exception)['hint'])
+
+
 if __name__ == '__main__':
     unittest.main()

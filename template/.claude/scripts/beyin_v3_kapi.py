@@ -26,6 +26,15 @@ import secrets
 import stat
 import unicodedata
 
+try:
+    from beyin_v3_files import explain, names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def explain(_exc):
+        return {}
+
+    def names_file(_name):
+        return lambda read: read
+
 REGISTRY = 'kapi.json'
 LOCK = 'kapi.lock'
 RECORD = 'kapi-kur.json'
@@ -49,6 +58,14 @@ class KapiError(ValueError):
 
 
 # --- folders and file system identity -----------------------------------------------------
+
+def _registry_error(state, code, text):
+    """A refusal of the link registry; only a damaged or newer file gets the sentence about the file."""
+    error = KapiError(code, text)
+    if code in ('unreadable', 'too_new'):
+        error.beyin_file = os.path.join(os.fspath(state), REGISTRY)
+    return error
+
 
 def _real(path):
     """Canonical absolute spelling. On Windows realpath expands 8.3 short names and restores case."""
@@ -389,9 +406,10 @@ def _change_links(state, change, vault=None):
             owner_guard(vault, state)
         links, problem = _read_registry(state)
         if problem == 'too_new':
-            raise KapiError('too_new', 'Kapı kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
+            raise _registry_error(state, 'too_new', 'Kapı kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
         if problem == 'unreadable':
-            raise KapiError('unreadable', 'Kapı kaydı okunamadı: ' + os.path.join(os.fspath(state), REGISTRY))
+            raise _registry_error(state, 'unreadable',
+                                  'Kapı kaydı okunamadı: ' + os.path.join(os.fspath(state), REGISTRY))
         updated, value = change(links)
         if updated == links:
             return value
@@ -488,7 +506,7 @@ def folder_context(vault, state, target=None):
     owner_guard(vault, state)
     links, problem = _read_registry(state, vault)
     if problem:
-        raise KapiError(problem, 'Kapı kaydı okunamadı. Kaydı beyin.py durum ile denetle.')
+        raise _registry_error(state, problem, 'Kapı kaydı okunamadı. Kaydı beyin.py durum ile denetle.')
     if not os.path.isdir(folder):
         raise KapiError('missing', 'Klasör bulunamadı: ' + folder)
     chosen = linked_root([folder], vault, links)
@@ -702,7 +720,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     owner_guard(vault, state)
     links, problem = _read_registry(state)
     if problem:
-        raise KapiError(problem, 'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(state / REGISTRY))
+        raise _registry_error(state, problem, 'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(state / REGISTRY))
     for existing in links:
         if _same_place(existing['root'], root) and _same_identity(root, existing, identity):
             return {'status': 'already', 'root': root, 'project': existing['project']}
@@ -948,6 +966,7 @@ def skill_text(vault):
             'Beyin proje klasörüne hiçbir dosya yazmaz; sen de bu iş için proje dosyası oluşturma.\n')
 
 
+@names_file(RECORD)
 def _read_record(state):
     path = Path(state) / RECORD
     try:
@@ -1096,7 +1115,8 @@ def uninstall(state, vault=None):
         record = _read_record(state)
         links, problem = _read_registry(state)
         if problem:
-            raise KapiError(problem, 'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(Path(state) / REGISTRY))
+            raise _registry_error(state, problem,
+                                  'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(Path(state) / REGISTRY))
         hooks = record.get('hooks', {})
         profiles = record.get('profiles', {})
         pending_hooks, pending_profiles, pending_skills = {}, {}, {}
@@ -1217,7 +1237,7 @@ def _lines(command, result):
         lines.append('Teslim: Kapı istemcinin metni modele ulaştırdığını göremez. Yeni oturumda ajan '
                      '"Beyin bridge active" notunu görüyorsa çalışıyor.')
         if result['status'] in ('too_new', 'unreadable'):
-            lines.append('Kapı kaydı okunamadı ya da daha yeni bir sürümden.')
+            lines.append('Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + REGISTRY + ' (durum klasöründe).')
         if result['status'] == 'other_vault':
             lines.append('Kapı kaydı başka bir kasaya ait. Bu kopyayı kendi durum klasörüyle kur.')
         return lines
@@ -1322,10 +1342,11 @@ def main(argv, vault, state, as_json=False):
         else:
             result = uninstall(state, vault)
     except KapiError as exc:
+        found = explain(exc)
         if as_json:
-            print(json.dumps({'error': exc.code, 'message': str(exc)}, ensure_ascii=True))
+            print(json.dumps({'error': exc.code, 'message': str(exc), **found}, ensure_ascii=True))
         else:
-            _print(str(exc), sys.stderr)
+            _print(str(exc) + ('\n' + found['hint'] if found else ''), sys.stderr)
         return 1
     if as_json:
         print(json.dumps(result, ensure_ascii=True, indent=2))
