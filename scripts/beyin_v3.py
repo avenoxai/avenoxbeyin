@@ -2887,10 +2887,13 @@ def main(argv=None, return_result=False, outside_check=True):
                                                                         or read_only_review or read_only_list))
                     if read_only_list and not synced_index(store):
                         store = engine.MemoryStore(state, vault)
+                except sqlite3.OperationalError as exc:
+                    if args.command != "state-compact" or not index_locked(exc):
+                        raise
                 except ValueError as exc:
+                    if not read_only_doctor and index_locked(exc.__cause__):
+                        raise exc.__cause__ from None  # it has waited for the lock already
                     if read_only_list:
-                        if index_locked(exc.__cause__):
-                            raise exc.__cause__ from None  # it has waited for the lock already
                         # No index yet, or another vault's: open it as before, which creates it or names the problem.
                         store = engine.MemoryStore(state, vault)
                     # A database file that exists but was never initialized is reported like a
@@ -3956,7 +3959,8 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "state-compact":
             _ensure_scripts_path()
             import beyin_v3_retention as retention
-            result = retention.compact(store, dry_run=args.dry_run)
+            result = ({'status': 'busy', 'vacuum': 'skipped'} if store is None  # locked since before the open
+                      else retention.compact(store, dry_run=args.dry_run))
         elif args.command == "chat-trace":
             _ensure_scripts_path()
             import beyin_v3_chat_trace as chat_trace
@@ -4767,7 +4771,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
         elif isinstance(getattr(exc, "beyin_hint", None), str):
             error["hint"] = exc.beyin_hint
-        elif args.command in ("recap", "history", "journey", "observation", "learn", "audit") and index_locked(exc):
+        elif index_locked(exc):
             error["hint"] = INDEX_LOCKED_HINT
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]

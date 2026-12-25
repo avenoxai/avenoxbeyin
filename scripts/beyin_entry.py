@@ -1617,13 +1617,15 @@ def human_result(result, command, installed_version=None):
                     str(result.get('stale_temp_files', 0)) + ', suresi dolmus Jev onbellegi: ' +
                     str(result.get('expired_jev_cache', 0)) + vault_temp(result.get('stale_vault_temp_files')) +
                     '. Hicbir sey degismedi.')
+        if status == 'busy' and 'events_removed' not in result:
+            return 'Indeks su an kullaniliyor; hicbir sey degismedi. Acik oturumlar bitince tekrar dene.'
         lines = ['Silinen eski olay kaydi: ' + str(result.get('events_removed', 0)) + ', eski gecici dosya: ' +
                  str(result.get('temp_files_removed', 0)) + ', suresi dolmus Jev onbellegi: ' +
                  str(result.get('jev_cache_removed', 0)) + '.']
         if result.get('vacuum') == 'done':
             lines.append('Yerel indeks ' + megabytes(result.get('database_bytes_before', 0)) + ' MB -> ' +
                          megabytes(result.get('database_bytes_after', 0)) + ' MB.')
-        elif result.get('vacuum') == 'busy':
+        elif status == 'busy':
             lines.append('Indeks su an kullaniliyor; VACUUM yapilamadi. Acik oturumlar bitince tekrar dene.')
         else:
             lines.append('VACUUM tamamlanamadi: ' + ascii_text(result.get('vacuum')))

@@ -209,6 +209,30 @@ class IndexLockedTest(unittest.TestCase):
                         self.assertLocked(*self.run_cli(*args)[:2])
             (self.state / 'memory.sqlite3').unlink()
 
+    def test_state_compact_on_a_locked_index_is_busy_and_changes_nothing(self):
+        self.index()
+        for mode in ('IMMEDIATE', 'EXCLUSIVE'):
+            for args in (['state-compact'], ['state-compact', '--dry-run']):
+                with self.subTest(mode=mode, args=args), self.locked(mode), self.opened_once():
+                    result, code, errors = self.run_cli(*args)
+                    self.assertEqual((result, code, errors), ({'status': 'busy', 'vacuum': 'skipped'}, 0, ''))
+                    self.assertIn('hicbir sey degismedi', human_result(result, 'state-compact'))
+        self.assertEqual(self.run_cli('state-compact')[0]['status'], 'compacted')
+        # A lock that arrives while it works: the counts stay, and the reason is not "VACUUM: skipped".
+        text = human_result({'status': 'busy', 'vacuum': 'skipped', 'events_removed': 3}, 'state-compact')
+        self.assertIn('Silinen eski olay kaydi: 3', text)
+        self.assertIn('Indeks su an kullaniliyor', text)
+
+    def test_every_command_that_opens_the_index_says_who_holds_it(self):
+        self.index()
+        request = self.root / 'request.json'
+        request.write_text('{"id": "x", "expected_revision": 1, "changes": {}}', encoding='utf-8')
+        for args in (['sync'], ['context', 'pompa'], ['task-update', '--file', str(request)]):
+            with self.subTest(args), self.locked():
+                self.assertLocked(*self.run_cli(*args)[:2])
+        with self.locked('EXCLUSIVE'):  # a read-only open: it said "read-only runtime is not initialized"
+            self.assertLocked(*self.run_cli('context', '--no-sync', 'pompa')[:2])
+
     def test_another_database_error_gets_no_lock_hint(self):
         self.index()
         with patch.object(SyncEngine, 'sync', side_effect=sqlite3.OperationalError('disk I/O error')):

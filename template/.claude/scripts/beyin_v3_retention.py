@@ -702,7 +702,12 @@ def compact(store, dry_run=False, now=None):
     """Explicit `state-compact`: prune everything due now, sweep temp files (also the staging copies a
     killed vault write left in the vault), then VACUUM."""
     now = time.time() if now is None else now
-    before = _sizes(store.database)
+    try:
+        before = _sizes(store.database)
+    except sqlite3.OperationalError as exc:
+        if not _busy(exc):
+            raise
+        return {'status': 'busy', 'vacuum': 'skipped'}
     if dry_run:
         with store._connect() as db:
             due = _due(db, now)[1]
