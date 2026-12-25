@@ -132,11 +132,11 @@ Doğrulamak için: `python3 beyin.py yakala durum` (`Kisayol dinleyicisi: calisi
 ### Kısayolu değiştir
 
 ```sh
-python3 beyin.py yakala kisayol 'cmd+"'
+python3 beyin.py yakala kisayol ctrl+alt+k
 ```
 
 Tuşu yazdığın gibi tarif et: `cmd`, `ctrl`, `alt` (ya da `option`), `shift` ve en sonda tuş.
-Örnekler: `ctrl+alt+b` (varsayılan), `cmd+shift+space`, `alt+f5`, `⌘⇧K`. Mac'te karakter etkin klavye
+Örnekler: `ctrl+alt+b` (varsayılan), `cmd+shift+space`, `alt+f5`, `⌘⇧K`, yalnız Mac'te `'cmd+"'`. Mac'te karakter etkin klavye
 düzeninden bulunur; Türkçe Q'da `"` 1'in solundaki tuştur. Windows'ta kısayol
 yalnız Ctrl/Alt/Shift ile harf, rakam ya da F tuşunu kabul eder. Argümansız `kisayol` mevcut tuşu
 gösterir. Seçtiğin tuşu başka bir uygulama zaten kullanıyorsa komut uyarır; başka bir tuş dene.
@@ -1843,7 +1843,7 @@ beyin.py yakala ajan-muzik [durum|audd|kapali] [--anahtar-dosyasi YOL]
 beyin.py yakala ajan-toplu [KART_ID ...] (--neden | --istek "...") [--tur TUR] [--alan ALAN] [--limit N] [--gonder --plan PLAN]
 beyin.py yakala ajan-toplu-durum TOPLU_ID | ajan-toplu-iptal TOPLU_ID
 beyin.py yakala ajan-devam | ajan-serbest ID
-beyin.py yakala kisayol ['cmd+"']
+beyin.py yakala kisayol [ctrl+alt+k]
 beyin.py yakala kaldir | durum | sablon
 ```
 

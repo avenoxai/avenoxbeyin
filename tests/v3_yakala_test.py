@@ -2412,6 +2412,14 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertEqual(asked, ['en-orig'])
         self.assertEqual([call[0] for call in calls], ['yt-dlp', 'npx', 'yt-dlp'])
 
+    def test_the_suggested_hotkey_command_is_valid_on_every_system(self):
+        shown = yakala.human({'status': 'kisayol', 'kurulu': True, 'kisayol': 'Ctrl+Alt+B'}, 'kisayol')
+        suggested = shlex.split(shown.split('yakala kisayol ', 1)[1])
+        self.assertEqual(len(suggested), 1)
+        for accept in (yakala.linux_hotkey, yakala.windows_hotkey, yakala.mac_hotkey):
+            with self.subTest(accept.__name__):
+                accept(suggested[0])
+
     def test_session_notice_is_opt_in(self):
         self.entry('ekle', 'https://ornek.com/yazi')
         self.assertNotIn('Yakalanan', self.session_start())

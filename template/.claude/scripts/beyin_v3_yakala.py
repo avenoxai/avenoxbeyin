@@ -7984,7 +7984,7 @@ def parse_hotkey(spec):
     """'cmd+"' / 'ctrl+alt+b' / '⌘⇧K' -> (sorted modifiers, key). The key is the last part."""
     text = str(spec or '').strip()
     if not text:
-        raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+b ya da cmd+"')
+        raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+k')
     for symbol in '⌘⌃⌥⇧':
         text = text.replace(symbol, MAC_SYMBOL_REVERSE[symbol] + '+')
     parts = text.split('+')
@@ -7999,7 +7999,7 @@ def parse_hotkey(spec):
         if name not in mods:
             mods.append(name)
     if not key:
-        raise ValueError('Kisayolda tus eksik; ornek: cmd+"')
+        raise ValueError('Kisayolda tus eksik; ornek: ctrl+alt+k')
     if len(key) > 1:
         key = key.lower()
         if key not in MAC_NAMED:
@@ -15791,7 +15791,7 @@ def human(result, command):
     if command == 'kisayol' and result.get('status') == 'kisayol':
         if not result.get('kurulu'):
             return 'Yakala kurulu degil. Kurmak icin: beyin.py yakala kur'
-        return 'Kisayol: ' + str(result.get('kisayol') or 'yok') + '\nDegistirmek icin: beyin.py yakala kisayol \'cmd+"\''
+        return 'Kisayol: ' + str(result.get('kisayol') or 'yok') + '\nDegistirmek icin: beyin.py yakala kisayol ctrl+alt+k'
     if command in ('kur', 'kisayol'):
         lines = ['Kisayol degisti.' if command == 'kisayol' else 'Yakala kuruldu.']
         if result.get('kisayol'):
@@ -15914,7 +15914,7 @@ def main(argv=None, vault=None, state=None):
     show.add_argument('--durum', choices=STATUSES)
     setup = command_parser('kur', help='Kisayolu, Web Clipper sablonunu, skill\'i ve oturum bildirimini kur')
     setup.add_argument('--kisayol-yok', action='store_true', help='Yalniz sablon, skill ve bildirim; kisayol kurulmaz')
-    setup.add_argument('--tus', help='Kisayol, ornek: ctrl+alt+b (varsayilan) ya da cmd+"')
+    setup.add_argument('--tus', help='Kisayol, ornek: ctrl+alt+b (varsayilan) ya da ctrl+alt+k')
     setup.add_argument('--klasor', help='Kartlarin yazilacagi klasor, vault icinde (ornek: 000-Inbox/Yakala)')
     setup.add_argument('--ajan', choices=('claude', 'codex', 'kapali', 'otomatik'), help='Ctrl+Enter ajanini sec (varsayilan kapali)')
     setup.add_argument('--ajan-gorunum', choices=AGENT_VIEWS,
@@ -15959,7 +15959,7 @@ def main(argv=None, vault=None, state=None):
         worker = command_parser(hidden, help=argparse.SUPPRESS)
         worker.add_argument('--state', type=Path, required=True)
         worker.add_argument('--job')
-    keys = command_parser('kisayol', help='Kisayolu goster ya da degistir, ornek: kisayol \'cmd+"\'')
+    keys = command_parser('kisayol', help='Kisayolu goster ya da degistir, ornek: kisayol ctrl+alt+k')
     keys.add_argument('tus', nargs='?')
     command_parser('kaldir', help='Kisayolu ve bildirimi kaldir; notlara dokunmaz')
     command_parser('durum', help='Kurulum ve arac durumu')
