@@ -2751,6 +2751,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 (args.candidate is not None or args.list or args.resolve or args.all or args.session
                  or args.scope is not None or args.source)):
             argument_parser.error("learn --review cannot be combined with other learn options")
+        if args.command == "learn" and sum((args.candidate is not None, args.list, args.resolve is not None)) > 1:
+            # One of the three ran and the others were dropped without a word.
+            argument_parser.error("use only one of --candidate, --list and --resolve")
         if args.command == "observation":
             adding = args.action == "add"
             if ((args.id is None) != (args.action in ("add", "list"))
