@@ -113,11 +113,11 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         config.chmod(0o644)
         self.install()
         script = self.base / 'stop.py'
-        script.write_text("import pathlib, runpy, sys\nreal = pathlib.Path.unlink\n"
+        script.write_text("import os, pathlib, runpy, sys\nreal = os.unlink\n"
                           "def unlink(path, *args, **kwargs):\n"
-                          "    if path.name == 'v3-install.json': raise PermissionError('in use')\n"
+                          "    if os.path.basename(path) == 'v3-install.json': raise PermissionError('in use')\n"
                           "    return real(path, *args, **kwargs)\n"
-                          "pathlib.Path.unlink = unlink\nsys.argv = sys.argv[1:]\n"
+                          "os.unlink = unlink\nsys.argv = sys.argv[1:]\n"
                           "sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))\n"
                           "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding='utf-8')
         installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')

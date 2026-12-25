@@ -804,7 +804,9 @@ def _apply(vault, state, journal, migration=None):
             new_mode = _planned_mode(new_mode, operation.get('old_mode'))
         elif journal['direction'] == 'uninstall' and new_mode is not None:
             # The file is the user's again: the mode it has now counts, also when they changed it after a stop.
-            new_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+            # The plan gives a V2 shell runner its execute bit back, where the file can be read.
+            mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+            new_mode = None if mode is None else mode | (mode & 0o444) >> 2 & new_mode
         # A rollback restores the mode recorded before the update, as it restores the bytes.
         actual = path.read_bytes() if path.exists() else None
         if actual != after:
