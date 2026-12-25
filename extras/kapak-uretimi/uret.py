@@ -260,7 +260,7 @@ def gorsel_bilgi(path):
                 return info
             pos += 2 + length
         raise ValueError('JPEG boyutu bulunamadı')
-    raise ValueError('PNG ya da JPEG değil')
+    raise ValueError('WebP, PNG değil' if gorsel_turu(data) == 'image/webp' else 'PNG ya da JPEG değil')
 
 
 # ---------------------------------------------------------------------------------------------
@@ -565,22 +565,26 @@ class Cikti:
             except (OSError, ValueError, TypeError, AttributeError):
                 print('uyarı: eski manifest.json okunamadı, yenisi yazılacak', file=sys.stderr)
 
-    def gorsel_md5(self, rid):
-        """Klasördeki geçerli görselin md5'i; dosya yoksa ya da bozuksa None."""
+    def dosya_md5(self, rid):
+        """Klasördeki dosyanın md5'i; dosya yoksa, boşsa ya da yarım kalmış bir PNG ise None. Biçime bakılmaz:
+        tarayıcı .png adıyla WebP kaydedebilir, o da kullanıcının dosyasıdır."""
         try:
-            return gorsel_bilgi(self.out / f'{rid}.png')['md5']
-        except (OSError, ValueError):
+            data = (self.out / f'{rid}.png').read_bytes()
+        except OSError:
             return None
+        if not data.strip(b'\0') or (data[:8] == PNG_IMZA and b'IEND' not in data):
+            return None  # yazarken kesilen koşunun bıraktığı dosya
+        return hashlib.md5(data).hexdigest()
 
     def bitti_mi(self, job):
-        """Bu iş yeniden çalıştırmada atlanır mı? Yalnız geçerli dosya var VE kaydı başarılıysa ya da
-        dosyayı bu betik koymadıysa."""
-        md5 = self.gorsel_md5(job['id'])
+        """Bu iş yeniden çalıştırmada atlanır mı? Yalnız dosya var VE kaydı başarılıysa ya da dosyayı bu
+        betik koymadıysa."""
+        md5 = self.dosya_md5(job['id'])
         if md5 is None:
             return False
         row = self.rows.get(job['id'])
         if row is None:
-            return True  # elle konmuş geçerli bir dosya: üstüne yazma
+            return True  # elle konmuş dosya: üstüne yazma
         # Bitmiş bir işin dosyası sonradan değiştiyse (elle düzeltme) yine atlanır: üstüne yazmak hem
         # düzeltmeyi siler hem yeniden ücret çıkarır. calistir() bunu uyarı olarak basar. Hatalı ya da kopya
         # işin yerine sonradan konan dosya da (md5'i kayıttakinden farklı) elle konmuş sayılır.
@@ -591,14 +595,11 @@ class Cikti:
         row = self.rows.get(job['id'])
         if not row or row.get('durum') not in DURUM_BITTI or not row.get('md5'):
             return False
-        try:
-            return gorsel_bilgi(self.out / f"{job['id']}.png")['md5'] != row['md5']
-        except (OSError, ValueError):
-            return False
+        return self.dosya_md5(job['id']) not in (None, row['md5'])
 
     def kaydet(self, row=None):
         if row is not None and row.get('durum') == 'hata':
-            row['md5'] = self.gorsel_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
+            row['md5'] = self.dosya_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
         with self.lock:
             if row is not None:
                 self.rows[row['id']] = row
@@ -617,11 +618,12 @@ class Cikti:
                    (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def kopyalari_isaretle(self):
-        """Aynı md5'i taşıyan bütün işler 'kopya' olur; yeniden çalıştırınca hepsi yeniden üretilir."""
+        """Aynı md5'i taşıyan üretilmiş işler 'kopya' olur; yeniden çalıştırınca hepsi yeniden üretilir. Elle
+        konmuş dosya ('atlandi') katılmaz: bitmiş bir görseli başka işin yerine kopyalamak ikisini de sildirirdi."""
         with self.lock:
             groups = {}
             for row in self.rows.values():
-                if row.get('md5') and row.get('durum') in DURUM_BITTI + ('kopya',):
+                if row.get('md5') and row.get('durum') in ('tamam', 'kopya'):
                     groups.setdefault(row['md5'], []).append(row['id'])
             dups = set()
             for ids in groups.values():
@@ -734,13 +736,13 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             if old is None or old.get('durum') not in DURUM_BITTI:
                 row = satir(job, yol)
                 bitir_satir(cikti, row, out / row['dosya'], time.monotonic())
-                notlar = [row.pop('hata')] if row['durum'] == 'hata' else []  # geçerli görsel ama PNG değil
+                notlar = [row.pop('hata')] if row['durum'] == 'hata' else []  # PNG değil
                 if notlar:
                     row['notlar'] = notlar
                 if notlar or old:
-                    print(f"  uyarı {job['id']}: {', '.join(['elle konmuş görsel var', *notlar])}, üstüne yazılmadı "
-                          f"(yeniden üretmek için --yeniden)", file=sys.stderr)
-                row['durum'] = 'atlandi'
+                    print(f"  uyarı {job['id']}: {', '.join(['elle konmuş görünen dosya var', *notlar])}, üstüne yazılmadı "
+                          f"(yeniden üretmek için dosyayı başka yere taşı)", file=sys.stderr)
+                row.update(durum='atlandi', md5=cikti.dosya_md5(job['id']))
                 cikti.kaydet(row)
             continue
         todo.append(job)
@@ -1925,7 +1927,7 @@ def cmd_denetle(args):
             findings.append(('uyari', rid, 'alfa kanalı var: saydam bölge olabilir; teslim kopyası opak zemine '
                                            'düzleştirilir, JPG\'ye bakarak denetle'))
         if info['bicim'] == 'jpeg' and path.suffix.lower() == '.png':
-            findings.append(('hata', rid, "adı .png ama içeriği JPEG: PNG'ye çevir ya da --yeniden ile üret"))
+            findings.append(('hata', rid, "adı .png ama içeriği JPEG: PNG'ye çevir ya da dosyayı kaldırıp yeniden üret"))
         if info['bicim'] == 'png' and info['bayt'] < KUCUK_PNG:
             findings.append(('uyari', rid, f"çok küçük ({info['bayt'] // 1024} KB): kodla çizilmiş olabilir, aç ve bak"))
         if info['bayt'] > YUKLEME_SINIRI:

@@ -85,8 +85,9 @@ kadraj olmalı; aynı kapağın kırk farklı cümlesi değil.
 Her tur için yeni bir `--out` klasörü aç (`tur1`, `tur2-acilar`, ...). Önceki turun üstüne yazma.
 Aynı komutu aynı klasörde yeniden çalıştırmak yalnız eksik, hatalı ve kopya işleri yeniden üretir;
 bitmiş iş atlanır. Bitmiş bir görsel sonradan elle değiştirildiyse ya da bir işin `<id>.png` dosyasını
-sen koyduysan o da atlanır ve üstüne yazılmaz; betik elle değişen, hatalı işin yerine konan ya da içeriği
-PNG olmayan dosyayı uyarıyla bildirir. Bu yarıda kalan turu tamamlamak içindir, yeni tur için değil. `--yeniden`
+sen koyduysan o da atlanır ve üstüne yazılmaz (boş ya da yarım kalmış PNG dosyası yeniden üretilir); betik elle
+değişen, hatalı işin yerine konan ya da içeriği PNG olmayan dosyayı uyarıyla bildirir. Yalnız o işi yeniden
+üretmek için dosyayı klasörden taşı, aynı komutu çalıştır. Bu yarıda kalan turu tamamlamak içindir, yeni tur için değil. `--yeniden`
 bitmiş işlerin de üstüne yazar; yalnız kullanıcı isterse kullan.
 
 Çıktı düzeni üç yolda da aynı:
@@ -125,8 +126,8 @@ Tuzaklar:
 - **Saydam arka plan.** Model bazen alfa kanallı (RGBA) PNG döndürür. Siyah zeminde temiz görünür ama
   düz JPG'ye çevirince saydam yerler gri leke olarak çıkabilir. `denetle` alfa kanalını işaretler;
   `teslim` ve önizleme görseli ffmpeg ile koyu bir zemine düzleştirir (sips bunu yapamaz, durur). Son kontrolü kullanıcının açacağı JPG üzerinde yap.
-- **Kopya.** Paralel işlerde iki iş aynı dosyayı alabilir. Betik aynı md5'i taşıyan bütün işleri
-  `kopya` sayar; yeniden çalıştırınca onları yeniden üretir. Tekrar olursa `--paralel 1` kullan.
+- **Kopya.** Paralel işlerde iki iş aynı dosyayı alabilir. Betik aynı md5'i taşıyan üretilmiş
+  işleri `kopya` sayar; yeniden çalıştırınca onları yeniden üretir. Elle koyduğun aynı dosyaları `denetle` bildirir. Tekrar olursa `--paralel 1` kullan.
 - **Çok küçük dosya.** 100 KB altı PNG, Codex'in görsel aracı yerine kodla çizdiği anlamına gelebilir.
 
 ## 7. Revizyon
