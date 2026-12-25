@@ -310,7 +310,7 @@ def _durable_replace(source, destination, kernel32=None):
 
 def _read_lines(path):
     """JSONL lines split on '\\n' alone: U+2028 and friends inside a JSON string are not line ends."""
-    return [line for line in path.read_bytes().decode('utf-8').split('\n') if line.strip()]
+    return [line for line in path.read_bytes().decode('utf-8-sig').split('\n') if line.strip()]
 
 
 def _change_log(state, change):
