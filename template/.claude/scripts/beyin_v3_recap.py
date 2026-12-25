@@ -381,7 +381,8 @@ def _unreadable_day(raw) -> str | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
+        from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record,
+                              effective_visibility, iso_date_text)
         from beyin_v3_hygiene import fold
         from beyin_v3_index import turkish_order
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
@@ -455,7 +456,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             title = Path(source).stem
         title = plain_text(title)
 
-        due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(record.get('due'))
+        # The index holds `due_at` as ISO text; a day-first `due: 24.12.2026` is read here.
+        due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(iso_date_text(record.get('due')))
         if due_date is not None and due_date < local_today:
             overdue_tasks.append({
                 'title': title,

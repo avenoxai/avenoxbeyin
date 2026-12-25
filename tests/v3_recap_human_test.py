@@ -324,6 +324,19 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertEqual(attention.count('okunamıyor'), 2, attention)
         self.assertNotIn('bir sorun görünmüyor', attention)
 
+    def test_a_day_first_due_is_read_like_due_at(self):
+        _, vault, _, env = self._make_vault()
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        for name, field in (('Kira öde', 'due_at: 24.12.2020'), ('Dişçiyi ara', 'due: 24.12.2020')):
+            (vault / 'tasks' / (name + '.md')).write_text(
+                f'---\nkind: task\ntitle: {name}\nstatus: active\n{field}\n---\nGövde.\n', encoding='utf-8')
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        attention = _section_text(done.stdout.decode('utf-8'), 'Sizden beklenen')
+        for name in ('Kira öde', 'Dişçiyi ara'):
+            self.assertIn(f'"{name}" görevinin son tarihi 2020-12-24 idi', attention)
+        self.assertNotIn('okunamıyor', attention)
+
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         _, vault, _, env = self._make_vault()
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']

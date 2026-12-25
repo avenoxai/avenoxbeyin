@@ -35,6 +35,7 @@ from beyin_v3 import (
     _link_keys,
     RECENCY_ALIASES,
     RETIRED_STATUSES,
+    iso_date_text,
     resolve_supersedes,
     STOPWORDS,
     _strict_terms,
@@ -362,8 +363,8 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     if not explicit_title:
         explicit_title = _heading_title(body.splitlines(), level=1)
     title = explicit_title or path.stem
-    created_val = meta.get('created') or meta.get('created_at') or meta.get('date')
-    created_ts = parse_date_to_timestamp(created_val)
+    created_ts = next((stamp for key in ('created', 'created_at', 'date', 'tarih')
+                       if (stamp := parse_date_to_timestamp(meta.get(key))) is not None), None)
     # The core's recency keys: Obsidian templates date a change as `updated`, not `updated_at`.
     updated_ts = next((stamp for key in ('updated_at', *RECENCY_ALIASES, 'modified_at')
                        if (stamp := parse_date_to_timestamp(meta.get(key))) is not None), None)
@@ -408,7 +409,7 @@ def parse_date_to_timestamp(val: str | None) -> float | None:
     # The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
     if not isinstance(val, str):
         return None
-    val_str = val.strip()
+    val_str = iso_date_text(val) or ''  # 20.12.2026 too, as sync reads it
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}'
                         r'(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?', val_str):
         return None
