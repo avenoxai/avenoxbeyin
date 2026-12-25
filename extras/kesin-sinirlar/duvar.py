@@ -280,7 +280,7 @@ def yazma_hedefleri(ad, argumanlar):
         hedefler, i = [], 0
         while i < len(argumanlar):
             a = argumanlar[i]
-            if a in ('-O', '--output-document') and i + 1 < len(argumanlar):
+            if (a == '--output-document' or re.fullmatch(r'-[A-Za-z]*O', a)) and i + 1 < len(argumanlar):
                 hedefler.append(argumanlar[i + 1])
                 i += 1
             elif a.startswith('--output-document='):

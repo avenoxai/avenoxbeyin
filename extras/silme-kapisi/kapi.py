@@ -33,7 +33,7 @@ ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
-IPUCU = re.compile(r'\b(?:rm|shred|dd|git|find|fd|fdfind|systemctl|crontab|remove-item)\b|[$`]', re.IGNORECASE)
+IPUCU = re.compile(r'\b(?:rm|shred|dd|git|find|fd|fdfind|systemctl|crontab|(?i:remove-item))\b|[$`]')
 PS_SILME_ANAHTAR = {'-recurse', '-force', '-r', '-fo', '-confirm'}  # değer almaz
 PS_SILME_YOL = {'-path', '-literalpath'}
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
@@ -368,7 +368,7 @@ def komutu_denetle(sozler, d, giris):
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
-    kural = KOMUTLAR.get(ad) or KOMUTLAR.get(ad.lower())
+    kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
     if kural:
         if dis is not d and ad in DURUM_DEGISTIREN:  # IFS= read -r f
             kural(args, dis, giris)
@@ -742,7 +742,6 @@ def cp(args, d, giris):
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
 KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
-            'remove-item': ps_silme,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,

@@ -34,6 +34,7 @@ class InplaceDownloadWriteTest(unittest.TestCase):
             f"curl --output={self.kasa}/app.py https://example.com/a.py",
             f"curl -fsSLo {self.kasa}/app.py https://example.com/a.py",
             f"wget -O {self.kasa}/app.py https://example.com/a.py",
+            f"wget -qO {self.kasa}/app.py https://example.com/a.py",
             f"wget --output-document={self.kasa}/app.py https://example.com/a.py",
             f"touch {self.kasa}/app.py",
         ]

@@ -26,7 +26,7 @@ class PsDestructiveCmdletsTest(unittest.TestCase):
                 self.assertIsNotNone(kapi.neden(cmd, CWD), f'expected block for: {cmd}')
 
     def test_other_cmdlets_and_the_ruby_docs_command_pass(self):
-        for cmd in ('ri Array', 'powershell -Command "Clear-Content gunluk.txt"',
+        for cmd in ('ri Array', 'kaydet "Git push --force kullanma"', 'kaydet "RM 500 odendi"', 'powershell -Command "Clear-Content gunluk.txt"',
                     'powershell -Command "Get-ChildItem | Select-Object Name"', 'grep -rn Remove-Item .'):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(kapi.neden(cmd, CWD), f'unexpected block for: {cmd}')
