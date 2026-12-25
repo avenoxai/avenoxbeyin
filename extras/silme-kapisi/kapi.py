@@ -455,6 +455,8 @@ def kabuk_metni(sozler, d, giris, uzak=False, ayni_kabuk=False):
 
 def kabuk(args, d, giris):
     secenekler, kalan = ayir(args, {'-o', '-O', '+o', '--rcfile', '--init-file'})
+    if kalan[:1] and kalan[0].yazi == '-':
+        kalan = kalan[1:]  # tek '-' de '--' gibi seçenekleri bitirir
     if 'c' in harfler(secenekler, 'oO') and kalan:
         kabuk_metni(kalan[:1], d, giris)
     elif kalan and 's' not in harfler(secenekler, 'oO'):
