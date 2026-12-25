@@ -29,6 +29,11 @@ LEARNING_LOCK_FILE = "learning-state.lock"
 _LEARNING_LABEL = re.compile(
     r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
     r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$", re.I)
+# Agents often write the whole summary on one line. There the label counts only as a new
+# sentence, "... geçti. Öğrenilen: ...", so "machine learning: ..." stays prose.
+_INLINE_LABEL = re.compile(
+    r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?:Öğrenilen(?:ler)?|Ogrenilen(?:ler)?|Kal[ıi]c[ıi][ \t]+(?:öğrenim|ogrenim)(?:ler)?|"
+    r"Ders(?:ler)?|Learned|Lessons?(?:[ \t]+learned)?)[*_]{0,3}:)")
 _NO_LEARNING = re.compile(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
     r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
@@ -74,6 +79,8 @@ def receipt_learning(summary):
                 lessons.append(original)
     if lessons:
         return 'declared', tuple(lessons)
+    if not kinds and (split := _INLINE_LABEL.sub('\n', summary)) != summary:
+        return receipt_learning(split)  # A split label starts a line, so this happens once.
     kind = next((name for name in ('bare_none', 'none', 'empty_label') if name in kinds), 'missing_label')
     return kind, ()
 
