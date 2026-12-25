@@ -36,9 +36,11 @@ def _evidence(vault, relative):
     exe = find_git(vault)
     if not exe:
         return {'status': 'unavailable'}
-    # A parent Git process must not redirect -C, and a partial clone must not fetch missing trees.
-    env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
-    env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
+    # Local read-only probe: strip all inherited GIT_* overrides so parent config, exec path,
+    # diff helpers, or transport hooks cannot redirect or execute commands, and forbid lazy fetch.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     if os.name == 'nt':
         # Git's own helper lookups on Windows must not fall back to the current folder either.
         env['NoDefaultCurrentDirectoryInExePath'] = '1'

@@ -239,7 +239,8 @@ def doctor(state, vault=None):
 # Keep transport, credential and global configuration for the selected vault.
 _GIT_REPO_ENV = frozenset({
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+    "GIT_CONFIG_COUNT", "GIT_EXEC_PATH", "GIT_EXTERNAL_DIFF", "GIT_TEMPLATE_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
     "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
     "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
     "GIT_NAMESPACE", "GIT_QUARANTINE_PATH",
@@ -306,13 +307,18 @@ def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False, stdin=None):
     exe = find_git(vault)
     if not exe:
         return subprocess.CompletedProcess(args, 127, '', 'git not found')
-    env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
+    if local_only:
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
+        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
+    else:
+        env = {key: value for key, value in os.environ.items()
+               if key.upper() not in _GIT_REPO_ENV
+               and not key.upper().startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}
     env.update({'GIT_TERMINAL_PROMPT': '0', 'LC_ALL': 'C', 'LANGUAGE': 'C'})
     if os.name == 'nt':
         # Git's own helper lookups on Windows must not fall back to the current folder either.
         env['NoDefaultCurrentDirectoryInExePath'] = '1'
-    if local_only:
-        env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     try:
         return subprocess.run([exe, '-C', str(vault), '-c', 'core.quotePath=false', *HARDENED_GIT_CONFIG, *args],
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
