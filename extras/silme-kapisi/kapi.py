@@ -362,7 +362,9 @@ def komutu_denetle(sozler, d, giris):
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
-    if re.fullmatch(r'python[\d.]*', ad):
+    if re.fullmatch(r'python[\d.]*|py', ad):
+        if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
+            args = args[1:]
         _, kalan = ayir(args, {'-W', '-X'})
         if args and args[0].yazi == '-m':
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]

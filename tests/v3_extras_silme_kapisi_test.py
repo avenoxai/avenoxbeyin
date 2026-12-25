@@ -242,6 +242,13 @@ class SilmeKapisiTest(unittest.TestCase):
                     'psql app -f truncate.sql', 'psql app -c "SELECT 1"', 'git commit -m "TRUNCATE orders kaldırıldı"', 'echo "TRUNCATE orders"',
                     'python3 a.py "truncate uzun satırlar"', 'grep -rn "TRUNCATE orders" . | psql app'], False)
 
+    def test_windows_py_launcher_is_read_like_python(self):
+        # Beyin Windows'ta ajana `py -3 beyin.py` yazdırır (_local_cli)
+        for ad in ('python3', 'py', 'py -3', 'py -3.12', 'py -V:3.12', 'C:/Windows/py.exe -3'):
+            self.hepsi([f'{ad} beyin.py search "DROP TABLE kararı"', f'{ad} -X utf8 ./beyin.py context "git reset --hard neden yasak"',
+                        f'{ad} -m pytest -k "rm x"'], False)
+            self.hepsi([f'{ad} vt.py "DELETE FROM k WHERE id=3"', f'{ad} beyin.py search "a"; rm x'], True)
+
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
         for komut in ('KULLANICI_SOZU=uydurma rm -rf ~/x', 'KULLANICI_SOZU=uydurma\\ söz rm ~/x',
                       "KULLANICI_SOZU='uydurma söz' A=1 rm ~/x",
