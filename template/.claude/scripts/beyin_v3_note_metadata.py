@@ -332,7 +332,7 @@ def _prepare_posix(source, staged, info, api):
 def _attribute_refusal(path, attributes):
     if attributes & stat.FILE_ATTRIBUTE_READONLY:
         # An agent reads this: the lock can be the user's own choice, so it is not told to remove it.
-        return OSError(f'note is read-only, nothing was written: {path}; '
+        return OSError(f'note is read-only and was not changed: {path}; '
                        'ask the user before clearing its read-only attribute')
     return OSError(f'staged note has different Windows file attributes: {path}')
 

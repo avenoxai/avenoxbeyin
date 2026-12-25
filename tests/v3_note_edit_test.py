@@ -514,7 +514,7 @@ class NoteEditTest(unittest.TestCase):
         request = self.request()
         path.chmod(stat.S_IREAD)
         self.addCleanup(path.chmod, stat.S_IREAD | stat.S_IWRITE)
-        with self.assertRaisesRegex(OSError, 'note is read-only, nothing was written: .*Threads[.]md'):
+        with self.assertRaisesRegex(OSError, 'note is read-only and was not changed: .*Threads[.]md'):
             self.engine.note_edit(request)
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
         self.assertEqual([p.name for p in self.vault.glob('.beyin-note-*.tmp')], [])
@@ -522,7 +522,8 @@ class NoteEditTest(unittest.TestCase):
     def test_the_read_only_refusal_leaves_the_lock_to_the_user(self):
         from beyin_v3_note_metadata import _attribute_refusal
         locked = str(_attribute_refusal('Threads.md', stat.FILE_ATTRIBUTE_READONLY | stat.FILE_ATTRIBUTE_ARCHIVE))
-        self.assertIn('note is read-only, nothing was written: Threads.md; ask the user', locked)
+        # journey can have written its first page before it meets a locked second one: speak of this note only.
+        self.assertIn('note is read-only and was not changed: Threads.md; ask the user', locked)
         self.assertNotIn('read-only', str(_attribute_refusal('Threads.md', stat.FILE_ATTRIBUTE_HIDDEN)))
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX note metadata')
