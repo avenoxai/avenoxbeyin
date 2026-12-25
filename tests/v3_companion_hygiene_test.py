@@ -678,6 +678,13 @@ class HygieneCliTest(unittest.TestCase):
             with self.subTest(line=line, after=after):
                 self.assertEqual(found(line + '\n' + after), [line])
 
+    def test_a_dated_update_below_a_decision_list_is_not_part_of_the_decision(self):
+        text = ('### Teklif\n**Karar:**\n- Fiyat sabit\n- 2026-09-03: Ayşe hastalandı\n')
+        moved = range(len(compact_module.LINE.findall(text)))
+        self.assertEqual(compact_module.decisions(text, moved), [('### Teklif', '**Karar:**\n- Fiyat sabit')])
+        # A Last-Session card has no dated updates in its body: there the date is part of the decision.
+        self.assertIn('Ayşe', compact_module.decisions(text, moved, checkpoint_cards=True)[0][1])
+
     def checkpoint_decision_cards(self, newline='\n'):
         """Newest-first checkpoint cards whose equal decision sits under an equal level-2 body heading."""
         headings = [f'## 2026-09-{day:02d} 10:00 · proje {day} · {day:08x} '

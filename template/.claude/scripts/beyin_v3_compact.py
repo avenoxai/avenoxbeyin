@@ -904,11 +904,12 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
             yield index, heading, bare
 
 
-def _decision_block(lines, index, line, moved):
+def _decision_block(lines, index, line, moved, dated=False):
     """A decision with the moved lines that belong to it.
 
     Text on the label's own line wraps as an open item does (_open_text). Under a bare
-    `**Karar:**` the list below, or indented lines, are the decision and are kept verbatim."""
+    `**Karar:**` the list below, or indented lines, are the decision and are kept verbatim.
+    With `dated` (a thread), an item that opens with a date is the thread's next update."""
     first = line
     if first[DECISION.match(first).end():].strip():
         return _open_text(lines, index, first, moved)
@@ -928,7 +929,7 @@ def _decision_block(lines, index, line, moved):
             break
         bullet = ITEM.match(body)
         if len(line) - len(line.lstrip(' \t')) <= column and (
-                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip())):
+                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip()) or dated and stamp(line)):
             break
         block += blank + [line]
         blank = []
@@ -940,8 +941,8 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     rows = _moved_card_lines(lines, moved, checkpoint_cards)
-    return [(heading, _decision_block(lines, index, line, moved)) for index, heading, line in rows
-            if pattern.match(lines[index])]
+    return [(heading, _decision_block(lines, index, line, moved, dated=not checkpoint_cards))
+            for index, heading, line in rows if pattern.match(lines[index])]
 
 
 def _following_open_list(lines, start, moved):
