@@ -4,11 +4,17 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / ".claude" / "scripts"))
 import beyin_v3_projects
+
+
+def windows_os(replace):
+    """beyin_v3_sync's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+    return patch("beyin_v3_sync.os", SimpleNamespace(**{**vars(os), "name": "nt", "replace": replace}))
 
 
 class ProjectScopesReplaceRetryTests(unittest.TestCase):
@@ -28,9 +34,7 @@ class ProjectScopesReplaceRetryTests(unittest.TestCase):
                 return original_replace(src, dst)
 
             payload = {"folders": {"alpha": "alpha"}, "shared_unscoped": False}
-            with patch("beyin_v3_sync.os.name", "nt"), \
-                 patch("beyin_v3_sync.time.sleep"), \
-                 patch("beyin_v3_sync.os.replace", side_effect=flaky_replace):
+            with windows_os(flaky_replace), patch("beyin_v3_sync.time.sleep"):
                 beyin_v3_projects._save_project_scopes(vault, payload)
 
             self.assertEqual(len(calls), 2)
@@ -47,8 +51,7 @@ class ProjectScopesReplaceRetryTests(unittest.TestCase):
                 calls.append((src, dst))
                 raise PermissionError(13, "permission denied")
 
-            with patch("beyin_v3_sync.os.name", "nt"), \
-                 patch("beyin_v3_sync.os.replace", side_effect=denied_replace):
+            with windows_os(denied_replace):
                 with self.assertRaises(PermissionError):
                     beyin_v3_projects._save_project_scopes(vault, {"folders": {}, "shared_unscoped": False})
 
