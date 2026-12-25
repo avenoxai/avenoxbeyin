@@ -745,6 +745,19 @@ class ReceiptCoverageTest(unittest.TestCase):
             mark_session_edit(self.state)
         self.assertEqual(marker_file.stat().st_mtime_ns, original_mtime)
 
+    def test_the_lesson_written_after_the_receipt_does_not_move_the_last_edit(self):
+        """The Stop hook reads the marker's file time as the last edit; note-create of the lesson is none."""
+        note = self.vault / 'knowledge/concepts/kilit.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text('# Kilit\n', encoding='utf-8')
+        marker = self.state / 'receipt-reminders' / (hashlib.sha256(b'lesson').hexdigest() + '.edited')
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'lesson'}, clear=False):
+            mark_session_edit(self.state, self.vault)
+            os.utime(marker, (1700000000, 1700000000))
+            mark_session_edit(self.state, self.vault, 'knowledge/concepts/kilit.md')
+        self.assertIs(json.loads(marker.read_text(encoding='utf-8')).get('knowledge'), True)
+        self.assertEqual(marker.stat().st_mtime, 1700000000)
+
     def test_mark_session_edit_skips_when_env_unset_or_suppressed(self):
         """mark_session_edit no-ops if session id is missing or reminder is disabled."""
         reminders_dir = self.state / "receipt-reminders"
