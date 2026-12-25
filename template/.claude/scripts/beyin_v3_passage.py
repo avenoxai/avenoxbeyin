@@ -68,8 +68,8 @@ except ImportError:  # The same for a core that reads every question word as a t
     empty_question = asks_about_topic
 
 try:
-    from beyin_v3 import _case_roots
-except ImportError:  # The same for a core without the second stem of sitesini.
+    from beyin_v3 import _question_roots as _case_roots
+except ImportError:  # The same for a core without the second stems of sitesini and adresi.
     def _case_roots(query):
         return {}
 

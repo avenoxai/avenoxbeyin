@@ -1390,6 +1390,28 @@ def _case_roots(query):
     return found
 
 
+# A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
+# adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
+_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+
+
+def _s_roots(query):
+    """{stem: (second stem, spelled root)}: adresi -> {"adre": ("adres", "adres")}, adres -> {"adres": ("adre", "adres")}."""
+    text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
+    found = {}
+    for match in _ROOT_IN_S.finditer(text):
+        root = _fold(match[1])
+        stem, possessive = _stem(root + _fold(match[2])), _stem(root + "i")
+        if possessive != root and stem in (root, possessive) and root != "konus":  # konu+su, not konuş+u
+            found[stem] = (possessive if stem == root else root), match[1]
+    return found
+
+
+def _question_roots(query):
+    """Both kinds of second stem; a word that has both keeps the one of _case_roots."""
+    return {**_s_roots(query), **_case_roots(query)}
+
+
 # A hyphenated name (#430) keeps its parts and also counts once as the joined word, so
 # claude-mem meets claudemem and e-posta meets eposta. NFKD has turned the other hyphen
 # forms into these two. All-digit compounds stay parts: a date or range is not a name, and
@@ -1894,7 +1916,7 @@ def query_term_coverage(query, records):
     This is lexical coverage only: a synonym, a clipped tail or a scope filter also leaves a
     word unmatched.
     """
-    covered = set()
+    covered, texts = set(), []
     for record in records:
         pieces = [_delivered_text(record.get(key, ''))
                   for key in ('text', 'title', 'facts', 'aliases', 'project')]
@@ -1904,7 +1926,8 @@ def query_term_coverage(query, records):
             stem = Path(source).stem.strip()
             if stem:
                 pieces.append(stem)
-        covered.update(_tokens(' '.join(pieces)))
+        texts.append(' '.join(pieces))
+        covered.update(_tokens(texts[-1]))
 
     folded = _fold(query or '')
     endings = _tokens(folded) - _tokens(drop_name_endings(folded))
@@ -1915,7 +1938,15 @@ def query_term_coverage(query, records):
     # Repeated host/path words on unrelated links must not satisfy a topical question.
     prose, _ = _link_topic(query or '')
     text = _fold(strip_query_fillers(prose))
-    cases = {stem: second for stem, (second, _spelled) in _case_roots(prose).items()}
+    # As in retrieval, a second stem counts only where the delivered text writes the question's own word.
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
+        cases = {}  # a core without the passage search tries no second stem
+    else:
+        delivered = '\n'.join(texts)
+        cases = {stem: second for stem, (second, test) in
+                 second_stems(prose, _question_roots(prose).keys(), frozenset()).items() if test(delivered)}
     spans = list(_compound_spans(text))
     terms, unmatched, seen, at = [], [], set(), 0
     for match in re.finditer(r'[a-z0-9]+', text):
