@@ -171,7 +171,8 @@ def summary(state, harnesses):
     done = Path(state) / "hook-done"
     for path in (() if done.is_symlink() else done.glob("*.json")):
         try:
-            if path.is_symlink() or path.stat().st_size > MAX_EVENT_BYTES:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVENT_BYTES:
                 continue
             event = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(event, dict):
@@ -179,8 +180,11 @@ def summary(state, harnesses):
         except (OSError, ValueError, UnicodeError):
             continue  # Corrupt, outside, or concurrently removed markers are not acknowledgements.
         paths.append(path)
-        if event.get("harness") in observed:
-            observed[event["harness"]].add(event.get("event", "unknown"))
+        harness = event.get("harness")
+        if isinstance(harness, str) and harness in observed:
+            event_name = event.get("event", "unknown")
+            if isinstance(event_name, str):
+                observed[harness].add(event_name)
     count = len(paths)
     with _reader(state) as db:
         if db is not None:
