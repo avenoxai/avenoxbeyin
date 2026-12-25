@@ -1,6 +1,7 @@
 """Explicit, in-process Markdown synchronization. No services or model calls."""
 from __future__ import annotations
 
+from bisect import bisect_right
 import hashlib
 from contextlib import ExitStack
 import codecs
@@ -977,7 +978,7 @@ class SyncEngine:
             # the part of every string a phrase covers is masked; the rest of a string stays.
             # The other fields are one map too (`kelime1: ...`, `kelime2: ...`); facts stay their own.
             for group in ([field for field in fields if field != 'facts'], [field for field in fields if field == 'facts']):
-                covered, readings = {}, []
+                covered, readings, seen = {}, [], set()
                 # One word of a list can pass for a secret of its own (`mnemonic: [..., acoustic, ...]`: eight letters
                 # under a secret's name). Its mask breaks the run, so the phrase is looked for in the values as given
                 # and as masked without their names too. A note without a secret reads the same all three times.
@@ -986,17 +987,23 @@ class SyncEngine:
                     if reading in readings:
                         continue
                     readings.append(reading)
+                    shows = {}  # many phrases can stand in one string: read what its mask shows once
                     for run in _recovery_phrase_spans(reading):
                         fresh = False
                         for path, start, end in run:
-                            given, text = reading, protected
-                            for part in path:
-                                given, text = given[part], text[part]
-                            for shown, at, length in _shown_parts(given, text):
+                            if path not in shows:
+                                given, text = reading, protected
+                                for part in path:
+                                    given, text = given[part], text[part]
+                                parts = _shown_parts(given, text)
+                                shows[path] = text, parts, [at for _shown, at, _length in parts]
+                            text, parts, starts = shows[path]
+                            for shown, at, length in parts[max(0, bisect_right(starts, start) - 1):bisect_right(starts, end)]:
                                 low, high = max(start, at), min(end, at + length)
                                 span = (shown + low - at, shown + high - at)
-                                if low < high and text[slice(*span)].strip() and span not in covered.setdefault(path, []):
-                                    covered[path].append(span)
+                                if low < high and text[slice(*span)].strip() and (path, span) not in seen:
+                                    seen.add((path, span))
+                                    covered.setdefault(path, []).append(span)
                                     fresh = True
                         total_redacted += fresh
                 for path, spans in covered.items():
