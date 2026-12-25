@@ -200,7 +200,8 @@ or user-note change is involved. Rolling back to the intermediate schema-1 trial
 not supported against the schema-2 file.
 
 Retrieval semantics are identical to the other harnesses (`tests/v3_hermes_test.py` asserts the
-Claude and Hermes outputs for the same query are byte-equal). Preferences (`beyin.py preferences`)
+Claude and Hermes outputs for the same query are byte-equal apart from the client name in the
+header's `--harness`). Preferences (`beyin.py preferences`)
 apply unchanged: `context_mode`, `context_chars`, `interval_minutes` and `auto_sync` all govern the
 Hermes turns too.
 

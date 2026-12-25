@@ -100,6 +100,16 @@ class ProductInstallationTest(unittest.TestCase):
         expected = hashlib.sha256(package.read_bytes()).hexdigest()
         self.assertEqual(checksum.read_text(encoding='utf-8'), f'{expected}  {package.name}\n')
 
+    def test_release_builder_defaults_to_the_version_file(self):
+        import zipfile
+        from v3_package_helpers import BUILDER
+        package = self.base / 'release.zip'
+        result = run_python(BUILDER, ['--output', package], self.base, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        with zipfile.ZipFile(package) as archive:
+            manifest = json.loads(archive.read('manifest.json'))
+        self.assertEqual(manifest['version'], (ROOT / 'VERSION').read_text(encoding='utf-8-sig').strip())
+
     def test_extracted_release_installer_retires_stock_legacy_workers(self):
         import zipfile
         from v3_package_helpers import build_package

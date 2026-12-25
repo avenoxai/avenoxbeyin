@@ -33,7 +33,8 @@ resolving symlinks. Task sub-agents reuse the parent's hooks and emit their own 
 OMP records a `session_init` entry in a sub-agent session before that event, and such sessions
 are ignored like OpenCode child sessions: they never submit receipts, so tracking them would
 only duplicate context and report false receipt gaps. Agents running in OMP submit receipts with
-`--harness omp`; retrieval output is byte-equal to Claude for the same query.
+`--harness omp`; retrieval output is byte-equal to Claude for the same query, apart from the client name in the
+header's `--harness`.
 
 ## Doctor: leftover global copies
 

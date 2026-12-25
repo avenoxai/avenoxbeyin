@@ -704,7 +704,8 @@ class SecretFilterTest(unittest.TestCase):
         value = 'Synth3ticValue99xyz'
         for text in ('"refreshToken": "%s"', 'authToken: %s', 'githubToken=%s', 'botToken=%s',
                      'dbPassword: %s', '"adminPassword": "%s"', 'appSecret = "%s"',
-                     'jwtSecret: %s', 'stripeSecretKey: %s', 'openaiApiKey: %s'):
+                     'jwtSecret: %s', 'stripeSecretKey: %s', 'openaiApiKey: %s',
+                     '//registry.npmjs.org/:_authToken=%s', '_authToken: %s'):
             with self.subTest(text=text):
                 filtered, count = redact(text % value, self.state)
                 self.assertGreaterEqual(count, 1)
@@ -712,9 +713,28 @@ class SecretFilterTest(unittest.TestCase):
         for text in ('maxTokens: 4096', 'padToken = eosToken', 'passwordHash: sha256',
                      'showPassword: false', 'publicKey: Synth3ticValue99xyz',
                      'tokenizer.padToken = tokenizer.eosToken', 'Tokenizer: Synth3ticValue99xyz',
-                     'NOTOKENS: Synth3ticValue99xyz'):
+                     'NOTOKENS: Synth3ticValue99xyz', '_maxTokens: 4096', '_passwordHash: sha256'):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_underscored_names_hide_no_other_match(self):
+        # The value of `_authToken` may be the command or the label of a secret that was masked
+        # before the underscored names were known: it stays masked.
+        value = 'Synth3ticValue99xyz'
+        for text in ('_authToken: redis-cli -a %s ping', '_dbPassword=mysqldump -p%s db', '_apiSecret = sshpass -p %s ssh h',
+                     '`_authToken`: **şifre:** %s', '_authToken=\\n`token`: `%s`'):
+            with self.subTest(text=text):
+                self.assertNotIn(value, redact(text % value, self.state)[0])
+        (self.state / 'secret-patterns.txt').write_text('S3ntetik;Deger99\n', encoding='utf-8')
+        self.assertNotIn('Deger99', redact('_authToken=S3ntetik;Deger99', self.state)[0])
+
+    def test_npmrc_line_that_names_a_variable_stays_text(self):
+        for text in ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '`//registry.npmjs.org/:_authToken=${NPM_TOKEN}`.',
+                     '//registry.npmjs.org/:_authToken="${NPM_TOKEN}"', '_authToken=<jeton-buraya>', '_authToken=[REDACTED]',
+                     '_padToken: Synth3ticValue99xyz'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+        self.assertNotIn('Synth3tic', redact('_authToken=${NPM_TOKEN}Synth3ticValue99xyz', self.state)[0])
 
     def test_api_key_authorization_preserves_prose(self):
         prose = 'Authorization: API-Key credentials are required.'
@@ -779,6 +799,41 @@ class SecretFilterTest(unittest.TestCase):
                      'pip install -p 3.11 paket', 'cat -p dosya', 'ssh -p 2222 host'):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_sql_server_tool_password_flags_are_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        for text, kept in (('sqlcmd -S srv -U sa -P %s -Q "SELECT 1"', '-Q "SELECT 1"'), ('sqlcmd -S srv -Usa -P%s', '-Usa -P'),
+                           ("/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P '%s' -i a.sql", '-i a.sql'),
+                           ('sqlcmd.exe -S "tcp:srv,1433" -d Satis -U sa -P "%s"', '-d Satis'), ('osql -E -S srv -P %s', '-E -S srv'),
+                           ('bcp Satis.dbo.Urun out urun.dat -c -S srv -U sa -P %s', 'out urun.dat'),
+                           ('bcp "SELECT 1" queryout a.dat -c -U sa -P %s -S srv', '-S srv')):
+            with self.subTest(text=text):
+                filtered, count = redact(text % value, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(value, filtered)
+                self.assertIn(kept, filtered)
+        # Integrated login, statistics (-p), variables, placeholders and prose hold no password.
+        for text in ('sqlcmd -S srv -E -Q "SELECT 1"', 'sqlcmd -S srv -E -p 1', 'sqlcmd -S srv -U sa -P "$SA_PASSWORD"',
+                     'sqlcmd -S srv -U sa -P $(SA_PASS9)', 'sqlcmd -S srv -U sa -P <parola>', 'sqlcmd -S srv -U sa -P',
+                     'sqlcmd -P yerine -E kullan', 'sqlcmd kur, sonra ssh -P dosya99 h', 'scp -P 2222 a h:b',
+                     'bcp yerine sqlpackage -P dosya99'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_sql_server_rule_masks_a_weak_attached_value_and_hides_no_other_match(self):
+        # Attached to the flag it is a password even as a plain word, as in mysql -psecret.
+        self.assert_flag_value_masked('sqlcmd -S srv -Usa -Pgizlim', 'gizlim')
+        for text in ('sqlcmd -Parola', 'sqlcmd -S srv -Password', "sqlcmd -P'yi kullanma"):
+            self.assert_flag_text_kept(text)
+        # Another tool's password among its arguments, and a custom literal with a separator in
+        # it, were masked before this rule existed.
+        value = 'Synth3ticValue99xyz'
+        for text in ('osql -E yerine mysql -uroot -p%s -P 3306 db', 'sqlcmd -S srv -U sa -P sshpass -p %s ssh h',
+                     'sqlcmd -S srv -E sshpass -p %s scp -P 2222 a h:b'):
+            with self.subTest(text=text):
+                self.assertNotIn(value, redact(text % value, self.state)[0])
+        (self.state / 'secret-patterns.txt').write_text('S3ntetik;Deger99\n', encoding='utf-8')
+        self.assertEqual(redact('sqlcmd -U sa -P S3ntetik;Deger99', self.state), ('sqlcmd -U sa -P [REDACTED]', 1))
 
     def assert_flag_value_masked(self, text, value):
         """The value is gone in the note, in its JSON form and in a card's JSON inside JSON, and a
@@ -1398,6 +1453,57 @@ class SecretFilterTest(unittest.TestCase):
         for fragment in ('Parola99', 'sasecret1', 'ssword123'):
             self.assertNotIn(fragment, content)
 
+    def test_every_field_a_writer_fills_is_redacted(self):
+        save(self.vault, {'secret_filter': True})
+        token = 'ghp_' + 'B' * 36
+        metadata = {'summary': f'Anahtar {token}', 'tags': ['plan', token], 'aliases': [token], 'owner': token,
+                    'baglanti': {'adres': f'https://x.example/?access_token={token}', 'notlar': [[token], {'k': token}]},
+                    'api_key': 'Synth3ticValue99', 'description': 'Parola: gerekli', 'sira': 3, 'taslak': True}
+        self.engine.note_create('notes/ust-bilgi.md', 'Gövde.', metadata=metadata)
+        content = (self.vault / 'notes/ust-bilgi.md').read_text(encoding='utf-8')
+        self.assertNotIn(token, content)
+        self.assertNotIn('Synth3ticValue99', content)
+        for kept in ('Anahtar', 'plan', 'Parola: gerekli', '"sira": 3', '"taslak": true'):
+            self.assertIn(kept, content)
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        self.engine.note_create('notes/kurtarma.md', 'Gövde.', metadata={'seed phrase': words})
+        self.assertNotIn('abstract', (self.vault / 'notes/kurtarma.md').read_text(encoding='utf-8'))
+
+        self.engine.task_create('tasks/sahip.md', 'Gövde.', metadata={
+            'id': 'sahip-1', 'title': 'Görev', 'status': 'active', 'owner': token, 'project': 'atlas'})
+        content = (self.vault / 'tasks/sahip.md').read_text(encoding='utf-8')
+        self.assertNotIn(token, content)
+        self.assertIn('atlas', content)
+
+    def test_field_name_that_completes_a_secret_and_note_source_are_redacted(self):
+        save(self.vault, {'secret_filter': True})
+        value = 'Xy7kL9am2pQ4zR8w'
+        self.engine.note_create('notes/baslik.md', 'Gövde.', metadata={
+            'headers': {'Authorization': f'Token {value}'}, 'Authorization': f'ApiKey {value}',
+            'source': f'https://x.example/?access_token={value}', 'description': 'Parola: gerekli'})
+        content = (self.vault / 'notes/baslik.md').read_text(encoding='utf-8')
+        self.assertNotIn(value, content)
+        self.assertIn('https://x.example/', content)
+        self.assertIn('Parola: gerekli', content)
+        words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split()
+        self.engine.note_create('notes/kelimeler.md', 'Gövde.', metadata={
+            f'kelime{number}': word for number, word in enumerate(words, 1)})
+        self.assertNotIn('sausage', (self.vault / 'notes/kelimeler.md').read_text(encoding='utf-8'))
+
+    def test_a_masked_field_does_not_lock_the_note_against_later_edits(self):
+        save(self.vault, {'secret_filter': True})
+        self.engine.note_create('notes/kilit.md', 'Eski satır.', metadata={'wifi_parolası': 'Synth3ticValue99'})
+        path = self.vault / 'notes/kilit.md'
+        self.assertIn('"wifi_parolası": "[REDACTED]"', path.read_text(encoding='utf-8'))
+
+        def edit(old, new):
+            return self.engine.note_edit({'source': 'notes/kilit.md', 'edits': [{'old': old, 'new': new}],
+                                          'expected_sha256': self.engine.note_read('notes/kilit.md')['sha256']})
+        edit('Eski satır.', 'Yeni satır.')
+        self.assertIn('Yeni satır.', path.read_text(encoding='utf-8'))
+        with self.assertRaises(ValueError):
+            edit('Yeni satır.', 'parola: Synth3ticValue77')
+
     def test_completion_criterion_is_redacted_like_other_free_text_metadata(self):
         save(self.vault, {'secret_filter': True})
         created = self.engine.task_create('tasks/strict.md', 'Body.', {
@@ -1467,7 +1573,7 @@ class SecretFilterTest(unittest.TestCase):
                      'mysql -a "' * 12000, 'mysql -p"a ' * 12000, 'mysql \\\n' * 15000, 'mysql -' + 'a' * 100000,
                      'mysql -p' + '\\a' * 50000, 'mysql -p' + "a'b" * 40000, 'mysql' + ' ' * 100000 + 'x',
                      'docker login ' * 10000, 'docker -a login -a ' * 6000, 'sshpass -P a -v ' * 8000,
-                     'redis-cli -h a ' * 8000):
+                     'redis-cli -h a ' * 8000, 'sqlcmd -S a ' * 8000, 'bcp a out b -c ' * 6000):
             with self.subTest(text=text[:12], length=len(text)):
                 # The bound is relative to plain text of the same length on this machine, so a slow
                 # runner does not fail a linear scan; a quadratic one is thousands of times slower.

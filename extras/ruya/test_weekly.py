@@ -207,6 +207,20 @@ class Weekly(unittest.TestCase):
         both = [NOTE, "2" * 64]
         self.done(view, [self.decision("accept", both, kind="merge")], note_ids=both)
 
+    def test_repeated_request_in_one_session_closes_as_a_skill(self):
+        for age in (5, 3):
+            self.add("nedir durum", age=age)
+        view = self.view()
+        ids = [m["id"] for m in view["messages"]]
+        with self.assertRaises(ValueError):
+            self.done(view, [self.decision("accept", ids, kind="skill")])
+        self.add("nedir durum", age=1)
+        view = self.view()
+        ids = [m["id"] for m in view["messages"]]
+        with self.assertRaises(ValueError):
+            self.done(view, [self.decision("accept", ids, kind="link")])
+        self.assertEqual(len(self.done(view, [self.decision("accept", ids, kind="skill")])["decisions"]), 1)
+
     def test_large_needs_explicit_consent(self):
         self.add("Kule " * 60001)
         with self.assertRaises(PermissionError):

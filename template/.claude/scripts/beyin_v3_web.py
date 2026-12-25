@@ -84,7 +84,7 @@ RECEIPT_DAYS = 14
 RECEIPT_LIMIT = 30
 # Agent shells export these to subprocesses; the CLI attributes a write to that session with them (#212).
 SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
-                     'OPENCODE_SESSION_ID')
+                     'CODEX_THREAD_ID', 'OPENCODE_SESSION_ID')
 RUNNING = 'running.json'
 LAUNCH_FILES = 'ac-*.html'
 LINUX = sys.platform.startswith('linux')
@@ -175,17 +175,23 @@ def _text(value):
     return value if isinstance(value, str) else None
 
 
+def _is_open_task(record):
+    """Open as triage and recap count it: not closed, and not retired (archived, superseded)."""
+    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
+    return _status_word(record) not in CLOSED_TASK_STATUSES | RETIRED_STATUSES
+
+
 def task_view(record):
     # Read the status as the core does (`durum` alias, case and Turkish letters folded): a hand-written
     # `Active` sits in its column, and `acik` counts an unknown word (`todo`) as open like triage does.
-    from beyin_v3 import _is_closed_task, _status_value, _status_word
+    from beyin_v3 import _status_value, _status_word
     from beyin_v3_sync import TASK_STATUSES
     word = _status_word(record)
     priority = record.get('priority')
     return {
         'id': record['id'], 'baslik': _title(record),
         'durum': word if word in TASK_STATUSES else _text(_status_value(record)),
-        'acik': not _is_closed_task(record),
+        'acik': _is_open_task(record),
         'proje': _text(record.get('project')), 'sorumlu': _text(record.get('owner')),
         'oncelik': None if priority is None or isinstance(priority, (dict, list)) else str(priority)[:40],
         'bitis': _text(record.get('due_at')), 'revizyon': record.get('revision'),
@@ -221,8 +227,8 @@ class Core:
     def run(self, *arguments):
         """One CLI command in this process, exactly as `beyin.py <command>` would run it.
 
-        A server started from a Claude Code, Antigravity, Pi, or OpenCode shell tool inherits that
-        client's session ID (SESSION_VARIABLES), and the CLI would take a write from this page as
+        A server started from a Claude Code, Antigravity, Pi, Codex, or OpenCode shell tool inherits
+        that client's session ID (SESSION_VARIABLES), and the CLI would take a write from this page as
         that agent session's (the Stop receipt reminder, #212; the write log).
         The page is a person's, not the session's, so these variables are out of view meanwhile;
         the server runs one request's work at a time (WebServer.work_lock), so no other command
@@ -285,12 +291,12 @@ class Core:
         superseded = store._superseded_ids(records)
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
         eligible, stale = store._eligible('internal', records=tasks)
-        from beyin_v3 import _is_closed_task, _status_word
+        from beyin_v3 import _status_word
         order = {status: index for index, status in enumerate(self.statuses)}
         # Cut closed tasks before open ones, including open tasks with a custom status.
-        eligible.sort(key=lambda r: (_is_closed_task(r), order.get(_status_word(r), len(order)),
+        eligible.sort(key=lambda r: (not _is_open_task(r), order.get(_status_word(r), len(order)),
                                      str(r.get('due_at') or '9999'), _title(r).casefold()))
-        open_counts = Counter(_status_word(r) for r in eligible if not _is_closed_task(r))
+        open_counts = Counter(_status_word(r) for r in eligible if _is_open_task(r))
         return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
                 'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
                                  'engellenmis': open_counts['blocked']},

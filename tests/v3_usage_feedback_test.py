@@ -94,13 +94,13 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
             env=inherited_env(BEYIN_UPDATES_OFF="1", PYTHONIOENCODING="utf-8", **{"CODEX_THREAD_ID": "", **env}),
         )
 
-    def hook(self, session, event_id, prompt, event="UserPromptSubmit"):
+    def hook(self, session, event_id, prompt, event="UserPromptSubmit", harness="claude"):
         script = patient_hook(self.vault_path.parent, beyin_v3_hook.__file__)
         payload = {"hook_event_name": event, "session_id": session,
                    "event_id": event_id, "prompt": prompt}
         result = subprocess.run(
             [sys.executable, str(script), "--vault", str(self.vault_path), "--state", str(self.state_path),
-             "--harness", "claude"],
+             "--harness", harness],
             input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=60,
             env=inherited_env(BEYIN_V3_NO_SPAWN="1", BEYIN_UPDATES_OFF="1", PYTHONIOENCODING="utf-8"),
         )
@@ -411,6 +411,24 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertEqual(json.loads(ok.stdout)["target"], "artemis")
         self.assertEqual(self.rows(), {"artemis": (1, 0, 1, 0, 0)})
+
+    def test_feedback_auto_resolves_opencode_session_id(self):
+        # OpenCode's shell tool exports OPENCODE_SESSION_ID, the ID its plugin hands to the hook.
+        artemis, zephyr = "knowledge/Artemis Guide.md", "knowledge/Zephyr Guide.md"
+        self.note(artemis, "artemis", "Artemis calibration owner: synthetic opencode note")
+        self.note(zephyr, "zephyr", "Zephyr propulsion engineer: synthetic other note")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        self.assertIn(artemis, self.hook("ses_feedback", "o1", "Artemis calibration owner", harness="opencode"))
+        self.assertIn(zephyr, self.hook("outer-claude", "c1", "Zephyr propulsion engineer"))
+        before = self.snapshot()
+        # Beside another client's ID the session is unknown: the outer session must not get the vote.
+        ambiguous = self.cli("feedback", zephyr, "ok",
+                             OPENCODE_SESSION_ID="ses_feedback", CLAUDE_CODE_SESSION_ID="outer-claude")
+        self.assertNotEqual(ambiguous.returncode, 0)
+        self.assertEqual(self.snapshot(), before)
+        ok = self.cli("feedback", artemis, "ok", OPENCODE_SESSION_ID="ses_feedback")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(self.rows(), {"artemis": (1, 0, 1, 0, 0), "zephyr": (1, 0, 0, 0, 0)})
 
     def test_unresolved_session_fails_without_writing(self):
         self.state_path.rmdir()

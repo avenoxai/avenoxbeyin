@@ -327,6 +327,17 @@ class CompletenessTest(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 2)
             self.assertLess(len(seen), 5)  # no further redirect is followed once the budget is spent
 
+    def test_a_page_that_names_its_charset_only_in_meta_is_compared_and_saved_as_text(self):
+        page = ('<html><head><meta charset="windows-1254"><title>Işık Şirketi</title></head><body><article>'
+                '<h2>Çalışma saatleri</h2><p>' + 'Öğleden önce açığız, şimdi yazın. ' * 20 + '</p></article></body></html>')
+        self.opener.open.side_effect = lambda *args, **kwargs: Response(page.encode('cp1254'), 'text/html')
+        with patch.object(y, '_public_opener', return_value=self.opener):
+            self.assertEqual(y._fetch_html('https://example.com/article', complete=True, budget=y.CHECK_BUDGET), page)
+            text = y.via_stdlib('https://example.com/article')
+        self.assertIn('# Işık Şirketi', text)
+        self.assertIn('Çalışma saatleri', text)
+        self.assertNotIn('\ufffd', text)
+
     # Second report on #600: Defuddle 0.19.4 removes every class token ending in ":hidden", so a
     # Tailwind note box with "empty:hidden" (visible whenever it has content) vanishes even though
     # all headings survive and the heading comparison alone would clear the warning.

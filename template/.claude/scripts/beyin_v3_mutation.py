@@ -251,7 +251,7 @@ def _privacy_marks(metadata):
             return record.get("trusted") is False or str(record.get("trust", "")).strip().casefold() == "untrusted"
     if _untrusted(metadata):
         marks["trust"] = "untrusted"
-    for key, value in metadata.items():
+    for key, value in {**metadata, **normalized}.items():  # normalized knows `remote-allowed` too
         field = _fold_policy(key) if isinstance(key, str) else None
         if field not in _POLICY_FIELDS:
             continue
@@ -601,10 +601,25 @@ def _updated_note(engine, raw, payload):
     """The content a note_update produces from the current source text `raw`."""
     from beyin_v3_sync import parse, render
     meta, _ = parse(raw)
-    meta.update(payload.get('metadata') or {})
+    # Only what this update brings is masked. A secret the person wrote into the note stays theirs:
+    # note_edit refuses the result, as it does for a direct edit, instead of rewriting their field.
+    fields, _ = engine._protect_metadata(payload.get('metadata') or {})
+    meta.update(fields)
     text, _ = engine._protect(payload.get('text', ''))
-    meta, _ = engine._protect_metadata(meta)
     return render(meta, text.rstrip('\n') + '\n')
+
+
+def _refuse_kept_secret(engine, content, payload):
+    """Refuse an update that would write a secret in a field of the person back to the note.
+
+    note_edit reads the note as text, where a list under `parola` or a recovery phrase with one word
+    per key shows no secret. Fields the update brings are masked already and are no reason to refuse."""
+    from beyin_v3_sync import parse
+    metadata, _ = parse(content)
+    protected, count = engine._protect_metadata(metadata)
+    kept = metadata.keys() - (payload.get('metadata') or {}).keys()
+    if count and any(protected[field] != metadata[field] for field in kept):
+        raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
 
 
 def _stored_task_fields(engine, fields):
@@ -760,6 +775,8 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     conflict_count += 1
                 else:
                     desired = _updated_note(sync_engine, raw, payload)
+                    if desired != raw:
+                        _refuse_kept_secret(sync_engine, desired, payload)
                     try:
                         res = sync_engine.note_edit({'source': source, 'expected_sha256': expected,
                             'edits': [{'old': raw, 'new': desired}]})

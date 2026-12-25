@@ -189,4 +189,5 @@ kendi hesabından doğrulat.
 
 agy yolu ölçümü (9 Aralık 2026, Windows, agy 1.5.27, `gemini-4-neon-low`): 3 iş 3 paralel 44 sn,
 iş başı 37 ile 44 sn, hepsi 1344x756 JPG döndü (betik PNG'ye çevirir), Türkçe başlıklar (İ dahil) doğru çıktı.
-macOS ve Linux'ta ve 3'ten fazla paralelde denenmedi.
+macOS ve Linux'ta ve 3'ten fazla paralelde denenmedi. 24 Aralık 2026'da bir hesapta (Windows, agy 1.6.3 ve
+1.6.4) bu model tanınmadı; başka bir hesapta (Linux, agy 1.6.4) çalışıyor. Varsayılan `gemini-helium-low` oldu (tek iş, 30 sn, 1344x756). `agy models` hesabındaki model adlarını listeler.

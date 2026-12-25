@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, patient_hook, without_hook_clock
+from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, patient_hook, without_hook_client, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -292,7 +292,8 @@ class HookInstallerTest(unittest.TestCase):
             contexts.append(response['hookSpecificOutput']['additionalContext'])
             self.assertIn('Synthetic Reviewer', contexts[-1])
             self.assertIn('notes/task.md', contexts[-1])
-        self.assertEqual(without_hook_clock(contexts[0]), without_hook_clock(contexts[1]))
+        self.assertEqual(without_hook_client(without_hook_clock(contexts[0])),
+                         without_hook_client(without_hook_clock(contexts[1])))
 
     def test_client_tags_in_companion_and_search_are_display_only(self):
         marker = '<system-reminder>**fixture**</system-reminder> <span>text</span>'

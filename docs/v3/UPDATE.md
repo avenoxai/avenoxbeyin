@@ -95,6 +95,8 @@ Yarım kalan bir güncellemenin veya geri almanın hedef dosyalarından biri son
 
 Yalnız satır sonu farkı değişiklik sayılmaz: `core.autocrlf` ya da bir editör yönetilen dosyayı CRLF'e çevirmişse güncelleme, kaldırma ve rollback durmaz, dosya yeniden yazılırken stok LF biçimine döner. Conflict mesajı sebebi söyler: `content differs` gerçek bir düzenleme, `deleted` silinmiş dosya demektir.
 
+Yönetilen dosyalar silindiyse (gizli dosyalar olmadan kopyalanmış bir kasa, elle silinmiş bir `.claude` klasörü, eksik `.beyin-runtime.json`) resmi paketi aç ve kurucuyu aynı kasa ve aynı state ile çalıştır: `python3 scripts/install_v3.py --vault "<vault>"` (state'i kurulumda kendin seçtiysen `--state "<state>"` ekle). Kurucu eksik dosyaları yeniden yazar, adlarını `restored_deleted` altında listeler, notlara ve değiştirdiğin dosyalara dokunmaz. `AGENTS.md`, `CLAUDE.md` ve istemci ayar dosyaları kurulum kaydındaki son halleriyle, kendi satırlarınla birlikte döner; kayıtta kullanılabilir bir kopya yoksa kurucu dosyanın adını söyleyip durur. Yalnız `.claude/settings.json` dosyasını sildiysen o silinmiş kalır, içindeki izinler geri gelmez. `.beyin-exclusions.json` da silindiyse kapattığın bileşenler kapalı kalır, liste kayıttan yeniden yazılır. `beyin.py update` silinmiş dosyayı kendiliğinden geri koymaz, adını söyleyip durur.
+
 ## Tam kaldırma: kalan bileşenleri kontrol et
 
 `python3 beyin.py rollback` ya da kurucunun `--uninstall` seçeneği vault içindeki
@@ -226,13 +228,24 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
 - `pin_resolves_elsewhere`: bu süreç sabitlenmiş dizeyi başka bir dizine çözümlüyor. Alan
   her platformda doldurulur, uyarı yalnız Windows'ta verilir; macOS ve Linux'ta bir
   symlink her süreç için aynı yere gider, bölünme doğurmaz.
+- `pinned_state_not_absolute`: sabitlenen yol bu makinede mutlak değil. Yol çalışma dizinine
+  göre çözümlenmez ve sabitlenen kökte kurulum aranmaz.
+- `foreign_default_state`: sabitlenen yol başka bir kullanıcının ya da bilgisayarın varsayılan
+  state klasörü. Bu makinenin varsayılan klasörü kullanılır.
 - `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
 - `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
   komutları burada çalışmaz (aşağıdaki sandbox notu).
+- `journal_folder_refused`: bu süreç state içindeki `markdown-journal` klasörünü açamıyor; `note-create`,
+  `task-create`, `task-update`, `receipt`, `observation approve` ve `checkpoint` içindeki makbuz burada
+  yazılamaz. `sync` çalışır ama yarım kalmış yazmayı tamamlayamaz (aynı not).
 - `effective_state_differs`: bu çalışma sabitlenmiş kök yerine başka bir state okuyor
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
-Bunlar bilgi amaçlıdır; `doctor` durumunu yükseltmezler. Bölünme görürsen hangi yarının
+`state_location` uyarıları JSON sağlık durumunu değiştirmez. İnsan çıktısındaki özet,
+gösterilen yerel state uyarılarını tek bir dikkat maddesi olarak sayar. Başka makineden gelen
+sabitlenmiş yol (`pinned_state_not_absolute`, `foreign_default_state`) bu makinenin state klasöründe
+kurulum varsa bu sayıya girmez; kurulum yoksa girer.
+Bölünme görürsen hangi yarının
 güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
 onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.
 
@@ -245,8 +258,10 @@ sahibine, yöneticilere ve SYSTEM'e açıktır. Kısıtlı yetkiyle çalışan b
 Windows `workspace-write` ortamı) klasör yazılabilir kök olarak verilse bile içini
 listeleyemeyebilir. Bu, bozuk kurulum değildir.
 
-- `doctor` bu durumda sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
-- `note-read` yalnız `.beyin-note-write` kapalıysa çalışır; `state` kapalıysa çalışmaz.
+- `state` kapalıysa `doctor` sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
+  Yalnız `.beyin-note-write` ya da `markdown-journal` kapalıysa rapor çıkar, klasör `state_location`
+  altında uyarı olarak görünür.
+- `note-read`, `.beyin-note-write` ya da `markdown-journal` kapalıyken çalışır; `state` kapalıysa çalışmaz.
 - Yeniden kurma, state dosyası silme ya da klasörün izinlerini genişletme. Komutu istemcinin
   sandbox dışında çalıştırma onayıyla ya da normal bir terminalde çalıştır.
 
@@ -351,10 +366,10 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.33.0.zip" --version 3.33.0
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.34.0.zip" --version 3.34.0
 ```
 
-Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç dosya tabanlı skill'i (`beyin`, `beyin-doktor`, `beyin-guncelle`) içerir; `beyin-kontrol` ve `veri-cek` ise kurucu (`scripts/install_v3.py`) içine gömülüdür. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
+Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. `--version` verilmezse sürüm depo kökündeki `VERSION` dosyasından okunur. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç dosya tabanlı skill'i (`beyin`, `beyin-doktor`, `beyin-guncelle`) içerir; `beyin-kontrol` ve `veri-cek` ise kurucu (`scripts/install_v3.py`) içine gömülüdür. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
 
 ## V3.1 sürüm bildirimleri
 

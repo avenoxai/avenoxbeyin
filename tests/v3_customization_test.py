@@ -155,6 +155,7 @@ class CustomizationTest(unittest.TestCase):
         for name in names:
             self.assertIn('  - ' + name + ' (değişmiş)', text)
         self.assertIn('  - ' + deleted + ' (silinmiş)', text)
+        self.assertIn('Silinmiş dosyaları geri getirmek için resmi paketin kurucusunu', text)
         self.assertIn('.agents/skills-local/<beceri-adı>.md', text)
         self.assertNotIn('Reinstall conflict', text)
         self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))

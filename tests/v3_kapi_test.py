@@ -703,7 +703,7 @@ class BridgeKapiTest(Base):
         self.assertIn('"Örnek app"', text)  # the name as written, not escaped
         self.assertIn('ayir', text)
         self.assertIn(str(self.vault / 'beyin.py'), text)
-        self.assertTrue(text.endswith('context "topic" --project \'Örnek app\' --json.'), text)
+        self.assertTrue(text.endswith('context "topic" --also "same topic in synonyms and English" --project \'Örnek app\' --json.'), text)
         self.assertLessEqual(len(text), 1500)
         edit = dict(payload, hook_event_name='PostToolUse', event_id='e-2', tool_name='Edit',
                     tool_input={'file_path': str(self.app / 'README.md')}, cwd=str(self.app))
@@ -765,7 +765,10 @@ class BridgeKapiTest(Base):
         text = self.start_text(self.app, 'second')
         self.assertLess(text.index('For recall'), text.index('Önceki karar'))  # instructions, then vault data
         line = text.split('For recall within this project: ', 1)[1].split('\n', 1)[0].removesuffix('.')
-        arguments = ['turuncu liman' if value == 'topic' else value for value in shlex.split(line)]
+        # The note says "liman" and "turuncu"; the question says neither, only the second query does (#1353).
+        arguments = shlex.split(line)
+        self.assertEqual(arguments[:3], ['context', 'topic', '--also'])
+        arguments[1], arguments[3] = 'iskele boyası', 'turuncu liman'
         self.assertEqual(arguments[-3:], ['--project', project, '--json'])
         result = self.cli(*arguments)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -776,7 +779,7 @@ class BridgeKapiTest(Base):
         bridge.save_project_context(self.state, True)
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         self.receipt_in(self.app, self.start_text(self.app, 'first'), 'Önceki karar')
-        full = self.start_text(self.app, 'second')
+        whole = full = self.start_text(self.app, 'second')
         full, count = re.subn(r'\nFor recall within this project: .* --json\.', '', full)
         self.assertEqual(count, 1)
         self.assertIn('"metadata"', full)
@@ -791,6 +794,11 @@ class BridgeKapiTest(Base):
             text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
             self.assertLessEqual(len(text), limit)
             return text
+        self.assertIn(' --also ', at(len(whole)))
+        shorter = at(len(whole) - 1)  # the second query goes first, the line and the rest stay
+        self.assertNotIn(' --also ', shorter)
+        self.assertRegex(shorter, r'\nFor recall within this project: context "topic" --project .* --json\.\n')
+        self.assertIn('Önceki karar', shorter)
         self.assertIn('"metadata"', at(len(full)))
         text = at(len(full) - 1)
         self.assertIn('metadata.project', text)

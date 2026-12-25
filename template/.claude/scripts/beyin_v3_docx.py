@@ -2,6 +2,7 @@
 
 import io
 from pathlib import PurePosixPath
+import re
 import struct
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -92,7 +93,8 @@ def extract_docx(raw):
                 raise ValueError('document_body_missing')
             unsupported = {'drawing', 'pict', 'object', 'altChunk', 'txbxContent',
                            'footnoteReference', 'endnoteReference', 'commentReference',
-                           'fldChar', 'instrText', 'ins', 'del', 'moveFrom', 'moveTo', 'sdt', 'sym'}
+                           'fldChar', 'instrText', 'ins', 'del', 'moveFrom', 'moveTo', 'sdt', 'sym',
+                           'oMath'}
             for node in root.iter():
                 if node.tag.rsplit('}', 1)[-1] in unsupported:
                     issues.add('unsupported_content')
@@ -124,6 +126,11 @@ def extract_docx(raw):
                 walk(node)
                 return ''.join(pieces)
 
+            def columns(node, path):
+                found = node.find(path)
+                value = found.get(W + 'val', '') if found is not None else ''
+                return min(int(value), 63) if re.fullmatch('[1-9][0-9]{0,3}', value) else 0  # Word's own limit is 63
+
             blocks = []
             size = 0
             for block in body:
@@ -135,12 +142,15 @@ def extract_docx(raw):
                     # One line per row; an empty cell keeps its column so values stay aligned.
                     rows = []
                     for row in block.findall(W + 'tr'):
-                        cells = []
+                        # A row can start further right: w:gridBefore columns come before its first cell.
+                        cells, spanned = [], columns(row, W + 'trPr/' + W + 'gridBefore')
                         for cell in row.findall(W + 'tc'):
                             if cell.find('.//' + W + 'tbl') is not None:
                                 issues.add('nested_table')
                             texts = (' '.join(paragraph(p).split()) for p in cell.findall(W + 'p'))
-                            cells.append(' / '.join(text for text in texts if text))
+                            # A merged cell (w:gridSpan) keeps the columns it covers when another cell follows.
+                            cells += [''] * spanned + [' / '.join(text for text in texts if text)]
+                            spanned = max(columns(cell, W + 'tcPr/' + W + 'gridSpan') - 1, 0)
                         if any(cells):
                             rows.append(' | '.join(cells))
                     lines = ['\n'.join(rows)]

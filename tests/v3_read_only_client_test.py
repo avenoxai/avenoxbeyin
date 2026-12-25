@@ -311,6 +311,45 @@ class DoctorRefusalTest(_Case):
         self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
         self.assertEqual(self.tree(), before)
 
+    def test_an_unlistable_journal_folder_is_named(self):
+        # Simulated: folder modes stop neither Windows nor root, and Codex's own sandbox cannot be started here.
+        entry_spec = importlib.util.spec_from_file_location('journal_folder_entry', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(entry_spec)
+        entry_spec.loader.exec_module(entry)
+        journal = self.state / 'markdown-journal'
+        healthy, status = self.doctor()
+        self.assertEqual((status, healthy['state_location']['warnings']), (0, []), healthy)
+        before = self.tree()
+        with self.refuse_listing(journal):
+            result, status = self.doctor()
+        self.assertEqual((status, result['status']), (0, healthy['status']))
+        warning, = result['state_location']['warnings']
+        self.assertTrue(warning.startswith('journal_folder_refused: '), warning)
+        self.assertIn(str(journal), warning)
+        line, = entry.state_location_lines(result['state_location'])
+        self.assertTrue(line.startswith('State konumu (bilgi): '), line)
+        self.assertIn('markdown-journal', line)
+        self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
+        self.assertIn(line, entry.human_result(result, 'doctor'))
+        self.assertEqual(entry.doctor_attention_count(result), entry.doctor_attention_count(healthy) + 1)
+        self.assertEqual(self.tree(), before)
+
+    @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
+    def test_a_closed_journal_stops_a_new_note_but_not_sync(self):
+        journal = self.state / 'markdown-journal'
+        (journal / ('0' * 64 + '.json')).write_text('{}', encoding='utf-8')  # a conflict, if sync could see it
+        self.forbid(journal)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        with self.assertRaises(PermissionError):
+            self.engine.note_create('notes/yeni.md', 'Yeni.')
+        self.assertFalse((self.vault / 'notes/yeni.md').exists())
+
+    def test_a_missing_journal_folder_is_neither_a_refusal_nor_created(self):
+        (self.state / 'markdown-journal').rmdir()  # before the first sync
+        result, status = self.doctor()
+        self.assertEqual((status, result['state_location']['warnings']), (0, []), result)
+        self.assertFalse((self.state / 'markdown-journal').exists())
+
 
 @unittest.skipUnless(sys.platform == 'darwin' and os.path.exists('/usr/bin/sandbox-exec'), 'macOS Seatbelt')
 class SeatbeltReadOnlyTest(unittest.TestCase):

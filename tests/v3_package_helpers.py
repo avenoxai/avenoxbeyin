@@ -242,6 +242,17 @@ def without_hook_clock(text):
                   r'\d{2}:\d{2} [+-]\d{4}; ', r'\1 ', text, count=1)
 
 
+def without_hook_client(text):
+    """Compare hook content across clients: the header's `--harness` name may differ, and with it
+    `budget_chars`, by exactly the difference in the name's length. Everything else must match."""
+    header = re.search(r'(?m)^Receipt session=[0-9a-f]{24}; [^\n]*?--harness ([a-z]+)\.$', text)
+    if not header:
+        return text
+    delta = len(header[1]) - len('CLIENT')
+    text = text[:header.start(1)] + 'CLIENT' + text[header.end(1):]
+    return re.sub(r'"budget_chars": (\d+)', lambda found: f'"budget_chars": {int(found[1]) + delta}', text)
+
+
 def temp_has_change_time():
     """Whether the temporary folder's filesystem keeps a change time, asked without the code under test."""
     if os.name != 'nt':

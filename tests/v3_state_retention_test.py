@@ -147,6 +147,102 @@ class StateRetentionTest(unittest.TestCase):
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (retention.MARKS_KEY, '{not json'))
         self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
 
+    def test_a_day_with_a_past_date_does_not_age_recent_events(self):
+        # An empty clock battery: one day runs with an old year, then the clock is right again.
+        self.note('hot', revisions=6)
+        retention.maintain(self.store, now=T0)
+        self.store.update_task('hot', 6, {'status': 'yanlış yıl'})
+        past = T0 - 7 * 365 * DAY
+        self.assertEqual(retention.maintain(self.store, now=past)['events_removed'], 0)
+        self.assertEqual(retention.maintain(self.store, now=past + DAY)['events_removed'], 0)
+        kept = self.sequences('hot')
+        self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
+        self.assertEqual(retention.compact(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # The window still ends: a full one after the wrong day, the old snapshots go.
+        self.assertEqual(retention.maintain(self.store, now=T0 + 33 * DAY)['events_removed'], 0)
+        self.assertGreater(retention.maintain(self.store, now=T0 + 34 * DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
+    def test_a_day_with_a_future_date_deletes_nothing(self):
+        self.note('hot', revisions=6)
+        retention.maintain(self.store, now=T0)
+        kept = self.sequences('hot')
+        ahead = T0 + 365 * DAY
+        self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
+        self.assertEqual(retention.maintain(self.store, now=ahead + 3600)['status'], 'throttled')
+        self.assertEqual(retention.maintain(self.store, now=T0 + DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # After a real break of a year the second check prunes as before.
+        retention.maintain(self.store, now=ahead)
+        self.assertGreater(retention.maintain(self.store, now=ahead + DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
+    def test_a_month_ahead_for_a_day_deletes_nothing(self):
+        self.note('hot', revisions=6)
+        for day in (0, 1):
+            retention.maintain(self.store, now=T0 + day * DAY)
+        kept = self.sequences('hot')
+        ahead = T0 + 32 * DAY
+        self.assertEqual(retention.compact(self.store, dry_run=True, now=ahead)['events_prunable'], 0)
+        self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
+        for day in range(2, 30):
+            self.assertEqual(retention.maintain(self.store, now=T0 + day * DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # The marks from before the wrong day still count: nothing starts over.
+        self.assertGreater(retention.maintain(self.store, now=T0 + 30 * DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
+    def test_state_compact_right_after_a_jump_waits_with_the_maintenance(self):
+        self.note('hot', revisions=6)
+        now = T0
+        retention.maintain(self.store, now=now)
+        kept = self.sequences('hot')
+        for days in (35, 365):
+            with self.subTest(days=days):
+                ahead = now + days * DAY
+                self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
+                for later in (10, 20, 3600, DAY - 60):
+                    self.assertEqual(retention.compact(self.store, dry_run=True, now=ahead + later)['events_prunable'], 0)
+                    self.assertEqual(retention.compact(self.store, now=ahead + later)['events_removed'], 0)
+                # The clock is right again: neither run takes the wrong date for the age of anything.
+                now += DAY
+                for run in (retention.maintain, retention.compact, retention.compact):
+                    self.assertEqual(run(self.store, now=now)['events_removed'], 0)
+                    now += 10
+                self.assertEqual(self.sequences('hot'), kept)
+        # A real break: the command alone also waits, and prunes once the date has held for a day.
+        back = now + 60 * DAY
+        self.assertEqual([retention.compact(self.store, now=back + later)['events_removed'] for later in (0, 10, DAY)], [0, 0, 5])
+
+    def test_a_vault_opened_once_a_month_still_ages_out(self):
+        for month in range(6):
+            if month:
+                self.store.update_task('hot', month, {'status': 'ay-' + str(month)})
+            else:
+                self.note('hot')
+            retention.maintain(self.store, now=T0 + month * 31 * DAY)
+        self.assertLessEqual(len(self.sequences('hot')), 3)
+
+    def test_a_clock_corrected_to_just_before_the_last_mark_deletes_nothing(self):
+        self.note('hot')
+        for revision, now in enumerate((T0, T0 - 60 * DAY, T0 - 1, T0 + DAY, T0 + 2 * DAY), 1):
+            self.assertEqual(retention.maintain(self.store, now=now)['events_removed'], 0)
+            self.store.update_task('hot', revision, {'status': 'adım-' + str(revision)})
+        self.assertEqual(len(self.sequences('hot')), 6)
+
+    def test_a_clock_that_jumps_about_leaves_a_bounded_number_of_marks(self):
+        self.note('hot')
+        for name, dates in {
+            'back and forth': [T0 - 2 * DAY * (step % 2) for step in range(200)],
+            'always further back': [T0 - 2 * DAY * step for step in range(200)],
+            'ahead, further each time': [T0 + DAY * (step if step % 2 else 1000 + step) for step in range(200)],
+        }.items():
+            with self.subTest(name):
+                for now in dates:
+                    retention.maintain(self.store, now=now)
+                    self.assertLessEqual(len(json.loads(self.metadata(retention.MARKS_KEY))), 100)
+
     def test_busy_index_skips_without_error(self):
         self.note('hot', revisions=15)
         busy = runtime.MemoryStore(self.state, self.vault, busy_timeout=0.05)
@@ -227,6 +323,27 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(retention.compact(self.store)['session_markers_removed'], 1)
         self.assertFalse(again.exists())
         self.assertEqual(retention.sweep_session_markers(self.state), 0)
+
+    def test_receipt_reminder_files_go_after_the_window_and_an_opt_out_stays(self):
+        folder = self.state / 'receipt-reminders'
+        age = retention.EVENT_RETENTION_DAYS * DAY + 60
+        old = [self.stale(folder / (HEX64 + suffix), age=age)
+               for suffix in ('.done', '.kdone', '.edited', '.cli', '.prompt', '.pending-receipt', '.pending-knowledge')]
+        for path in old[:3]:
+            path.write_text('{"at": 1}', encoding='utf-8')
+            os.utime(path, (time.time() - age,) * 2)
+        kept = [self.stale(folder / ('c' * 64 + '.edited'), age=age - 120),
+                self.stale(folder / ('d' * 64 + '.optout'), age=age),
+                self.stale(folder / 'receipt-reminder.lock', age=age)]
+        legacy = [folder / ('e' * 64 + suffix) for suffix in ('.done', '.kdone')]
+        for path in legacy:
+            self.stale(path, age=age).write_bytes(b'')
+            os.utime(path, (time.time() - age,) * 2)
+        self.assertEqual(retention.stale_session_markers(self.state), sorted(old))
+        self.assertEqual(retention.maintain(self.store)['session_markers_removed'], len(old))
+        self.assertTrue(all(path.exists() for path in kept + legacy))
+        self.assertTrue(hook.reminder_opt_out(folder, 'd' * 64))
+        self.assertTrue(hook.reminder_opt_out(folder, 'e' * 64))
 
     def test_antigravity_notices_go_after_a_day(self):
         folder = self.state / 'antigravity-notices'

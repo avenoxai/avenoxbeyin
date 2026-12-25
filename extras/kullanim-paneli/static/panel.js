@@ -167,7 +167,7 @@
       ['Cache okuma', kisa(t.cr), Math.round(100 * (t.cr || 0) / Math.max(t.toplam || 1, 1)) + '% toplamın'],
       ['Output', kisa(t.out), (t.istek || 0) + ' API cevabı'],
       ['Cache yazma', kisa((t.cc5 || 0) + (t.cc1h || 0)), '1 saatlik: ' + kisa(t.cc1h) + ' · 5 dk: ' + kisa(t.cc5)],
-      ['Oturum', String(v.oturumlar.length), 'en çok 200 listelenir'],
+      ['Oturum', String(v.oturum_sayisi), 'en çok 200 listelenir'],
       ['Açılış bağlamı', v.acilis.ortalama_baglam ? kisa(v.acilis.ortalama_baglam) : '?', 'oturum başına ortalama, ölçülen'],
     ].map(function (c) { return el('div', { class: 'kart' }, el('div', { class: 'etiket', text: c[0] }), el('div', { class: 'deger', text: c[1] }), el('small', { class: 'aciklama', text: c[2] })); })));
     if (v.ipuclari.length) {

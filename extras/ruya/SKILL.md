@@ -32,7 +32,7 @@ Her öneriyi sunmadan önce aynı işin tarihli görevini, yürürlükteki kural
 - learning · Kayda geçmemiş kalıcı karar veya öğrenimi ve uygun hedefi öner. Tek seferlik istekten kalıcı kural türetme.
 - link · Ayrı işlerin birbirini nasıl etkilediğini iki dayanakla açıkla. Uygulanabilir bir sonraki adımı yaz.
 - open · Görev, durum, son oturum ve daha yeni sonuçları birlikte kontrol et. Kapanmış, izlenen, bilerek ertelenmiş veya iptal edilmiş işi yeniden getirme. İzlenmeyen gerçek açık işi ayrı sun. Tamamlanma belirsizse sor.
-- skill · Farklı iki başarılı uygulamanın ortak yönteminden yalnız pasif taslak çıkar. Kapsam, adım, istisna ve sınama ver. Tekrarlanan başarısızlık veya aynı olayın kopyası yetmez.
+- skill · Farklı iki başarılı uygulamanın ortak yönteminden yalnız pasif taslak çıkar. Kapsam, adım, istisna ve sınama ver. Tekrarlanan başarısızlık veya aynı olayın kopyası yetmez. Kullanıcı aynı isteği en az üç ayrı günde yeniden yazmışsa bu da adaydır. Her günden bir mesajını dayanak göster, işin her seferinde aynı kalan adımlarını yaz. Onay, selam ve “devam et” gibi sözler aday değildir.
 
 Açık iş sayımını ayrıca tamamla. Verilen envanterdeki her satırı bir kez audit listesine ekle. Her satırın id alanını koru. disposition için tracked (zaten izleniyor), closed (tamamlandı veya iptal edildi), parked (bilerek beklemede), missing (izlenmeyen ve geçerli), uncertain (kanıt yetersiz) kullan. source_ids her zaman işin kaynak notunu içersin. closed için farklı bir ikinci dayanak şart. missing için aynı kaynağa atıf yapan open önerisi şart. topic o önerinin başlığıyla birebir aynı, diğer durumlarda boş olsun. İki kaydın aynı işe ait olduğunu ve olay sırasını doğrula. Envantere girmemiş açık işleri de değerlendir.
 

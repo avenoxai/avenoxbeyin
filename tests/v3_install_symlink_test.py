@@ -186,5 +186,28 @@ class LinkedSkillsRootTest(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
 
+    def test_a_managed_file_linked_out_of_the_vault_is_named(self):
+        outside = self.base / 'dotfiles'
+        outside.mkdir()
+        (outside / 'CLAUDE.md').write_text('# Benim kurallarım\n', encoding='utf-8')
+        entry = module(ROOT / 'scripts/beyin_entry.py', 'beyin_linked_out_entry')
+        for name, target in (('CLAUDE.md', outside / 'CLAUDE.md'), ('.kiro', outside)):
+            with self.subTest(name=name):
+                link = self.vault / name
+                try:
+                    link.symlink_to(target, target_is_directory=target.is_dir())
+                except OSError:
+                    self.skipTest('symlinks unavailable')
+                before = sorted(p.relative_to(self.base).as_posix() for p in self.base.rglob('*'))
+                with self.assertRaisesRegex(ValueError, r'escapes vault: ' + name.replace('.', r'\.') + r'\S* leads outside') as stopped:
+                    self.installer.install(self.vault, self.state, plan_only=True)
+                self.assertEqual(sorted(p.relative_to(self.base).as_posix() for p in self.base.rglob('*')), before)
+                shown = entry.update_conflict_text(str(stopped.exception))
+                self.assertIn('kasada hiçbir dosya değişmedi', shown)
+                self.assertIn(name, shown)
+                link.unlink()
+        self.assertEqual((outside / 'CLAUDE.md').read_text(encoding='utf-8'), '# Benim kurallarım\n')
+
+
 if __name__ == '__main__':
     unittest.main()
