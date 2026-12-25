@@ -67,6 +67,27 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn(secret, updated)
         self.assertEqual(session_goal(self.sync.store, 'claude', key, history=True), [goal, updated])
 
+    def test_wrong_json_types_are_refused_before_anything_is_written(self):
+        before = (self.comp / "Last-Session.md").read_bytes(), (self.comp / "Threads.md").read_bytes()
+        card = {"label": "tur", "body": "yazilmamali"}
+        cases = (({"card": "duz metin"}, "card must be an object"),
+                 ({"card": card, "threads": {"heading": "Kira", "next_step": "ara"}}, "threads must be a list"),
+                 ({"card": card, "threads": ["Kira: ara"]}, "threads must be a list"),
+                 ({"card": card, "learn": {"candidate": "ders"}}, "learn must be a list"),
+                 ({"card": card, "receipt": "ozet"}, "receipt must be an object"),
+                 ({"card": card, "chat_trace": 5}, "chat_trace must be a text"))
+        for request, expected in cases:
+            for dry_run in (False, True):
+                with self.subTest(expected=expected, dry_run=dry_run):
+                    with self.assertRaisesRegex(ValueError, expected):
+                        run_checkpoint(None if dry_run else self.sync, self.vault, self.state, request,
+                                       dry_run=dry_run)
+        self.assertEqual(((self.comp / "Last-Session.md").read_bytes(), (self.comp / "Threads.md").read_bytes()), before)
+        # An empty value still means "no such step".
+        result = run_checkpoint(self.sync, self.vault, self.state,
+                                {"card": None, "threads": [], "learn": "", "receipt": {}, "chat_trace": None})
+        self.assertEqual(result["status"], "succeeded")
+
     def test_single_checkpoint_creates_and_updates(self):
         beyin_v3_chat_trace.configure(self.state, True)
         session_id = "123456789012345678901234"
