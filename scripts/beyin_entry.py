@@ -3310,13 +3310,20 @@ def _with_command_name(argv, typed, human):
     command = _TURKISH_NAMES.get(turkish_to_ascii(typed).lower())
     if command is None:
         return argv
-    at = next(i for i in range(len(argv)) if _scan_leading_argv(argv[:i + 1])[0] is not None)
-    rest = argv[at + 1:]
-    if command == 'recap' and not human and not rest:
+    try:
+        tail = _leading_values(argv)[1]  # knows the short flags too, so `--v ara sync` keeps its folder
+    except UsageError:
+        return argv  # reported where the flags are read
+    while tail[:1] and tail[0] in ('--', '--j', '--js', '--jso'):
+        tail = tail[1:]
+    if tail[:1] != [typed]:
+        return argv
+    at, rest = len(argv) - len(tail), tail[1:]
+    if command == 'recap' and not human and not any(item.startswith(('--s', '--u', '--d', '--h', '-h')) for item in rest):
         # On a terminal recap shows today. Through a pipe it shows seven UTC days, which `bugün` does not promise.
         from datetime import date
         today = date.today().isoformat()
-        rest = ['--since', today, '--until', today]
+        rest = ['--since', today, '--until', today, *rest]
     return [*argv[:at], command, *rest]
 
 

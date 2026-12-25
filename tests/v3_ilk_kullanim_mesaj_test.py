@@ -571,6 +571,8 @@ class HelpTest(InstalledCase):
         # Only the command position is a name: a query, a folder and an old command stay what they are.
         self.assertEqual(entry._with_command_name(['--state', 'ara', 'ara', 'bugün'], 'ara', True),
                          ['--state', 'ara', 'context', 'bugün'])
+        self.assertEqual(entry._with_command_name(['--v', 'ara', '--state', 'x', 'sync'], 'ara', True), ['--v', 'ara', '--state', 'x', 'sync'])
+        self.assertEqual(entry._with_command_name(['--', 'ara', 'kahve'], 'ara', True), ['--', 'context', 'kahve'])
         for command in (*entry._CLI_COMMANDS, *entry._ENTRY_COMMANDS):
             self.assertEqual(entry._with_command_name([command], command, True), [command])
 
@@ -579,6 +581,8 @@ class HelpTest(InstalledCase):
         result = self.data('bugün', '--json')
         self.assertIn(result['from'], (before, date.today().isoformat()))
         self.assertEqual((result['through'], result['timezone']), (result['from'], 'local'))
+        self.assertEqual(self.data('bugün', '--limit', '5', '--json')['timezone'], 'local')
+        self.assertEqual(self.data('bugün', '--days', '3', '--json')['timezone'], 'UTC')
         self.assertIn('Bugün yapılanlar', self.beyin('bugun', '--human'))
         self.assertEqual(self.data('recap', '--json')['timezone'], 'UTC')  # recap itself is as before
 
