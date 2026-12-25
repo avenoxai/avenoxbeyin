@@ -134,7 +134,9 @@ class TrackedMachineFilesTest(unittest.TestCase):
         keep.parent.mkdir()
         keep.write_text('# synthetic')
         self.git('add', '--', str(keep))
-        self.git('-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-m', 'fixture')
+        # commit starts a detached `git maintenance`, which writes to .git on its own time.
+        self.git('-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', '-c', 'maintenance.auto=false',
+                 'commit', '-m', 'fixture')
         sparse = subprocess.run(['git', '-C', str(self.repo), 'sparse-checkout', 'init', '--cone', '--sparse-index'],
                                 env=self.env, capture_output=True, text=True, timeout=10)
         if sparse.returncode and ('unknown option' in sparse.stderr or 'not a git command' in sparse.stderr):
