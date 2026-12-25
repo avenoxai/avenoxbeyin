@@ -551,7 +551,7 @@ _XML_SECRET_NAME = (
 _XML_BLANK = _SPACE + r"*(?:[\r\n]\s{0,64})?"
 _XML_SECRET = _pattern(
     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:" + _SPACE + r"[^<>\r\n]{0,256})?(?<!/)>"
-    + _XML_BLANK + r"(?:<!\[CDATA\[" + _XML_BLANK + r"(?P<cdata_redact>(?:(?!\]\]>)[^\s]){8,})" + _XML_BLANK + r"\]\]>"
+    + _XML_BLANK + r"(?:<!\[CDATA\[" + _XML_BLANK + r"(?P<cdata_redact>(?:(?!\]\]>)[^\s]){8,4096})" + _XML_BLANK + r"\]\]>"
     r"|(?P<redact>[^<>\s]{8,}))" + _XML_BLANK + r"</(?P=xmltag)" + _SPACE + r"*>"
 )
 

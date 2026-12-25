@@ -3,6 +3,7 @@
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template' / '.claude' / 'scripts'))
@@ -52,6 +53,20 @@ class SecretsXmlMultilineCdataTest(unittest.TestCase):
                     redacted, count = secrets.redact(text, state)
                     self.assertEqual(count, 0)
                     self.assertEqual(redacted, text)
+
+    def test_many_unclosed_cdata_values_are_read_in_reasonable_time(self):
+        text = ('<password><![CDATA[' + 'a' * 50) * 6000
+        with tempfile.TemporaryDirectory(prefix='beyin-xml-sec-slow-') as raw:
+            started = time.perf_counter()
+            secrets.redact(text, Path(raw))
+            self.assertLess(time.perf_counter() - started, 20)
+
+    def test_many_blanks_around_the_value_still_hide_it(self):
+        with tempfile.TemporaryDirectory(prefix='beyin-xml-sec-blank-') as raw:
+            for blank in (' ' * 90, '\n' + ' ' * 20, '\u00a0' * 70):
+                with self.subTest(blank=blank):
+                    text = '<password>' + blank + 'Qw7rT2Zx9kLm' + blank + '</password>'
+                    self.assertNotIn('Qw7rT2', secrets.redact(text, Path(raw))[0])
 
 
 if __name__ == '__main__':
