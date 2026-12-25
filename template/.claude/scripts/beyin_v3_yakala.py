@@ -1751,11 +1751,54 @@ def _run(command, timeout, cwd=None, limit=None):
     return _launch(command, timeout, cwd, limit)
 
 
-def _launch(command, timeout, cwd, limit):
-    env = dict(os.environ, PYTHONIOENCODING='utf-8', NO_COLOR='1')
-    guard = getattr(_HELPER_NETWORK, 'guard', None)
+_HELPER_SECRET_ENV_SUFFIXES = (
+    '_KEY', '_API_KEY', '_ACCESS_KEY', '_SECRET', '_TOKEN',
+    '_PASSWORD', '_PASS', '_PASSWD', '_CREDENTIAL', '_CREDENTIALS',
+    '_AUTH', '_COOKIE', '_COOKIES', '_PRIVATE_KEY',
+)
+_HELPER_BLOCKED_ENV_NAMES = frozenset({
+    'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT',
+    'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH',
+    'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONINSPECT',
+    'NODE_OPTIONS', 'NPM_CONFIG_SCRIPT_SHELL', 'BASH_ENV', 'ENV',
+    'SSH_AUTH_SOCK', 'GIT_ASKPASS', 'SSH_ASKPASS',
+    'GITHUB_TOKEN', 'GH_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN',
+    'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN',
+    'GOOGLE_APPLICATION_CREDENTIALS', 'AWS_SESSION_TOKEN',
+    'AWS_SECRET_ACCESS_KEY', 'AWS_ACCESS_KEY_ID',
+    'BEYIN_JEV_KEY', 'BEYIN_JEV_TOKEN', 'AUDD_API_TOKEN',
+})
+_HELPER_BLOCKED_ENV_PREFIXES = (
+    'BEYIN_JEV_', 'BEYIN_AGENT_', 'BEYIN_MUSIC_',
+)
+
+
+def _helper_env(source=None, guard=None):
+    """Build a helper subprocess environment without leaking secrets or loader hooks.
+
+    Proxy settings are passed into `_guarded_env` first when a network guard is active so
+    egress chaining keeps working, then secret/credential/injection variables are dropped.
+    """
+    env = dict(os.environ if source is None else source)
     if guard is not None:  # a network helper inside `with _HelperNetwork()`
         env = _guarded_env(env, guard.url)
+    filtered = {}
+    for key, value in env.items():
+        upper = key.upper()
+        if (upper in _HELPER_BLOCKED_ENV_NAMES
+                or upper.startswith(_HELPER_BLOCKED_ENV_PREFIXES)
+                or upper.endswith(_HELPER_SECRET_ENV_SUFFIXES)):
+            continue
+        filtered[key] = value
+    filtered['PYTHONIOENCODING'] = 'utf-8'
+    filtered['NO_COLOR'] = '1'
+    filtered['YTDLP_NO_PLUGINS'] = '1'
+    return filtered
+
+
+def _launch(command, timeout, cwd, limit):
+    guard = getattr(_HELPER_NETWORK, 'guard', None)
+    env = _helper_env(guard=guard)
     if os.name == 'nt' and sys.platform == 'win32':
         return _windows_run(command, timeout, cwd, env, **({'limit': limit} if limit is not None else {}))
     with _HelperGroup() as group:  # the helper's descendants end with this run
