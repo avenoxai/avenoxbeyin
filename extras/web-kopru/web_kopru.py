@@ -18,6 +18,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -564,7 +565,7 @@ def _read_vault_note(
 
     budget[0] += len(raw_bytes)
     included.append(rel)
-    return body.strip(), record
+    return unicodedata.normalize("NFC", body).strip(), record  # a decomposed "Önceki" would not end a section
 
 
 def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:

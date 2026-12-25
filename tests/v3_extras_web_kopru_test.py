@@ -176,6 +176,20 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertIn("YENI", written)
                 self.assertNotIn("ESKI", written)
 
+    def test_ozet_ends_at_a_decomposed_heading_and_still_refuses_what_the_core_refuses(self):
+        comp = self.vault / "🔮 850-Companion"
+        text = "# Son oturum\n\n## 2026-12-10 · Demo\nYeni karar.\n\n## Önceki oturumlar\nEski kart.\n"
+        (comp / "Last-Session.md").write_text(unicodedata.normalize("NFD", text), encoding="utf-8")
+        # The core refuses a decomposed property name that says private, so such a note stays here.
+        (comp / "Kurallar.md").write_text(unicodedata.normalize("NFD", "---\nözel: evet\n---\n# Kurallar\nUnreadable.\n"),
+                                          encoding="utf-8")
+        out = self.base / "OZET.md"
+        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+        content = out.read_text(encoding="utf-8")
+        self.assertIn("Yeni karar.", content)
+        self.assertNotIn("Eski kart.", content)
+        self.assertNotIn("Unreadable.", content)
+
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
         (self.vault / "tasks" / "kurulum.md").write_text(
