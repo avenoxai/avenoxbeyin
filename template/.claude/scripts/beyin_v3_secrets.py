@@ -435,8 +435,8 @@ _FIND_OPTION = re.compile(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
 _CMDLET_OPTION = re.compile(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
                             + _OPTION_END)
 _LOGIN_OPTION = re.compile(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
-_NAMES_A_FILE = re.compile(r"""(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps|start
-                          |(?:copy|get|invoke|join|move|new|remove|resolve|select|set|split|start|test|unblock|where)-[a-z]{2,32})
+_NAMES_A_FILE = re.compile(r"""(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps
+                          |(?:copy|get|join|move|new|remove|resolve|select|set|split|start|test|unblock|where)-[a-z]{2,32})
                           (?:\.exe)?(?=\s))(?:(?!&&|\|\||;)[^\r\n])*\Z""", re.X)
 # curl -u / --user and proxy credentials of one command (user:password, quoted
 # or unquoted, with optional preceding flags). The short option may end a cluster
