@@ -223,16 +223,23 @@ def _records(path, counts, wanted):
 
 
 def _clean(text):
-    """Drop closed client wrapper blocks in one linear pass; an unclosed one stays visible."""
-    kept, position, unclosed = [], 0, set()
+    """Drop closed client wrapper blocks in one linear pass; an unclosed one stays visible. A block opens at the
+    last such tag before its end: one typed earlier in the message is text, and an opt-out may follow it."""
+    kept, position, unclosed, ends = [], 0, set(), {}
     while True:
         match = WRAPPER.search(text, position)
         if match is None:
             break
         tag = match.group(1)
-        end = -1 if tag in unclosed else text.find('</' + tag + '>', match.end())
+        end = -1 if tag in unclosed else ends.get(tag, -1)
+        if end < match.end() and tag not in unclosed:
+            end = ends[tag] = text.find('</' + tag + '>', match.end())
         if end < 0:
             unclosed.add(tag)  # no later block of this tag can close either
+            kept.append(text[position:match.end()])
+            position = match.end()
+            continue
+        if text.find('<' + tag + '>', match.end(), end) >= 0:
             kept.append(text[position:match.end()])
             position = match.end()
             continue
