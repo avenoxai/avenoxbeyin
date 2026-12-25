@@ -33,6 +33,7 @@ from beyin_v3 import (
     _trusted_record,
     _link_fold,
     _link_keys,
+    RECENCY_ALIASES,
     RETIRED_STATUSES,
     resolve_supersedes,
     STOPWORDS,
@@ -353,8 +354,9 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     title = explicit_title or path.stem
     created_val = meta.get('created') or meta.get('created_at') or meta.get('date')
     created_ts = parse_date_to_timestamp(created_val)
-    modified_val = meta.get('modified') or meta.get('updated_at') or meta.get('modified_at')
-    updated_ts = parse_date_to_timestamp(modified_val)
+    # The core's recency keys: Obsidian templates date a change as `updated`, not `updated_at`.
+    updated_ts = next((stamp for key in ('updated_at', *RECENCY_ALIASES, 'modified_at')
+                       if (stamp := parse_date_to_timestamp(meta.get(key))) is not None), None)
     if updated_ts is None:
         # Sync and checkout can rewrite mtime; only a note's own dates establish chronology.
         updated_ts = created_ts if created_ts is not None else 0.0
