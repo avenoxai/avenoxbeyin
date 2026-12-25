@@ -190,8 +190,12 @@ def validate_source_name(source):
     _source_name(source, creating=True)
 
 
-def _source_name(source, *, creating):
-    """creating adds the portability checks. Read and edit keep main's set."""
+def _source_name(source, *, creating, root=None):
+    """creating adds the portability checks. Read and edit keep main's set.
+
+    A dot or space at the end of a name (`Örnek A.Ş./plan.md`) is refused unless that path is on
+    disk under root. Windows drops both, so there it could open another file and stays refused.
+    """
     if not isinstance(source, str) or not source or '\\' in source or (':' in source and not creating):
         raise ValueError('use a vault-relative Markdown path with / separators')
     # A surrogate would reach the filesystem as a CESU-8/raw-byte or UTF-16 name.
@@ -199,8 +203,9 @@ def _source_name(source, *, creating):
     parts = source.split('/')
     if creating:
         _portable_name(source, parts)
-    if any(not part or part in ('.', '..') or part.startswith('.') or
-           part.endswith((' ', '.')) for part in parts):
+    if any(not part or part in ('.', '..') or part.startswith('.') for part in parts) or (
+            any(part.endswith((' ', '.')) for part in parts) and
+            (os.name == 'nt' or root is None or not os.path.lexists(root / source))):
         raise ValueError('only visible vault-relative sources are supported')
     if not creating and any(re.fullmatch(r'(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?', part)
                             for part in parts):
@@ -284,7 +289,7 @@ def _managed_source(kind):
 
 def _checked_source(engine, source):
     from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
-    _source_name(source, creating=False)
+    _source_name(source, creating=False, root=engine.root)
     parts = source.split('/')
     folded = [part.casefold() for part in parts]
     if Path(source).suffix.lower() != '.md':

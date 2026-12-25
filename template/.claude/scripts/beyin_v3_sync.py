@@ -2452,7 +2452,9 @@ class SyncEngine:
             )
         _refuse_configuration_source(source)
         if len(parts) >= 2 and folded[0] not in NOTE_CREATE_RESERVED_ROOTS:
-            if parts[0] in ('notes', 'knowledge'):
+            # A vault whose own folder is spelled Notes/ keeps it; note_create resolves notes/ to it.
+            if folded[0] in ('notes', 'knowledge') and (
+                    parts[0] == folded[0] or parts[0] in os.listdir(self.root)):
                 return
             from beyin_v3_projects import candidate_project_folders
             candidates = candidate_project_folders(self.root)
@@ -2507,7 +2509,14 @@ class SyncEngine:
         self._check_note_create_source(source)
         self._check_note_create_path(source)
         metadata = dict(metadata or {})
-        from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs
+        from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs, source_path
+        # On macOS and Windows another letter case of an existing folder opens that folder. Write and
+        # read back under its stored spelling, as note-edit does; the index knows no other.
+        refuse_unicode_alias(self.root, source)
+        source = source_path(self, source).relative_to(self.root).as_posix()
+        # Still another case after that: this disk keeps the two apart. A registered folder gets no second one.
+        if self._workspace_allows_note_create(source, source.split('/')):
+            self._refuse_note_create_alias(source)
         # The key and refs may also arrive in metadata; the key never reaches frontmatter.
         for field, value in (('idempotency_key', idempotency_key), ('evidence_refs', evidence_refs)):
             if value is not None and metadata.get(field, value) != value:
@@ -2663,7 +2672,8 @@ class SyncEngine:
         if not row:
             raise RevisionConflict('created task missing from projection')
         record = json.loads(row[0])
-        if any(record.get(key) != value for key, value in metadata.items()) or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
+        # Not the revision: sync lifts the id of a deleted task above its old one (#762). The hash proves the file.
+        if any(record.get(key) != value for key, value in metadata.items() if key != 'revision') or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
             raise RevisionConflict('created task metadata or source readback mismatch')
         self._record_redactions(redacted)
         warnings, withheld = agent_sync_warnings(result['warnings'])

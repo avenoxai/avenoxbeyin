@@ -105,7 +105,7 @@ This layer is intentionally explicit and synchronous. It does not install a daem
 
 ## Effective revisions and session snapshots
 
-A changed managed source advances the indexed effective revision even when its author did not edit the declared frontmatter revision. A larger explicit revision is honored. Repeated unchanged sync does not advance it. Task updates compare this effective revision and write its successor into canonical frontmatter, preventing a previously read revision from silently overwriting a manual edit after synchronization.
+A changed managed source advances the indexed effective revision even when its author did not edit the declared frontmatter revision. A larger explicit revision is honored. Repeated unchanged sync does not advance it. Task updates compare this effective revision and write its successor into canonical frontmatter, preventing a previously read revision from silently overwriting a manual edit after synchronization. A task created with the id of a deleted task continues above that task's last revision: the new file says `revision: 1`, while `task-create` returns the effective revision that the next `task-update` needs.
 
 Skipped unsupported metadata returns `status: degraded` with warnings. Context adapters must surface this rather than treating an incomplete scan as healthy.
 
