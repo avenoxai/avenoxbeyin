@@ -733,6 +733,13 @@ def _parse_header(text):
     return normalized, body, warnings, conflict
 
 
+def _past_gap(lines, index):
+    """The first line from `index` on that is neither blank nor a comment. Such lines between the items of
+    a list or mapping end nothing, as between two properties."""
+    return next((i for i in range(index, len(lines))
+                 if lines[i].strip() and not lines[i].lstrip().startswith('#')), len(lines))
+
+
 def _yaml_header(header_lines, offset):
     """(metadata, [(key, spaced name, newly read form, lines of its text block, line number)]) of a flat
     YAML header. A line that cannot be read is refused with its number and the form to write."""
@@ -768,10 +775,11 @@ def _yaml_header(header_lines, offset):
                 # (e.g. Claude Code auto-memory `metadata:`) holds indented `key: val` lines.
                 items, mapping = [], {}
                 indent, mode = None, None
-                while index < len(header_lines) and (
-                        header_lines[index].startswith((' ', '\t'))
-                        or mode != 'mapping' and not indent and re.match(r'-(?:\s|$)', header_lines[index])):
-                    at = index
+                while (after := _past_gap(header_lines, index)) < len(header_lines) and (
+                        header_lines[after].startswith((' ', '\t'))
+                        or mode != 'mapping' and not indent and re.match(r'-(?:\s|$)', header_lines[after])):
+                    fresh = fresh or after > index
+                    at = index = after
                     cur = header_lines[index]
                     if cur.startswith('\t'):
                         raise UnsupportedYaml(SAME_INDENT)
@@ -795,6 +803,7 @@ def _yaml_header(header_lines, offset):
                     else:
                         items.append(_yaml_scalar(found[2]))
                     index += 1
+                fresh = fresh or any(line.startswith((' ', '\t')) for line in header_lines[index:after])
                 metadata[key] = {'list': items, 'mapping': mapping, None: None}[mode]
             elif _BLOCK_START.fullmatch(value.strip()):
                 metadata[key], block, index = _block_text(header_lines, index, value[0] == '>')
@@ -894,14 +903,24 @@ def rewrite_header(text, body, wanted):
             lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
             continue
         # A list may stand without indentation: `tags:`, then `- a`.
-        stop = next(i for i in range(at + 1, end + 1) if i == end or not re.match(r'[ \t]|-(?:\s|$)', lines[i]))
+        inside = lambda i: i < end and re.match(r'[ \t]|-(?:\s|$)', lines[i])
+        stop = at + 1
+        if _BLOCK_START.fullmatch(lines[at].partition(':')[2].strip()):
+            while inside(stop):  # a # is text there
+                stop += 1
+        else:
+            while inside(after := _past_gap(lines, stop)):
+                stop = after + 1
         old, block = current.get(key), lines[at + 1:stop]
         if value and isinstance(value, dict) and isinstance(old, dict) and block:
-            names = [line.partition(':')[0].strip() for line in block]
-            indent = block[0][:len(block[0]) - len(block[0].lstrip())]
+            gap = [_past_gap([line], 0) for line in block]  # comments and blank lines stay where they are
+            names = [None if skip else line.partition(':')[0].strip() for skip, line in zip(gap, block)]
+            first = block[gap.index(0)]
+            indent = first[:len(first) - len(first.lstrip())]
             lines[at + 1:stop] = [
-                line if name in old and _json(old[name]) == _json(value[name]) else _with_value(line, value[name])
-                for name, line in zip(names, block) if name in value
+                line if name is None or name in old and _json(old[name]) == _json(value[name])
+                else _with_value(line, value[name])
+                for name, line in zip(names, block) if name is None or name in value
             ] + [indent + name + ': ' + json.dumps(value[name], ensure_ascii=False) + newline
                  for name in value if name not in names]
         else:
