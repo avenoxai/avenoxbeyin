@@ -1238,6 +1238,10 @@ def update_conflict_text(message):
                 plain_text(message[len(outside):].split(' leads outside the vault', 1)[0]) +
                 '. Beyin yalnız kasanın içindeki dosyaları yönetir; bağlantının gösterdiği dosyayı ya da '
                 'klasörü kasanın içine alıp güncellemeyi yeniden çalıştırın.')
+    if isinstance(message, str) and message.startswith('cannot write to the state folder'):
+        return ('Beyin state klasörüne yazamıyor: disk dolu ya da bu klasöre yazma izni yok. Yer açın ya da klasörün '
+                'iznini düzeltin, sonra komutu yeniden çalıştırın. Klasörün yeri .beyin-runtime.json dosyasındaki '
+                '"state" değeridir.')
     if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
     rows, unmanaged = [], False
@@ -1290,7 +1294,7 @@ def human_result(result, command, installed_version=None):
         lines.extend(map(turkish_to_ascii, _thread_count_lines(result.get('threads'), 'beyin.py')))
         return '\n'.join(lines)
     if result.get('error'):
-        if command == 'update' and update_conflict_text(result.get('message')):
+        if command in ('update', 'rollback', 'recover') and update_conflict_text(result.get('message')):
             return update_conflict_text(result['message'])
         result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +

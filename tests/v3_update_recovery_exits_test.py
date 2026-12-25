@@ -6,11 +6,13 @@ rollback cancels a pending journal whose target changed since, without touching 
 and cancelling an interrupted update keeps the backup of the previous successful one.
 """
 import base64
+import contextlib
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -134,6 +136,49 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         self.assertEqual([path.read_bytes() for path in self.state.glob('last-update.abandoned-*.json')],
                          [b'{"schema": '])  # kept: a reinstall brings no newer backup
+
+    @unittest.skipIf(os.name == 'nt', 'a folder without the write permission is POSIX')
+    def test_a_state_folder_that_cannot_be_written_is_not_called_busy(self):
+        if os.geteuid() == 0:
+            self.skipTest('root writes everywhere')
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        lock = self.state / 'update-lock.sqlite3'
+        before = snapshot(self.vault)
+        for code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN):  # with the lock file and without it
+            self.state.chmod(0o500)
+            try:
+                with self.assertRaises(sqlite3.OperationalError) as real:
+                    with contextlib.closing(sqlite3.connect(lock)) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                self.assertEqual(real.exception.sqlite_errorcode & 0xff, code)
+                for operation in (self.module.rollback, self.module.recover,
+                                  lambda vault, state: self.module.update(vault, state, self.package)):
+                    with self.assertRaisesRegex(ValueError, 'cannot write to the state folder'):
+                        operation(self.vault, self.state)
+                for command in ('rollback', 'recover'):
+                    said = run_python(self.vault / 'beyin.py', ['--human', command], self.vault, self.env)
+                    self.assertEqual(said.returncode, 1, said.stdout)
+                    self.assertIn('state klasörüne yazamıyor', (said.stdout + said.stderr).decode('utf-8'))
+            finally:
+                self.state.chmod(0o700)
+            if lock.exists():
+                os.replace(lock, self.base / 'lock.old')
+        self.assertEqual(snapshot(self.vault), before)
+
+    def test_only_a_held_lock_is_called_busy(self):
+        self.installed()
+        connect = sqlite3.connect
+        with contextlib.closing(connect(self.state / 'update-lock.sqlite3')) as held:
+            held.execute('BEGIN IMMEDIATE')
+            with patch.object(self.module.sqlite3, 'connect', side_effect=lambda path, **options:
+                              connect(path, **(options | {'timeout': 0}))):
+                with self.assertRaisesRegex(ValueError, 'busy'):
+                    self.module.rollback(self.vault, self.state)
+        with self.assertRaisesRegex(sqlite3.OperationalError, 'no such table'):
+            with self.module.locked(self.vault, self.state):
+                with contextlib.closing(connect(':memory:')) as db:
+                    db.execute('SELECT * FROM missing')
 
     def test_one_damaged_payload_stops_before_any_file_is_written(self):
         agents = self.vault / 'AGENTS.md'
