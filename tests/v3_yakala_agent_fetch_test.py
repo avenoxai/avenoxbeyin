@@ -451,7 +451,8 @@ class SourceCharsetTest(unittest.TestCase):
     def test_an_unknown_header_charset_does_not_lose_the_page_in_the_plain_http_fallback(self):
         line = 'Uzun makale metni: çay, ışık. ' * 15
         for charset, encoding in (('utf8mb4', 'utf-8'), ('utf8_general_ci', 'utf-8'), ('none', 'utf-8'),
-                                  ('windows-1254', 'cp1254'), ('UTF-8', 'utf-8')):
+                                  ('windows-1254', 'cp1254'), ('UTF-8', 'utf-8'), ('cp857', 'cp857'),
+                                  ('macturkish', 'mac_turkish')):
             headers = Message()
             headers['Content-Type'] = 'text/html; charset=' + charset
             response = io.BytesIO(('<title>T</title><p>' + line + '</p>').encode(encoding))

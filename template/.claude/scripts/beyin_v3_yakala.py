@@ -13650,7 +13650,8 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
 _WEB_CHARSETS = frozenset((
     'utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'utf-32', 'utf-32-le', 'utf-32-be', 'ascii', 'cp866',
     'cp874', 'koi8-r', 'koi8-u', 'mac-roman', 'mac-cyrillic', 'tis-620', 'gbk', 'gb2312', 'gb18030',
-    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp'))
+    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp',
+    'cp857', 'mac-turkish'))  # not in the standard: old Turkish pages
 
 
 def _web_charset(name):
