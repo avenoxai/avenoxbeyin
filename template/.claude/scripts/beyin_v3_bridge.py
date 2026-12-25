@@ -993,9 +993,6 @@ def _write_global_json(path, data, *, expected=None):
 
 def hook_arguments(command: str) -> list:
     """Arguments of one installed hook command: POSIX shell text or the Windows EncodedCommand."""
-    import base64
-    import re
-    import shlex
     match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", command, re.I)
     if match:
         try:
