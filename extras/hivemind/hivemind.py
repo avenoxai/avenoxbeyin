@@ -286,9 +286,53 @@ def git_hatasi(mesaj, sonuc):
 
 # --- git ---
 
+def mutlak_girdi(girdi):
+    """PATH girdisi mutlak mı? Boş, göreli ve (Windows'ta) sürücüsüz girdiler bulunduğun klasör demektir."""
+    girdi = girdi.strip().strip('"')
+    return bool(girdi) and os.path.isabs(girdi) and (os.name != "nt" or bool(os.path.splitdrive(girdi)[0]))
+
+
+def git_yolu():
+    """`git` programının PATH'teki mutlak yolu ya da None.
+
+    shutil.which Windows'ta önce bulunduğun klasöre bakar ve göreli PATH girdilerini her yerde
+    izler; oraya bırakılmış bir git.exe/git.cmd çalışırdı. Burada yalnız mutlak, bulunulan
+    klasörü göstermeyen PATH girdileri taranır."""
+    yol_listesi = os.environ.get("PATH")
+    if yol_listesi is None:
+        yol_listesi = os.defpath
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    adlar = ["git"]
+    if os.name == "nt":
+        uzantilar = [u for u in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
+        adlar = ["git" + u for u in uzantilar]
+    for girdi in yol_listesi.split(os.pathsep):
+        girdi = girdi.strip().strip('"')
+        if not mutlak_girdi(girdi):
+            continue
+        try:
+            if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
+                continue
+        except (OSError, ValueError):
+            continue
+        for aday in adlar:
+            tam = os.path.join(girdi, aday)
+            if os.path.isfile(tam) and os.access(tam, os.X_OK):
+                return tam
+    return None
+
+
 def git_ortami(ek=None):
     ortam = {k: v for k, v in os.environ.items()
              if k not in TEMIZLENEN and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    for anahtar in list(ortam):
+        if anahtar.upper() == "PATH":
+            ortam[anahtar] = os.pathsep.join(g for g in ortam[anahtar].split(os.pathsep) if mutlak_girdi(g))
+    if os.name == "nt":
+        ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
     ortam.update(GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat", LC_ALL="C", GIT_LFS_SKIP_SMUDGE="1")
     ortam.update(ek or {})
     return ortam
@@ -339,7 +383,10 @@ atexit.register(hooksuz_kaldir)
 
 def git_komutu(kovan):
     # Hook çalışmaz, alt modül izlenmez; kovan yolu açıkça verilir.
-    return ["git", "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + hooksuz_klasor(), "-c", "core.quotepath=false",
+    ikili = git_yolu()
+    if not ikili:
+        raise Hata("git bulunamadı")
+    return [ikili, "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + hooksuz_klasor(), "-c", "core.quotepath=false",
             "-c", "gc.auto=0", "-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false",
             "-c", "push.gpgSign=false", "-c", "push.recurseSubmodules=no", "-c", "core.bigFileThreshold=1m"]
 
@@ -351,9 +398,12 @@ def git_komutu(kovan):
 # Komut satırındaki `-c`, deponun ayar dosyasındaki (include'lar dahil) değerin önüne geçer. Komut `sh -c`
 # ile çalışır; hook klasörü mutlak, tırnaklı ve Windows'ta da '/' ile yazılır.
 def alici_komutu():
-    return ("GIT_NO_LAZY_FETCH=1 git -c core.hooksPath=%s -c core.alternateRefsCommand=true -c core.fsmonitor=false "
+    ikili = git_yolu()
+    if not ikili:
+        raise Hata("git bulunamadı")
+    return ("GIT_NO_LAZY_FETCH=1 %s -c core.hooksPath=%s -c core.alternateRefsCommand=true -c core.fsmonitor=false "
             "-c receive.denyCurrentBranch=refuse -c receive.autogc=false -c protocol.allow=never receive-pack"
-            % shlex.quote(hooksuz_klasor().replace(os.sep, "/")))
+            % (shlex.quote(ikili.replace(os.sep, "/")), shlex.quote(hooksuz_klasor().replace(os.sep, "/"))))
 
 
 # Ayarla tanımlanan hook'ları (`hook.<ad>.command`, git 2.54 ve sonrası) kapatan genel bir anahtar yok;
@@ -512,8 +562,11 @@ def git_acacagi_depo(taban):
             except (OSError, ValueError):
                 pass
             return None
+        ikili = git_yolu()
+        if not ikili:
+            return None
         try:
-            sonuc = subprocess.run(["git", "--git-dir=" + yol, "rev-parse", "--git-dir"], capture_output=True,
+            sonuc = subprocess.run([ikili, "--git-dir=" + yol, "rev-parse", "--git-dir"], capture_output=True,
                                    env=git_ortami(), timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             return None
@@ -526,8 +579,11 @@ def git_acacagi_depo(taban):
 
 def eski_git():
     """`config --show-scope` (git 2.26) öncesi bir git mi? O sürümler ayarla tanımlanan hook'u da bilmez."""
+    ikili = git_yolu()
+    if not ikili:
+        return False
     try:
-        sonuc = subprocess.run(["git", "version"], capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
+        sonuc = subprocess.run([ikili, "version"], capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
                                stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return False
@@ -555,11 +611,14 @@ def uzak_ayar_hooklari(tabanlar):
             return None
         if not yol:
             continue
+        ikili = git_yolu()
+        if not ikili:
+            return None
         try:
             # Push'u alan git gibi deponun içinden: geçerli klasöre göre çözülen her ad ikisine aynı dosyadır.
             # Depoya git kendisi geçer (-C): süreç orada başlatılsaydı PATH'teki göreli bir girdi (".", boş)
             # git'i paylaşılan deponun içinden çözer, oraya bırakılmış bir "git" dosyası çalışırdı.
-            sonuc = subprocess.run(["git", "-C", yol, "--git-dir=.", "config", "--show-scope", "--no-includes",
+            sonuc = subprocess.run([ikili, "-C", yol, "--git-dir=.", "config", "--show-scope", "--no-includes",
                                     "--get-regexp", AYAR_HOOKU], capture_output=True, env=git_ortami(),
                                    timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
@@ -1614,8 +1673,11 @@ def komut_kur(a):
             raise Hata("ilk kurulumda --adres gerekir: kovanın uzak deposu")
         adres = adres_dogrula(a.adres)
         kovan.mkdir(parents=True, exist_ok=True)
+        ikili = git_yolu()
+        if not ikili:
+            raise Hata("git bulunamadı")
         try:
-            subprocess.run(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), "init", "-q", "--bare", str(kovan)],
+            subprocess.run([ikili, "-c", "core.hooksPath=" + hooksuz_klasor(), "init", "-q", "--bare", str(kovan)],
                            check=True, capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
                            stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
@@ -2825,8 +2887,11 @@ def komut_guncelle(a):
     eski = surum_oku((paket / "hivemind.py").read_bytes())
 
     def calistir(*komut):
+        ikili = git_yolu()
+        if not ikili:
+            raise Hata("git bulunamadı")
         try:
-            return subprocess.run(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), *komut], capture_output=True,
+            return subprocess.run([ikili, "-c", "core.hooksPath=" + hooksuz_klasor(), *komut], capture_output=True,
                                   env=git_ortami(), timeout=2 * GIT_SURESI, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as hata:
             raise Hata("git çalışmadı: " + type(hata).__name__)
