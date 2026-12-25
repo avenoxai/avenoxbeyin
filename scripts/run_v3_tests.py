@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run V3 unittest discovery concurrently, with a fresh interpreter per filename."""
 import argparse
+from collections import Counter
 import compileall
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
@@ -9,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import py_compile
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,7 @@ PATTERN = 'v3_*test.py'
 SECONDS = Path(__file__).resolve().with_name('v3_test_seconds.json')
 SYSTEM = 'windows' if os.name == 'nt' else 'posix'
 UNRECORDED = 5
+CHANGED_SECONDS = 400  # recorded time of the modules --changed adds; the workers share it
 
 
 def profile_module(filename, report):
@@ -96,6 +99,50 @@ def split(names, seconds, count):
     return [members for _total, _index, members in parts]
 
 
+def changes(base):
+    """The files that differ from BASE, new ones included, and the text of their changed lines."""
+    def git(*args):
+        return subprocess.run(['git', *args], cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout.decode('utf-8', 'replace')
+
+    new = [name for name in git('ls-files', '--others', '--exclude-standard', '-z').split('\0') if name]
+    files = [name for name in git('diff', '--name-only', '--no-renames', '-z', base, '--').split('\0') if name]
+    lines = git('diff', '-U0', '--no-ext-diff', '--no-color', base, '--').splitlines()
+    # "@@ -1,2 +1,2 @@ def name" also names the function around the change.
+    text = [line.rsplit('@@', 1)[-1] if line[0] == '@' else line[1:] for line in lines
+            if line and line[0] in '+-@' and not line.startswith(('+++ ', '--- '))]
+    text += [(ROOT / name).read_text(encoding='utf-8', errors='replace') for name in new if (ROOT / name).is_file()]
+    return files + new, '\n'.join(text)
+
+
+def related(tests, files, text, seconds, budget=CHANGED_SECONDS):
+    """The changed test modules, then the likeliest others while their recorded seconds fit BUDGET.
+
+    TESTS maps a module to its source. A module that names a changed file comes first; within that, the one
+    that shares the most rare words with the changed lines, for its length. A guess: CI runs every module."""
+    def words(source):
+        return set(re.findall(r'[^\W\d]\w{3,}', source))
+
+    names = {name.rsplit('/', 1)[-1] for name in files}
+    chosen = names & tests.keys()
+    names -= chosen
+    changed = words(text)
+    vocabulary = {name: words(source) for name, source in tests.items()}
+    seen = Counter(word for own in vocabulary.values() for word in own & changed)
+
+    def rank(name):
+        own = vocabulary[name]
+        named = any(file in tests[name] or file.endswith('.py') and file[:-3] in own for file in names)
+        score = sum(math.log(len(tests) / seen[word]) for word in own & changed) / math.sqrt(len(own) + 100)
+        return not named, -score, name
+
+    for name in sorted(tests.keys() - chosen, key=rank) if names else ():
+        cost = seconds.get(name, UNRECORDED)
+        if cost <= budget:
+            budget -= cost
+            chosen.add(name)
+    return chosen
+
+
 def stdout_text(text):
     encoding = sys.stdout.encoding
     if encoding:
@@ -109,6 +156,9 @@ def main():
                         help='maximum concurrent test modules (default: up to 8, capped at one more than the CPUs)')
     parser.add_argument('--shard', nargs=2, type=int, metavar=('INDEX', 'COUNT'),
                         help='run part INDEX of COUNT (one-based)')
+    parser.add_argument('--changed', nargs='?', const='HEAD', metavar='BASE',
+                        help='only the modules that fit the files changed since BASE (default: not committed yet); '
+                             'a quick look while you work, CI still runs all')
     parser.add_argument('--timings', action='store_true',
                         help='report the ten slowest test cases and modules')
     parser.add_argument('--record', action='store_true',
@@ -135,10 +185,23 @@ def main():
         sizes[path.name] = sizes.get(path.name, 0) + path.stat().st_size
     if not sizes:
         parser.error(f'no tests matched {PATTERN}')
+    existing = set(sizes)
 
     # Longest first, so that no long module starts when the other workers are done.
     recorded = recorded_seconds()
     seconds = recorded.get(SYSTEM, {})
+    if args.changed:
+        try:
+            files, text = changes(args.changed)
+        except (OSError, subprocess.CalledProcessError):
+            parser.error(f'git cannot compare with {args.changed}')
+        if not files:
+            parser.error(f'nothing changed since {args.changed}; name another start, for example --changed origin/main')
+        sources = {}
+        for path in (ROOT / 'tests').rglob(PATTERN):
+            sources[path.name] = sources.get(path.name, '') + path.read_text(encoding='utf-8', errors='replace')
+        chosen = related(sources, files, text, seconds)
+        sizes = {name: size for name, size in sizes.items() if name in chosen}
     index, count = args.shard or (1, 1)
     if not 1 <= index <= count <= len(sizes):
         parser.error('--shard requires 1 <= INDEX <= COUNT <= number of modules')
@@ -199,7 +262,7 @@ def main():
         print(f'Tests over 10s: {sum(seconds > 10 for seconds, _ in test_times)}')
     if args.record:
         # Seconds of modules that no longer exist go; those of the other shards stay.
-        measured = {name: value for name, value in recorded.get(SYSTEM, {}).items() if name in sizes}
+        measured = {name: value for name, value in recorded.get(SYSTEM, {}).items() if name in existing}
         measured.update((name, round(elapsed, 1)) for elapsed, name in module_times)
         SECONDS.write_text(json.dumps({**recorded, SYSTEM: measured}, ensure_ascii=False, indent=0, sort_keys=True)
                            + '\n', encoding='utf-8', newline='\n')
