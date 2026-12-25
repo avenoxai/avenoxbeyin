@@ -412,7 +412,8 @@ def _in_progress_conflict(vault):
     done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
     if done.returncode == 0 and done.stdout.strip():
         git_dir = Path(done.stdout.strip())
-        if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply', 'MERGE_HEAD')):
+        if any((git_dir / marker).exists() for marker in (
+                'rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')):
             return True
     return bool(_unmerged_files(vault))
 
