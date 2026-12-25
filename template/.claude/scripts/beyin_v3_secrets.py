@@ -340,6 +340,18 @@ _MARKED_ASSIGNMENT = re.compile(
     + r""")(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
     + _SPACE + "*" + _SEPARATOR_MARKS + "|" + _QUALIFIED_LABEL + ")" + _VALUE_GAP
     + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
+# A Google app password as Google shows it, four groups of four lower-case letters ("Gmail uygulama
+# şifresi: V", SMTP_PASSWORD=V). The rules above read one word, and a value with spaces is prose to
+# them. So exactly this shape is read, and it has to end there: a sentence goes on ("password: must
+# have more than eight characters"). The four groups are the rarer half, so they are searched first
+# and _match_span() looks for the label right before them.
+_APP_PASSWORD = re.compile(
+    r"""(?<![^\W_])[a-z]{4}(?:[ \u00a0][a-z]{4}){3}(?=[\\"'\x60*_~.,;:!?)\]}|<\u2019\u201d]|"""
+    + _SPACE + r"""*(?:[\r\n(#\u2013\u2014-]|\Z))""")
+_APP_PASSWORD_LABEL = re.compile(
+    r"""(?i)""" + _NAME_START + r"""(?=\w)""" + _SECRET_NAME + r"[*_~\x60]{0,6}(?:" + _QUALIFIER
+    + r""")?[*_~\x60"'\\]{0,6}""" + _SPACE + r"""*(?:::|:=|=>|[:=])[*_~\x60]{0,6}""" + _SPACE
+    + r"""*(?:(?:\r\n?|\n)""" + _SPACE + r"""*)?[*_~\x60"'\\]{0,6}\Z""")
 # A Markdown table row: a cell that is only a label, then a cell that is only a value
 # (| api_key | V |, | **şifre** | `V` |). The label needs its leading pipe. A table often
 # explains its fields instead of filling them, so the value cell has to look like a
@@ -556,7 +568,7 @@ _QUOTED_AUTHORIZATION = re.compile(
 _KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
                r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
-                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
+                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _APP_PASSWORD, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -976,6 +988,7 @@ BUILTIN_PATTERNS = (
     _EVM_PRIVATE_KEY,
     # Last: a value taken here must not hide the first word of a form above (Bearer ...).
     _MARKED_ASSIGNMENT,
+    _APP_PASSWORD,
     _TABLE_ROW,
 )
 
@@ -1302,6 +1315,15 @@ def _match_span(pattern, text, match):
                 or match['qualified'] is not None and _is_described(match['name'], value)):
             return None
         return start, stop
+    if pattern is _APP_PASSWORD:
+        # Two groups on the BIP39 list are words ("secret: this must stay safe"); random letters
+        # hit that list about once in 170,000 passwords.
+        words = re.split("[ \u00a0]", match[0])
+        start = match.start()
+        if (_APP_PASSWORD_LABEL.search(text, max(0, start - 160), start) is None
+                or sum(word in _bip39_index() for word in words) > 1):
+            return None
+        return match.span()
     if pattern is _TABLE_ROW:
         start, stop = match.span('redact')
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':

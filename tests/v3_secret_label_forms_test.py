@@ -2,7 +2,8 @@
 
 The rule expects the separator right behind the label and one value behind it. A qualifier
 between them ("Wi-Fi şifresi (misafir): V") and an Obsidian Dataview field ("şifre:: V") hid the
-whole value: the note was written with it and Jev's check let it through. Only made-up values here.
+whole value: the note was written with it and Jev's check let it through. The same went for a
+Google app password, which has blanks inside. Only made-up values here.
 """
 from pathlib import Path
 import sys
@@ -39,6 +40,19 @@ QUALIFIED_TEXT = (
     # Code: a call, a type and an index.
     'def create_token(user_id):\n    x509_cert = load(path)', 'def token(self): return2value',
     'apiKey :: ByteString32', 'Enter the token::\n\n    curl8080 --help', 'password[0] = form.password2',
+)
+
+APP = 'qxzv kwpt mbrd hjlf'
+APP_PASSWORDS = (
+    'Gmail uygulama şifresi: {v}', 'App password: {v}', '**Uygulama şifresi:** {v}', '**Uygulama şifresi**: `{v}`',
+    '**Uygulama şifresi** (Gmail): {v}', 'SMTP_PASSWORD={v}', 'EMAIL_HOST_PASSWORD = "{v}"',
+    '{{"smtp_password":"{v}","user":"ahmet"}}', 'Uygulama parolası (Gmail): {v} (n8n için)', 'Uygulama şifresi: {v}.',
+    'Uygulama şifresi: {v} - n8n için', 'Uygulama şifresi:\n{v}\nHesap: ahmet', 'şifre:: {v}',
+)
+APP_TEXT = (
+    'password: must have more than eight characters', 'password: must have more than\neight characters',
+    'secret: this must stay safe', 'Şifre: eski olan yine aynı', 'Not: ' + APP, 'Şifre: ' + APP + ' abcd',
+    'Şifre: qxzv kwpt mbrd', 'Şifre: qxzv  kwpt mbrd hjlf', 'Uygulama şifresi ' + APP,
 )
 
 
@@ -103,6 +117,13 @@ class SecretLabelFormsTest(unittest.TestCase):
         result = engine.note_create('notes/ev.md', '\n\n'.join(form.format(v=V) for form in QUALIFIED) + '\n')
         self.assertEqual(result['redacted'], len(QUALIFIED))
         self.assertNotIn(V, (self.vault / 'notes/ev.md').read_text(encoding='utf-8'))
+
+    def test_a_google_app_password_is_masked_with_its_blanks(self):
+        self.check(APP_PASSWORDS, APP_TEXT, APP)
+        self.check(APP_PASSWORDS[:1], (), APP.replace(' ', '\u00a0'))
+        self.check_linear(('', 'password: qxzv '), ('', 'password: ' + APP + 'x '), ('password', ' '),
+                          ('password:', ' '), ('password:\n', ' '), ('password: ', '`'), ('password', '\\'),
+                          ('password: ' + APP, ' '), ('password: ', 'qxzv '))
 
 
 if __name__ == '__main__':
