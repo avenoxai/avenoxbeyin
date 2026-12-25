@@ -205,6 +205,50 @@ class MediaInputOfflineTest(unittest.TestCase):
         self.assertEqual({(k, b, a, e) for k, b, a, e in fake.tail_probes},
                          {(str(self.source), "mov", "v:0", 225.0), (str(self.source), "mov", "a:0", 225.0)})
 
+    def raw_audio(self, packets, duration="726.4", source_format="mp3"):
+        """A raw audio source whose length ffprobe can only guess, prepared once; (plan, output, probes)."""
+        fake = FakeMedia(self.source, format_name=source_format, duration=duration)
+        probe = fake.calistir
+
+        def calistir(komut, zaman_asimi=60):
+            if "packet=pts_time,duration_time" in komut:
+                fake.probes.append(list(komut))
+                return packets
+            return probe(komut, zaman_asimi)
+
+        fake.calistir = calistir
+        with patch.object(kg, "ffmpeg_boru", return_value=0):
+            code, out, err = run_main(["hazirla", str(self.source), "--is", str(self.root / "is"), "--tur", "ses"],
+                                      fake)
+        self.assertEqual(code, 0, err)
+        plan = json.loads((self.root / "is" / "ses" / "plan.json").read_text(encoding="utf-8"))
+        return plan, out, fake
+
+    def test_raw_audio_length_comes_from_its_packets(self):
+        plan, out, fake = self.raw_audio((0, "0.000000,0.026122\n899.970000,0.030000,\n\n"))
+        self.assertEqual([(d["baslangic"], d["bitis"]) for d in plan["dilimler"]], [(0.0, 600.0), (585.0, 900.0)])
+        self.assertNotIn("tahmin", out)
+        scan = next(k for k in fake.probes if "packet=pts_time,duration_time" in k)
+        self.assertEqual(scan[-6:], ["-protocol_whitelist", "file", "-f", "mp3", "-i", str(self.source)])
+        # A plan and answers made with the old guess are not taken for the whole recording.
+        stale = dict(plan, imza={k: v for k, v in plan["imza"].items() if k != "sure"})
+        (self.root / "is" / "ses" / "plan.json").write_text(json.dumps(stale), encoding="utf-8")
+        again, out, _ = self.raw_audio((0, "899.970000,0.030000\n"))
+        self.assertNotIn("yeniden kullanıldı", out)
+        self.assertEqual(again["imza"], plan["imza"])
+        self.assertIn("yeniden kullanıldı", self.raw_audio((0, "899.970000,0.030000\n"))[1])
+
+    def test_a_right_estimate_keeps_the_plan_and_an_unreadable_one_is_said(self):
+        plan, out, _ = self.raw_audio((0, "726.400000,0.020000\n"))
+        self.assertEqual((plan["sure"], "sure" in plan["imza"]), (726.4, False))
+        self.assertNotIn("tahmin", out)
+        for packets in ((None, ""), (1, "0.0,0.02\n"), (0, "N/A,N/A\n")):
+            with self.subTest(packets=packets):
+                (self.root / "is" / "ses" / "plan.json").unlink()
+                plan, out, _ = self.raw_audio(packets)
+                self.assertEqual(plan["sure"], 726.4)
+                self.assertIn("12:06 bir tahmin", out)
+
     def test_a_gap_in_the_recording_does_not_end_slicing(self):
         # Idle screen without a mic: slice 2 has no frames, real content follows it.
         fake = FakeMedia(self.source, duration="800.0", gap_slices={2}, last_packet=790.0)
@@ -479,6 +523,27 @@ class MediaInputFfmpegTest(unittest.TestCase):
                                        str(work / tur / last["dosya"])], capture_output=True, text=True,
                                       timeout=120, stdin=subprocess.DEVNULL, env=inherited_env())
                 self.assertGreater(int(done.stdout.strip().splitlines()[0]), 0, done.stderr)
+
+    def test_an_estimated_duration_does_not_drop_the_end_of_the_recording(self):
+        # Loud intro, then quiet speech: without a Xing header ffprobe guesses the length from the intro's bit rate.
+        encoders = subprocess.run(["ffmpeg", "-v", "error", "-encoders"], capture_output=True, text=True, timeout=120,
+                                  stdin=subprocess.DEVNULL, env=inherited_env()).stdout
+        for name, options in (("bolum.mp3", ("-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0")),
+                              ("yayin.aac", ("-c:a", "aac", "-q:a", "1"))):
+            if options[1] not in encoders:
+                continue
+            with self.subTest(name=name):
+                source, work = self.downloads / name, self.root / ("is-" + name)
+                self.ffmpeg("-f", "lavfi", "-i", "anoisesrc=d=10:c=pink:a=0.5:r=44100", "-f", "lavfi", "-i",
+                            "sine=frequency=440:duration=80:sample_rate=44100", "-filter_complex",
+                            "[0][1]concat=n=2:v=0:a=1", *options, str(source))
+                with redirect_stdout(io.StringIO()):
+                    plan = kg.hazirla(source, work, "ses", {"dilim": 40, "ortusme": 10})
+                self.assertAlmostEqual(plan["sure"], 90, delta=0.3)
+                self.assertAlmostEqual(plan["dilimler"][-1]["bitis"], 90, delta=0.3)
+                last = plan["dilimler"][-1]
+                self.assertAlmostEqual(kg._paket_sonu(shutil.which("ffprobe"), work / "ses" / last["dosya"], "mov"),
+                                       90 - last["baslangic"], delta=0.3)
 
     def test_real_media_still_prepares(self):
         clip = self.downloads / "klip.mp4"
