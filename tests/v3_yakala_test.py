@@ -68,6 +68,12 @@ class WindowsSourceDecisionTest(unittest.TestCase):
         sources = yakala.windows_sources({}, 'https://example.com/copied', True, shot=shot)
         self.assertEqual(yakala._source_arguments(sources)['url'], 'https://example.com/copied')  # no browser link
 
+    def test_path_parameters_keep_the_copied_link_selectable(self):
+        page, clip = 'https://example.org/urun;id=41', 'https://example.org/urun;id=42'
+        sources = yakala.windows_sources({'url': page}, clip, fresh=True)
+        self.assertEqual({s['key']: (s['value'], s['on']) for s in sources},
+                         {'s': (page, True), 'p': (clip, False)})
+
     def test_stale_clipboard_does_not_depend_on_a_successful_screenshot(self):
         for clip in ('private note', 'https://example.com/old'):
             for shot in (None, {'path': 'window.png', 'on': True}):
@@ -265,6 +271,18 @@ class YakalaUnitTest(unittest.TestCase):
         yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/İstanbul')
         again = yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/%C4%B0stanbul')
         self.assertEqual(again['status'], 'mevcut_karta_eklendi')
+
+    def test_path_parameters_keep_notes_on_their_own_cards(self):
+        first, second = 'https://example.org/urun;id=41', 'https://example.org/urun;id=42'
+        yakala.capture(self.vault, url=first)
+        saved = yakala.capture(self.vault, text=second, why='Mavi model')
+        self.assertEqual(saved['status'], 'yakalandi')
+        again = yakala.capture(self.vault, url=second + '?utm_source=bulten', why='Stokta')
+        self.assertEqual(again['id'], saved['id'])
+        bodies = {card['meta']['url']: card['body'] for card in yakala.cards(self.vault)}
+        self.assertNotIn('Mavi model', bodies[first])
+        self.assertIn('Mavi model', bodies[second])
+        self.assertIn('Stokta', bodies[second])
 
     def test_canonical_merges_url_forms(self):
         self.assertEqual(yakala.canonical('https://youtu.be/abc123?t=40'), yakala.canonical('https://www.youtube.com/watch?v=abc123&list=x'))
