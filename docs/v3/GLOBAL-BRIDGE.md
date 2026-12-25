@@ -359,6 +359,7 @@ python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agent
 Otomatik kaldırma (`--uninstall`):
 - İlgili global ayar dosyasını (`hooks.json` veya `settings.json`) bularak yalnızca `beyin_v3_bridge` ile ilgili hook tanımlarını siler; diğer tüm kullanıcı ayarlarını ve özel hook'larını korur.
 - Değişiklik öncesinde var olan dosyanın `.bak` yedeğini alır.
+- Kurulumdan sonra başka değişiklik yapmadıysanız dosyayı `.bak` yedeğinden bayt bayt eski hâline getirir; yaptıysanız değişiklikleriniz kalır. Köprünün kendisinin oluşturduğu dosya boş kalırsa silinir.
 - Antigravity için `~/.gemini/config/GEMINI.md` içerisindeki köprü bloğunu (`<!-- beyin-v3-bridge:start --> ... <!-- beyin-v3-bridge:end -->`) güvenle temizler; dosya başka metin içermiyorsa dosyayı da siler.
 - OpenCode için önce `~/.config/opencode/beyin-v3-bridge.json`, sonra `~/.config/opencode/plugins/beyin-v3-bridge.js` dosyasını siler. Yönetilen işaretçiyi taşımayan dosyaya dokunmaz; kullanıcıya ait global eklentiler korunur. Çalışan servis eski modülü bellekte tutsa da ayar dosyası olmadan köprüyü çağırmaz.
 

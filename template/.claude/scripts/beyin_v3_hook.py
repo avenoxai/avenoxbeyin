@@ -523,9 +523,15 @@ def prompt_text(payload):
     return ""
 
 
+# Claude Code puts pasted text between two such lines (code.claude.com/docs/en/hooks, UserPromptSubmit input).
+_PASTE_MARK = re.compile(r'^</?pasted_content(?: id="[^"\r\n]*")?>[ \t]*(?:\r?\n|\Z)', re.M)
+
+
 def _retrieval_query(harness, payload):
     """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
     text = prompt_text(payload)
+    if harness == 'claude' and '<pasted_content' in text:
+        return _PASTE_MARK.sub('', text)
     if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
         return text
     header, marker, body = text.partition('<response-annotations>')
@@ -1538,6 +1544,10 @@ def antigravity_tool_input(payload):
     for key in ANTIGRAVITY_PATH_ARGS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():
+            if value.strip()[:8].lower() == 'file:///':  # the agent may name a file by URI (changelog 1.5.18)
+                from urllib.parse import unquote
+                value = unquote(value.strip()[7:])
+                value = value[1:] if re.match(r'/[A-Za-z]:', value) else value  # /C:/x is C:/x on Windows
             return {'file_path': value}
     return {}
 

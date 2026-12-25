@@ -728,6 +728,11 @@ class HookInstallerTest(unittest.TestCase):
         payload = {'prompt': [{'type': 'text', 'text': prompt}]}
         self.assertEqual(self.hook._retrieval_query('codex', payload), 'süre\nrenk\nkaç?')
         self.assertEqual(self.hook._retrieval_query('claude', payload), prompt)
+        for end in ('\n', '\r\n'):
+            pasted = {'prompt': end.join(('Şuna bak', '<pasted_content id="b2f1">', 'Bulut fırını', '</pasted_content id="b2f1">'))}
+            self.assertEqual(self.hook._retrieval_query('claude', pasted), 'Şuna bak' + end + 'Bulut fırını' + end)
+        inline = {'prompt': 'HTML içinde <pasted_content> etiketi nedir?'}
+        self.assertEqual(self.hook._retrieval_query('claude', inline), inline['prompt'])
         self.assertTrue(self.hook.has_opt_out(self.hook.prompt_text(payload)))
         only_selection = header + json.dumps([{'text': 'Nebula'}]) + ending
         self.assertEqual(self.hook._retrieval_query('codex', {'prompt': only_selection}), 'Nebula')
@@ -1420,6 +1425,8 @@ class HookInstallerTest(unittest.TestCase):
                 ({'name': 'write_to_file', 'args': {'TargetFile': '/v/d.md', 'CodeContent': 'x'}}, '', {'file_path': '/v/d.md'}),
                 ({'name': 'replace_file_content', 'args': {'TargetFile': '/v/e.md'}}, '', {'file_path': '/v/e.md'}),
                 ({'name': 'multi_replace_file_content', 'args': {'TargetFile': '/v/f.md'}}, '', {'file_path': '/v/f.md'}),
+                ({'name': 'edit_file', 'args': {'Path': 'file:///v/not%20%C5%9F.md'}}, '', {'file_path': '/v/not ş.md'}),
+                ({'name': 'edit_file', 'args': {'Path': 'file:///C:/v/a.md'}}, '', {'file_path': 'C:/v/a.md'}),
                 ({'name': 'replace_file_content', 'args': {'TargetFile': '/v/e.md'}}, 'target content not found', None),
                 ({'name': 'view_file', 'args': {'AbsolutePath': '/v/a.md'}}, '', None),
                 ({'name': 'list_dir', 'args': {'DirectoryPath': '/v'}}, '', None),

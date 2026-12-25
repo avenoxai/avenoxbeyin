@@ -1121,7 +1121,7 @@ def _merge_json(base, current, target):
         if c == t: return c
         if all(isinstance(v, dict) for v in (b, c, t)):
             result = {}
-            for key in b.keys() | c.keys() | t.keys():
+            for key in dict.fromkeys([*c, *b, *t]):  # the order of the file as it is now
                 value = merge(b.get(key, absent), c.get(key, absent), t.get(key, absent))
                 if value is not absent: result[key] = value
             return result
