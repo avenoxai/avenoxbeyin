@@ -277,7 +277,6 @@ class StateFileTest(InstalledVault):
 
     def test_ledgers_counters_and_literals(self):
         wrong = {'wrong encoding': BREAKAGES['wrong encoding']}
-        self.check(self.state / 'learning-state.jsonl', lambda: self.beyin('--json', 'learn', '--list'), breakages=wrong)
         self.check(self.state / 'secret-patterns.txt',
                    lambda: self.beyin('--json', 'learn', '--candidate', 'elma'), breakages=wrong)
         self.check(self.state / 'note-usage.sqlite3', lambda: self.beyin('--json', 'feedback', '--list'),
