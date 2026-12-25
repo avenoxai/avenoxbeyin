@@ -49,6 +49,27 @@ def _markdown_record(i, n, metadata=False):
 
 
 class TestPackContextFairShare(unittest.TestCase):
+    def test_the_hook_names_each_source_once_and_a_warning_only_when_it_holds(self):
+        clean = dict(_markdown_record(0, 100), updated_at='2026-12-20', trust='reviewed', text_truncated=False)
+        packed = pack_context([clean], budget_chars=2000)
+        packed['advisor'] = {'dropped': 0}
+        text, delivered = render_context(packed, 2000, prefix=HOOK_PREFIX)
+        shown = json.loads(text[len(HOOK_PREFIX):])
+        self.assertEqual(set(shown), {'records', 'abstained', 'advisor'})
+        record, = shown['records']
+        self.assertEqual([record[k] for k in ('id', 'source', 'text', 'updated_at', 'trust')],
+                         [clean[k] for k in ('id', 'source', 'text', 'updated_at', 'trust')])
+        self.assertNotIn('text_truncated', record)
+        self.assertEqual(text.count(clean['source']), 1)
+        # Continuity and dedupe still get the whole record and the counters.
+        self.assertEqual(delivered['records'], [clean])
+        self.assertEqual(delivered['citations'], packed['citations'])
+
+        cut = pack_context([_make_record(0, 3000), _make_record(1, 100)], limit=1, stale_count=2, budget_chars=2000)
+        shown = json.loads(render_context(cut, 900)[0])
+        self.assertEqual((shown['truncated'], shown['omitted_count'], shown['stale_count']), (True, 1, 2))
+        self.assertIs(shown['records'][0]['text_truncated'], True)
+
     def test_one_long_note_does_not_starve_four_short_notes(self):
         """Issue 79: A single long leading note must not starve 4 short relevant notes."""
         records = [_make_record(0, 9000)] + [_make_record(i, 400) for i in range(1, 5)]

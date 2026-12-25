@@ -1,9 +1,10 @@
 """Default context packing stays byte for byte as in 3.18.0 (#975 share, #974 list).
 
 `context --share balanced` and `context --list` are opt-in. Without them, pack_context,
-pack_widened and render_context must deliver exactly what the 3.18.0 engine delivered. The
-digest below was computed by running grid() against the 3.18.0 engine (origin/main 18001d2a);
-change it only together with a deliberate change of the default delivery.
+pack_widened and render_context must deliver exactly the same bytes. PACK_SHA256 covers the two
+packers and is what the 3.18.0 engine gives (origin/main 18001d2a). DEFAULT_PATH_SHA256 adds the
+hook envelope, which 3.39.0 made shorter on purpose. Change a digest only together with a
+deliberate change of that delivery.
 """
 import hashlib
 import json
@@ -24,7 +25,8 @@ if str(ROOT / 'tests') not in sys.path:
     sys.path.insert(0, str(ROOT / 'tests'))
 from v3_package_helpers import inherited_env, isolated_env  # noqa: E402
 
-DEFAULT_PATH_SHA256 = 'f3f4d7ae488ba3086fee5c7fd268c0dd0eaa0a5a890f38f95696f049000d5716'
+PACK_SHA256 = '8360ddc2b2820335e9bfd3c6bd6d0e69469df61623cc772c7722c8808920b643'
+DEFAULT_PATH_SHA256 = 'e552dcc84e8aa87b5f2af464fdef50268f4b99dae3564af8c4f875bb0e1e997c'
 FILLER = ('İstanbul', 'KALDIK', 'ılık', '"quoted"', 'back\\slash', 'çay', 'bud', 'drain', 'gate', 'note')
 TERMS = ('orchard', 'pruning', 'tree', 'şifre', 'müşteri', 'arşivi')
 SIZES = (0, 120, 151, 480, 520, 1150, 2600, 5200)
@@ -78,13 +80,15 @@ def grid():
     return out
 
 
-def digest():
-    return hashlib.sha256(json.dumps(grid(), ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+def digest(rows):
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
 
 
 class DefaultContextPathTest(unittest.TestCase):
-    def test_default_delivery_matches_3_18_0_byte_for_byte(self):
-        self.assertEqual(digest(), DEFAULT_PATH_SHA256)
+    def test_default_delivery_stays_byte_for_byte(self):
+        rows = grid()
+        self.assertEqual(digest([row[:4] for row in rows]), PACK_SHA256)
+        self.assertEqual(digest(rows), DEFAULT_PATH_SHA256)
 
     def test_explicit_top_with_scores_and_list_off_equal_the_default(self):
         for count in (1, 3, 5, 7):
