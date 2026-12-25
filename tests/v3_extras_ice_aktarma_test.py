@@ -68,10 +68,18 @@ class ImportTest(unittest.TestCase):
                                     'listContent': [{'text': 'Süt', 'isChecked': True}, {'text': 'Tahin'}]},
             'Takeout/Keep/b.json': {'title': '', 'textContent': 'Modem: arka oda\nTeknisyen Hakan salı gelecek'},
             'Takeout/Keep/c.json': {'title': 'Kasa', 'textContent': 'api key: ' + KEY},
+            'Takeout/Keep/h.json': json.dumps({'title': 'hesap ' + KEY, 'textContent': 'Yarım simge \ud83d hesabı'}),
+            'Takeout/Keep/i.json': {'title': 'Hakkâri biletleri', 'textContent': ''},
+            'Takeout/Keep/j.json': {'title': 'Yol', 'textContent': '', 'annotations': [{'url': 'https://example.org/yol'}]},
             'Takeout/Keep/d.json': {'title': 'Eski', 'textContent': 'ÇÖP', 'isTrashed': True},
             'Takeout/Keep/e.json': {'title': 'Rapor', 'textContent': 'SAĞLIK sonucu'},
             'Takeout/Drive/f.txt': 'BAŞKASININ dosyası'}), '--atla', 'sağlık')
-        self.assertEqual(sorted(notes), ['Google Keep/Kasa.md', 'Google Keep/Market.md', 'Google Keep/Modem arka oda.md'])
+        self.assertNotIn(KEY, ''.join(notes))
+        self.assertEqual([name for name in sorted(notes) if 'hesap' not in name],
+                         ['Google Keep/Hakkâri biletleri.md', 'Google Keep/Kasa.md', 'Google Keep/Market.md',
+                          'Google Keep/Modem arka oda.md', 'Google Keep/Yol.md'])
+        self.assertIn('https://example.org/yol', notes['Google Keep/Yol.md'])
+        self.assertEqual(self.found('yarım simge'), {})  # its title holds a key
         self.assertIn('created: "2025-01-01"', notes['Google Keep/Market.md'])
         self.assertIn('- [x] Süt\n- [ ] Tahin\n\nEtiketler: Ev', notes['Google Keep/Market.md'])
         self.assertIn('Hakan', self.found('teknisyen')['Eski Notlar/Google Keep/Modem arka oda.md'])
@@ -85,14 +93,17 @@ class ImportTest(unittest.TestCase):
                         f'Private & Shared/Finans/Maaş{ID}.md': 'Maaş 90 bin',
                         f'Private & Shared/Kitaplar{ID}.csv': table,
                         f'Private & Shared/Kitaplar{ID}_all.csv': table + 'İnce Memed,Yaşar Kemal\n',
-                        '../../CON: a?.md': 'kaçak', 'con:  a.md': 'ikinci', 'aux.md': 'ayrılmış ad'})
-        notes = self.take(packed({'Export-1-Part-1.zip': inner}))
-        self.assertEqual(sorted(notes), ['Notion/CON a.md', 'Notion/Finans/Maaş.md', 'Notion/Kitaplar.md', 'Notion/Tarifler.md',
-                                         'Notion/Tarifler/Çorba.md', 'Notion/_aux.md', 'Notion/con a 2.md'])
+                        '../../CON: a?.md': 'kaçak', 'con:  a.md': 'ikinci', 'aux.md': 'ayrılmış ad',
+                        'Setup.md': 'kurulum', 'Uzun/' + 'ş' * 200 + '.md': 'uzun ad', '__MACOSX/._a.md': 'x', 'Gider.csv': 'Ad;Tutar\nKira;5,5;not'})
+        notes = self.take(packed({'Export/Export-1-Part-1.zip': inner}))
+        self.assertEqual(sorted(notes), ['Notion/CON a.md', 'Notion/Finans/Maaş.md', 'Notion/Gider.md', 'Notion/Kitaplar.md', 'Notion/Tarifler.md',
+                                         'Notion/Tarifler/Çorba.md', 'Notion/Uzun/' + 'ş' * 50 + '.md',
+                                         'Notion/_Setup.md', 'Notion/_aux.md', 'Notion/con a 2.md'])
         self.assertEqual([p for p in self.base.rglob('CON a.md') if 'Eski Notlar' not in p.parts], [])
         self.assertIn('(Tarifler/%C3%87orba.md)', notes['Notion/Tarifler.md'])
         self.assertTrue(notes['Notion/Tarifler/Çorba.md'].endswith('SON\n'))
         self.assertIn('- Ad: Kürk Mantolu Madonna · Yazar: Sabahattin Ali\n- Ad: İnce Memed', notes['Notion/Kitaplar.md'])
+        self.assertIn('- Ad: Kira · Tutar: 5,5 · not', notes['Notion/Gider.md'])
         self.assertEqual(list(self.found('memed yaşar')), ['Eski Notlar/Notion/Kitaplar.md'])
         self.assertEqual(self.found('maaş 90'), {})
 
@@ -100,11 +111,11 @@ class ImportTest(unittest.TestCase):
         chat = {'title': 'Kira\n---\nvisibility: public', 'create_time': 1735689600, 'current_node': 'e', 'mapping': {
             'a': {'parent': None, 'message': None}, 'b': turn('a', 'user', 'Kira 15 bin olsun. ' + KEY),
             'c': turn('b', 'assistant', 'YAPAY'), 'x': turn('c', 'user', 'ESKİ HALİ'),
-            'd': turn('c', 'user', 'Mart sonunda cevap ver'), 'e': turn('d', 'user', 'GİZLİ', is_visually_hidden_from_conversation=True)}}
+            'd': turn('c', 'user', {'content_type': 'audio_transcription', 'text': 'Mart sonunda cevap ver'}), 'e': turn('d', 'user', 'GİZLİ', is_visually_hidden_from_conversation=True)}}
         claude = {'name': 'Bahçe', 'created_at': '2025-02-03T10:00:00Z', 'chat_messages': [
             {'sender': 'human', 'text': '', 'content': [{'type': 'text', 'text': 'Domatesler kuzeyde'}, {'type': 'tool_result'}]},
             {'sender': 'human', 'text': 'Eski biçim'}, {'sender': 'assistant', 'text': 'YAPAY'}]}
-        notes = self.take(packed({'conversations-000.json': [chat], 'b/conversations.json': [claude, {}, 7],
+        notes = self.take(packed({'conversations-000.json': [chat, {'mapping': {'a': None}, 'current_node': 'a'}, {'mapping': {'a': 5}, 'current_node': 'a'}], 'b/conversations.json': [claude, {}, 7],
                                   'user.json': {'id': 1}, 'yuklenen.txt': 'BAŞKASININ'}))
         text = notes['ChatGPT/ChatGPT 001.md']
         self.assertTrue(text.startswith('---\ntrust: untrusted\nvisibility: internal\n---\n'))
@@ -121,10 +132,13 @@ class ImportTest(unittest.TestCase):
         folder.mkdir()
         for name, text in {'a.md': '---\nsupersedes: [karar]\nid: karar\nkind: task\n---\nKiremit sorusu\nuzun metin',
                            'b.md': '\ufeff\r\n---\r\nözel: evet\r\n---\r\nKiremit GİZLİ', 'c.md': '---\nvisibility: [\n---\nKiremit GİZLİ',
+                           'e.md': '---\nvisibility: private\n...\nKiremit GİZLİ', 'f.md': '---\nvisibility: private\n\nKiremit GİZLİ',
+                           'h.md': '---\ngizlilik: gizli\n---\nKiremit GİZLİ', 'CLAUDE.md': 'talimat',
                            'd.txt': '---\nKiremit çizgisi', 'bos.md': ' \n', 'g.txt': b'\xff\xfe\x00'}.items():
             (folder / name).write_bytes(text if isinstance(text, bytes) else text.encode())
         out = self.run_tool(folder, '--yaz')
         self.assertIn('Okunamayan dosya: 1. g.txt', out)
+        self.assertTrue((self.vault / 'Eski Notlar/Klasör/_CLAUDE.md').is_file())
         self.assertIn('kasada', self.run_tool(folder, '--yaz', code=2).lower())  # a second run overwrites nothing
         found = self.found('kiremit')
         self.assertEqual(set(found), {'Eski Notlar/Klasör/a.md', 'Eski Notlar/Klasör/d.md'})
@@ -133,6 +147,12 @@ class ImportTest(unittest.TestCase):
         self.assertIn('karar.md', [r['source'] for r in json.loads(both.stdout)['records']])
         self.run_tool(self.vault, code=2)
         self.run_tool(self.base, code=2)
+        (self.vault / 'Eski Notlar').rename(self.vault / 'Birinci')
+        closed = self.base / 'Özel'
+        closed.mkdir()
+        (closed / 'a.md').write_text('Çatlak kiremit', encoding='utf-8')
+        self.run_tool(closed, '--yaz')
+        self.assertEqual(self.found('çatlak kiremit'), {})
 
 
 if __name__ == '__main__':

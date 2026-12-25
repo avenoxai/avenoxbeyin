@@ -10,6 +10,7 @@ import argparse
 import csv
 import datetime
 import io
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import re
 import sys
 import unicodedata
 import zipfile
+import zlib
 
 LIMIT = 1 << 30           # açılmış hali bundan büyük tek dosya okunmaz
 CHAT_FILE = 150_000       # bir sohbet dosyasının yaklaşık en büyük boyu, harf
@@ -34,7 +36,15 @@ def archive_files(data, nested=False):
                 if not nested:  # Notion dışa aktarımı zip içinde zip verir
                     yield from archive_files(io.BytesIO(archive.read(entry)), True)
             elif entry.filename.lower().endswith(('.json', '.md', '.txt', '.csv')):
-                yield entry.filename.replace('\\', '/'), archive.read(entry)
+                name = entry.filename
+                if not entry.flag_bits & 0x800:  # bazı araçlar UTF-8 adı işaretlemeden yazar
+                    try:
+                        name = name.encode('cp437').decode('utf-8')
+                    except ValueError:
+                        pass
+                name = name.replace('\\', '/')
+                if not any(part.startswith('.') and part.strip('.') or part == '__MACOSX' for part in name.split('/')):
+                    yield name, archive.read(entry)
 
 
 def source_files(path):
@@ -69,12 +79,13 @@ def chatgpt_messages(chat):
     nodes, key, chain = chat['mapping'], chat.get('current_node'), {}
     while key in nodes and key not in chain:
         chain[key] = nodes[key]
-        key = nodes[key].get('parent')
+        key = (nodes[key] or {}).get('parent')
     for node in reversed(chain.values()) if chain else nodes.values():
-        message = node.get('message') or {}
+        message = (node or {}).get('message') or {}
         hidden = (message.get('metadata') or {}).get('is_visually_hidden_from_conversation')
         if (message.get('author') or {}).get('role') == 'user' and not hidden:
-            yield '\n'.join(p for p in (message.get('content') or {}).get('parts') or [] if isinstance(p, str))
+            parts = (message.get('content') or {}).get('parts') or []
+            yield '\n'.join(p if isinstance(p, str) else p.get('text') or '' for p in parts if isinstance(p, (str, dict)))
 
 
 def claude_messages(chat):
@@ -90,7 +101,10 @@ def json_records(data):
         if not data.get('isTrashed'):
             lines = [('- [x] ' if i.get('isChecked') else '- [ ] ') + i.get('text', '') for i in data.get('listContent') or []]
             labels = ', '.join(label['name'] for label in data.get('labels') or [])
-            text = '\n'.join(filter(None, [data.get('textContent'), *lines, labels and '\nEtiketler: ' + labels]))
+            links = [a.get('url') or '' for a in data.get('annotations') or []]
+            text = '\n'.join(filter(None, [data.get('textContent'), *lines]))
+            text = '\n'.join(filter(None, [text, *(link for link in links if link not in text)])) or data.get('title') or ''
+            text += labels and '\n\nEtiketler: ' + labels
             yield 'Google Keep', data.get('title') or '', day((data.get('createdTimestampUsec') or 0) / 1e6), text
     for chat in data if isinstance(data, list) else []:
         if isinstance(chat, dict) and isinstance(chat.get('mapping'), dict):
@@ -99,18 +113,24 @@ def json_records(data):
             kind, title, date, messages = 'Claude', chat.get('name'), chat.get('created_at'), claude_messages(chat)
         else:
             continue
-        yield kind, title or '', day(date), '\n\n'.join(m.strip() for m in messages if m.strip())
+        try:
+            yield kind, title or '', day(date), '\n\n'.join(m.strip() for m in messages if m.strip())
+        except (KeyError, TypeError, AttributeError):
+            yield kind, title or '', '', ''  # tek bozuk sohbet ötekileri götürmesin
 
 
 def table(text):
     """Bir CSV tablosu: her satır bir liste maddesi."""
-    rows = [row for row in csv.reader(io.StringIO(text, newline='')) if any(row)]
-    return '\n'.join('- ' + ' · '.join(f'{k}: {" ".join(v.split())}' for k, v in zip(rows[0], row) if v.strip())
+    first = text.partition('\n')[0]
+    mark = ';' if first.count(';') > first.count(',') else ','  # Türkçe Excel noktalı virgülle ayırır
+    rows = [row for row in csv.reader(io.StringIO(text, newline=''), delimiter=mark) if any(row)]
+    return '\n'.join('- ' + ' · '.join(f'{k}: {" ".join(v.split())}'.removeprefix(': ')
+                                   for k, v in zip_longest(rows[0], row, fillvalue='') if v.strip())
                      for row in rows[1:])
 
 
 def read_archive(path):
-    """Arşivdeki kayıtlar: (tür, klasör, başlık, gün, metin). Okunamayan dosyaların adları ayrı."""
+    """Arşivdeki kayıtlar: (tür, klasör, başlık, gün, metin). Okunamayan ve alınmayan dosyaların adları ayrı."""
     records, pages, broken = [], {}, []
     for name, data in source_files(path):
         try:
@@ -122,41 +142,46 @@ def read_archive(path):
         except (ValueError, csv.Error, KeyError, TypeError, AttributeError, RecursionError):
             broken.append(name)
     if records:
-        return records, broken  # sohbet ve Keep arşivindeki öteki metinler ek dosyadır, senin notun değil
+        return records, broken, list(pages)  # sohbet ve Keep arşivindeki öteki metinler ek dosyadır, senin notun değil
     notion = any(NOTION_ID.search(name) for name in pages)
     for name, text in pages.items():
         if name[:-4] + '_all.csv' in pages:
             continue  # aynı tablonun süzülmüş görünümü
         if notion:
-            name = NOTION_ID.sub('', name).replace('_all.csv', '.csv').removeprefix('Private & Shared/')
+            name = NOTION_ID.sub('', name).replace('_all.csv', '.csv').replace('Private & Shared/', '')
             text = NOTION_LINK.sub('', text)
         folder, _, file = name.rpartition('/')
         records.append(('Notion' if notion else 'Klasör', folder, file.rpartition('.')[0], '', text))
-    return records, broken
+    return records, broken, []
 
 
-def safe(part):
-    """Her işletim sisteminde geçerli tek bir dosya ya da klasör adı."""
+def safe(part, limit=100):
+    """Her işletim sisteminde geçerli tek bir dosya ya da klasör adı, en çok `limit` bayt."""
     part = re.sub(r'[\x00-\x1f<>:"/\\|?*#^\[\]]+', ' ', unicodedata.normalize('NFC', part))
-    part = ' '.join(part.split()).strip('. ')[:70].strip('. ')
-    return '_' + part if part.partition('.')[0].casefold() in FORBIDDEN else part
+    part = ' '.join(part.split()).strip('. ').encode('utf-8')[:limit].decode('utf-8', 'ignore').strip('. ')
+    # Windows'un ayırdığı adlar ve Beyin'in not saymadığı, ajanların da talimat sandığı CLAUDE.md gibi adlar.
+    from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_file
+    odd = part.partition('.')[0].casefold() in FORBIDDEN or part.casefold() in EXCLUDED_DIRS or scan_skips_file(part + '.md')
+    return '_' + part if part and odd else part
 
 
-def note(title, date, text, state):
+def note(title, date, text, state, closed):
     """Not metni eksiksiz. Yabancı bir üst bilgi kasada söz sahibi olmaz, ama gizlilik işareti korunur."""
     from beyin_v3_mutation import _privacy_marks
+    from beyin_v3 import _unread_privacy_wish
     from beyin_v3_secrets import redact
-    from beyin_v3_sync import parse
+    from beyin_v3_sync import header_hides, parse
+    unclear = False
     header = {'title': title, **({'created': date} if date else {})}
     start = text.lstrip('\ufeff \t\r\n')
     try:
-        # Kapanışı olmayan tek bir --- çizgidir, üst bilgi değildir.
-        metadata, body = parse(start) if any(line.strip() == '---' for line in start.splitlines()[1:]) else ({}, '')
+        metadata, body = parse(start)
         header.update(_privacy_marks(metadata))
-    except ValueError:  # okunamayan üst bilgi gizli diyor olabilir
+    except ValueError:  # kapanışı olan okunamaz bir üst bilgi gizli diyor olabilir, tek bir --- yalnız çizgidir
         metadata, body = {}, ''
-        header['visibility'] = 'private'
-    if redact(text, state)[1]:
+        unclear = any(line.strip() in ('---', '...') for line in start.splitlines()[1:])
+    if (closed or unclear or start.startswith('---') and (header_hides(start) or _unread_privacy_wish(metadata))
+            or redact(title + '\n' + text, state)[1]):
         header['visibility'] = 'private'
     if metadata and text.endswith(body):
         old = text[:len(text) - len(body)].strip('\ufeff \t\r\n').splitlines()
@@ -182,8 +207,10 @@ def chat_files(kind, chats, state):
             size += len(block)
 
 
-def plan(records, state):
-    """Yazılacak dosyalar {kasadaki yol: metin} ve gizli işaretlenen not sayısı."""
+def plan(records, state, place):
+    """Yazılacak dosyalar {kasadaki yol: metin} ve gizli işaretlenen not sayısı. `place` alınan klasörün adı."""
+    from beyin_v3 import sensitive_source
+    from beyin_v3_secrets import redact
     files, taken, private = {}, set(), 0
     for kind in ('ChatGPT', 'Claude'):
         chats = [r for r in records if r[0] == kind]
@@ -192,14 +219,16 @@ def plan(records, state):
         if kind in ('ChatGPT', 'Claude'):
             continue
         title = ' '.join((title or next(line for line in text.splitlines() if line.strip())).split())[:120]
-        parts = ['Eski Notlar', kind, *filter(None, map(safe, folder.split('/')))]
-        base = name = '/'.join([*parts, safe(title) or 'Not'])
+        parts = ['Eski Notlar', kind, *filter(None, (safe(part, 50) for part in folder.split('/')))]
+        base = name = '/'.join([*parts, safe(redact(title, state)[0]) or 'Not'])
         number = 1
         while name.casefold() in taken:
             number += 1
             name = f'{base} {number}'
         taken.add(name.casefold())
-        files[name + '.md'], hidden = note(title, date, text, state)
+        # "Finans" gibi bir klasör adı yolda kısalsa ya da hiç kalmasa da not kapalı kalsın.
+        closed = sensitive_source(f'{place}/{folder}/x.md') and not sensitive_source(name + '.md')
+        files[name + '.md'], hidden = note(title, date, text, state, closed)
         private += hidden
     return files, private
 
@@ -227,12 +256,16 @@ def main():
     state = Path(json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8-sig'))['state']).expanduser()
 
     try:
-        records, broken = read_archive(source)
-    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
+        records, broken, extra = read_archive(source)
+        records = [tuple(re.sub('[\ud800-\udfff]', '\ufffd', value) for value in record) for record in records]
+    except (OSError, zlib.error, zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
         parser.error(f'Arşiv okunamadı: {exc}')
     skip = [fold(word) for word in args.atla]
     kept = [r for r in records if r[4].strip() and not any(word in fold('\n'.join(r[1:3]) + '\n' + r[4]) for word in skip)]
-    files, private = plan(kept, state)
+    try:
+        files, private = plan(kept, state, source.stem)
+    except ImportError:
+        parser.error('Bu kasadaki Beyin eski. Kasa klasöründe "beyin.py update" çalıştır, en az 3.37.0 gerekir.')
     for kind in dict.fromkeys(r[0] for r in kept):
         group = [r for r in kept if r[0] == kind]
         print(f'{kind}: {len(group)} kayıt. ' + ', '.join(r[2] or r[4].split('\n')[0][:40] for r in group[:5])
@@ -243,12 +276,16 @@ def main():
         print(f'Gizli işaretlenecek, aramada çıkmayacak (parola ya da gizlilik işareti taşıyor): {private}')
     if broken:
         print(f'Okunamayan dosya: {len(broken)}. ' + ', '.join(broken[:5]))
+    if extra:
+        print(f'Sohbet ya da Keep arşivinin yanındaki dosya, alınmayacak: {len(extra)}. ' + ', '.join(extra[:5]))
     if not files:
         parser.error('Alınacak not bulunamadı. Arşivin Notion, Google Keep, ChatGPT, Claude ya da .md/.txt olduğuna bak.')
     folders = sorted({'/'.join(name.split('/')[:2]) for name in files})
     for folder in folders:
         if (vault / folder).exists():
             parser.error(f'Kasada "{folder}" zaten var. Yeniden almak için önce onu sil ya da adını değiştir.')
+    if os.name == 'nt' and (long := max(files, key=len)) and len(str(vault / long)) > 255:
+        parser.error(f'Windows bu kadar uzun bir yol açmaz: {long}. Kasayı C:\\Beynim gibi kısa bir yere taşı.')
     if not args.yaz:
         print('Henüz bir şey yazılmadı. Yazmak için aynı komutun sonuna --yaz ekle.')
         return

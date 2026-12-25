@@ -2,7 +2,7 @@
 
 Beyin'e boş başlama. Bu araç Notion, Google Keep, ChatGPT ve Claude'dan indirdiğin arşivi ya da `.md` ve `.txt` dolu bir
 klasörü okur, kasanda `Eski Notlar` klasörüne yazar. İnternete bağlanmaz, arşivini değiştirmez. Bilgisayarında Python 3.11
-veya üstü ve kurulu bir Beyin olmalı.
+veya üstü ve kurulu bir Beyin (3.37.0 veya üstü) olmalı.
 
 ## Kullanım
 
