@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 import errno
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -903,6 +904,47 @@ class Survey:
             self.exclusions.copied(text.splitlines()) or self.source.redact(text, self.source.state)[1])
 
 
+_REPARSE_ATTR = 0x400  # Windows FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _is_reparse(info):
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, "st_reparse_tag", 0))
+            or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_ATTR))
+
+
+def _has_link_in_chain(root, target):
+    """Return True if any path component strictly below root up to target is a symlink/junction."""
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in rel.parts:
+        current = current / part
+        try:
+            if _is_reparse(current.lstat()):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _is_safe_runtime_file(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and not _is_reparse(info) and info.st_nlink == 1
+
+
+def _same_module_file(module, expected):
+    mod_file = getattr(module, "__file__", None)
+    if not mod_file:
+        return False
+    return os.path.normcase(os.path.realpath(mod_file)) == os.path.normcase(os.path.realpath(expected))
+
+
 class Permissions:
     """The vault, its V3 state and the live policy. survey() takes the privacy decision."""
 
@@ -914,15 +956,71 @@ class Permissions:
     def __init__(self, vault, state, *, engine_root=None):
         self.vault = Path(vault).resolve()
         self.state = Path(state).resolve()
-        runtime = Path(engine_root or self.vault / ".claude" / "scripts").resolve()
-        if not (runtime / "beyin_v3_sync.py").is_file():
-            raise ValueError("A current Beyin runtime is required")
-        if str(runtime) not in sys.path:
-            sys.path.insert(0, str(runtime))
-        import beyin_v3 as policy
-        import beyin_v3_index as index
-        from beyin_v3_jev import remote_gate
-        from beyin_v3_sync import _parse_frontmatter, redact_secrets
+        if engine_root is None:
+            vault_abs = Path(vault).absolute()
+            scripts_abs = vault_abs / ".claude" / "scripts"
+            if _has_link_in_chain(vault_abs, scripts_abs):
+                raise ValueError("Unsafe Beyin runtime path")
+            runtime = scripts_abs.resolve()
+        else:
+            engine_abs = Path(engine_root).absolute()
+            try:
+                engine_info = engine_abs.lstat()
+            except OSError as exc:
+                raise ValueError("A current Beyin runtime is required") from exc
+            if not stat.S_ISDIR(engine_info.st_mode) or _is_reparse(engine_info):
+                raise ValueError("Unsafe Beyin runtime path")
+            runtime = engine_abs.resolve()
+        required = ("beyin_v3", "beyin_v3_index", "beyin_v3_jev", "beyin_v3_sync")
+        for name in required:
+            if not _is_safe_runtime_file(runtime / f"{name}.py"):
+                raise ValueError("A current Beyin runtime is required")
+        for name in required:
+            existing = sys.modules.get(name)
+            if existing is not None and not _same_module_file(existing, runtime / f"{name}.py"):
+                raise ValueError("Conflicting Beyin runtime already loaded")
+
+        guard_path = runtime / "beyin_v3_import_guard.py"
+        guarded = False
+        prev_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        added = False
+        try:
+            if os.path.lexists(guard_path):
+                if not _is_safe_runtime_file(guard_path):
+                    raise ValueError("Unsafe Beyin import guard path")
+                spec = importlib.util.spec_from_file_location("beyin_v3_import_guard", guard_path)
+                if spec is not None and spec.loader is not None:
+                    guard_mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(guard_mod)
+                    protect = getattr(guard_mod, "protect", None)
+                    if callable(protect):
+                        protect(str(runtime))
+                        guarded = True
+            runtime_str = str(runtime)
+            if runtime_str not in sys.path:
+                sys.path.append(runtime_str)
+                added = True
+            import beyin_v3 as policy
+            import beyin_v3_index as index
+            import beyin_v3_jev as jev
+            import beyin_v3_sync as sync
+            for name, mod in (("beyin_v3", policy), ("beyin_v3_index", index),
+                              ("beyin_v3_jev", jev), ("beyin_v3_sync", sync)):
+                if not _same_module_file(mod, runtime / f"{name}.py"):
+                    raise ValueError("Conflicting Beyin runtime already loaded")
+            remote_gate = jev.remote_gate
+            _parse_frontmatter = sync._parse_frontmatter
+            redact_secrets = sync.redact_secrets
+        except Exception:
+            if added and str(runtime) in sys.path:
+                sys.path.remove(str(runtime))
+            raise
+        else:
+            if added and not guarded and str(runtime) in sys.path:
+                sys.path.remove(str(runtime))
+        finally:
+            sys.dont_write_bytecode = prev_bytecode
         self.policy = policy
         self.index = index
         self.remote_gate = remote_gate
