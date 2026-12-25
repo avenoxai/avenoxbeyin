@@ -877,7 +877,9 @@ def _recover_locked(vault, state):
     path = state / 'update-journal.json'
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
     journal = _read_journal(path)
-    if not _this_vault(journal.get('vault'), vault): raise ValueError('journal belongs to another vault')
+    if not _this_vault(journal.get('vault'), vault):
+        raise ValueError('journal belongs to another vault: ' + str(journal.get('vault')) + '. If this vault was moved from '
+                         'there while an update was unfinished, move it back, run beyin.py recover, then move it again')
     resumed = _without_moved_hooks(vault, state, journal)
     if resumed is not journal:
         journal = resumed
@@ -1145,7 +1147,8 @@ def rollback(vault, state):
         backup = pending if from_pending else state / 'last-update.json'
         if not backup.exists(): raise ValueError('no update backup available')
         original = _read_journal(backup)
-        if not _this_vault(original.get('vault'), vault): raise ValueError('backup belongs to another vault')
+        if not _this_vault(original.get('vault'), vault):
+            raise ValueError('backup belongs to another vault: ' + str(original.get('vault')))
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
                              'or run the installer to finish it and install again')
