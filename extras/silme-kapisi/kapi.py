@@ -622,8 +622,18 @@ def veritabani(args, d, giris):
 
 
 def sqlite(args, d, giris):
-    # sqlite3 tek tireli uzun seçenek kullanır (-header -column)
-    veritabani([s for s in args if not re.fullmatch(r'-[a-z]+', s.yazi)], d, giris)
+    # sqlite3 tek tireli uzun seçenek kullanır (-header -column); değer alan seçenekleri atlama.
+    temiz, i = [], 0
+    while i < len(args):
+        if args[i].yazi in ('-cmd', '-separator', '-init'):
+            temiz += args[i:i + 2]
+            i += 2
+        elif re.fullmatch(r'-[a-z]+', args[i].yazi):
+            i += 1
+        else:
+            temiz.append(args[i])
+            i += 1
+    veritabani(temiz, d, giris)
 
 
 def sunucu_veritabani(args, d, giris):
