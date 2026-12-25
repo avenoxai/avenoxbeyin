@@ -50,6 +50,19 @@ class PersonNotesTest(unittest.TestCase):
         self.assertEqual(found[0]['source'], 'notes/kisiler/ayse-yilmaz.md')
         self.assertEqual(found[0]['kind'], 'person')
 
+    def test_opening_snapshot_leaves_the_blank_form_out(self):
+        form = self.vault / '📋 Templates/Kisi.md'
+        form.parent.mkdir()
+        form.write_text(TEMPLATE.read_text(encoding='utf-8'), encoding='utf-8')
+        self.create('notes/proje.md', '# Site\n\nTeslim 15 Ocak.', {'kind': 'note'})
+        self.engine.sync()
+        shown = lambda: {r['source'] for r in self.engine.store.snapshot_context()['records']}
+        self.assertEqual(shown(), {'notes/proje.md'})
+        # Once something is written in it, it is a note like any other.
+        form.write_text(form.read_text(encoding='utf-8') + '\nAyşe, danışman hocam.\n', encoding='utf-8')
+        self.engine.sync()
+        self.assertIn('📋 Templates/Kisi.md', shown())
+
     def test_alias_and_facts_reach_the_person_card(self):
         # The body never names the alias or the institution: only metadata can match.
         self.create('notes/kisiler/mehmet-kaya.md', '# Mehmet Kaya\n\n## Temaslar\n- 2026-10-01: kahve.',

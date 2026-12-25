@@ -3409,6 +3409,9 @@ class MemoryStore:
         methods = {}
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
+        if snapshot:
+            # The empty form says nothing about where the user is.
+            scanned = [record for record in scanned if not blank_person_form(record)]
         for record in scanned:
             _check_deadline()
             # Aliases are source metadata, never a shortcut around eligibility gates.
