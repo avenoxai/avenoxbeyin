@@ -1,0 +1,98 @@
+Problem: after #2149 the answer in a worktree hides which project "ayir" there would end. #2151 leaves two cases with the false "o projeye sayılır" (worktree under an old grant, replaced parent folder), and "Beyin'den bir şey almaz" can be wrong if a global bridge covers the folder.
+Fix: the answer names the project and its folder; all three refusals say "bu bağdan bir şey almaz" and print the ayir command. Covers #2149 and #2151; no access changes.
+Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), Windows and macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_kapi.py b/template/.claude/scripts/beyin_v3_kapi.py
+index bd3ea59..bbe133b 100644
+--- a/template/.claude/scripts/beyin_v3_kapi.py
++++ b/template/.claude/scripts/beyin_v3_kapi.py
+@@ -710,15 +710,26 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
+     served, _ = match(root, links)
+     main = _worktree_main(root) if served else None
+     if main and _same_place(main, served['root']):
+-        return {'status': 'already', 'root': served['root'], 'project': served['project']}
++        return {'status': 'already', 'root': served['root'], 'project': served['project'], 'worktree': root}
+     for other in links:
+         if _same_place(other['root'], root):
+             continue
+         if _covers(other['root'], root):
+-            if match(root, links)[1] == 'nested_git':
+-                raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') '
+-                                'içinde ama ayrı bir git deposu; o projeye sayılmaz, Beyin\'den bir şey almaz. '
+-                                'Bağlar iç içe olmaz: bunu bağlamak için önce üst klasörü ayır.')
++            unlink_first = command_hint(vault, 'ayir', other['root'])
++            main = _worktree_main(root)
++            unserved = ''
++            if not _same_identity(other['root'], other, fs_id(other['root'])):
++                unserved = ('içinde, ama o yolda artık başka bir klasör var; bu bağdan bir şey almaz. Önce eski bağı '
++                            'kaldır:\n  ')
++            elif main and _same_place(main, other['root']):
++                unserved = ('git worktree\'si, ama bağ onaylanırken worktree\'ler yoktu; bu bağdan bir şey almaz. '
++                            'Onları da kapsaması için projeyi ayır, sonra projenin klasöründe bagla çalıştır:\n  ')
++            elif match(root, links)[1] != 'linked':
++                unserved = ('içinde ama ayrı bir git deposu; o projeye sayılmaz, bu bağdan bir şey almaz. Bağlar iç '
++                            'içe olmaz: bunu bağlamak için önce üst klasörü ayır:\n  ')
++            if unserved:
++                raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') ' +
++                                unserved + unlink_first)
+             raise KapiError('nested', 'Bu klasör zaten bağlı "' + other['project'] + '" projesinin içinde (' +
+                             other['root'] + '); alt klasörleri de o projeye sayılır.')
+         if _covers(root, other['root']):
+@@ -1183,6 +1194,9 @@ def _lines(command, result):
+         if status_ == 'linked':
+             return ['Bağlandı: ' + result['root'], 'Beyin\'deki proje adı: ' + result['project'],
+                     'Bu klasörde yeni bir oturum aç; Beyin orada etkin olur. Geri almak için: beyin.py ayir']
++        if status_ == 'already' and result.get('worktree'):
++            return ['Bu klasör, bağlı "' + result['project'] + '" projesinin (' + result['root'] + ') git worktree\'si; '
++                    'zaten o projeye sayılır, yeni bağ ya da ad almaz. Hiçbir şey değişmedi.']
+         if status_ == 'already':
+             return ['Bu klasör zaten bağlı (proje: ' + result['project'] + ').']
+         return ['Vazgeçildi; hiçbir şey değişmedi.']
+diff --git a/tests/v3_kapi_test.py b/tests/v3_kapi_test.py
+index ca35d06..b51eea7 100644
+--- a/tests/v3_kapi_test.py
++++ b/tests/v3_kapi_test.py
+@@ -184,6 +184,7 @@ class ResolverTest(Base):
+         for folder in (self.worktree(self.root / 'ağaç'), self.worktree(self.app / '.claude' / 'worktrees' / 'iki')):
+             result = kapi.link(self.vault, self.state, folder / 'src', confirm=lambda text: self.fail('pencere açılmamalı'))
+             self.assertEqual((result['status'], result['project']), ('already', self.app.name))
++            self.assertIn(result['root'], kapi._lines('bagla', result)[0])  # `ayir` here would end that grant
+         self.assertEqual(len(kapi.read_links(self.state)), 1)
+ 
+     def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
+@@ -202,6 +203,8 @@ class ResolverTest(Base):
+                 self.assertEqual(kapi.match(folder / 'src', links), (None, 'worktree'))
+                 self.assertIsNone(kapi.linked_root([folder], self.vault, links))
+             self.assertEqual(kapi.linked_root([self.app / 'src'], self.vault, links), links[0])
++        with self.assertRaisesRegex(kapi.KapiError, 'bu bağdan bir şey almaz'):
++            kapi.link(self.vault, self.state, folders[1], confirm=lambda text: self.fail('pencere açılmamalı'))
+         result = kapi.status(self.vault, self.state, folders[0])
+         self.assertIn('ayir, sonra bagla', '\n'.join(kapi._lines('durum', result)))
+         # `ayir` there names no grant of that folder; in the project it does, and a new window covers both.
+@@ -517,6 +520,26 @@ class LinkTest(Base):
+         self.assertEqual(caught.exception.code, 'nested')
+         self.assertIn('ayrı bir git deposu', str(caught.exception))
+         self.assertNotIn('o projeye sayılır', str(caught.exception))
++        # A worktree of another linked repository is not called a worktree of the folder around it.
++        tree = ResolverTest.worktree(self, parent / 'ağaç')
++        kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
++        registry = self.state / kapi.REGISTRY
++        data = json.loads(registry.read_text(encoding='utf-8'))
++        for entry in data['links']:
++            entry.pop('worktrees', None)  # both grants from before 3.33.0
++        registry.write_text(json.dumps(data), encoding='utf-8')
++        with self.assertRaisesRegex(kapi.KapiError, 'ayrı bir git deposu'):
++            kapi.link(self.vault, self.state, tree, confirm=no_window)
++        # The same holds under a folder that was replaced, and the printed way out works.
++        (repo / '.git').rename(self.root / 'eski-git')
++        parent.rename(self.root / 'eski')
++        repo.mkdir(parents=True)
++        with self.assertRaises(kapi.KapiError) as caught:
++            kapi.link(self.vault, self.state, repo, confirm=no_window)
++        self.assertIn('artık başka bir klasör var', str(caught.exception))
++        self.assertIn('ayir', str(caught.exception))
++        self.assertEqual(kapi.unlink(self.state, parent, self.vault)['status'], 'unlinked')
++        self.assertEqual(kapi.link(self.vault, self.state, repo, confirm=self.answer('yes'))['status'], 'linked')
+ 
+     def test_links_never_nest_so_ayir_ends_what_it_names(self):
+         # KR1 #2: with a linked parent and child, ayir on the child left it served by the parent.

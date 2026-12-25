@@ -137,6 +137,24 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertFalse((vault / 'daily').exists())
         self.assertEqual(snapshot(vault), before_vault)
 
+    def test_outside_vault_receipt_is_counted_like_recap_counts_it(self):
+        """`receipt --evidence none` points at its own file; that is not a second-hand citation."""
+        _, vault, _, env = self._make_vault()
+        done = self._run_entry(vault, ['receipt', '--event-id', 'dis-is', '--summary', 'Dış hizmette inceleme yapıldı.',
+                                       '--evidence', 'none', '--reason', 'kasa dışı'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        # A receipt that cites another receipt as its source stays out.
+        source = 'receipts/' + hashlib.sha256(b'dis-is').hexdigest() + '.md'
+        _write_receipt(vault, 'ikinci-el', 'Başka kayda dayanan özet', [source], '2026-08-15T12:00:00Z')
+
+        def totals():
+            res = self._run_entry(vault, ['journey', '--json'], env)
+            self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+            return json.loads(res.stdout.decode('utf-8'))['totals']
+
+        self._run_entry(vault, ['sync'], env)
+        self.assertEqual(totals()['receipts'], 1)
+
     def test_compact_timezone_offset_is_a_verifiable_date(self):
         """`date +%FT%T%z` and Templater's ZZ write the ISO 8601 basic offset (+0300)."""
         _, vault, _, env = self._make_vault()

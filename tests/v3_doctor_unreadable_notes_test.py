@@ -265,6 +265,53 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertIn('Core.md (veya Soul.md)', human)
         self.assertLess(human.index('Eksik hafıza (companion) dosyaları'), human.index('Akıllı bağlam desteği (Jev): '))
 
+    def test_deleted_hook_file_is_reported_and_reinstall_clears_it(self):
+        hooks = self.vault / '.claude/settings.local.json'
+        original = hooks.read_bytes()
+        # The user's own lines live in this file, so an edit stays unreported.
+        data = json.loads(original)
+        data['permissions'] = {'allow': ['Read']}
+        hooks.write_text(json.dumps(data), encoding='utf-8')
+        self.assertEqual(self.beyin_json('doctor')['katman']['degisen_yonetilen'], [])
+
+        hooks.unlink()
+        report = self.beyin_json('doctor')
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertEqual([(row['path'], row['reason']) for row in report['katman']['degisen_yonetilen']],
+                         [('.claude/settings.local.json', 'deleted')])
+        self.assertIn('Yönetilen dosya silinmiş: .claude/settings.local.json. Bu istemcide Beyin kancası çalışmaz.',
+                      self.beyin('doctor', '--human'))
+
+        self.assertEqual(install(self.vault, self.state, self.env).returncode, 0)
+        self.assertTrue(hooks.is_file())
+        self.assertEqual(self.beyin_json('doctor')['katman']['degisen_yonetilen'], [])
+
+    def test_hook_file_of_a_part_the_user_switched_off_is_not_reported_as_deleted(self):
+        (self.vault / '.beyin-parts.json').write_text(json.dumps({'parts': {'hooks/codex': 'replaced'}}), encoding='utf-8')
+        (self.vault / '.codex/hooks.json').unlink()
+        self.assertEqual(self.beyin_json('doctor')['katman']['degisen_yonetilen'], [])
+
+    def test_duplicate_note_ids_are_named_so_they_can_be_fixed(self):
+        for name, extra in (('asil.md', ''), ('kopya.md', ''), ('gizli-kopya.md', 'visibility: private\n')):
+            (self.vault / name).write_text(f'---\nid: ayni\n{extra}---\nMetin.\n', encoding='utf-8', newline='\n')
+        def sync():
+            return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'sync', '--json'],
+                                  cwd=self.vault, env=self.env, capture_output=True, timeout=60)
+
+        sync()  # exits 4 for a conflict
+        report = self.beyin_json('doctor')
+        self.assertEqual(report['sync_status'], 'conflict')
+        self.assertNotIn('gizli-kopya.md', json.dumps(report))
+        human = self.beyin('doctor', '--human')
+        self.assertIn('  - asil.md: başka bir notla aynı kimliği', human)
+        self.assertIn('  - kopya.md: başka bir notla aynı kimliği', human)
+        self.assertNotIn('gizli-kopya.md', human)
+
+        for name in ('kopya.md', 'gizli-kopya.md'):
+            (self.vault / name).write_text('Metin.\n', encoding='utf-8', newline='\n')
+        self.assertEqual(sync().returncode, 0)
+        self.assertNotIn('aynı kimliği', self.beyin('doctor', '--human'))
+
     def test_deleted_non_identity_companion_files_do_not_blame_core(self):
         (self.vault / '🔮 850-Companion/Kurallar.md').unlink()
         (self.vault / '🔮 850-Companion/Threads.md').unlink()

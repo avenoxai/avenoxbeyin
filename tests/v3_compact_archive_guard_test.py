@@ -575,6 +575,24 @@ class LateSaveTest(Base):
         self.assertEqual(self.last.read_text(encoding='utf-8'), edited)
 
 
+class ConflictedSourceTest(Base):
+    HUNK = ('<<<<<<< HEAD\n### 2026-09-24 A kapattı\nfatura onaylandı\n=======\n'
+            '### 2026-09-24 B kapattı\nfatura reddedildi\n>>>>>>> b\n')
+
+    def test_a_conflicted_file_is_not_moved_into_the_archive(self):
+        text = THREADS + ('### 2026-09-01 eski\n' + FILLER * 20 + '\n') * 8 + self.HUNK
+        self.write(self.threads, text)
+        report = self.compact()
+        self.assertEqual(report['status'], 'needs_attention', report)
+        self.assertIn('conflict markers', report['files']['Threads.md']['reason'])
+        self.assertEqual(self.threads.read_bytes(), text.encode('utf-8'))
+        self.assertFalse((self.directory / 'Arşiv' / 'Threads-2026-09.md').exists())
+
+    def test_a_lone_separator_line_does_not_stop_the_move(self):
+        self.write(self.threads, THREADS + ('### 2026-09-01 eski\n' + FILLER * 20 + '\n') * 8 + 'Başlık\n=======\n')
+        self.assertEqual(self.compact()['files']['Threads.md']['status'], 'compacted')
+
+
 class CarryPathPolicyTest(Base):
     """`.beyin-remote.json` keeps a file local by path; the open-item carry must see that too."""
 

@@ -470,6 +470,26 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(code, 1)
         self.assertIn("requires --level computers", err)
 
+    def test_missing_upstream_command_runs_for_a_tracked_and_for_an_unpushed_branch(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        for branch, expected in (("main", "git branch --set-upstream-to=origin/main"),
+                                 ("is-makinesi", "git push -u origin is-makinesi")):
+            with self.subTest(branch=branch):
+                git(vault, "checkout", "-q", "-B", branch)
+                if branch == "main":
+                    git(vault, "branch", "--unset-upstream")
+                code, _, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 1)
+                self.assertIn("run: " + expected, err)
+                planned = devices.plan(vault, state, {"level": "computers"})["manual_steps"]
+                self.assertIn("Track your remote branch: " + expected, planned)
+                needs = devices.detect(vault, state)["levels"]["computers"]["needs"]
+                self.assertIn("set an upstream tracking branch (%s)" % expected, needs)
+                git(vault, *expected.split()[1:])
+                code, _, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 0, err)
+
     def test_git_uses_the_selected_vault_even_when_called_from_another_git_process(self):
         _, (vault, _), (other, _) = self.setup_bare_pair()
         with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"),
@@ -489,6 +509,29 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertTrue(json.loads(out)["pushed"])
         self.assertEqual(git(bare, "rev-parse", "main"), git(vault, "rev-parse", "HEAD"))
         self.assertEqual(git(bare, "branch", "--list", "workstation"), "")
+
+    def test_an_open_merge_is_finished_with_commit_not_rebase_continue(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        for vault, text in ((vault_a, "from A\n"), (vault_b, "from B\n")):
+            (vault / "shared.md").write_text(text, encoding="utf-8")
+            git(vault, "commit", "-qam", text.strip())
+        git(vault_a, "push", "-q")
+        git(vault_b, "fetch", "-q")
+        with self.assertRaisesRegex(AssertionError, "git merge"):
+            git(vault_b, "merge", "-q", "@{u}")
+
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertEqual(code, 2, err)
+        steps = " ".join(json.loads(out)["recovery_steps"])
+        self.assertNotIn("rebase --continue", steps)
+        self.assertIn("git commit --no-edit", steps)
+
+        (vault_b / "shared.md").write_text("from A and B\n", encoding="utf-8")
+        git(vault_b, "add", "shared.md")
+        git(vault_b, "commit", "-q", "--no-edit")
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertEqual(code, 0, err + out)
 
     def test_sync_once_refuses_dirty_worktree_without_mutating_files(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()
@@ -606,6 +649,23 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         code, out_a2, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
         self.assertEqual(code, 0, err)
         self.assertIn("choice A + B", (vault_a / "Threads.md").read_text(encoding="utf-8"))
+
+    def test_a_rebase_git_never_started_is_not_reported_as_a_conflict(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
+        git(vault_a, "commit", "-qam", "A")
+        git(vault_a, "push", "-q")
+        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
+        git(vault_b, "add", "local.md")
+        git(vault_b, "commit", "-q", "-m", "B")
+        (vault_b / ".git" / "index.lock").write_bytes(b"")
+
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('"conflict"', out)
+        self.assertIn("git rebase did not start", out + err)
+        self.assertIn("index.lock", out + err)
 
     def test_sync_once_reports_busy_when_lock_is_held(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()

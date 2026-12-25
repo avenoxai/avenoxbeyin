@@ -1140,6 +1140,8 @@ def unreadable_note_reason(reason):
     repeated = re.search(r'line (\d+) repeats the field of line (\d+)', low)
     if repeated:
         return f'üst bilgide aynı alan iki kez yazılı ({repeated[2]}. ve {repeated[1]}. satır); doğru olanı bırakıp diğerini silin'
+    if low == 'duplicate source id':
+        return "başka bir notla aynı kimliği (id) taşıyor; fazladan kopyaysa silin, iki ayrı notsa birinin üst bilgisindeki id satırını silin"
     if 'unsupported yaml metadata' in low:
         return 'desteklenmeyen veya bozuk YAML üst bilgisi; üst bilgiyi sade YAML veya JSON olarak düzeltin'
     if 'frontmatter must be an object' in low:
@@ -1365,6 +1367,10 @@ def human_result(result, command, installed_version=None):
             lines.append(plain_text(result['next_step']))
         return '\n'.join(lines)
     if command == 'devices':
+        return json.dumps(result, ensure_ascii=False, indent=2)
+    if (command == 'chat-trace' or (command == 'learn' and 'candidates' in result)
+            or (command == 'workspace' and result.get('action') not in ('create', 'connect', 'disconnect', 'archive', 'unarchive'))):
+        # No text form: the generic one-line summary would drop the list or setting that was asked for.
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'lint':
         return '\n'.join(lint_lines(result))

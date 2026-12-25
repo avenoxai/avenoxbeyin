@@ -179,6 +179,13 @@ class ResolverTest(Base):
         inner = git_init(self.root / 'ağaçlar' / 'bir' / 'vendor')
         self.assertIsNone(kapi.match(inner, links)[0])
 
+    def test_linking_a_served_worktree_does_not_mint_a_second_project(self):
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        for folder in (self.worktree(self.root / 'ağaç'), self.worktree(self.app / '.claude' / 'worktrees' / 'iki')):
+            result = kapi.link(self.vault, self.state, folder / 'src', confirm=lambda text: self.fail('pencere açılmamalı'))
+            self.assertEqual((result['status'], result['project']), ('already', self.app.name))
+        self.assertEqual(len(kapi.read_links(self.state)), 1)
+
     def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
         shown = []
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: shown.append(text) or 'yes')
@@ -500,6 +507,16 @@ class LinkTest(Base):
             last = kapi.link(self.vault, self.state, folder, name=name, confirm=self.answer('yes'))
         self.assertEqual(last['project'], 'izmir 2')
         self.assertEqual(len({link['id'] for link in kapi.read_links(self.state)}), 5)
+
+    def test_refusing_a_repository_inside_a_linked_folder_does_not_claim_it_is_served(self):
+        parent = self.root / 'müşteri'
+        repo = git_init(parent / 'site')
+        kapi.link(self.vault, self.state, parent, confirm=self.answer('yes'))
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(self.vault, self.state, repo, confirm=no_window)
+        self.assertEqual(caught.exception.code, 'nested')
+        self.assertIn('ayrı bir git deposu', str(caught.exception))
+        self.assertNotIn('o projeye sayılır', str(caught.exception))
 
     def test_links_never_nest_so_ayir_ends_what_it_names(self):
         # KR1 #2: with a linked parent and child, ayir on the child left it served by the parent.
@@ -1447,6 +1464,21 @@ class BridgeKapiTest(Base):
         other_form = str(self.root / unicodedata.normalize('NFD', 'çalış'))
         self.assertEqual(kapi.unlink(self.state, other_form)['status'], 'not_linked')
         self.assertEqual(kapi.unlink(self.state, nfc)['status'], 'unlinked')
+
+
+class PipedOutputTest(Base):
+    def test_piped_text_is_utf8_whatever_the_code_page(self):
+        vault = self.root / 'Beyin'
+        vault.mkdir()
+        installed = install(vault, self.root / 'state', self.env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        env = dict(self.env, PYTHONIOENCODING='cp1252')
+        for arguments, stream in ((['durum'], 'stdout'), (['bagla', str(self.root / 'ışık yok')], 'stderr')):
+            with self.subTest(command=arguments[0]):
+                result = subprocess.run([sys.executable, str(vault / 'beyin.py'), *arguments], env=env,
+                                        capture_output=True, cwd=str(vault), timeout=120, stdin=subprocess.DEVNULL)
+                text = getattr(result, stream).decode('utf-8')
+                self.assertIn('Kapı' if stream == 'stdout' else 'ışık yok', text)
 
 
 class KurHumanErrorTest(unittest.TestCase):

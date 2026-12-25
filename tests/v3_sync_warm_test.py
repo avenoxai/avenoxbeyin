@@ -43,7 +43,7 @@ class LegacySyncEngine(subject.SyncEngine):
 
     def _scan(self):
         records, warnings, conflicts = {}, [], []
-        duplicate = set()
+        duplicate, owners = set(), {}
         for directory, dirs, files in os.walk(self.root, followlinks=False):
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in EXCLUDED_DIRS and not (Path(directory) / d).is_symlink())
             for name in sorted(files):
@@ -71,6 +71,7 @@ class LegacySyncEngine(subject.SyncEngine):
                     if record['id'] in records:
                         duplicate.add(record['id'])
                     records[record['id']] = record
+                    owners[relative] = record['id']
                 except (ValueError, OSError, UnicodeError) as exc:
                     warnings.append({'source': relative, 'reason': str(exc)})
                     if subject._PRIVACY_REFUSAL.match(str(exc)):
@@ -79,6 +80,8 @@ class LegacySyncEngine(subject.SyncEngine):
         for id in sorted(duplicate):
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
+        warnings.extend({'source': source, 'reason': 'duplicate source id'}
+                        for source, id in sorted(owners.items()) if id in duplicate)
         return records, warnings, conflicts
 
     def sync(self):

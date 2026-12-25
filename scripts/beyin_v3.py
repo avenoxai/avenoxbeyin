@@ -2767,6 +2767,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 (args.candidate is not None or args.list or args.resolve or args.all or args.session
                  or args.scope is not None or args.source)):
             argument_parser.error("learn --review cannot be combined with other learn options")
+        if args.command == "learn" and sum((args.candidate is not None, args.list, args.resolve is not None)) > 1:
+            # One of the three ran and the others were dropped without a word.
+            argument_parser.error("use only one of --candidate, --list and --resolve")
         if args.command == "observation":
             adding = args.action == "add"
             if ((args.id is None) != (args.action in ("add", "list"))
@@ -3516,6 +3519,9 @@ def main(argv=None, return_result=False, outside_check=True):
                                                         set(configured_excluded) | set(result['excluded_components']))
                 if missing:
                     result['hook_registrations_missing'] = missing
+                    named = {row['file'] for row in missing}  # one deleted hook file is one problem, not two
+                    result['katman']['degisen_yonetilen'] = [
+                        row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
             except Exception:  # a half-applied update must never hide the rest of doctor
                 pass
             if result.get('hook_ownership'):
@@ -4049,6 +4055,13 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command in ("sync", "recover-views"):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
+            # Doctor sends queued hook events here; with auto sync off no worker takes the leftovers.
+            if next((state / 'hook-queue').glob('*.json'), None) is not None:
+                from beyin_v3_hook import drain_queue, record_error
+                try:
+                    drain_queue(vault, state)
+                except Exception as exc:  # the sync above has already succeeded; doctor shows this
+                    record_error(state, exc)
             if getattr(args, "passages", False):
                 # Only on request: on a large vault this reads every source again. Plain sync stays as fast as before.
                 _ensure_scripts_path()
@@ -4108,6 +4121,9 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_writelog as write_log
             if args.session == "":
                 raise ValueError("--session cannot be empty")
+            if args.apply == "":
+                # An unset shell variable read as "preview only" and exited 0: nothing was restored.
+                raise ValueError("--apply cannot be empty; pass the plan_id of the reviewed preview")
             key = args.session_key
             if args.session is not None:
                 if args.client is not None:
@@ -4595,6 +4611,8 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.harness is not None:
                 # An explicit harness needs no preflight read for client selection.
                 payload = request_json(args.file if args.file is not None else "-")
+            if not isinstance(payload, dict):
+                raise ValueError("receipt payload must be a JSON object")
             _ensure_scripts_path()
             # A bare receipt in Claude Code must still resolve this session's learning candidates.
             # Keep client and write-log attribution together. Never lend Claude's ID to named Codex.
@@ -4616,7 +4634,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if isinstance(session, str) and session.strip() and not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', session):
                 from beyin_v3_parallel import receipt_session
                 session = receipt_session(session)
-            result = sync.receipt(payload["event_id"], payload["summary"],
+            result = sync.receipt(payload.get("event_id"), payload.get("summary"),
                                   payload.get('refs'), harness, session=session,
                                   links=payload.get('links'), write_session=log_key,
                                   evidence=payload.get('evidence'), reason=payload.get('reason'))

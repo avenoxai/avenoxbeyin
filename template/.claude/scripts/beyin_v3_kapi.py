@@ -706,10 +706,19 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     for existing in links:
         if _same_place(existing['root'], root) and _same_identity(root, existing, identity):
             return {'status': 'already', 'root': root, 'project': existing['project']}
+    # A worktree the grant already serves is that project: a second grant would split its memory.
+    served, _ = match(root, links)
+    main = _worktree_main(root) if served else None
+    if main and _same_place(main, served['root']):
+        return {'status': 'already', 'root': served['root'], 'project': served['project']}
     for other in links:
         if _same_place(other['root'], root):
             continue
         if _covers(other['root'], root):
+            if match(root, links)[1] == 'nested_git':
+                raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') '
+                                'içinde ama ayrı bir git deposu; o projeye sayılmaz, Beyin\'den bir şey almaz. '
+                                'Bağlar iç içe olmaz: bunu bağlamak için önce üst klasörü ayır.')
             raise KapiError('nested', 'Bu klasör zaten bağlı "' + other['project'] + '" projesinin içinde (' +
                             other['root'] + '); alt klasörleri de o projeye sayılır.')
         if _covers(root, other['root']):
@@ -1283,6 +1292,11 @@ def _print(text, stream):
 
 
 def main(argv, vault, state, as_json=False):
+    # A pipe on Windows takes the ANSI code page: an agent reading `kapi baglam` or `durum` got
+    # mojibake, or "?" for ı and ş. Redirected output is UTF-8, as for other commands (#594).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure') and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(prog='beyin.py', description='Kapı: proje klasörünü Beyin\'e bağla')
     sub = parser.add_subparsers(dest='command', required=True)
     add = sub.add_parser('bagla', help='Bu klasörü (ya da içinde olduğu git deposunu) bağla; onay penceresi açar')
