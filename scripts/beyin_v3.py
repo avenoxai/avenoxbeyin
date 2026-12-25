@@ -674,7 +674,9 @@ def _files():
         def write_file(path, data, *, before_replace=None, **_):
             if before_replace is not None:
                 before_replace(path)
+            mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
             atomic(path, data)
+            path.chmod(mode)
         return argparse.Namespace(write_file=write_file)
 
 
