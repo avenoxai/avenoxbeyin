@@ -1191,8 +1191,8 @@ def _lost_state(operations, vault, state):
     try:
         pin = next(item for item in operations if item['scope'] == 'vault' and item['name'] == '.beyin-runtime.json')
         old = Path(json.loads(decode(pin['old']))['state'])
-        if not old.is_absolute() or old == state or os.path.lexists(old):
-            return None
+        if not old.is_absolute() or old == state or os.path.lexists(old / 'v3-install.json'):
+            return None  # a command run meanwhile makes the folder again, without the install record
     except (StopIteration, ValueError, KeyError, TypeError, OSError):
         return None
     for item in operations:

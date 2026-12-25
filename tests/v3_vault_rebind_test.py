@@ -183,6 +183,12 @@ class VaultRebindTest(unittest.TestCase):
         self.assertEqual([name for name in before.keys() | after.keys()
                           if 'update-lock' not in name and before.get(name) != after.get(name)], [])
         self.assertFalse(self.state.exists())
+        # A command or a hook that ran meanwhile made the old folder again: it is still not the memory.
+        self.state.mkdir()
+        refused = self.run_python(beyin, '--state', state, '--json', 'rollback')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('recover', json.loads(refused.stderr)['message'])
+        self.state.rmdir()
         os.rename(state, self.state)
         self.assertEqual(self.ok(beyin, '--state', self.state, '--json', 'rollback')['status'], 'rolled_back')
         self.assertEqual(pinned(), str(self.state))
