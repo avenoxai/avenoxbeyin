@@ -207,7 +207,7 @@ def plan_plugin(vault, state):
     if any(char in vault_str for char in '\r\n\x00'):
         raise ValueError('Unsupported vault path')
     try:
-        resolved_vault = str(Path(vault).resolve())
+        resolved_vault = str(Path(vault).expanduser().resolve())
     except (ValueError, OSError) as exc:
         raise ValueError(f'Invalid vault path: {exc}') from exc
     if any(char in resolved_vault for char in '\r\n\x00'):
