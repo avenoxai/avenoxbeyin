@@ -731,6 +731,26 @@ def commands(argv):
     return posix, windows
 
 
+def user_text(name, raw, encoding="utf-8"):
+    """A user's file as text. Another encoding is named, never guessed: a wrong guess would rewrite their words."""
+    try:
+        return raw.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise ValueError(name + " UTF-8 olarak okunamadı (windows-1254 ya da UTF-16 olarak kaydedilmiş olabilir). "
+                         "Dosyayı düzenleyicinde UTF-8 olarak kaydet, sonra aynı komutu yeniden çalıştır. "
+                         "Hiçbir şey değiştirilmedi.") from exc
+
+
+def user_json(name, text):
+    """A client's settings file as data. A damaged one is named with the place, and stays as it is."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        reason = (f"geçerli JSON değil (satır {exc.lineno}, sütun {exc.colno}: {exc.msg}). Dosyayı düzelt"
+                  if text.strip() else "boş, geçerli JSON değil. İçine {} yaz ya da dosyayı sil")
+        raise ValueError(name + " " + reason + ", sonra aynı komutu yeniden çalıştır. Hiçbir şey değiştirilmedi.") from exc
+
+
 def conflict_case(current):
     return "deleted" if current is None else "content differs"
 
@@ -1758,7 +1778,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         if raw is None:
             return missing
         # Preserve read_text's universal newlines while comparing the original bytes.
-        return io.StringIO(raw.decode(encoding), newline=None).read()
+        return io.StringIO(user_text(path.relative_to(vault).as_posix(), raw, encoding), newline=None).read()
 
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and
     # many editors save JSON with a UTF-8 BOM, which json.loads refuses in a str (#336).
@@ -1768,7 +1788,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         slots = {}
         previous = manifest.get("commands", [])
         path = vault / name
-        data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+        data = user_json(name, read_for_merge(path, "utf-8-sig", "{}"))
         hooks = data.setdefault("hooks", {})
         # A local opt-in belongs to this exact runner, never a foreign vault or user hook.
         posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
@@ -1827,14 +1847,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
     if ".claude/settings.json" not in inactive and path.exists():
-        data = json.loads(read_for_merge(path, "utf-8-sig"))
+        data = user_json(".claude/settings.json", read_for_merge(path, "utf-8-sig"))
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
         add(".claude/settings.json", jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
-    data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+    data = user_json(".agents/hooks.json", read_for_merge(path, "utf-8-sig", "{}"))
     legacy = data.pop("avenox-beyin", None)
     if "harnesses/antigravity" in user_excluded:
         product = data.pop("beyin-v3", None)
@@ -1918,7 +1938,7 @@ On an empty local context search, use a configured note-language hint to retry w
                 continue
             current_bytes = path.read_bytes()
             merge_inputs[path.resolve()] = current_bytes
-            text = current_bytes.decode("utf-8")
+            text = user_text(name, current_bytes)
             item = manifest.get("files", {}).get(name)
             if item is None and unpaired_marker_line(text) is not None:
                 continue  # not V3's file, and which of its lines a block would hold is unclear: left as it is
