@@ -280,6 +280,20 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         after = json.loads(path.read_text(encoding='utf-8'))
         self.assertEqual(after, {'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1', 'B': '2'}})
         self.assertEqual(list(after), ['model', 'hooks', 'env'])
+        # The same when the edit has to be merged with an empty list from before the install.
+        self.fresh()
+        path = self.vault / '.claude/settings.json'
+        path.parent.mkdir()
+        keys = ['z', 'model', 'env', 'b', 'y', 'c', 'x', 'd']
+        path.write_text(json.dumps(dict({key: 1 for key in keys}, hooks={'Stop': []})), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['z'] = 2
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.uninstall()
+        after = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual([key for key in after if key != 'hooks'], keys)
+        self.assertEqual(after['z'], 2)
 
     def test_codex_config_with_hooks_already_on_is_left_alone(self):
         for text in ('features = { hooks = true }\n', '[features]\n  hooks = true # benim\n', '[features]\n"hooks" = true\n', '[features]\nhooks = true # benim\n',
