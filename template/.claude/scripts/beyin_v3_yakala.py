@@ -11929,6 +11929,8 @@ def _agent_journal_entry(vault, journal, job, terminal, stamp, marker):
 
 def _agent_insert_journal(before, entry):
     """Prepend below frontmatter/title, keeping existing bytes and line endings."""
+    if before.startswith(b'\xef\xbb\xbf'):  # an editor's BOM stays first, above the frontmatter
+        return before[:3] + _agent_insert_journal(before[3:], entry)
     newline = b'\r\n' if b'\r\n' in before else b'\n'
     block = entry.encode('utf-8').replace(b'\n', newline)
     lines = before.splitlines(keepends=True)
