@@ -90,7 +90,8 @@ Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki ka
 - Kapsam `~/.claude/projects/<vault klasörü>/*.jsonl` dosyalarıdır (`CLAUDE_CONFIG_DIR`
   tanımlıysa onun altındaki `projects/`). Klasör adı kullanım raporundaki Claude Code
   kuralıyla türetilir; ayrıca dosyadaki ilk `cwd` bu vault olmalıdır (NFC, büyük/küçük harf
-  duyarsız). Başka bir klasördeki oturumlar yalnız `--projects-dir` ile açıkça seçilince okunur.
+  duyarsız). Başka bir klasördeki oturumlar yalnız `--projects-dir` ile açıkça seçilince okunur;
+  o durumda basılan komutlardaki `AYNI_KLASOR` yerine aynı klasör yazılır.
   Alt ajan kayıtları, `isSidechain`/`isMeta` kayıtları, araç sonuçları, `system-reminder` ve
   komut sarmalayıcıları, VS Code eklentisinin mesajın önüne koyduğu açık dosya ve seçim blokları
   (`ide_opened_file`, `ide_selection`) ile kancanın sentetik saydığı turlar atlanır. Çalışan oturum

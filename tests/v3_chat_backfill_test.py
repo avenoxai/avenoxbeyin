@@ -577,6 +577,24 @@ class BackfillTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not a link'):
             self.plan(projects_dir=link)
 
+    def test_printed_commands_keep_the_explicitly_chosen_folder(self):
+        # Without the option each of them looks in the vault's own folder and ends in "session not found".
+        folder = self.config / 'projects' / '-synthetic-code-repo'
+        repo = Transcript('77777777-aaaa-4aaa-8aaa-000000000007', self.root / 'code repo', '2026-08-30')
+        for n in range(40):
+            repo.user('Soru %02d ' % n + 'x' * 1490).assistant('y' * 690)
+        session = h(repo.save(folder, self.base).stem)
+        self.enable()
+        option = ' --projects-dir AYNI_KLASOR '
+        plan = self.plan(projects_dir=folder)
+        shown = self.backfill.show(self.vault, self.state, session, projects_dir=folder)
+        for command in (plan['next'], shown['write'], shown['skip'], shown['next_page']):
+            self.assertIn(option, command)
+        self.assertNotIn(str(folder), json.dumps([plan, shown]))
+        self.assertNotIn('--projects-dir', self.plan()['next'])
+        own = self.backfill.show(self.vault, self.state, self.s1)
+        self.assertNotIn('--projects-dir', own['write'] + own['skip'])
+
     def test_a_bridged_session_traced_while_it_ran_is_not_offered_by_project_backfill(self):
         # In an external project the bridge prints a receipt session scoped to that project, while
         # the transcript is named by the raw Claude Code session id.
