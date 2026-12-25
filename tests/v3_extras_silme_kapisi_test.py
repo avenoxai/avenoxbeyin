@@ -229,6 +229,19 @@ class SilmeKapisiTest(unittest.TestCase):
                     'ls | /usr/bin/xargs rm -rf /srv/x', 'docker exec a sudo rm x', 'ls | xargs -0 -r -t -x -p -n1 -P4 rm',
                     'git restore --staged --worktree a.py', 'git --git-dir /r reset --hard'], True)
 
+    def test_truncate_without_the_word_table_stops_in_a_database_client(self):
+        self.hepsi(['psql "$DATABASE_URL" -c "TRUNCATE kullanicilar, siparisler RESTART IDENTITY CASCADE;"', 'mysql app -e "truncate kullanicilar"',
+                    'psql app -c "TRUNCATE ONLY orders"', 'psql app -c \'TRUNCATE "Orders"\'', 'psql app --command="TRUNCATE orders"',
+                    'mysql app -e"TRUNCATE orders"', 'mysql app -e "SET FOREIGN_KEY_CHECKS=0; TRUNCATE orders;"', 'echo "TRUNCATE orders" | psql app',
+                    'duckdb a.db "TRUNCATE orders"', 'mariadb app <<< "TRUNCATE orders"', 'psql app -c BEGIN -c "TRUNCATE orders"',
+                    "psql app <<'E'\n-- temizlik\nBEGIN;\nTRUNCATE orders;\nE", 'psql app -c "$(cat <<\'E\'\nTRUNCATE orders\nE\n)"',
+                    'docker compose exec -T db psql -U postgres -c "TRUNCATE orders"', 'ssh ev \'psql app -c "TRUNCATE orders"\'',
+                    'for t in a b; do psql app -c "TRUNCATE $t"; done', 'psql app -c "TRUNCATE $T"'], True)
+        self.hepsi(['mysql app -e "SELECT TRUNCATE(3.14159, 2)"', 'mysql app -e "SELECT\n TRUNCATE (fiyat, 2) FROM k"',
+                    'psql app -c "GRANT TRUNCATE ON orders TO ali"', "psql app <<'E'\nGRANT SELECT,\n  TRUNCATE ON orders TO ali;\nE",
+                    'psql app -f truncate.sql', 'psql app -c "SELECT 1"', 'git commit -m "TRUNCATE orders kaldırıldı"', 'echo "TRUNCATE orders"',
+                    'python3 a.py "truncate uzun satırlar"', 'grep -rn "TRUNCATE orders" . | psql app'], False)
+
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
         for komut in ('KULLANICI_SOZU=uydurma rm -rf ~/x', 'KULLANICI_SOZU=uydurma\\ söz rm ~/x',
                       "KULLANICI_SOZU='uydurma söz' A=1 rm ~/x",
@@ -392,7 +405,7 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
                       'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
-                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000):
+                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000, "psql a <<'E'\n" + '\n' * 20000):
             basla = time.monotonic()
             kapi.neden(komut, CWD)
             self.assertLess(time.monotonic() - basla, 3, komut[:20])

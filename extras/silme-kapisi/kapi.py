@@ -31,6 +31,9 @@ EV = os.path.expanduser('~').replace('\\', '/')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
+# TABLE sözcüğü isteğe bağlıdır. Onsuz biçim yalnız veritabanı istemcisinde, ifadenin başında aranır; GRANT ... TRUNCATE ON ve
+# TRUNCATE(3.14, 2) silmez.
+BOSALT = re.compile(r'(?:^(?:--\w+=|-\w*[ce])?|;)[ \t]*TRUNCATE\s+(?!ON\b|\()\S', re.IGNORECASE | re.MULTILINE)
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
@@ -627,7 +630,8 @@ def sqlite(args, d, giris):
 
 
 def sunucu_veritabani(args, d, giris):
-    if SQL.search(' '.join(s.yazi for s in args)):
+    ifade = sum((s.akis for s in args), Akis([s.yazi for s in args])) + giris
+    if SQL.search(' '.join(s.yazi for s in args)) or any(BOSALT.search(y) for y in ifade.yazilar + ifade.govdeler):
         raise Durdu('veritabanı silme')
     argumanlari_denetle(args, d)
     giris.calissin(d)
