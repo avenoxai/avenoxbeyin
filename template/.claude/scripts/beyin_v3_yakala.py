@@ -13232,9 +13232,7 @@ def _agent_alias_private(text):
     else:
         def scalar(raw):
             raw = raw.strip()
-            # `[ev, #gizli]`: that # is a tag here, not a comment. The list ends before a comment that holds a `]`.
-            listed = re.match(r'\[.*?\](?=\s*$|\s*#)', raw)
-            raw = listed[0] if listed else re.split(r'\s+#', raw, maxsplit=1)[0].strip()
+            raw = re.split(r'\s+#', raw, maxsplit=1)[0].strip()
             if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
                 return raw[1:-1]
             return raw
@@ -13250,7 +13248,13 @@ def _agent_alias_private(text):
             match = re.match(r'''^("(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[\w-]+):\s?(.*)$''', line)
             if not match:
                 continue
-            key, raw = scalar(match.group(1)), scalar(match.group(2))
+            key, raw, value = scalar(match.group(1)), scalar(match.group(2)), match.group(2).strip()
+            # In `[ev, #gizli]` the # is a tag, not a comment, and a quoted tag or a comment can hold a `]` too.
+            # So the list is read up to every `]` that can end it, beside the plain reading below; one private
+            # reading is enough.
+            if value.startswith('[') and ']' in value:
+                ends = {end.start() for end in re.finditer(r'\](?=\s*$|\s*#)', value)} | {value.rindex(']')}
+                entries.append((key, [scalar(part) for end in sorted(ends) for part in value[1:end].split(',')]))
             if not raw:
                 items = []
                 entries.append((key, items))
