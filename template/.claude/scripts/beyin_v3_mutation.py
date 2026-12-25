@@ -636,6 +636,8 @@ def _task_reflects(engine, payload):
         return False
     record = json.loads(row[0])
     changes = _stored_task_fields(engine, payload.get('changes'))
+    if changes and isinstance(changes.get('text'), str):  # stored with a closing newline
+        changes['text'] = engine._protect(changes['text'])[0] + '\n'
     return (changes is not None and record.get('kind') == 'task' and type(record.get('revision')) is int and
             record['revision'] > payload['expected_revision'] and
             all(record.get(key) == value for key, value in changes.items()))

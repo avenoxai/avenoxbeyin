@@ -7,6 +7,7 @@ from datetime import datetime
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+from beyin_v3_mutation import _task_reflects
 from beyin_v3_sync import SyncEngine, parse
 
 class TaskEdgesTest(unittest.TestCase):
@@ -31,6 +32,28 @@ class TaskEdgesTest(unittest.TestCase):
         self.engine.task_create('tasks/edge.md', 'Test body.', self.metadata)
         with self.assertRaisesRegex(ValueError, "valid explicit task status required"):
             self.engine.update_task('edge-task', 1, {'status': 'archived'})
+
+    def test_task_update_replaces_the_description(self):
+        """A task whose text turned wrong ("30 dakika") had no command that could correct it."""
+        self.engine.task_create('tasks/edge.md', 'Randevu 30 dakika.', self.metadata)
+        record = self.engine.update_task('edge-task', 1, {'text': 'Randevu 20 dakika.', 'priority': 'high'})
+        self.assertEqual((record['revision'], record['priority'], record['text'].strip()),
+                         (2, 'high', 'Randevu 20 dakika.'))
+        metadata, body = parse((self.vault / 'tasks/edge.md').read_text(encoding='utf-8'))
+        self.assertEqual(body, 'Randevu 20 dakika.\n')
+        self.assertNotIn('text', metadata)
+        self.engine.update_task('edge-task', 2, {'status': 'done'})
+        self.assertIn('Randevu 20 dakika.\n', (self.vault / 'tasks/edge.md').read_text(encoding='utf-8'))
+        for wrong in (None, '', ' \n', 5, '---\nid: x\n---\nmetin'):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, 'task body only'):
+                self.engine.update_task('edge-task', 3, {'text': wrong})
+
+    def test_a_replayed_description_change_is_recognized(self):
+        self.engine.task_create('tasks/edge.md', 'Eski.', self.metadata)
+        self.engine.update_task('edge-task', 1, {'text': 'Yeni.'})
+        payload = {'id': 'edge-task', 'expected_revision': 1, 'changes': {'text': 'Yeni.'}}
+        self.assertTrue(_task_reflects(self.engine, payload))
+        self.assertFalse(_task_reflects(self.engine, dict(payload, changes={'text': 'Eski.'})))
 
     def test_duplicate_task_id(self):
         self.engine.task_create('tasks/edge.md', 'Test body.', self.metadata)

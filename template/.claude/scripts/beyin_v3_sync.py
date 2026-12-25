@@ -2235,10 +2235,14 @@ class SyncEngine:
         return ValueError(message + (': ' + ', '.join(shown) if shown else ''))
 
     def update_task(self, id, expected_revision, changes):
-        allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
+        allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs', 'text'}
         if not isinstance(changes, dict) or set(changes) - allowed:
             raise self._unsupported_fields('unsupported task metadata changes',
                                            set(changes) - allowed if isinstance(changes, dict) else ())
+        changes = dict(changes)
+        has_text, text = 'text' in changes, changes.pop('text', None)
+        if has_text and (not isinstance(text, str) or not text.strip() or text.lstrip().startswith('---')):
+            raise ValueError('text must be the new task body only, without frontmatter')
         if 'status' in changes and changes['status'] not in TASK_STATUSES:
             raise ValueError('valid explicit task status required')
         if 'visibility' in changes and isinstance(changes['visibility'], str):
@@ -2253,6 +2257,9 @@ class SyncEngine:
         _check_task_text_fields({key: value for key, value in changes.items()
                                  if key != 'next_action' or value is not None})
         changes, redacted = self._protect_metadata(changes)
+        if has_text:
+            text, text_redacted = self._protect(text)
+            redacted += text_redacted
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT payload FROM records WHERE id=?', (id,)).fetchone()
@@ -2272,6 +2279,8 @@ class SyncEngine:
             metadata, body = parse(raw.decode('utf-8'))
             if metadata.get('id') != id or type(metadata.get('revision')) is not int or metadata['revision'] > expected_revision:
                 raise RevisionConflict('source revision conflict')
+            if has_text:
+                body = text + '\n'
             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
             # Evidence is judged when it is linked: every ref when this update closes a strict task
             # (or opts a closed one in), only added refs on a strict task that was already done.

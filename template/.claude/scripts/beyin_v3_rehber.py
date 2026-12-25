@@ -48,6 +48,8 @@ Görev değişikliğinde mevcut revision'ı oku ve `python3 beyin.py task-update
 {"id":"benzersiz-gorev-id","expected_revision":1,"changes":{"status":"done"}}
 ```
 
+Görevin açıklaması artık doğru değilse `changes` içinde `"text":"..."` ile yeni açıklamanın tamamını ver; eskisinin yerine geçer.
+
 Çakışmada güncel kaydı yeniden oku; revision'ı tahmin ederek tekrar deneme. Başarı için komutun çıkış kodu ve geri okunan kaynak birlikte doğrulanır. Kaydı oluşturma, ödeme/gönderim gibi dış eylemin gerçekleştiği anlamına gelmez.
 
 İşin bitişi önceden tanımlanmalıysa yeni görev metadata'sına `"completion_contract":"strict"` ve gözlenebilir `"completion_criterion":"..."` ekle. Bu görev `done` yapılırken `changes` içinde vault içindeki mevcut kaynak yollarından oluşan `"evidence_refs":["notes/sonuc.md"]` ver; eksik veya olmayan kaynak yazma işlemini durdurur. Bu kaynak görev kimliğini (`id`) ayrı bir sözcük olarak içermeli; `T-10` veya `T-1.2`, `T-1` yerine geçmez. Kimliği yalnız sonucu gerçekten kaydeden kaynağa yaz; ilgisiz bir dosyaya eklemek kanıt değildir. Ölçütü `done` güncellemesinde değiştiremezsin; değişmesi gerekiyorsa bunu önce ayrı bir güncellemeyle yap ve kullanıcıya söyle. Görevin kendi dosyası kanıt ref'i olamaz. Kanıt kaynağı kaybolursa görevi `done` dışı bir duruma alırken aynı güncellemede `"evidence_refs":[]` gönder; yeni kaynak eklemeden yeniden `done` yapma. `cancelled` için kanıt zorunlu değildir. Eski görevler opt-in yapmadan çalışır. `doctor` tamamlanmış eski görevleri bilgi olarak, bozuk strict sözleşmeleri dikkat gerektiren bulgu olarak listeler. Kanıt yolu bulunması işin bağımsız doğrulandığı anlamına gelmez.
