@@ -116,6 +116,19 @@ def _lines_outside_code(text, *, blank_inline_code=True):
         yield line_idx, line
 
 
+def _lines_outside_comments(text):
+    """Code-free lines with Obsidian %% comments blanked: a link there is no link. An unpaired %% is text."""
+    lines = list(_lines_outside_code(text))
+    marks = [(i, found.start()) for i, (_, line) in enumerate(lines) for found in re.finditer("%%", line)]
+    for (first, start), (last, stop) in zip(marks[::2], marks[1::2]):
+        for i in range(first, last + 1):
+            number, line = lines[i]
+            left = start if i == first else 0
+            right = stop + 2 if i == last else len(line)
+            lines[i] = number, line[:left] + " " * (right - left) + line[right:]
+    return lines
+
+
 def _headings(text):
     headings = set()
     for _, line in _lines_outside_code(text, blank_inline_code=False):
@@ -170,7 +183,7 @@ def extract_wikilinks(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_comments(text):
         for match in WIKILINK_PATTERN.finditer(line):
             raw_inside = match.group(1).strip()
             is_embed = match.group(0).startswith("!")
@@ -224,7 +237,7 @@ def extract_markdown_links(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_comments(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()

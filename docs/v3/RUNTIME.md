@@ -412,7 +412,8 @@ görmek için bayraksız `project-scope list` kullan.
   olmayan notları raporlar. Satır içi Markdown bağlantısında `]` ile `(` bitişik olmalıdır:
   `[etiket] (açıklama)` düz metindir; içindeki ayrı wikilink yine sayılır. Kısmi yol
   (`[[klasör/not]]`) ve ekler Obsidian gibi ad ve yol
-  sonuyla çözülür; kod blokları ve satır içi kod sayılmaz. Hassas, arşiv (`📦 900-Archive`,
+  sonuyla çözülür; kod blokları, satır içi kod ve Obsidian `%% yorum %%` içindeki bağlantılar
+  sayılmaz. Hassas, arşiv (`📦 900-Archive`,
   `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; hedef dosya
   diskte varsa böyle bir nota giden bağlantı `broken_links` yerine
   `withheld_targets_count` içinde sayılır. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
