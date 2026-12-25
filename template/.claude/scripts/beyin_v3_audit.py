@@ -10,9 +10,9 @@ Local-first, deterministic, and strictly read-only:
 """
 from __future__ import annotations
 
-from collections import Counter
 from datetime import datetime, timezone
 import functools
+from itertools import count
 import os
 from pathlib import Path
 import re
@@ -200,6 +200,8 @@ _LINKED_PAIR = object()
 _TEMPLATE_PAIR = object()
 
 _MIN_SHARED_TEMPLATE_SLOTS = 3
+# Notes whose shared words are counted together.
+_BLOCK = 4096
 _FENCE_OPEN_RE = re.compile(r'^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$')
 _HEADING_RE = re.compile(r'^[ \t]{0,3}#{1,6}[ \t]+(.+)$')
 _FIELD_RE = re.compile(
@@ -643,6 +645,52 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     return finding
 
 
+def _at_least(planes: list[int], least: int, everyone: int) -> int:
+    """Bits of the notes whose count, spread over planes (ones, twos, fours), reaches least."""
+    if least >> len(planes):
+        return 0
+    more, equal = 0, everyone
+    for k in reversed(range(len(planes))):
+        if least >> k & 1:
+            equal &= planes[k]
+        else:
+            more |= equal & planes[k]
+            equal &= ~planes[k]
+    return more | equal
+
+
+def _overlapping(candidates: list[dict], threshold: float, min_shared: int):
+    """For each note: how many others share min_shared words with it, and the pairs that also pass threshold.
+
+    One bit per note: adding the numbers of a note's words counts the shared words of thousands of
+    pairs at once. Larger vocabularies come first, so a row's own size is the smaller one of each of
+    its pairs. A block of notes at a time keeps memory small in a large vault.
+    """
+    order = sorted((c for c in candidates if c['tokens']), key=lambda c: -len(c['tokens']))
+    for start in range(0, len(order), _BLOCK):
+        holders = {}  # word -> bits of the notes of this block that hold it
+        for row in range(start, len(order)):
+            note, planes = order[row], []
+            size, everyone = len(note['tokens']), (1 << min(row - start, _BLOCK)) - 1
+            for word in note['tokens']:
+                carry = holders.get(word, 0)
+                for k, plane in enumerate(planes):
+                    if not carry:
+                        break
+                    planes[k], carry = plane ^ carry, plane & carry
+                if carry:
+                    planes.append(carry)
+                if row < start + _BLOCK:
+                    holders[word] = holders.get(word, 0) | 1 << row - start
+            least = next(n for n in count(min_shared) if n / size >= threshold)
+            found, pairs = _at_least(planes, least, everyone), []
+            while found:
+                last = found.bit_length() - 1
+                found ^= 1 << last
+                pairs.append((order[start + last], note))
+            yield _at_least(planes, min_shared, everyone).bit_count(), pairs
+
+
 def audit_memory(
     vault: Path | str,
     state: Path | str | None = None,
@@ -724,36 +772,16 @@ def audit_memory(
             elif f:
                 findings.append(f)
     else:
-        # Inverted index for fast candidate selection
-        token_to_cand = {}
-        for idx, c in enumerate(candidates):
-            for t in c['tokens']:
-                token_to_cand.setdefault(t, []).append(idx)
-
-        evaluated_pairs = set()
-        for i, c in enumerate(candidates):
-            shared_with = Counter()
-            for t in c['tokens']:
-                for j in token_to_cand.get(t, []):
-                    if j > i:
-                        shared_with[j] += 1
-            for j, count in shared_with.items():
-                if count >= min_shared:
-                    pair_key = (i, j)
-                    if pair_key not in evaluated_pairs:
-                        evaluated_pairs.add(pair_key)
-                        pairs_compared += 1
-                        # `count` is already the shared-term count, so the overlap gate of
-                        # _evaluate_pair is decided here without building the set again.
-                        if count / min(len(c['tokens']), len(candidates[j]['tokens'])) < threshold:
-                            continue
-                        f = _evaluate_pair(candidates[i], candidates[j], threshold=threshold, min_shared=min_shared)
-                        if f is _LINKED_PAIR:
-                            linked_pairs_skipped += 1
-                        elif f is _TEMPLATE_PAIR:
-                            template_pairs_skipped += 1
-                        elif f:
-                            findings.append(f)
+        for compared, pairs in _overlapping(candidates, threshold, min_shared):
+            pairs_compared += compared
+            for a, b in pairs:
+                f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
+                if f is _LINKED_PAIR:
+                    linked_pairs_skipped += 1
+                elif f is _TEMPLATE_PAIR:
+                    template_pairs_skipped += 1
+                elif f:
+                    findings.append(f)
 
     # Sort findings: status contradictions first, then highest overlap. A short note inside
     # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
