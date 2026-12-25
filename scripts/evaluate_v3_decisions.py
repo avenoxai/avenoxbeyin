@@ -230,6 +230,8 @@ def main():
     parser.add_argument('--check', action='store_true', help='Gate current pipeline contracts; not valid for historical baseline')
     args = parser.parse_args()
     if not 1 <= args.repetitions <= 10: parser.error('repetitions must be 1..10')
+    args.source = args.source.expanduser()
+    args.output = args.output.expanduser()
     raw = FIXTURE.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if digest != FIXTURE.with_suffix('.sha256').read_text().split()[0]:
