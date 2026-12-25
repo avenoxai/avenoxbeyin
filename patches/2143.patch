@@ -3,10 +3,10 @@ Fix: the line no longer asks the agent to read it; a later opening shows it if i
 Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), a real Windows lock.
 
 diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
-index 51bf401..e8f40f7 100644
+index 5f4b1f6..c636163 100644
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
-@@ -2757,9 +2757,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2767,9 +2767,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              path = target / name if target is not None else None
              fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
              if fault and not _can_be_read(path):

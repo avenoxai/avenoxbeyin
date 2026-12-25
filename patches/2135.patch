@@ -3,10 +3,10 @@ Fix: _following_open_list steps over such a line, which carries itself, and keep
 Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), Windows and macOS.
 
 diff --git a/template/.claude/scripts/beyin_v3_compact.py b/template/.claude/scripts/beyin_v3_compact.py
-index 642fd0e..2823efb 100644
+index 2e64a9b..ca97ffd 100644
 --- a/template/.claude/scripts/beyin_v3_compact.py
 +++ b/template/.claude/scripts/beyin_v3_compact.py
-@@ -975,8 +975,8 @@ def _following_open_list(lines, start, moved):
+@@ -978,8 +978,8 @@ def _following_open_list(lines, start, moved):
      line joins that item's text, a nested item or code block stays with its parent in the archive, and
      the next sibling is still read, so no item is carried cut short and none after it is silently left
      behind. An open box under a checked parent joins that parent's text: a finished parent alone would
@@ -17,7 +17,7 @@ index 642fd0e..2823efb 100644
      for index in range(start, len(lines)):
          if index not in moved:
              break
-@@ -994,10 +994,13 @@ def _following_open_list(lines, start, moved):
+@@ -997,10 +997,13 @@ def _following_open_list(lines, start, moved):
          column = _column(line)
          if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
              fence, child = _open_fence(body), ITEM.match(body)
@@ -32,7 +32,7 @@ index 642fd0e..2823efb 100644
                  nested = text is None
                  if not nested:
                      items[-1] += ' ' + text
-@@ -1008,6 +1011,10 @@ def _following_open_list(lines, start, moved):
+@@ -1011,6 +1014,10 @@ def _following_open_list(lines, start, moved):
          if not bullet or column > 3 or (indent is not None and indent != column) or RULE.match(line):
              break
          item = body[bullet.end():].strip()

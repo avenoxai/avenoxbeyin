@@ -282,10 +282,10 @@ index 2af55e1..14018f9 100644
          # A gateway restart rebuilds the hooks; the session's turn count must carry over, or a
          # chat that spans restarts never reaches the reminder turn.
 diff --git a/tests/v3_hook_test.py b/tests/v3_hook_test.py
-index f80e0b8..5582aa8 100644
+index 9f35241..d8e8a1a 100644
 --- a/tests/v3_hook_test.py
 +++ b/tests/v3_hook_test.py
-@@ -1337,6 +1337,30 @@ class HookInstallerTest(unittest.TestCase):
+@@ -1363,6 +1363,30 @@ class HookInstallerTest(unittest.TestCase):
                  stop = {'hookEventName': 'Stop', 'conversationId': session, 'fullyIdle': True, 'lastUserInput': prompt}
                  self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop'])['decision'], decision)
  
