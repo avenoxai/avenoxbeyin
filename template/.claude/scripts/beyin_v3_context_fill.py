@@ -118,6 +118,9 @@ def load_session_state(state_dir, session_digest):
         cp = data.get("checkpoint_step")
         if type(cp) is int and cp >= 0:
             result["checkpoint_step"] = cp
+        cb = data.get("compact_boundary")
+        if isinstance(cb, str) and re.fullmatch(r"[a-f0-9]{16}", cb):
+            result["compact_boundary"] = cb
         return result
     except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return dict(tokens=0, last_reminded_at=0, reminders_sent=0)
@@ -218,18 +221,36 @@ def _extract_antigravity_context_tokens(payload):
     return tokens, checkpoint_step
 
 
-def _extract_context_tokens(payload, transcript_session=None):
-    """Read only the bounded tail of this session. Never persist transcript content."""
+def _compact_boundary_id(row):
+    """Return a stable 16-hex identifier for a Claude compact_boundary row."""
+    identity = {k: row[k] for k in ("uuid", "timestamp", "parentUuid", "logicalParentUuid") if k in row}
+    if not identity:
+        identity = row
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def _extract_context_usage(payload, transcript_session=None):
+    """Read only the bounded tail of this session. Never persist transcript content.
+
+    Returns (tokens, compact_boundary_id): newest assistant context size after the
+    turn's user prompt or latest compact_boundary, and the identifier of the newest
+    compact_boundary row present in the tail (if any).
+    """
     filename = payload.get("transcript_path")
     if filename:
         from beyin_v3_shell_edits import _tail, _is_prompt
         path = Path(filename)
         if not path.is_file():
-            return 0
+            return 0, None
         session = transcript_session or payload.get("session_id")
         tokens = 0
+        boundary = None
+        turn_done = False
         for raw in reversed(_tail(filename) or ()):
             if not raw.strip():
+                continue
+            if turn_done and b"compact_boundary" not in raw:
                 continue
             try:
                 row = json.loads(raw)
@@ -238,29 +259,38 @@ def _extract_context_tokens(payload, transcript_session=None):
             if not isinstance(row, dict) or row.get("isSidechain") or row.get("sessionId") != session:
                 continue
             if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+                boundary = _compact_boundary_id(row)
                 break
+            if turn_done:
+                continue
             if row.get("type") == "user" and _is_prompt(row):
                 content = row["message"].get("content")
                 texts = ([content] if isinstance(content, str) else
                          [part.get("text", "") for part in content if isinstance(part, dict)])
                 if any(_has_optout_text(text) for text in texts):
-                    return 0
-                break
+                    return 0, None
+                turn_done = True
+                continue
             if not tokens and row.get("type") == "assistant" and not row.get("isApiErrorMessage"):
                 message = row.get("message")
                 if isinstance(message, dict):
                     tokens = _usage_tokens(message.get("usage"))
-        return tokens
+        return tokens, boundary
     transcript = payload.get("transcript")
     if isinstance(transcript, list):
         tokens = 0
+        boundary = None
         seen_turn = False
+        turn_done = False
         for row in reversed(transcript):
             if not isinstance(row, dict) or row.get("isSidechain"):
                 continue
             if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
                 seen_turn = True
+                boundary = _compact_boundary_id(row)
                 break
+            if turn_done:
+                continue
             role = row.get("role")
             if role == "user":
                 if row.get("isMeta") and "origin" not in row:
@@ -276,16 +306,22 @@ def _extract_context_tokens(payload, transcript_session=None):
                     part.get("text") if isinstance(part, dict) else part for part in content
                 )
                 if any(isinstance(text, str) and _has_optout_text(text) for text in texts):
-                    return 0
+                    return 0, None
                 seen_turn = True
-                break
+                turn_done = True
+                continue
             if role == "assistant":
                 seen_turn = True
                 if not tokens and not row.get("isApiErrorMessage"):
                     tokens = _usage_tokens(row.get("usage"))
         if tokens or seen_turn:
-            return tokens
-    return _usage_tokens(payload.get("usage"))
+            return tokens, boundary
+    return _usage_tokens(payload.get("usage")), None
+
+
+def _extract_context_tokens(payload, transcript_session=None):
+    """Read only the bounded tail of this session. Never persist transcript content."""
+    return _extract_context_usage(payload, transcript_session)[0]
 
 
 def _session_digest(session_id):
@@ -385,9 +421,11 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
         # Extract context tokens from the last model response
         if harness == "antigravity":
             tokens, checkpoint_step = _extract_antigravity_context_tokens(payload)
+            compact_boundary = None
         else:
-            tokens, checkpoint_step = _extract_context_tokens(payload, transcript_session), None
-        if tokens == 0 and checkpoint_step is None:
+            tokens, compact_boundary = _extract_context_usage(payload, transcript_session)
+            checkpoint_step = None
+        if tokens == 0 and checkpoint_step is None and compact_boundary is None:
             return None
 
         # Load session state
@@ -400,13 +438,21 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
         with _ledger_lock(folder, timeout=0, lock_name="writer.lock"):
             state = load_session_state(state_dir, session_digest)
             saved_cp = state.get("checkpoint_step")
-            compacted = checkpoint_step is not None and (saved_cp is None or checkpoint_step > saved_cp)
+            saved_cb = state.get("compact_boundary")
+            compacted = (
+                (checkpoint_step is not None and (saved_cp is None or checkpoint_step > saved_cp))
+                or (compact_boundary is not None and compact_boundary != saved_cb)
+            )
             had_progress = False
             if compacted:
                 had_progress = (state.get("reminders_sent", 0) > 0
                                 or state.get("last_reminded_tokens", 0) > 0
                                 or _session_state_path(state_dir, session_digest).is_file())
-                state = dict(tokens=0, last_reminded_at=0, reminders_sent=0, checkpoint_step=checkpoint_step)
+                state = dict(tokens=0, last_reminded_at=0, reminders_sent=0)
+                if checkpoint_step is not None:
+                    state["checkpoint_step"] = checkpoint_step
+                if compact_boundary is not None:
+                    state["compact_boundary"] = compact_boundary
                 if tokens == 0:
                     if had_progress:
                         save_session_state(state_dir, session_digest, state)
