@@ -2598,6 +2598,13 @@ class SyncEngine:
             old_owned = {id for id in old_sources}
             old_payloads = dict(db.execute('SELECT id, payload FROM records'))
             cache = _SignatureCache(db, old_sources, old_payloads, full=full)
+            # The few records an opening and the homepage check look for, found without reading every note.
+            # SQLite keeps both up to date for an older release too.
+            db.execute("""CREATE INDEX IF NOT EXISTS records_dates ON records(id)
+                          WHERE instr(payload, '"due_at"') > 0 OR instr(payload, '"review_at":') > 0""")
+            db.execute(r"""CREATE INDEX IF NOT EXISTS records_homepages ON records(id)
+                           WHERE typeof(payload) != 'text' OR instr(payload, '"workspace_homepage"')
+                              OR instr(payload, '\u00')""")
             records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
             if self.unreadable_dirs:
                 # A directory that cannot be listed hides its notes from the walk, so their records

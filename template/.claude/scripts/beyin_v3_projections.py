@@ -654,8 +654,9 @@ def review_health(store, today=None, source_verified=False):
     today = today or datetime.now().date()
     with store._connect() as db:
         # _json() writes compact keys, so every record that sets the field contains this text.
+        # Written as in sync's index records_dates; any other spelling reads the whole table.
         records = [json.loads(row[0]) for row in db.execute(
-            'SELECT payload FROM records WHERE instr(payload, ?) > 0 ORDER BY id', ('"review_at":',))]
+            """SELECT payload FROM records WHERE instr(payload, '"review_at":') > 0 ORDER BY id""")]
     # Triage is a source-facing read without sync: never advertise stale/private
     # indexed metadata. Doctor retains its existing diagnostic index view, private
     # notes counted without their names.

@@ -659,9 +659,11 @@ def reconcile(engine, *, on_write=None):
     with engine.store._connect() as db:
         # The writer emits literal ASCII field names. Keep all possible
         # escaped spellings and non-text rows on the ordinary JSON decoder.
-        rows = db.execute('SELECT payload FROM records')
-        records = (json.loads(payload) for payload, in rows if not isinstance(payload, str)
-                   or '"workspace_homepage"' in payload or r'\u00' in payload)
+        # The condition is that of sync's index records_homepages. Sorted here: ORDER BY rowid
+        # would make SQLite read the whole table instead.
+        rows = db.execute(r"""SELECT rowid, payload FROM records WHERE typeof(payload) != 'text'
+                              OR instr(payload, '"workspace_homepage"') OR instr(payload, '\u00')""")
+        records = [json.loads(payload) for _, payload in sorted(rows, key=lambda row: row[0])]
         pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
         if pages:
             indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
