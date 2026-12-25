@@ -428,6 +428,39 @@ class InstalledWriteLogTest(unittest.TestCase):
         # The index's busy timeout made these two wait about 33 seconds.
         self.assertLess(elapsed - unlocked, 8)
 
+    def test_the_wait_for_a_locked_log_is_half_a_second_by_the_clock(self):
+        self.create('notes/seed.md', 'seed', session='clock-s')
+        probe = """
+import sys, time, sqlite3
+sys.path.insert(0, sys.argv[1])
+from beyin_v3 import MemoryStore
+from beyin_v3_writelog import connect_log
+store = MemoryStore(sys.argv[2], sys.argv[3], read_only=True)
+for write in (True, False):
+    waits = []
+    for _ in range(3):
+        started = time.monotonic()
+        try:
+            with connect_log(store, write=write):
+                sys.exit('the lock was not held')
+        except sqlite3.OperationalError:
+            waits.append(time.monotonic() - started)
+    print(min(waits))  # the quickest of three: a busy machine is not the subject
+"""
+        holder = sqlite3.connect(self.state / 'writes.sqlite3', isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN EXCLUSIVE')
+        try:
+            done = subprocess.run([sys.executable, '-c', probe, str(self.vault / '.claude/scripts'), str(self.state), str(self.vault)],
+                                  env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=HANG_GUARD)
+        finally:
+            holder.execute('ROLLBACK')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for waited in map(float, done.stdout.split()):
+            self.assertGreaterEqual(waited, 0.45)
+            # SQLite's own busy timeout needs about 1.1 seconds here on Windows.
+            self.assertLess(waited, 0.9)
+
     def test_compaction_ages_out_receipt_contexts_too(self):
         self.create('notes/r.md', 'receipt target', session='context-s')
         for event_id in ('first', 'second'):

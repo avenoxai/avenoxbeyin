@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
+import time
 
 AUDIENCES = ('public', 'internal')
 LOG_DATABASE = 'writes.sqlite3'
@@ -74,17 +75,34 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
             return
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
     uri = path.resolve().as_uri() + ('?mode=rw' if write else '?mode=ro')
-    with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as db:
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
         if not write:
             db.execute('PRAGMA query_only=ON')
         with db:
-            if write:
-                db.execute('BEGIN IMMEDIATE')  # first writers must not race the binding check
+            # First writers must not race the binding check.
+            _first_lock(db, 'BEGIN IMMEDIATE' if write else 'SELECT 1 FROM sqlite_master LIMIT 1', timeout)
             # The index already proved its recorded spelling names this vault (one folder may
             # answer to several spellings); a log carries that same text, so it binds to it.
             root = str(store.vault_root)
             _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
             yield db
+
+
+def _first_lock(db, statement, timeout):
+    """Run the statement that takes the first lock, waiting at most `timeout` seconds by the clock.
+
+    SQLite's busy timeout adds up the sleeps it asked for, not the time that passed. Windows rounds
+    each 1 ms sleep up to about 15 ms, so half a second took 1.1 s there, and longer on a busy machine."""
+    until = time.monotonic() + timeout
+    while True:
+        try:
+            db.execute(statement).fetchone()
+            break
+        except sqlite3.OperationalError as exc:
+            if 'locked' not in str(exc) or time.monotonic() >= until:
+                raise
+            time.sleep(0.02)
+    db.execute('PRAGMA busy_timeout=' + str(int(timeout * 1000)))  # later statements and the commit
 
 
 def _bind(db, index_id, root, write, spelling=None):
