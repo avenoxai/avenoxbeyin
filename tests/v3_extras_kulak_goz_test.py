@@ -586,6 +586,49 @@ class CheckCommandTest(unittest.TestCase):
                                         capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
                 self.assertIn(expected, (result.stdout + result.stderr).decode("utf-8"))
 
+    def main_error(self, *args):
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = kg.main([str(a) for a in args])
+        self.assertEqual(code, 1)
+        self.assertNotIn("gizli-metin", err.getvalue())
+        return err.getvalue()
+
+    DEEP = '{"a":' * 60000 + "1" + "}" * 60000
+
+    def test_broken_text_and_findings_files_are_named_with_a_next_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, good = Path(tmp) / "x.txt", Path(tmp) / "iyi.txt"
+            good.write_text("ne var?", encoding="utf-8")
+            path.write_bytes("gizli-metin ş".encode("cp1254"))
+            for args in (["--istek", path], ["--istek", good, "--tarz", path]):
+                self.assertIn(f"okunamadı: {path}: UTF-8 değil. Dosyayı UTF-8", self.main_error("izle", "v.mp4", "--kuru", *args))
+            for data, reason in ((b"", "boş."), (b'{"a":\n"gizli-metin', "geçerli JSON değil (satır 2)."),
+                                 (b'["gizli-metin"]', "beklenen biçimde değil."), (self.DEEP.encode(), "çok derin"),
+                                 (b'{"bulgular": [{"an_sn": "gizli-metin"}]}', "beklenen biçimde değil."), (None, "klasör.")):
+                with self.subTest(reason):
+                    if data is None:
+                        path.unlink(); path.mkdir()
+                    else:
+                        path.write_bytes(data)
+                    message = self.main_error("kare", "v.mp4", "--bulgular", path)
+                    self.assertIn(f"Bulgu dosyası okunamadı: {path}: ", message)
+                    self.assertIn(reason, message)
+
+    def test_a_broken_saved_plan_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            video, plan = tmp / "v.mp4", tmp / "is/video/plan.json"
+            video.write_bytes(b"x")
+            plan.parent.mkdir(parents=True)
+            with patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
+                    patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "ses": True, "sure": 3.0}):
+                plan.write_text('["gizli-metin"]', encoding="utf-8")
+                self.assertIn(f"{plan}: beklenen biçimde değil. Dosyayı sil", self.main_error("hazirla", video, "--is", tmp / "is"))
+                plan.unlink()
+                plan.mkdir()
+                self.assertIn(f"{plan}: bir dosya değil, klasör.", self.main_error("hazirla", video, "--is", tmp / "is"))
+
     def test_missing_agy_through_main_prints_turkish_error(self):
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:

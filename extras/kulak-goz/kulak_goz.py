@@ -106,6 +106,36 @@ GUVEN = {"high": "yuksek", "medium": "orta", "low": "dusuk", "uncertain": "belir
 GUVEN_SIRA = {"yuksek": 3, "orta": 2, "dusuk": 1, "belirsiz": 0}
 
 
+def dosya_hatasi(ne, yol, hata):
+    """Hangi dosyanın nesi bozuk ve tek sonraki adım; dosyanın içeriği yazılmaz."""
+    if os.path.isdir(yol):
+        neden = "bir dosya değil, klasör. Klasörü taşı ya da doğru dosyayı ver."
+    elif os.path.islink(yol) and not os.path.exists(yol):
+        neden = "olmayan bir dosyaya bağlantı. Bağlantıyı düzelt."
+    elif isinstance(hata, FileNotFoundError):
+        neden = "dosya yok. Yolu düzelt."
+    elif isinstance(hata, PermissionError):
+        neden = "izin yok. Dosyanın iznini düzelt."
+    elif isinstance(hata, UnicodeError):
+        neden = "UTF-8 değil. Dosyayı UTF-8 olarak kaydet."
+    elif isinstance(hata, json.JSONDecodeError):
+        neden = (f"geçerli JSON değil (satır {hata.lineno})" if hata.doc.strip() else "boş") + ". Dosyayı yeniden üret."
+    elif isinstance(hata, RecursionError):
+        neden = "geçerli JSON değil (çok derin iç içe). Dosyayı yeniden üret."
+    elif isinstance(hata, OSError):
+        neden = f"{type(hata).__name__}. Diski ve yolu denetle."
+    else:
+        neden = "beklenen biçimde değil. Dosyayı silip komutu yeniden çalıştır."
+    return Hata(f"{ne} okunamadı: {yol}: {neden}")
+
+
+def metin_oku(ne, yol):
+    try:
+        return Path(yol).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as hata:
+        raise dosya_hatasi(ne, yol, hata) from None
+
+
 class Hata(Exception):
     """Kullanıcıya olduğu gibi gösterilen Türkçe hata."""
 
@@ -355,7 +385,8 @@ def kaynak_bilgisi(yol):
                            ":stream_disposition=attached_pic:stream_tags=DURATION",
                            "-of", "json", str(yol)])
     if kod != 0:
-        raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
+        raise Hata(f"ffprobe dosyayı okuyamadı: {yol}. Dosya bozuk ya da okuma izni yok; "
+                   "bir oynatıcıda açılıyor mu bak.")
     try:
         veri = json.loads(cikti[cikti.find("{"):])
         sure = float(veri["format"]["duration"])
@@ -631,17 +662,26 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     if plan_yolu.is_file():
         try:
             eski = json.loads(plan_yolu.read_text(encoding="utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             eski = {}
-        if eski.get("imza") == imza and eski.get("dilimler") and all(
+        except OSError as hata:
+            raise dosya_hatasi("Dilim planı", plan_yolu, hata) from None
+        try:
+            ayni = eski.get("imza") == imza and eski.get("dilimler") and all(
                 (klasor / d["dosya"]).is_file() and (klasor / d["dosya"]).stat().st_size == d.get("boyut")
-                for d in eski["dilimler"]):
+                for d in eski["dilimler"])
+        except (AttributeError, KeyError, TypeError) as hata:
+            raise dosya_hatasi("Dilim planı", plan_yolu, hata) from None
+        if ayni:
             eski["klasor"] = str(klasor)
             if not sessiz:
                 print(f"Hazır kopyalar yeniden kullanıldı: {klasor}")
             return eski
     # Dilimler yeniden yazılırken yarıda kalan bir iş eski planı geçerli göstermesin.
-    plan_yolu.unlink(missing_ok=True)
+    try:
+        plan_yolu.unlink(missing_ok=True)
+    except OSError as hata:
+        raise dosya_hatasi("Dilim planı", plan_yolu, hata) from None
     uzun = bilgi["sure"] >= 3600
     dilimler = []
     sure = bilgi["sure"]
@@ -727,7 +767,7 @@ def istek_dosyasi(ad):
 
 def istek_govdesi(yol):
     """'#' ile başlayan satırlar insan içindir, modele gitmez."""
-    satirlar = [s for s in Path(yol).read_text(encoding="utf-8").splitlines() if not s.lstrip().startswith("#")]
+    satirlar = [s for s in metin_oku("İstek dosyası", yol).splitlines() if not s.lstrip().startswith("#")]
     govde = "\n".join(satirlar).strip()
     if not govde:
         raise Hata(f"İstek dosyası boş: {yol}")
@@ -735,7 +775,7 @@ def istek_govdesi(yol):
 
 
 def istek_aciklamasi(yol):
-    for satir in Path(yol).read_text(encoding="utf-8").splitlines():
+    for satir in metin_oku("İstek dosyası", yol).splitlines():
         if satir.lstrip().startswith("#"):
             return satir.lstrip("# ").strip()
     return ""
@@ -1385,7 +1425,7 @@ def incele(komut, args):
         tarz_yolu = Path(args.tarz).expanduser()
         if not tarz_yolu.is_file():
             raise Hata(f"Tarz dosyası bulunamadı: {tarz_yolu}")
-        tarz = " ".join(tarz_yolu.read_text(encoding="utf-8").split())[:2000]
+        tarz = " ".join(metin_oku("Tarz dosyası", tarz_yolu).split())[:2000]
     motor = motor_sec(getattr(args, "motor", None))
     model = model_sec(args.model, motor)
     program = None if args.kuru else motor_gerekli(motor)
@@ -1422,14 +1462,18 @@ def incele(komut, args):
 
     def is_yap(dilim):
         yol = sonuc_kok / f"cevap-{dilim['no']:02d}.json"
+        if yol.is_dir():  # çağrı yapıldıktan sonra cevap yazılamazdı
+            raise dosya_hatasi("Kayıtlı cevap", yol, None)
         if yol.is_file() and not args.yeniden:
             try:
                 eski = json.loads(yol.read_text(encoding="utf-8"))
                 # Okunamayan cevap bitmiş sayılmaz; yeniden çalıştırınca tekrar sorulur.
                 if eski.get("durum") == "tamam" and bulgulari_cikar(eski, dilim, plan["saatli"])[0] is not None:
                     return dilim, eski, True
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
+            except (OSError, AttributeError, KeyError, TypeError) as hata:
+                raise dosya_hatasi("Kayıtlı cevap", yol, hata) from None
         if dur.is_set():
             return dilim, {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}, False
         istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
@@ -1516,7 +1560,10 @@ def komut_sor(args):
     try:
         dosya = "girdi" + kaynak.suffix.lower()
         # Bağlantı değil kopya: modelin çalışma klasöründeki dosyaya yazılan hiçbir şey asıl dosyaya ulaşmaz.
-        shutil.copyfile(kaynak, gecici / dosya)
+        try:
+            shutil.copyfile(kaynak, gecici / dosya)
+        except OSError as hata:
+            raise dosya_hatasi("Dosya", kaynak, hata) from None
         dil = ("Answer in Turkish." if args.dil == "tr" else "Answer in English.")
         istem = "\n\n".join([on_soz(dosya, motor), "Question: " + args.soru.strip(),
                              "Give times as m:ss from the start of the file. If you are not sure, say so. " + dil])
@@ -1594,9 +1641,10 @@ def komut_kare(args):
         yol = Path(args.bulgular).expanduser()
         try:
             rapor = json.loads(yol.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise Hata(f"Bulgu dosyası okunamadı: {yol}") from None
-        anlar += [b["an_sn"] for b in rapor.get("bulgular", []) if b.get("an_sn") is not None]
+            # + 0: sayı olmayan an burada TypeError verir, sonraki adımda iz yığını basmaz.
+            anlar += [b["an_sn"] + 0 for b in rapor.get("bulgular", []) if b.get("an_sn") is not None]
+        except (OSError, ValueError, RecursionError, AttributeError, TypeError) as hata:
+            raise dosya_hatasi("Bulgu dosyası", yol, hata) from None
         hedef = hedef or yol.parent / "kareler"
     if not anlar:
         raise Hata("En az bir an ya da --bulgular ver.")
