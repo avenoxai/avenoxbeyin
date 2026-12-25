@@ -32,8 +32,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
+
+_REAL_WHICH = shutil.which
 
 ASSETS = Path(__file__).resolve().parents[1] / "hermes-compat"
 RELEASES = {
@@ -61,10 +64,67 @@ def unsupported_build(head):
             "Hermes checkout (for example `git checkout v0.23.5`) and rerun this command.")
 
 
+def _safe_env(base=None):
+    """Strip inherited GIT_* overrides and disable Windows CWD binary lookup."""
+    env = {k: v for k, v in (base or os.environ).items()
+           if not k.startswith("GIT_") and k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return env
+
+
+def _is_link_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & reparse)
+
+
+def _find_executable(name, *, allow_patched_which=False):
+    """Resolve an executable from absolute PATH entries only, never from cwd."""
+    if allow_patched_which and shutil.which is not _REAL_WHICH:
+        return shutil.which(name)
+    if os.name == "nt":
+        pathext = [ext.strip() for ext in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if ext.strip()]
+        suffixes = tuple(dict.fromkeys(pathext))
+    else:
+        suffixes = ("",)
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        cleaned = entry.strip().strip('"')
+        if not cleaned:
+            continue
+        folder = Path(cleaned)
+        if not folder.is_absolute():
+            continue
+        try:
+            if cwd is not None and folder.resolve() == cwd:
+                continue
+        except OSError:
+            continue
+        for suffix in suffixes:
+            candidate = folder / (name + suffix)
+            try:
+                if (not _is_link_or_reparse(candidate)
+                        and os.path.isfile(candidate)
+                        and os.access(candidate, os.X_OK)):
+                    return str(candidate)
+            except (OSError, ValueError):
+                continue
+    return None
+
+
 def git(root, *args, stdin=None):
     # Inherited git hook/worktree environment must not redirect an explicit checkout.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    result = subprocess.run(["git", *args], cwd=root, env=env, input=stdin,
+    env = _safe_env()
+    git_exe = _find_executable("git") or "git"
+    result = subprocess.run([git_exe, *args], cwd=root, env=env, input=stdin,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode:
         raise ValueError(result.stderr.decode(errors="replace").strip() or "Git command failed.")
@@ -138,7 +198,7 @@ def operate(action, checkout):
         if not external and (root / "hermes_cli/tui_dist/entry.js").is_file():
             raise ValueError(f"Hermes selects a bundled TUI. Set HERMES_TUI_DIR to {source_tui} "
                              "when applying and when launching Hermes.")
-    node = shutil.which("node")
+    node = _find_executable("node", allow_patched_which=True)
     if not node:
         raise ValueError("Install the Node.js version required by this Hermes checkout and retry.")
     prepare = ("From this checkout, prepare the Hermes frontend dependencies with "
@@ -151,7 +211,7 @@ def operate(action, checkout):
         git(root, "apply", "--check", *flags, "-", stdin=data)
         git(root, "apply", *flags, "-", stdin=data)
     print(f"Source is {target}. Building the native TUI with the checkout's installed dependencies.", flush=True)
-    build = subprocess.run([node, "scripts/build/tui.mjs"], cwd=root, check=False)
+    build = subprocess.run([node, "scripts/build/tui.mjs"], cwd=root, env=_safe_env(), check=False)
     if build.returncode or not (root / "ui-tui/dist/entry.js").is_file():
         raise ValueError(f"TUI build failed. Source is {target}. {prepare} "
                          f"Then rerun {action} to rebuild. The remove command restores stock source.")
