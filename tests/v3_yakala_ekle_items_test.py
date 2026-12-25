@@ -91,9 +91,22 @@ class AddItemsTest(unittest.TestCase):
         self.refuse('Klasor yakalanmaz.*Tez', self.source, folder)
 
     def test_a_missing_file_path_is_refused_not_stored_as_text(self):
-        self.refuse('Dosya bulunamadi.*yok.pdf', self.root / 'Belgelerim' / 'yok.pdf')
+        self.refuse('bulunamadi.*yok.pdf', self.root / 'Belgelerim' / 'yok.pdf')
         with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root)}):
-            self.refuse('Dosya bulunamadi.*yok.pdf', '~/yok.pdf')
+            self.refuse('bulunamadi.*yok.pdf', '~/yok.pdf')
+
+    def test_a_missing_folder_is_refused_too(self):
+        self.refuse('Dosya ya da klasor bulunamadi.*Tezz', self.root / 'Tezz')  # no extension to go by, but its place is there
+        with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root)}):
+            self.refuse('Dosya ya da klasor bulunamadi.*Tezz', '~/Tezz')
+
+    def test_a_file_address_names_the_file(self):
+        card = self.add(self.source.as_uri())
+        self.assertEqual((self.vault / card['meta']['ekli_dosyalar'][0]).read_text(encoding='utf-8'), 'Kira 45.000 TL')
+
+    def test_a_missing_file_address_is_refused(self):
+        self.refuse('bulunamadi.*yok.pdf', (self.root / 'yok.pdf').as_uri())
+        self.refuse('Klasor yakalanmaz', self.root.as_uri())
 
     def test_a_file_is_still_copied(self):
         card = self.add(self.source)
@@ -102,11 +115,13 @@ class AddItemsTest(unittest.TestCase):
 
     def test_text_stays_text_whatever_it_looks_like(self):
         for text in ('kelime ' * 200, '~50 kişi geldi', '~yok-boyle-biri/not', '/compact komutunu dene', 'rapor.pdf geldi mi',
-                     '/model v1.5', 'https adresi değil', '/clear ile başla\nsonra README.md', 'bugün/yarın'):
+                     '/model v1.5', 've/veya', 'http hatası', '/plan yap/boz', 'file:// adresi nedir', '~/ klasörünü temizle', 'https adresi değil', '/clear ile başla\nsonra README.md', 'bugün/yarın'):
             with self.subTest(text=text[:30]):
                 card = self.add(text)
                 self.assertEqual(card['meta']['kaynak_turu'], 'metin')
                 self.assertEqual(yakala._section(card['body'], 'Secim'), yakala._quote(text))
+        note = str(self.root) + '/notlar klasörünü temizle'  # a sentence that starts with a real place
+        self.assertEqual(yakala._section(self.add(note)['body'], 'Secim'), '> ' + note)
         with self.assertRaisesRegex(ValueError, 'Yakalanacak bir sey yok'):
             self.add('')
 
@@ -118,6 +133,11 @@ class AddItemsTest(unittest.TestCase):
                 patch.object(ctypes, 'windll', Mock(user32=Mock(MessageBoxW=box)), create=True):
             self.refuse('Klasor yakalanmaz', '--arac', 'gonder-menusu', folder)
             self.assertIn('Tez', box.call_args.args[1])
+            box.reset_mock()
+            with patch.object(yakala, 'capture', side_effect=PermissionError('dosya kilitli')), \
+                    self.assertRaises(PermissionError):
+                self.add('--arac', 'gonder-menusu', self.source)
+            self.assertIn('dosya kilitli', box.call_args.args[1])
             box.reset_mock()
             self.refuse('Klasor yakalanmaz', folder)  # an agent or a terminal reads the error itself
             box.assert_not_called()

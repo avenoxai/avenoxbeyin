@@ -1832,7 +1832,7 @@ elde olanla devam edilir.
   `outlook.office365.com`, `outlook.cloud.microsoft`), Yahoo, Yandex, Proton ve iCloud Mail
   (`icloud.com/mail`). Listede olmayan bir webmail sayfası normal sayfa gibi `internal` yazılır;
   kartın `visibility` alanını `private` yap ya da mailin metnini seçip yakala. Eski sürümün
-  `internal` yazdığı mail kartı kendiliğinden değişmez, aynı mail yeniden yakalanınca `private` olur.
+  `internal` yazdığı mail kartı kendiliğinden değişmez (`isle` adresini yine de istemez), aynı mail yeniden yakalanınca `private` olur.
 - Kaldırmak için `python3 beyin.py yakala kaldir`: kısayol, skill ve bildirim gider, kartların kalır.
 
 ## Komutlar
@@ -1859,8 +1859,8 @@ beyin.py yakala kaldir | durum | sablon
 `ekle` birden çok öğe alır. İlk adres kartın kaynağı olur; sonraki adresler aynı kartın `Ek bağlantılar`
 bölümüne yazılır. Aynı sayfanın yalnız `#` bölümü ya da videonun yalnız dakikası farklı olan adresi ikinci kaynak
 sayılmaz, kartta `Aynı sayfanın diğer adresleri` altında durur. `isle` yalnız ana adresi işler: her video ya da sayfa işlensin istiyorsan her biri için ayrı
-`ekle` çalıştır. Dosyalar kopyalanır, kalan öğeler metin sayılır. Klasör ve orada olmayan bir dosyanın tam yolu
-reddedilir, kart yazılmaz; böyle görünen bir metni `--metin` ile ver. Windows'ta Gönder > Beyne At,
+`ekle` çalıştır. `--metin` yanındaki öğeler de metne eklenir. Dosyalar kopyalanır (`file:///...` adresi de olur), kalan öğeler metin sayılır. Klasör ve orada olmayan bir dosya ya da klasörün tam yolu
+reddedilir, kart yazılmaz; uzantısız ve boşluklu bir yol cümleden ayırt edilemez, metin sayılır. Bulunmayan göreli yol da metindir; böyle görünen bir metni `--metin` ile ver. Windows'ta Gönder > Beyne At,
 reddedilen öğeyi küçük bir pencerede söyler.
 
 ### Kaynak güvenliği
