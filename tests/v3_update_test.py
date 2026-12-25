@@ -94,7 +94,10 @@ class OfflineUpdateTest(unittest.TestCase):
             archive.extractall(package)
         config = self.vault / '.codex/config.toml'
         config.write_bytes(b'model = "m"\n' + config.read_bytes())
-        before = snapshot(self.vault)
+        
+        def files():  # without the compiled modules that the helper adds to a first installation
+            return {name: value for name, value in snapshot(self.vault).items() if '__pycache__' not in name}
+        before = files()
         for case, updated, lost in (('stamp and a shared file after the update', True, ('.beyin-version', '.codex/config.toml')),
                                     ('stamp before it', False, ('.beyin-version',)),
                                     ('runtime folder and stamp before it', False, ('.beyin-version', '.claude'))):
@@ -113,7 +116,7 @@ class OfflineUpdateTest(unittest.TestCase):
                 self.assertEqual((backup['from_version'], backup['to_version']), ('3.0.0', '3.0.1'))
                 self.assertEqual(self.module.rollback(self.vault, self.state),
                                  {'status': 'rolled_back', 'version': '3.0.0'})
-                self.assertEqual(snapshot(self.vault), before)
+                self.assertEqual(files(), before)
 
     def test_retry_interrupted_rollback_finishes_original_rollback(self):
         core = self.vault / '.claude/scripts/beyin_v3.py'
