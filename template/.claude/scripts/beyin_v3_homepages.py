@@ -5,6 +5,7 @@ beside each cell, so a crash after a source write converges without repeating it
 """
 import errno
 import html
+from html.entities import html5
 import hashlib
 import json
 import os
@@ -29,6 +30,7 @@ HOMEPAGE_ROLLBACK_POLICY = 1
 
 CELL = re.compile(r'<!-- beyin-field:(\{[^\r\n]*?\}) -->([^\r\n]*?)<!-- /beyin-field -->')
 CREATION = re.compile(r'<!-- beyin-homepage-create:([0-9a-f]{64}) -->')
+REFERENCE = re.compile(r'&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);')
 # The selections homepage-create recorded, in the runtime state outside the vault. A page's
 # own flag and cell markers are vault text any writer can produce; only this file lets a
 # cell write back to its source. Older runtimes ignore the file, so rollback is unaffected.
@@ -38,6 +40,10 @@ SELECTIONS = 'homepage-selections.json'
 SELECTIONS_MAX_BYTES = 4 * 1024 * 1024
 UNSELECTED = ('homepage-create did not select this field; source not written (if you moved the page, '
               'move it back; then rerun homepage-create with the same request)')
+EMPTY_FACT = 'an empty fact cannot be filled from the homepage; write the value in its source note'
+FACT_TYPE = 'keep the selected fact scalar type'
+# metadata row: what the last refresh could not apply, for doctor, which refreshes nothing itself.
+OPEN_ROWS = 'homepage_open_rows'
 UNCONFIRMED = ('homepage shows values that were not written to their source; set them back to the source '
                'values, rerun homepage-create with the same request, then edit again')
 
@@ -53,6 +59,13 @@ def _display(value):
     for character in '|`[]*':
         displayed = displayed.replace(character, '&#' + str(ord(character)) + ';')
     return displayed
+
+
+def _typed(displayed):
+    """The value a cell shows. Only references closed by `;` are decoded, the form _display writes:
+    html.unescape alone also reads `&region=` in a typed web address as `®ion=`."""
+    return REFERENCE.sub(lambda match: html.unescape(match[0]) if match[0][1] == '#' else
+                         html5.get(match[0][1:], match[0]), displayed)
 
 
 def _markdown_text(value):
@@ -481,7 +494,7 @@ def _create_locked(engine, request):
             key = (binding.get('source'), binding.get('field'), binding.get('editable'))
             actual_cells.append(key)
             bindings[key] = binding
-            shown[key] = html.unescape(match[2])
+            shown[key] = _typed(match[2])
         if (target['content'].count('<!-- beyin-field:') != len(actual_cells) or
                 len(actual_cells) != len(expected_cells) or set(actual_cells) != expected_cells):
             raise NoteConflict('homepage selections changed')
@@ -604,6 +617,34 @@ def _edit(engine, snapshot, old, new):
                                  edits=[dict(old=old, new=new)]))
 
 
+def _proposed(displayed, base, value):
+    """The value typed into a cell, as the scalar its base is."""
+    if isinstance(base, str) or (base is None and displayed == value):
+        return displayed  # over an empty fact: the source note already holds the same text
+    try:
+        proposed = _binding(displayed)
+    except json.JSONDecodeError:
+        raise ValueError(EMPTY_FACT if base is None else FACT_TYPE) from None
+    if type(proposed) is not type(base):
+        raise ValueError(EMPTY_FACT if base is None else FACT_TYPE)
+    return proposed
+
+
+def remember_open(store, outcome):
+    """Keep what this refresh could not apply; a state whose pages never had such a row stores nothing."""
+    rows = {key: outcome[key][:20] for key in ('conflicts', 'warnings') if outcome[key]}
+    with store._connect() as db:
+        stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
+        if rows if stored is None else json.loads(stored[0]) != rows:
+            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (OPEN_ROWS, json.dumps(rows)))
+
+
+def remembered_open(db):
+    """The rows of remember_open, or None when no refresh by this release had one."""
+    stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
+    return json.loads(stored[0]) if stored else None
+
+
 def reconcile(engine, *, on_write=None):
     """Re-read live files for every cell; report only divergent fields for choice."""
     def live_note(source):
@@ -637,6 +678,7 @@ def reconcile(engine, *, on_write=None):
         # Only a cell homepage-create recorded for this page may write its source.
         selected = selections.get(page, {})
         unselected = False
+        cell_of = {}  # the source and field a warning is about, once they are read
         try:
             snapshot = live_note(page)
             home, _ = parse(snapshot['content'])
@@ -651,9 +693,11 @@ def reconcile(engine, *, on_write=None):
             if len(keys) != len(set(keys)):
                 raise ValueError('duplicate homepage field binding')
             for original in matches:
+                cell_of = {}
                 binding = _binding(original[1])
                 field = binding['field']
                 source = binding['source']
+                cell_of = dict(source=source, field=field)
                 if source not in indexed or source == page:
                     raise ValueError('selected source must be a separate indexed human note')
                 current = live_note(source)
@@ -664,11 +708,8 @@ def reconcile(engine, *, on_write=None):
                 value = _fact(metadata, field)
                 base = binding['base']
                 _display(base)
-                displayed = html.unescape(original[2])
-                proposed = displayed if isinstance(base, str) else _binding(displayed)
+                proposed = _proposed(_typed(original[2]), base, value)
                 _display(proposed)
-                if type(proposed) is not type(base):
-                    raise ValueError('keep the selected fact scalar type')
                 local_changed = not _same(proposed, base)
                 remote_changed = not _same(value, base)
                 allowed = selected.get((source, binding['record_id'], field))
@@ -710,5 +751,5 @@ def reconcile(engine, *, on_write=None):
             if unselected:
                 result['warnings'].append(dict(homepage=page, reason=UNSELECTED))
         except (ValueError, KeyError, TypeError, OSError, NoteConflict) as exc:
-            result['warnings'].append(dict(homepage=page, reason=str(exc)))
+            result['warnings'].append(dict(homepage=page, **cell_of, reason=str(exc)))
     return result

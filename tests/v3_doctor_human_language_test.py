@@ -91,6 +91,8 @@ ATTENTION_GRID = (
     ('hook error', {'hook-error.json': {'at': 1.0, 'error': 'OSError'}}, 1),
     ('pending events', {'status': 'pending', 'pending_events': 2}, 1),
     ('stale hook paths', {'hook_paths': {'status': 'stale', 'stale': [{'file': '.codex/hooks.json', 'reason': 'unreadable'}]}}, 1),
+    ('lost hook entries', {'hook_paths': {'status': 'stale', 'checked': 20, 'missing': [
+        {'file': '.claude/settings.local.json', 'events': ['Stop']}]}}, 1),
     ('stale bridges', {'global_bridge_paths': {'status': 'stale', 'stale': [{'harness': 'codex'}]}}, 1),
     ('stale omp copy', {'omp_global_hook': {'path': '/home/u/.omp/agent/hooks/pre/beyin-v3.ts', 'stale': True}}, 1),
     ('skill conflict', {'skill_conflicts': ['beyin']}, 1),
@@ -277,6 +279,15 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
                 self.assertIn(expected_phrase, text)
                 self.assertNotIn('skipped (', text)
                 self.assertNotIn(tracked['reason'], text)
+
+    def test_skill_conflict_line_gives_the_possible_reasons_and_all_three_folders(self):
+        # One copy with node_modules/.bin links, or a copy deleted on one side: there are no "two versions".
+        text = self.entry.human_result(dict(healthy_report(), skill_conflicts=['fatura', 'pdf-araci']), 'doctor', '3.12.0')
+        line = next(line for line in text.splitlines() if 'fatura' in line)
+        for part in ('eşitlenmedi: fatura, pdf-araci.', 'biri silinmiş', 'sembolik bağlantı', '.agents/skills', '.claude/skills',
+                     '.kiro/skills', 'beyin.py skill-sync'):
+            self.assertIn(part, line)
+        self.assertNotIn('İki sürüm', text)
 
     def test_note_usage_uses_plain_turkish_without_dead_weight_jargon(self):
         report = dict(

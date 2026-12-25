@@ -389,7 +389,15 @@ def privacy_frontmatter_lines(result):
     return lines
 
 
-def supersedes_lines(issues, count):
+def named_rows(names, count, private):
+    """The first three names of a doctor list; private notes are counted, never named."""
+    names, private = names[:3], private or 0
+    more = count - private - len(names)
+    return (', '.join(names + ([str(private) + ' özel not'] if private else [])) +
+            (' ve ' + str(more) + ' tane daha' if more > 0 else ''))
+
+
+def supersedes_lines(issues, count, private=0):
     """Present existing sync/doctor findings only; do not guess or remember a target."""
     issues = issues or []
     count = max(count or 0, len(issues))
@@ -410,9 +418,65 @@ def supersedes_lines(issues, count):
         reason = issue.get('reason')
         lines.append('  - ' + field(issue.get('source')) + ' -> ' + field(issue.get('value')) +
                      ' (' + field(reasons.get(reason, reason)) + ')')
-    if count > min(3, len(issues)):
-        lines.append('+' + str(count - min(3, len(issues))) + ' referans daha.')
+    if private:
+        lines.append('  - ' + str(private) + ' referans özel notlarda; o notların adını sync yazar.')
+    more = count - (private or 0) - min(3, len(issues))
+    if more > 0:
+        lines.append('+' + str(more) + ' referans daha.')
     lines.append('Hedefi ve yönü kontrol edin; doğru notu açık id veya tam kasa yoluyla belirtin. Ayrıntı: --json.')
+    return lines
+
+
+# beyin_v3_homepages reasons in plain Turkish; a text this release does not know stays as it is.
+_HOMEPAGE_REASONS = (
+    ('an empty fact cannot be filled', 'boş bir bilgi sayfadan doldurulamaz; değeri esas nota yazın'),
+    ('keep the selected fact scalar type', 'yeni değer eskisiyle aynı türde olmalı (sayı yerine sayı, true yerine false gibi); '
+     'türü değiştirmek için değeri esas nota yazın'),
+    ('homepage-create did not select this field', 'bu alan bu sayfada düzenlemeye açılmamış; değeri esas nota yazın ve '
+     'sayfadaki değişikliği geri alın'),
+    ('selected source identity or scope changed', 'esas notun kimliği, projesi, görünürlüğü ya da durumu değişmiş'),
+    ('selected source must be a separate indexed', 'esas not indekste yok; taşınmış, silinmiş ya da okunamıyor olabilir'),
+    ('homepage or selected note disappeared', 'sayfa ya da esas not eşitleme sırasında kayboldu'),
+    ('select an existing facts.', 'bu bilgi esas notta artık yok'),
+    ('homepage fields require single-line', 'değer tek satırlık metin, sayı ya da true/false olmalı'),
+    ('ambiguous or malformed homepage field', 'sayfadaki gizli alan işaretleri bozulmuş'),
+    ('duplicate homepage field binding', 'aynı bilgi sayfada iki kez bağlı'),
+)
+
+
+def homepage_lines(report, py_cmd):
+    """What the last sync could not take from a workspace homepage: the page, the field and both values."""
+    if not isinstance(report, dict):
+        return []
+    rows = [row for key in ('conflicts', 'warnings') for row in report.get(key) or [] if isinstance(row, dict)]
+    named = [row for row in rows if not row.get('private')]
+
+    def shown(value):
+        text = 'boş' if value is None else '"' + plain_text(value if isinstance(value, str) else json.dumps(value)) + '"'
+        return text[:76] + '..."' if len(text) > 80 else text
+
+    lines = []
+    for row in named[:5]:
+        line = ('Ana sayfa ' + plain_text(row['homepage']) if row.get('homepage') else 'Ana sayfalar')
+        if row.get('field'):
+            line += ', ' + shown(str(row['field']).removeprefix('facts.'))
+        note = ' (esas not: ' + plain_text(row['source']) + ')' if row.get('source') else ''
+        if row.get('reason') == 'choose_value':
+            line += (': sayfada ' + shown(row.get('homepage_value')) + ', esas notta ' + shown(row.get('source_value')) + ' yazıyor' +
+                     note + '. Doğru olanı ötekine de yazın')
+        elif row.get('reason') == 'read_only_field':
+            line += (': bu sayfada salt okunur; yazılan ' + shown(row.get('homepage_value')) + ' esas nota işlenmedi, orada ' +
+                     shown(row.get('source_value')) + ' var' + note + '. Sayfadaki değişikliği geri alın, değeri esas notta değiştirin')
+        else:
+            reason = str(row.get('reason') or '')
+            line += ': ' + next((text for start, text in _HOMEPAGE_REASONS if reason.startswith(start)), plain_text(reason)) + note
+        lines.append(line + '.')
+    if len(named) > 5:
+        lines.append('+' + str(len(named) - 5) + ' ana sayfa satırı daha; ayrıntı için --json.')
+    if len(named) < len(rows):
+        lines.append('Özel bir ana sayfadaki değer esas notla eşitlenemedi; sayfayı ve değeri görmek için: ' + py_cmd + ' beyin.py sync')
+    if named:
+        lines.append('Düzelttikten sonra çalıştırın: ' + py_cmd + ' beyin.py sync')
     return lines
 
 
@@ -944,6 +1008,8 @@ def _client_doctor_issues(result):
                     client = _HOOK_FILE_CLIENTS.get(row.get('file'))
                     if client:
                         add(client, 'kanca dosyası okunamadı' if row.get('reason') == 'unreadable' else 'kanca yolu eski')
+        for row in paths.get('missing') or []:
+            add(_HOOK_FILE_CLIENTS.get(row.get('file')), 'kanca kaydı eksik')
 
     bridges = result.get('global_bridge_paths')
     if isinstance(bridges, dict) and bridges.get('status') == 'stale':
@@ -1265,6 +1331,15 @@ def update_conflict_text(message):
     return '\n'.join(lines)
 
 
+def skill_conflict_line(names, py_cmd):
+    """A sync result holds only the names of the skills it left alone, so the line gives every reason."""
+    return ('Beceri (skill) eşitlenmedi: ' + ', '.join(plain_text(name) for name in names) +
+            '. Kopyaları birbirinden farklı, biri silinmiş ya da klasörünün içinde sembolik bağlantı var (örneğin '
+            'node_modules/.bin); hiçbirine dokunulmadı. .agents/skills, .claude/skills ve .kiro/skills altındaki aynı adlı '
+            'klasörleri karşılaştırın: doğru olanı ötekilerin yerine koyun, beceriyi istemiyorsanız üçünden de silin. '
+            'Sonra çalıştırın: ' + py_cmd + ' beyin.py skill-sync')
+
+
 def learning_review_line(review):
     return (f"Son 7 günden {review['reviewed']} iş kaydı incelendi. "
             f"Öğrenilen satırı {review['missing_label']} kayıtta eksik, {review['empty_label']} kayıtta boş. "
@@ -1337,13 +1412,18 @@ def human_result(result, command, installed_version=None):
         lines = ['Hook mutabakati tamamlandi: ' + str(len(result.get('files', []))) + ' dosya guncellendi (' +
                  str(result.get('reconciled_count', 0)) + ' hook komutu bu makineye uyarlandi).']
         for entry in result.get('files', []):
+            if entry.get('added'):
+                lines.append('- ' + entry['file'] + ': eksik Beyin hook kayitlari geri eklendi (' + ', '.join(entry['added']) + ')' +
+                             (', yedek: ' + entry['backup'] if entry.get('backup') else '') + '. Istemcide yeni oturum acin.')
+                continue
             lines.append('- ' + entry['file'] + ' (yedek: ' + entry.get('backup', '') + ', ' +
                          str(entry.get('reconciled', 0)) + ' hook yenilendi)')
             for change in entry.get('changes', []):
                 lines.append('  * ' + change['event'] + ':')
                 lines.append('    Eski: ' + plain_text(change.get('old_summary', change.get('old_command', ''))[:80]))
                 lines.append('    Yeni: ' + plain_text(change.get('new_summary', change.get('new_command', ''))[:80]))
-        lines.append('Eski komutlar bu makinenin Python ve vault yollariyla degistirildi.')
+        if any(entry.get('changes') for entry in result.get('files', [])):
+            lines.append('Eski komutlar bu makinenin Python ve vault yollariyla degistirildi.')
         return '\n'.join(lines + kept_lines)
     if command == 'triage':
         try:
@@ -1718,7 +1798,11 @@ def human_result(result, command, installed_version=None):
         if result.get('quarantined_hook_events'):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
-        if doctor_sync_status(result) in ('conflict', 'degraded', 'error'):
+        homepages = result.get('workspace_homepages') or {}
+        lines += homepage_lines(homepages, py_cmd)
+        # Another sync settles no value on a page; it can when the refresh itself failed (a row without a page).
+        told = homepages and all(row.get('homepage') or row.get('private') for key in ('conflicts', 'warnings') for row in homepages.get(key) or [])
+        if doctor_sync_status(result) in (('conflict', 'error') if told else ('conflict', 'degraded', 'error')):
             lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:
@@ -1884,8 +1968,7 @@ def human_result(result, command, installed_version=None):
                 plain_text(row['file']) + ' ' + plain_text(row['event']) + ' (' + plain_text(row['handler']) + ')'
                 for row in other_hooks) + '. ' + plain_text(result['katman'].get('diger_hooklar_notu', '')))
         if result.get('skill_conflicts'):
-            lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
-                         '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
+            lines.append(skill_conflict_line(result['skill_conflicts'], py_cmd))
         if result.get('skill_unmanaged'):
             lines.append('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
                          '; bir şey yapmanıza gerek yok.')
@@ -1996,7 +2079,7 @@ def human_result(result, command, installed_version=None):
             lines.append('Talimat ve beceri dosyalarında kırık bağlantı (bilgi): ' + shown +
                          (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
         supersedes = result.get('supersedes') or {}
-        lines += supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'))
+        lines += supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'), supersedes.get('dead_private_count'))
         boundary_report = result.get('boundary') or {}
         boundary_lines = {
             'parent_obsidian_index': 'Kök sınırı (bilgi): üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.',
@@ -2021,25 +2104,23 @@ def human_result(result, command, installed_version=None):
                 lines.append(boundary_lines[code])
         review = result.get('review') or {}
         if review.get('due_count'):
-            shown = ', '.join(plain_text(entry['source']) + ' (' + str(entry['days_overdue']) + ' gün)' for entry in review['due'][:3])
-            more = review['due_count'] - min(3, len(review['due']))
-            lines.append('Yeniden bakma tarihi gelen not (review_at, bilgi): ' + shown +
-                         (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
+            lines.append('Yeniden bakma tarihi gelen not (review_at, bilgi): ' + named_rows(
+                [plain_text(entry['source']) + ' (' + str(entry['days_overdue']) + ' gün)' for entry in review['due']],
+                review['due_count'], review.get('due_private_count')) + '.')
         if review.get('invalid_count'):
-            lines.append('Gerçek tarih olmayan review_at (bilgi): ' +
-                         ', '.join(plain_text(entry['source']) for entry in review['invalid'][:3]) + '.')
+            lines.append('Gerçek tarih olmayan review_at (bilgi): ' + named_rows(
+                [plain_text(entry['source']) for entry in review['invalid']], review['invalid_count'],
+                review.get('invalid_private_count')) + '.')
         closed = result.get('closed_tasks') or {}
         if closed.get('closed_count'):
-            shown = ', '.join(plain_text(entry['source']) + ' (' + str(entry['days_old']) + ' gün)' for entry in closed.get('closed')[:3])
-            more = closed['closed_count'] - min(3, len(closed.get('closed') or []))
-            lines.append(str(closed.get('days', 30)) + ' günden eski kapalı görev tasks/ altında duruyor (bilgi, taşıma sizin kararınız): ' + shown +
-                         (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
+            lines.append(str(closed.get('days', 30)) + ' günden eski kapalı görev tasks/ altında duruyor (bilgi, taşıma sizin kararınız): ' +
+                         named_rows([plain_text(entry['source']) + ' (' + str(entry['days_old']) + ' gün)' for entry in closed.get('closed') or []],
+                                    closed['closed_count'], closed.get('closed_private_count')) + '.')
         cap = result.get('word_cap') or {}
         if cap.get('over_count'):
-            shown = ', '.join(plain_text(entry['file']) + ' (' + str(entry['words']) + ' kelime)' for entry in cap.get('over', [])[:3])
-            more = cap['over_count'] - min(3, len(cap.get('over') or []))
-            lines.append('Kelime tavanını (' + str(cap['cap']) + ') aşan not (bilgi): ' + shown +
-                         (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
+            lines.append('Kelime tavanını (' + str(cap['cap']) + ') aşan not (bilgi): ' + named_rows(
+                [plain_text(entry['file']) + ' (' + str(entry['words']) + ' kelime)' for entry in cap.get('over') or []],
+                cap['over_count'], cap.get('over_private_count')) + '.')
         promo = result.get('promotion') or {}
         if promo.get('hot'):
             lines.append('Sıcak klasörler (son ' + str(promo.get('window_days', 30)) + ' gün dokunma): ' +
@@ -2155,7 +2236,13 @@ def human_result(result, command, installed_version=None):
             lines.append('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. docs/v3/BACKUP.md')
 
         paths = result.get('hook_paths') or {}
-        if paths.get('status') == 'stale':
+        for row in paths.get('missing') or []:
+            part = 'hooks/' + _HOOK_FILE_CLIENTS.get(row['file'], '')
+            lines.append("Beyin'in kanca (hook) kaydı silinmiş: " + plain_text(row['file']) + ' (' +
+                         plain_text(', '.join(row['events'])) + '). Hafıza bu istemcide o olaylarda çalışmaz. Geri eklemek için: ' +
+                         py_cmd + ' beyin.py hook-reconcile. Bilerek kaldırdıysanız kasadaki .beyin-parts.json dosyasında ' +
+                         part + ' için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced" yazın.')
+        if paths.get('status') == 'stale' and (paths.get('stale') or not paths.get('missing')):
             lines.append('Kanca (hook) yolları başka bir kuruluma işaret ediyor (' + str(len(paths.get('stale', []))) + ' eski yol). ' +
                          'Güncellemek için: ' + py_cmd + ' beyin.py hook-reconcile' +
                          ('. Aynı kasa klasörünü iki işletim sistemi kullanıyorsa önce okuyun: '
@@ -2409,6 +2496,7 @@ def human_result(result, command, installed_version=None):
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
+                                homepage_lines(result.get('workspace_homepages'), 'py -3' if sys.platform == 'win32' else 'python3') +
                                 (passage_cache_lines(result['passages']) if command == 'sync' and
                                  isinstance(result.get('passages'), dict) else []))
     if command == 'skill-sync' and status == 'off' and result.get('note'):

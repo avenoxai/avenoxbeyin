@@ -161,7 +161,18 @@ sayfa değeri döner; bu yanıtta `base` bulunmaz. Kaynak yazılmaz; sayfa hücr
 güncel kaynak değerine geri getirilir. Normal `note-edit` sonucunun üst düzey
 `written` olması yalnız not yazımını doğrular. İlgili hücrenin eşitlendiğini
 bildirmeden önce `workspace_homepages.conflicts` ve `warnings` alanlarını ve
-güncel değeri kontrol edin.
+güncel değeri kontrol edin. Uyarı bir hücreyle ilgiliyse `source` ve `field`
+alanlarını da taşır.
+
+`sync --human` ve terminaldeki `sync` bu satırları sayfa, bilgi adı ve iki değerle
+yazar. `doctor` son eşitlemeden kalanları, onu kanca da siz de çalıştırmış olsanız,
+aynı biçimde gösterir; özel bir sayfanın adını ve değerlerini yazmaz, onları
+`sync` gösterir.
+
+Esas notta boş olan bir bilgi (`yanit:`) sayfada `null` görünür ve sayfadan
+doldurulamaz; `sync` bunu uyarı olarak bildirir. Değeri esas nota yazıp yeniden
+eşitleyin; bilgi bundan sonra sayfadan da düzenlenir. Dolu bir bilginin türü de
+sayfadan değişmez: sayı yerine sayı, metin yerine metin yazılır.
 
 Oluşturma sırasında eski SHA için sayfayı yeniden okuyup isteği güncelleyin.
 Farklı seçimle zaten bağlı sayfayı yeniden oluşturmak desteklenmez; aynı

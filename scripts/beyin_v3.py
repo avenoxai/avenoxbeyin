@@ -1427,9 +1427,47 @@ def _write_hook_json(path, data):
             os.unlink(temporary)
 
 
+def lost_hook_entries(vault: Path, state: Path) -> dict:
+    """beyin_v3_managed.lost_registrations_in with this machine's install record and .beyin-parts.json."""
+    _ensure_scripts_path()
+    try:
+        from beyin_v3_managed import lost_registrations_in
+        from beyin_v3_parts import unmanaged_hooks
+    except ImportError:  # an interrupted update can leave an older module beside this CLI
+        return {}
+    try:
+        record = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return lost_registrations_in(vault, record, unmanaged_hooks(vault)) if isinstance(record, dict) else {}
+
+
+def _restore_hook_entries(vault: Path, state: Path) -> list:
+    """Put the hook entries a file lost back beside what the user keeps there; the same rows as hook_reconcile's files."""
+    rows = []
+    for name, lost in lost_hook_entries(vault, state).items():
+        path = _local_hook_file(vault, vault / name)
+        original = path.read_bytes() if path.is_file() else None
+        data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
+        hooks = data.setdefault("hooks", {}) if isinstance(data, dict) else None
+        if not isinstance(hooks, dict) or not all(isinstance(hooks.get(event, []), list) for event in lost):
+            continue  # not a shape a client reads; doctor keeps naming it
+        for event, groups in lost.items():
+            hooks.setdefault(event, []).extend(groups)
+        path.parent.mkdir(exist_ok=True)
+        backup = _backup_hook_file(path, original).relative_to(vault).as_posix() if original is not None else None
+        if (path.read_bytes() if path.is_file() else None) != original:
+            raise RuntimeError("Hook configuration changed during reconciliation; preserved")
+        _write_hook_json(path, data)
+        rows.append({"file": name, "backup": backup, "added": list(lost),
+                     "reconciled": sum(len(group["hooks"]) for groups in lost.values() for group in groups), "changes": []})
+    return rows
+
+
 def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     """Explicitly reconcile hook commands pointing to another install location (#205).
 
+    Puts back the Claude Code and Codex entries this machine's install wrote and the file has lost.
     Creates a .bak backup of each modified hook file before changing it.
     Replaces stale Python and vault paths with current local interpreter and vault paths.
     A custom state pin and a commandWindows that only the other OS of a shared vault can use
@@ -1455,6 +1493,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         if name not in skipped:
             _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
+    restored = _restore_hook_entries(vault, state)  # first, so an old path in the record is renewed below
     paths_report = hook_paths(vault, state, limit=None)
     if paths_report.get("status") == "not_installed":
         return {
@@ -1539,6 +1578,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             pass
 
     if paths_report.get("status") != "stale" and not force and not runtime_stale and not launchers_stale and not adapters_stale:
+        if restored:
+            return {"status": "reconciled", "checked": paths_report.get("checked", 0),
+                    "reconciled_count": sum(row["reconciled"] for row in restored), "files": restored, **kept_pin}
         return {
             "status": "pin_kept" if kept_pin else "ok",
             "checked": paths_report.get("checked", 0),
@@ -1864,10 +1906,10 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             pass
 
     result = {
-        "status": "reconciled" if total_reconciled > 0 else "pin_kept" if kept_pin else "noop",
+        "status": "reconciled" if total_reconciled > 0 or restored else "pin_kept" if kept_pin else "noop",
         "checked": paths_report.get("checked", 0),
-        "reconciled_count": total_reconciled,
-        "files": reconciled_files,
+        "reconciled_count": total_reconciled + sum(row["reconciled"] for row in restored),
+        "files": restored + reconciled_files,
         **kept_pin,
     }
     if unreadable_files:
@@ -3389,6 +3431,27 @@ def main(argv=None, return_result=False, outside_check=True):
                         if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
+            if not isinstance(last_sync, dict):
+                last_sync = {}
+            # The other lists of that result follow the same rule. Without a readable index nobody can
+            # say which note is private, so they stay out; the next sync finds them again.
+            homepages = None  # what the last refresh of the workspace homepages left open, whichever sync ran it
+            try:
+                from beyin_v3_homepages import remembered_open
+                from beyin_v3_projections import withhold_private_rows
+                with store._connect() as db:
+                    records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')]
+                    homepages = remembered_open(db)
+                if homepages is None:  # an older release stored it only in the hook's own result
+                    homepages = last_sync.get('workspace_homepages')
+                withhold_private_rows(last_sync, records)
+                withhold_private_rows({'workspace_homepages': homepages}, records)
+            except Exception:
+                homepages = None
+                for key in ('supersedes_issues', 'sync_copy_candidates', 'workspace_homepages'):
+                    last_sync.pop(key, None)
+            if isinstance(homepages, dict) and (homepages.get('conflicts') or homepages.get('warnings')):
+                result['workspace_homepages'] = homepages
             try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
                 local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8'))
                 result['hermes_local_context'] = ({'enabled': local_context['enabled']}
@@ -3415,6 +3478,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['scheduled_check'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # information only: a stale-path report must never hide the rest of doctor
                 result['hook_paths'] = hook_paths(vault, state)
+                # Only for a client that ran here: whoever never opened Codex does not miss its hooks.
+                missing = [{'file': name, 'events': list(lost)} for name, lost in lost_hook_entries(vault, state).items()
+                           if done['lifecycle'].get('codex' if name.startswith('.codex/') else 'claude', {}).get('events')]
+                if missing:
+                    result['hook_paths'].update(status='stale', missing=missing)
             except Exception as exc:
                 result['hook_paths'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # optional global bridge belongs to the user, never reconcile it automatically
@@ -3714,12 +3782,6 @@ def main(argv=None, return_result=False, outside_check=True):
                 raw_count = db_sync.get('count')
                 sync_warning_count = max(raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else 0, len(raw_sync_warnings))
                 effective_sync_status = db_sync.get('status')
-                # sync() refreshes workspace homepages after the row is committed; a refresh that
-                # degraded the hook's sync stays reported until the hook syncs again, as in 3.18.0.
-                homepages = hook_sync.get('workspace_homepages') if hook_sync is not None else None
-                if (isinstance(homepages, dict) and (homepages.get('conflicts') or homepages.get('warnings'))
-                        and effective_sync_status not in ('conflict', 'degraded')):
-                    effective_sync_status = 'degraded'
             elif hook_sync is not None:
                 raw_sync_warnings = [w for w in (hook_sync.get('warnings') or []) if is_actionable_sync_warning(w)]
                 sync_warning_count = len(raw_sync_warnings)
@@ -3740,6 +3802,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 view_conflicts = (view_sync.get('conflicts') or []) + (view_sync.get('warnings') or [])
             result['receipt_view_conflicts'] = [c for c in view_conflicts if is_receipt_view_conflict(c)]
             if result['receipt_view_conflicts'] and effective_sync_status not in ('conflict', 'degraded', 'error'):
+                effective_sync_status = 'degraded'
+            # sync() refreshes the workspace homepages after its own row is committed.
+            if result.get('workspace_homepages') and effective_sync_status not in ('conflict', 'degraded', 'error'):
                 effective_sync_status = 'degraded'
             result['sync_status'] = effective_sync_status
             result['sync_warnings'] = {

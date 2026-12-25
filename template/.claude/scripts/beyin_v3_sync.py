@@ -1224,9 +1224,8 @@ class SyncEngine:
                     strict_issues.append({'id': record.get('id'), 'source': record.get('source'), 'reason': issue})
             elif record.get('status') == 'done':
                 legacy_done.append({'id': record.get('id'), 'source': record.get('source')})
-        return {'strict_issue_count': len(strict_issues), 'strict_issues': strict_issues[:20],
-                'legacy_done_count': len(legacy_done), 'legacy_done': legacy_done[:20],
-                'truncated': len(strict_issues) > 20 or len(legacy_done) > 20}
+        from beyin_v3_projections import bounded_rows
+        return bounded_rows(records, strict_issue=('strict_issues', strict_issues), legacy_done=('legacy_done', legacy_done))
 
     def validity_health(self):
         """Report `validity: rejected` that has no effect because the record is not an inference or preference,
@@ -1237,10 +1236,15 @@ class SyncEngine:
                    for record in records
                    if record.get('validity') == 'rejected' and not _rejection_kind(record)]
         dependents, ambiguous = rejected_dependents(records)
-        return {'ignored_rejection_count': len(ignored), 'ignored_rejections': ignored[:20],
-                'rejected_dependent_count': len(dependents), 'rejected_dependents': dependents[:20],
-                'ambiguous_rejected_link_count': len(ambiguous), 'ambiguous_rejected_links': ambiguous[:20],
-                'truncated': len(ignored) > 20 or len(dependents) > 20 or len(ambiguous) > 20}
+        from beyin_v3_projections import bounded_rows, private_sources
+        hidden = private_sources(records)
+        # `link` is the citing note's own text; where it leads is not named when that note is private.
+        dependents = [{key: value for key, value in row.items() if not key.startswith('rejected_')}
+                      if row['rejected_source'] in hidden else row for row in dependents]
+        ambiguous = [dict(row, candidates=[source for source in row['candidates'] if source not in hidden]) for row in ambiguous]
+        return bounded_rows(records, ignored_rejection=('ignored_rejections', ignored),
+                            rejected_dependent=('rejected_dependents', dependents),
+                            ambiguous_rejected_link=('ambiguous_rejected_links', ambiguous))
 
     def review_health(self, today=None, source_verified=False):
         return review_health(self.store, today, source_verified)
@@ -1249,8 +1253,8 @@ class SyncEngine:
         """Report supersedes values that retire nothing: unresolved, ambiguous, the note itself or a cycle."""
         with self.store._connect() as db:
             records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')]
-        dead = resolve_supersedes(records)[1]
-        return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
+        from beyin_v3_projections import bounded_rows
+        return bounded_rows(records, dead=('dead', resolve_supersedes(records)[1]))
 
     @staticmethod
     def _read_source(path, st):
@@ -1842,6 +1846,11 @@ class SyncEngine:
                 # RecursionError: a stored value nested deeper than this stack can decode.
                 reason = 'homepage data nested too deeply' if isinstance(exc, RecursionError) else str(exc)
                 outcome = {'updated': 0, 'conflicts': [], 'warnings': [{'reason': reason}]}
+            try:
+                from beyin_v3_homepages import remember_open
+                remember_open(self.store, outcome)
+            except (ImportError, ValueError, sqlite3.Error):
+                pass  # only doctor reads it; the result below still says it
             if outcome['updated'] or outcome['conflicts'] or outcome['warnings']:
                 result['workspace_homepages'] = outcome
                 if outcome['conflicts'] or outcome['warnings']:
