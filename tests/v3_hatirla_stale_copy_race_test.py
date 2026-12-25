@@ -1,7 +1,6 @@
 """Regression tests for Hatirla's search/copy state machine (in-flight new query)."""
 from pathlib import Path
 import sys
-import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -147,175 +146,98 @@ def _fake_tk(driver):
     )
 
 
-def _wait_for(predicate, timeout=2.0):
-    deadline = threading.Event()
-    for _ in range(int(timeout / 0.01)):
-        if predicate():
-            return True
-        deadline.wait(0.01)
-    return predicate()
-
-
 class HatirlaStaleCopyRaceTest(unittest.TestCase):
-    def test_double_enter_while_new_query_is_searching_never_copies_previous_results(self):
-        alpha = _result('alpha', 'Alpha Secret', 'alpha private passage', private=True)
-        beta = _result('beta', 'Beta Public', 'beta public passage', private=False)
-        beta_started = threading.Event()
-        beta_release = threading.Event()
-        searches = []
-        copied = []
+    def setUp(self):
+        # Complete the searches and the initial index refresh in the order the user sees them.
+        pending = self.pending = []
 
-        def fake_search(_vault, _state, query):
-            searches.append(query)
-            if query == 'alpha':
-                return {'status': 'tamam', 'sonuclar': [alpha]}
-            beta_started.set()
-            beta_release.wait(2.0)
-            return {'status': 'tamam', 'sonuclar': [beta]}
+        class Worker:
+            def __init__(self, *, target, **kwargs):
+                self.run = target
 
-        def fake_copy(_vault, _state, result):
-            copied.append(result['id'])
-            return {'status': 'kopyalandi', 'kaynak': result['kaynak'], 'yontem': 'test'}
+            def start(self):
+                pending.append(self)
 
-        observed = {}
+            def is_alive(self):
+                return self in pending
 
-        def driver(root, entry, listing, _copy_button, status):
-            entry.text = 'alpha'
-            root.handlers['<Return>'](None)
-            self.assertTrue(_wait_for(lambda: searches == ['alpha']))
-            for _ in range(20):
-                root.drain()
-                if listing.items:
-                    break
-                threading.Event().wait(0.01)
-            self.assertEqual(len(listing.items), 1)
-            self.assertIn('Alpha Secret', listing.items[0])
+            def join(self):
+                if self.is_alive():
+                    pending.remove(self)
+                    self.run()
 
-            entry.text = 'beta'
-            root.handlers['<Return>'](None)
-            self.assertTrue(beta_started.wait(2.0))
-            observed['status_during_search'] = status.options.get('text')
-            observed['rows_during_search'] = list(listing.items)
+        results = {'alpha': _result('alpha', 'Alpha Secret', 'private passage', private=True),
+                   'beta': _result('beta', 'Beta Public', 'public passage')}
 
-            # Pressing Enter again while 'beta' is still searching must not release 'alpha'
-            # or start a redundant duplicate search for 'beta'.
-            root.handlers['<Return>'](None)
-            beta_release.set()
-            for _ in range(30):
-                root.drain()
-                if listing.items and 'Beta Public' in listing.items[0]:
-                    break
-                threading.Event().wait(0.01)
-            observed['rows_after_beta'] = list(listing.items)
+        def search(_vault, _state, query):
+            return {'status': 'tamam', 'sonuclar': [results[query]]}
 
-        with patch.dict(sys.modules, {'tkinter': _fake_tk(driver)}), \
-                patch.object(hatirla, 'refresh', return_value={'status': 'guncel'}), \
-                patch.object(hatirla, 'search', side_effect=fake_search), \
-                patch.object(hatirla, 'copy', side_effect=fake_copy):
+        self.enterContext(patch.object(hatirla, 'threading', types.SimpleNamespace(Thread=Worker)))
+        self.enterContext(patch.object(hatirla, 'refresh', return_value={'status': 'guncel'}))
+        self.search = self.enterContext(patch.object(hatirla, 'search', side_effect=search))
+        self.copy = self.enterContext(patch.object(hatirla, 'copy', return_value={'status': 'kopyalandi'}))
+
+    def window(self, driver):
+        with patch.dict(sys.modules, {'tkinter': _fake_tk(driver)}):
             hatirla.window(Path('.'), Path('.'), _fake_ui())
 
-        self.assertEqual(copied, [], f'stale note copied while new query was searching: {copied}')
-        self.assertEqual(searches.count('beta'), 1, f'duplicate search started for in-flight query: {searches}')
-        self.assertEqual(observed['rows_during_search'], [])
-        self.assertEqual(observed['status_during_search'], 'Aranıyor…')
-        self.assertEqual(len(observed['rows_after_beta']), 1)
-        self.assertIn('Beta Public', observed['rows_after_beta'][0])
+    def finish(self, root):
+        self.pending[-1].join()
+        root.drain()
+
+    def change_query(self, root, entry, listing):
+        self.finish(root)  # initial index refresh
+        entry.text = 'alpha'
+        root.handlers['<Return>'](None)
+        self.finish(root)
+        self.assertIn('Alpha Secret', listing.items[0])
+        self.assertEqual(listing.curselection(), (0,))
+        entry.text = 'beta'
+        root.handlers['<Return>'](None)
+
+    def test_double_enter_while_new_query_is_searching_never_copies_previous_results(self):
+        def driver(root, entry, listing, _button, status):
+            self.change_query(root, entry, listing)
+            root.handlers['<Return>'](None)
+            self.copy.assert_not_called()
+            self.assertEqual(listing.items, [])
+            self.assertEqual(status.options['text'], 'Aranıyor…')
+            self.assertEqual(len(self.pending), 1)
+            self.finish(root)
+            self.assertIn('Beta Public', listing.items[0])
+            root.handlers['<Return>'](None)
+            self.copy.assert_called_once()
+            self.assertEqual(self.copy.call_args.args[-1]['id'], 'beta')
+
+        self.window(driver)
 
     def test_copy_button_while_new_query_is_searching_never_copies_previous_results(self):
-        alpha = _result('alpha', 'Alpha Secret', 'alpha private passage', private=True)
-        beta = _result('beta', 'Beta Public', 'beta public passage', private=False)
-        beta_started = threading.Event()
-        beta_release = threading.Event()
-        copied = []
-
-        def fake_search(_vault, _state, query):
-            if query == 'alpha':
-                return {'status': 'tamam', 'sonuclar': [alpha]}
-            beta_started.set()
-            beta_release.wait(2.0)
-            return {'status': 'tamam', 'sonuclar': [beta]}
-
-        def fake_copy(_vault, _state, result):
-            copied.append(result['id'])
-            return {'status': 'kopyalandi', 'kaynak': result['kaynak'], 'yontem': 'test'}
-
-        def driver(root, entry, listing, copy_button, _status):
-            entry.text = 'alpha'
-            root.handlers['<Return>'](None)
-            for _ in range(20):
-                root.drain()
-                if listing.items:
-                    break
-                threading.Event().wait(0.01)
-            self.assertEqual(len(listing.items), 1)
-
-            entry.text = 'beta'
-            root.handlers['<Return>'](None)
-            self.assertTrue(beta_started.wait(2.0))
-            copy_button.handlers['<Button-1>'](None)
+        def driver(root, entry, listing, button, _status):
+            self.change_query(root, entry, listing)
+            button.handlers['<Button-1>'](None)
             listing.handlers['<Double-Button-1>'](None)
-            beta_release.set()
-            for _ in range(30):
-                root.drain()
-                if listing.items and 'Beta Public' in listing.items[0]:
-                    break
-                threading.Event().wait(0.01)
+            self.copy.assert_not_called()
+            # Clearing the query while the answer is in flight cancels it.
+            entry.text = ''
+            root.handlers['<Return>'](None)
+            self.finish(root)
+            self.assertEqual(listing.items, [])
 
-        with patch.dict(sys.modules, {'tkinter': _fake_tk(driver)}), \
-                patch.object(hatirla, 'refresh', return_value={'status': 'guncel'}), \
-                patch.object(hatirla, 'search', side_effect=fake_search), \
-                patch.object(hatirla, 'copy', side_effect=fake_copy):
-            hatirla.window(Path('.'), Path('.'), _fake_ui())
-
-        self.assertEqual(copied, [], f'stale note copied via button/double-click: {copied}')
+        self.window(driver)
 
     def test_refresh_search_keeps_current_results_visible_until_answer_arrives(self):
-        alpha = _result('alpha', 'Alpha Note', 'alpha passage')
-        refresh_done = threading.Event()
-        search_calls = []
-
-        def fake_refresh(_vault, _state):
-            refresh_done.wait(2.0)
-            return {'status': 'guncel'}
-
-        def fake_search(_vault, _state, query):
-            search_calls.append(query)
-            return {'status': 'tamam', 'sonuclar': [alpha]}
-
-        observed = {}
-
-        def driver(root, entry, listing, _copy_button, _status):
+        def driver(root, entry, listing, _button, _status):
             entry.text = 'alpha'
             root.handlers['<Return>'](None)
-            for _ in range(20):
-                root.drain()
-                if listing.items:
-                    break
-                threading.Event().wait(0.01)
-            self.assertEqual(len(listing.items), 1)
+            self.finish(root)  # first search beats the index refresh
             self.assertEqual(listing.curselection(), (0,))
+            self.finish(root)  # the refreshed index starts the search again
+            self.assertIn('Alpha Secret', listing.items[0])
+            self.assertEqual(listing.curselection(), (0,))
+            self.finish(root)
+            self.assertEqual([call.args[-1] for call in self.search.call_args_list], ['alpha', 'alpha'])
 
-            # Release background refresh so it triggers run_search(found['query']) (again=True).
-            refresh_done.set()
-            for _ in range(20):
-                root.drain()
-                if len(search_calls) >= 2:
-                    break
-                threading.Event().wait(0.01)
-            observed['rows_during_refresh'] = list(listing.items)
-            observed['selection_during_refresh'] = listing.curselection()
-            for _ in range(20):
-                root.drain()
-                threading.Event().wait(0.01)
-
-        with patch.dict(sys.modules, {'tkinter': _fake_tk(driver)}), \
-                patch.object(hatirla, 'refresh', side_effect=fake_refresh), \
-                patch.object(hatirla, 'search', side_effect=fake_search):
-            hatirla.window(Path('.'), Path('.'), _fake_ui())
-
-        self.assertEqual(search_calls, ['alpha', 'alpha'])
-        self.assertEqual(len(observed['rows_during_refresh']), 1)
-        self.assertEqual(observed['selection_during_refresh'], (0,))
+        self.window(driver)
 
 
 if __name__ == '__main__':

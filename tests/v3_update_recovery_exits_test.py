@@ -330,7 +330,8 @@ class RecoveryExitsTest(unittest.TestCase):
             self.module.rollback(self.vault, self.state)
         # 3.36.0 and older have no installed_vault in beyin_v3_managed.py.
         with patch.object(self.module, '_managed_helpers', return_value=object()):
-            self.module.update(self.vault, self.state, self.package)
+            result = self.module.update(self.vault, self.state, self.package)
+        self.assertEqual((result['status'], result.get('from_version')), ('updated', '3.0.0'))
         self.assertFalse((self.state / 'update-journal.json').exists())
         self.assertEqual(self.version(), '3.0.1')
 

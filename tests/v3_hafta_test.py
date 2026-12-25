@@ -139,8 +139,11 @@ class WeekTest(unittest.TestCase):
         self.write(card, '# Son oturum\n')
         self.write('🔮 850-Companion/Threads.md', '# Konular\n')
         self.receipt('a', [card])
-        self.assertEqual(self.week()['most_cited'], [])
         self.assertIn('Bu kayıtta notların kaynak gösterildi.', self.text())  # still a source of the work
+        self.receipt('b', [card])  # a single citation never qualifies for the ranking
+        week = self.week()
+        self.assertEqual(week['receipts_citing_a_note'], 2)
+        self.assertEqual(week['most_cited'], [])
 
     def test_a_replaced_note_still_was_a_source_and_only_real_decisions_are_named(self):
         self.write('notes/a.md', '# A\n')

@@ -124,6 +124,7 @@ class TestRunnerCli(unittest.TestCase):
         related = runpy.run_path(str(RUNNER))['related']
         tests = {f'v3_{i}_test.py': 'import beyin_v3_sync\nself.assertEqual(note, source)\n' for i in range(9)}
         tests['v3_x_test.py'] = 'import beyin_v3_sync\nbozuk_baslik_onar(note, source)\n'
+        tests['v3_a_test.py'] = 'bozuk_baslik_onar(note)'  # same rare word, no reference to the changed file
         files = ['template/.claude/scripts/beyin_v3_sync.py']
         self.assertEqual(related(tests, files, 'def bozuk_baslik_onar(note):', {}, budget=5), {'v3_x_test.py'})
 

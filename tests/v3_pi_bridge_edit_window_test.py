@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from v3_package_helpers import isolated_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -29,7 +30,7 @@ class PiBridgeEditWindowTest(unittest.TestCase):
         self.project.mkdir(parents=True)
         (self.vault / 'beyin.py').write_text('# stub\n', encoding='utf-8')
         self.bridge_script = SCRIPTS / 'beyin_v3_bridge.py'
-        self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        self.env = isolated_env(self.tmp / 'home')
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
