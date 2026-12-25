@@ -2194,10 +2194,11 @@ def compact_card_notice(store, session_id):
         return '', ''
     record = snapshot['records'][0]
     short = hashlib.sha256(session_id.encode()).hexdigest()[:8]
-    span = own_card_span(record.get('text', ''), short)
+    text = record.get('text', '').replace('\r\n', '\n')  # as the opening shows it, so the caller finds the card there
+    span = own_card_span(text, short)
     if span is None:
         return '', ''
-    card = own_handoff_card(record['text'], short)
+    card = own_handoff_card(text, short)
     return OWN_CARD_HEADER.format(source=record['source']) + card + '\n', span
 
 
