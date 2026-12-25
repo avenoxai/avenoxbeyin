@@ -3545,6 +3545,12 @@ class MemoryStore:
                                          task_field_matches_only=field_only, due_tiebreak=due_tiebreak,
                                          link_terms=link_terms, dotted_scores=dotted_scores,
                                          guess_weights=guesses, day_hits=days)
+            if snapshot:
+                # Due tasks tie on weight and only a few fit: the longest overdue one goes first,
+                # as in due_tasks_context, not the one edited last.
+                today_iso = str(today)[:10] if today else date.today().isoformat()
+                ranked.sort(key=lambda item: (0, str(item[1]["due_at"])[:10], item[1]["id"])
+                            if is_due_task(item[1], today_iso) else (1,))
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}

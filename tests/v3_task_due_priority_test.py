@@ -92,6 +92,20 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertEqual(ids[0], 'task-a')
         self.assertIn('task-z', ids)
 
+    def test_opening_shows_the_longest_overdue_task_first(self):
+        # An untouched task has the oldest updated_at: sorted by it, the longest overdue one was cut.
+        today = '2026-10-21'
+        for rid, due, updated in (('kargo', '2026-10-21', '2026-10-21T08:00:00Z'),
+                                  ('dis', '2026-10-21', '2026-10-20T08:00:00Z'),
+                                  ('kasko', '2026-10-16T09:00:00+03:00', '2026-09-02T08:00:00Z'),
+                                  ('vergi', '2026-09-26', '2026-09-01T08:00:00Z')):
+            self.record(rid, source=f'tasks/{rid}.md', kind='task', due_at=due, updated_at=updated)
+        self.record('yeni-not', updated_at='2026-10-21T09:00:00Z')
+        self.record('eski-not', updated_at='2026-10-01T09:00:00Z')
+        order = [r['id'] for r in self.store.snapshot_context(limit=6, today=today)['records']]
+        self.assertEqual(order, ['vergi', 'kasko', 'dis', 'kargo', 'yeni-not', 'eski-not'])
+        self.assertEqual(order[:4], [r['id'] for r in self.store.due_tasks_context(today=today)['records']])
+
     def test_scoped_and_automatic_queries_rank_relevance_before_due_date(self):
         import beyin_v3_passage as passage
         self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')
