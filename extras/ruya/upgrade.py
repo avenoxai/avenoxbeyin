@@ -107,19 +107,41 @@ def swap(target, source, expected, replacement):
     stage = target.parents[1] / (".ruya-stage-" + tag)
     if stage.parent.resolve() != stage.parent:
         raise ValueError("unsafe staging directory")
-    shutil.copytree(source, stage)
-    if files(stage) != replacement or files(target) != expected:
-        raise RuntimeError("content changed")
-    target.rename(backup)
     try:
-        if files(backup) != expected:
-            raise RuntimeError("source changed during upgrade")
-        stage.rename(target)
+        shutil.copytree(source, stage)
+        if files(stage) != replacement or files(target) != expected:
+            raise RuntimeError("content changed")
+        target.rename(backup)
+        try:
+            if files(backup) != expected:
+                raise RuntimeError("source changed during upgrade")
+            stage.rename(target)
+        except BaseException:
+            if not target.exists() and backup.exists():
+                backup.rename(target)
+            raise
     except BaseException:
-        if not target.exists():
-            backup.rename(target)
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
         raise
     return backup
+
+
+def _restore(target, backup, old, new):
+    """Restore a target swapped earlier in this run directly from its own backup without leaving a backup of `new`."""
+    if files(backup) != old or files(target) != new:
+        raise ValueError("custom or changed skill, keep current installation")
+    discard = target.parents[1] / (".ruya-discard-" + uuid.uuid4().hex)
+    if discard.parent.resolve() != discard.parent:
+        raise ValueError("unsafe staging directory")
+    target.rename(discard)
+    try:
+        backup.rename(target)
+    except BaseException:
+        if not target.exists() and discard.exists():
+            discard.rename(target)
+        raise
+    shutil.rmtree(discard, ignore_errors=True)
 
 
 def stage_of(backup):
@@ -209,7 +231,7 @@ def apply(vault, *, write=False, rollback=False):
             done.append((target,swap(target,source,old,new)))
     except BaseException:
         for target,backup in reversed(done):
-            swap(target,backup,new,old)
+            _restore(target,backup,old,new)
         raise
     return [str(backup) for _,backup in done]
 
