@@ -63,14 +63,11 @@ RECALL_SIDE_STATE_FILE = 'yakala-hatirla.json'
 RECALL_SIDE_SCHEMA = 1
 DEFUDDLE = 'defuddle@0.19.4'  # pinned: npx runs exactly this release
 LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
-MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
-WIN_HOTKEY = 'CTRL+ALT+B'
 STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor')
 # A new capture of the same source keeps these states: a bulk `isle` would replace `.ham/<id>.md`.
 # The user reprocesses the card by name (`yakala isle <id>`).
 DONE_STATUSES = ('cikarildi', 'islendi', 'hata')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
 
 
 class _LocalAddress(ValueError):
