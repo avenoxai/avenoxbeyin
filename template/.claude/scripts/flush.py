@@ -381,8 +381,85 @@ def _session_state_path(state_dir: Path, session_id: str) -> Path:
     return state_dir / f"flush-{key}.json"
 
 
+def _path_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_link_or_reparse(
+    path: Path,
+    path_stat: os.stat_result | None = None,
+) -> bool:
+    st = path.lstat() if path_stat is None else path_stat
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt":
+        is_junction = getattr(os.path, "isjunction", None)
+        if is_junction is not None and is_junction(path):
+            return True
+        if getattr(st, "st_file_attributes", 0) & getattr(
+            stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400
+        ):
+            return True
+    return False
+
+
+_ORIGINAL_WHICH = shutil.which
+
+
+def _find_executable(name: str, vault_root: Path | None = None) -> str | None:
+    """Resolve an executable strictly from absolute PATH entries outside cwd/vault."""
+    if shutil.which is not _ORIGINAL_WHICH:
+        return shutil.which(name)
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    try:
+        root = Path(vault_root).resolve() if vault_root is not None else None
+    except (OSError, RuntimeError):
+        root = None
+    names = [name]
+    if os.name == "nt":
+        exts = [
+            ext.strip()
+            for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+            if ext.strip()
+        ]
+        if not any(name.lower().endswith(ext.lower()) for ext in exts):
+            names = [name + ext for ext in exts]
+    for entry in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if (
+            not entry
+            or not os.path.isabs(entry)
+            or (os.name == "nt" and not os.path.splitdrive(entry)[0])
+        ):
+            continue
+        for candidate in names:
+            full = os.path.join(entry, candidate)
+            try:
+                if not os.path.isfile(full) or not os.access(full, os.X_OK):
+                    continue
+                real = Path(full).resolve()
+                folder = Path(entry).resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if cwd is not None and folder == cwd:
+                continue
+            if root is not None and (
+                _path_within(real, root) or _path_within(folder, root)
+            ):
+                continue
+            return full
+    return None
+
+
 def _run_claude(prompt: str, vault_root: Path) -> tuple[str | None, str | None]:
-    claude = shutil.which("claude")
+    claude = _find_executable("claude", vault_root)
     if claude is None:
         return None, "claude-cli-missing"
 
@@ -436,7 +513,7 @@ def _run_antigravity(
     prompt: str,
     vault_root: Path,
 ) -> tuple[str | None, str | None]:
-    agy = shutil.which("agy")
+    agy = _find_executable("agy", vault_root)
     if agy is None:
         return None, "antigravity-cli-missing"
 
@@ -638,7 +715,7 @@ def maybe_trigger_compile(
     if daily_dir.exists():
         daily_stat = daily_dir.lstat()
         if (
-            stat.S_ISLNK(daily_stat.st_mode)
+            _is_link_or_reparse(daily_dir, daily_stat)
             or not stat.S_ISDIR(daily_stat.st_mode)
         ):
             raise ValueError("unsafe-daily-directory")
@@ -650,7 +727,7 @@ def maybe_trigger_compile(
     changed_earlier = False
     for path in daily_paths:
         path_stat = path.lstat()
-        if stat.S_ISLNK(path_stat.st_mode) or not stat.S_ISREG(path_stat.st_mode):
+        if _is_link_or_reparse(path, path_stat) or not stat.S_ISREG(path_stat.st_mode):
             raise ValueError(f"unsafe-daily-source:{path.name}")
         if ingested.get(path.name) != _sha256(path):
             if path.name == today_name:
