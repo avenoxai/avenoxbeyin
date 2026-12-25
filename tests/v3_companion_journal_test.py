@@ -6,6 +6,7 @@ import sys
 import unittest
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))  # the excerpt reads dates with beyin_v3_compact
 spec = importlib.util.spec_from_file_location('beyin_v3_companion_excerpt',
                                               ROOT / 'template/.claude/scripts/beyin_v3_companion.py')
 companion = importlib.util.module_from_spec(spec)
@@ -32,6 +33,17 @@ class JournalExcerptTest(unittest.TestCase):
                     self.assertIn('LATEST_ENTRY', excerpt)
                     self.assertNotIn('OLDER_ENTRY', excerpt)
                     self.assertNotIn('ANCIENT_ENTRY', excerpt)
+
+    def test_written_and_dotted_dates_order_the_journal_and_the_cards(self):
+        for days in (('25 Aralık 2026', '9 Aralık 2026'), ('25.12.2026', '09.12.2026'), ('2026-12-25', '9 December 2026')):
+            for order in (1, -1):
+                with self.subTest(days=days, order=order):
+                    entries = [f'## {days[0]} · bugün\nLATEST_ENTRY\n', f'## {days[1]} · eski\nOLDER_ENTRY\n'][::order]
+                    excerpt = companion.excerpt('Journal.md', '# Journal\n' + ''.join(entries))
+                    self.assertIn('LATEST_ENTRY', excerpt)
+                    self.assertNotIn('OLDER_ENTRY', excerpt)
+            cards = f'# Son oturum\n\n## {days[0]} 10:00 · yeni\nLATEST_CARD\n\n## {days[1]} 09:00 · eski\nOLDER_CARD\n'
+            self.assertNotIn('OLDER_CARD', companion.latest_handoff(cards))
 
     def test_first_journal_entry_is_selected_after_a_bom(self):
         latest = '## 2026-09-18\nLATEST_ENTRY\n'
