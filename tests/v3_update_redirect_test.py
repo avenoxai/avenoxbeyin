@@ -19,11 +19,10 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import INSTALLER, ROOT, changed_runtime_release, install, isolated_env
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, changed_runtime_release, install, isolated_env
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 ORIGINAL_RESOLVE = Path.resolve
@@ -40,7 +39,7 @@ def load(path, name):
 class RedirectedChildrenTest(unittest.TestCase):
     def setUp(self):
         self.updater = load(MODULE, 'beyin_v3_update_redirect_test_subject')
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-update-redirect-')
+        self.tmp = ScratchDirectory(prefix='v3-update-redirect-')
         self.addCleanup(self.tmp.cleanup)
         # Resolve the fixture base first so the only alias under test is the faked one.
         self.base = ORIGINAL_RESOLVE(Path(self.tmp.name))

@@ -5,17 +5,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, build_package, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env, run_installer, run_python
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 
 
 class ComponentExclusionTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="v3-component-exclusion-")
+        self.tmp = ScratchDirectory(prefix="v3-component-exclusion-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / "Örnek Vault"
@@ -24,9 +23,7 @@ class ComponentExclusionTest(unittest.TestCase):
         self.env = isolated_env(self.base / "home")
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, str(ROOT / "scripts/install_v3.py"),
-                               "--vault", str(self.vault), "--state", str(self.state), *args],
-                              cwd=ROOT, env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        return run_installer(self.vault, self.state, self.env, *args, timeout=120, text=True)
 
     def manifest(self):
         return json.loads((self.state / "v3-install.json").read_text(encoding="utf-8"))

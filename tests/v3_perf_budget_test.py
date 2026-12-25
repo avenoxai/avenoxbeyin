@@ -6,12 +6,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from v3_package_helpers import clean_environ, inherited_env, install, isolated_env
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install, isolated_env
 
 N = 60
 CONSTANT_SLACK = 10  # Fixed companion sources and hook bookkeeping, not per-note work.
@@ -106,7 +105,7 @@ class PerfBudgetTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        temporary = tempfile.TemporaryDirectory(prefix='v3-perf-budget-')
+        temporary = ScratchDirectory(prefix='v3-perf-budget-')
         cls.addClassCleanup(temporary.cleanup)
         cls.fixtures = []
         for count in cls.sizes:

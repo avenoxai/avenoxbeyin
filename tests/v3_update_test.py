@@ -8,7 +8,6 @@ import subprocess
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -16,7 +15,8 @@ from unittest.mock import patch
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import ROOT, build_package, changed_runtime_release, clean_environ, install, isolated_env, rewrite_zip, snapshot, run_python
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, changed_runtime_release, clean_environ,
+                                 install, isolated_env, rewrite_zip, run_python, snapshot)
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -39,7 +39,7 @@ def writable(path):
 class OfflineUpdateTest(unittest.TestCase):
     def setUp(self):
         self.module = load_updater()
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-update-test-')
+        self.tmp = ScratchDirectory(prefix='v3-update-test-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Synthetic Vault Ölçüm'
@@ -94,7 +94,10 @@ class OfflineUpdateTest(unittest.TestCase):
             archive.extractall(package)
         config = self.vault / '.codex/config.toml'
         config.write_bytes(b'model = "m"\n' + config.read_bytes())
-        before = snapshot(self.vault)
+        
+        def files():  # without the compiled modules that the helper adds to a first installation
+            return {name: value for name, value in snapshot(self.vault).items() if '__pycache__' not in name}
+        before = files()
         for case, updated, lost in (('stamp and a shared file after the update', True, ('.beyin-version', '.codex/config.toml')),
                                     ('stamp before it', False, ('.beyin-version',)),
                                     ('runtime folder and stamp before it', False, ('.beyin-version', '.claude'))):
@@ -113,7 +116,7 @@ class OfflineUpdateTest(unittest.TestCase):
                 self.assertEqual((backup['from_version'], backup['to_version']), ('3.0.0', '3.0.1'))
                 self.assertEqual(self.module.rollback(self.vault, self.state),
                                  {'status': 'rolled_back', 'version': '3.0.0'})
-                self.assertEqual(snapshot(self.vault), before)
+                self.assertEqual(files(), before)
 
     def test_retry_interrupted_rollback_finishes_original_rollback(self):
         core = self.vault / '.claude/scripts/beyin_v3.py'

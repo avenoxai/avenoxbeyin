@@ -4,11 +4,10 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 if str(SCRIPTS) not in sys.path:
@@ -19,7 +18,7 @@ import beyin_v3_references as references
 
 class ReferenceDiscoveryTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-reference-discovery-')
+        tmp = ScratchDirectory(prefix='v3-reference-discovery-')
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name).resolve() / 'vault'
         self.vault.mkdir()
@@ -260,7 +259,7 @@ class ReferenceDiscoveryTest(unittest.TestCase):
 @unittest.skipIf(os.name == 'nt', 'POSIX directory permissions required')
 class InstalledReferenceDiscoveryTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-reference-discovery-installed-')
+        tmp = ScratchDirectory(prefix='v3-reference-discovery-installed-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'

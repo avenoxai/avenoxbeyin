@@ -4,11 +4,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 import zipfile
 
-from v3_package_helpers import inherited_env, without_hook_client, without_hook_clock
+from v3_package_helpers import (ScratchDirectory, inherited_env, run_installer, without_hook_client,
+                                    without_hook_clock)
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 COMPANION = '🔮 850-Companion'
@@ -16,7 +16,7 @@ COMPANION = '🔮 850-Companion'
 
 class CompanionTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='companion-regression-')
+        self.tmp = ScratchDirectory(prefix='companion-regression-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Örnek Beyin'; self.vault.mkdir()
@@ -33,7 +33,9 @@ class CompanionTest(unittest.TestCase):
 
     def install(self):
         # These upgrade fixtures intentionally start from the synthetic 3.0.0 release.
-        return self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--version', '3.0.0')
+        result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', cwd=self.vault, timeout=40, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def sync(self):
         return self.run_cli(ROOT / 'scripts/beyin_v3.py', '--vault', self.vault, '--state', self.state, 'sync')

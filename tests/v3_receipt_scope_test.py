@@ -5,17 +5,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, isolated_path
+from v3_package_helpers import ScratchDirectory, inherited_env, isolated_path, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReceiptScopeTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-receipt-scope-')
+        tmp = ScratchDirectory(prefix='v3-receipt-scope-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault = self.root / 'Synthetic Vault'
@@ -28,9 +27,7 @@ class ReceiptScopeTest(unittest.TestCase):
                                  APPDATA=str(self.home / 'appdata'), LOCALAPPDATA=str(self.home / 'local'),
                                  PATH=isolated_path(Path(sys.executable).parent), BEYIN_V3_NO_SPAWN='1',
                                  PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1')
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault',
-                                 str(self.vault), '--state', str(self.state)], env=self.env,
-                                text=True, capture_output=True, timeout=60)
+        result = run_installer(self.vault, self.state, self.env, timeout=60, text=True, errors='replace')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
 

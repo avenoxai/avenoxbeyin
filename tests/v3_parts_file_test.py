@@ -10,11 +10,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
 from v3_install_resume_epilogue_test import INTERRUPT
-from v3_package_helpers import INSTALLER, ROOT, build_package, inherited_env, isolated_env, run_python
+from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, build_package, inherited_env, isolated_env,
+                                run_installer, run_python)
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_parts as parts  # noqa: E402
@@ -56,7 +56,7 @@ def all_files(root):
 
 class ReaderTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-parts-file-')
+        tmp = ScratchDirectory(prefix='v3-parts-file-')
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name).resolve()
         self.path = self.vault / parts.PARTS_FILE
@@ -195,7 +195,7 @@ class InstalledVaultTest(unittest.TestCase):
     """A real install, a hook turn and the worker, with the file written before or after."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-parts-file-installed-')
+        tmp = ScratchDirectory(prefix='v3-parts-file-installed-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault, self.state = self.base / 'Örnek Kasa', self.base / 'state'
@@ -213,7 +213,7 @@ class InstalledVaultTest(unittest.TestCase):
         return (self.vault / parts.PARTS_FILE).read_bytes()
 
     def install(self):
-        done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state], ROOT, self.env)
+        done = run_installer(self.vault, self.state, self.env)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
 
@@ -676,7 +676,7 @@ class HookPathTest(unittest.TestCase):
         # One snapshot per drain. The synchronous hook uses the same reader only with a file.
         from unittest.mock import patch
         from beyin_v3_preferences import receipt_gate_enabled
-        with tempfile.TemporaryDirectory() as tmp, patch.object(parts, 'read_switches', wraps=parts.read_switches) as read:
+        with ScratchDirectory() as tmp, patch.object(parts, 'read_switches', wraps=parts.read_switches) as read:
             self.assertTrue(receipt_gate_enabled(tmp))
             read.assert_not_called()
             (Path(tmp) / parts.PARTS_FILE).write_text('{broken')

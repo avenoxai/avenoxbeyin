@@ -9,12 +9,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, install, isolated_env
+from v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env
 from v3_perf_budget_test import installed_runtime
 
 PARTS = {'version': 1, 'parts': {'hooks/claude': 'replaced', 'hooks/codex': 'replaced'}}
@@ -24,7 +23,7 @@ ROUNDS = 4
 
 class ReplacedHooksWarmTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-hook-run-warm-')
+        tmp = ScratchDirectory(prefix='v3-hook-run-warm-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'

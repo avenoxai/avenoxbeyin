@@ -6,15 +6,15 @@ This is not an evaluation of an agent's ability to infer those choices from chat
 import hashlib
 import json
 from pathlib import Path
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot, warm_installed_runtime
+from v3_package_helpers import (ScratchDirectory, install, isolated_env, patient_hook, run_python, snapshot,
+                                 warm_installed_runtime)
 
 
 class LearningJourneyTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix='v3-learning-journey-')
+        directory = ScratchDirectory(prefix='v3-learning-journey-')
         self.addCleanup(directory.cleanup)
         root = Path(directory.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'

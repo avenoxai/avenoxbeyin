@@ -6,11 +6,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 from datetime import datetime, timezone
-from v3_package_helpers import isolated_env, patient_hook
+from v3_package_helpers import ScratchDirectory, isolated_env, patient_hook, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -21,7 +20,7 @@ from beyin_v3_projections import is_receipt_view_conflict
 
 class ReceiptProjectionConflictTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-proj-test-')
+        self.tmp = ScratchDirectory(prefix='beyin-proj-test-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'vault'
@@ -382,8 +381,7 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         self.assertFalse(is_receipt_view_conflict({'kind': 'receipt_view_conflict', 'source': 'notes/source.md'}))
 
     def test_installed_cli_and_hook_deliver_turkish_source_with_preserved_view(self):
-        installed = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                    '--state', str(self.state)], env=self.env, capture_output=True, text=True, timeout=60)
+        installed = run_installer(self.vault, self.state, self.env, timeout=60, text=True, errors='replace')
         self.assertEqual(installed.returncode, 0, installed.stderr)
         note = self.vault / 'Paylaşım/Özet.md'
         note.parent.mkdir()

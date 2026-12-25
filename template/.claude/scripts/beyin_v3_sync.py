@@ -856,6 +856,8 @@ class SyncEngine:
         # refresh is True for a homepage refresh write, not the write the caller asked for (#771 item 4).
         self.writes = None  # enabled only for the lifetime of an attributed CLI command
         with self.store._connect() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='markdown_task_revisions'").fetchone():
+                db.execute('BEGIN IMMEDIATE')  # a new index: one commit for the three statements
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS markdown_source_lookup ON markdown_sources(source)')
             db.execute('CREATE TABLE IF NOT EXISTS markdown_task_revisions(id_hash TEXT PRIMARY KEY, revision INTEGER NOT NULL)')

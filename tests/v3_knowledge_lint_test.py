@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 
 import beyin_v3 as runtime
 import beyin_v3_lint as linter
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env
 
 CLI_SPEC = importlib.util.spec_from_file_location("beyin_cli", ROOT / "scripts/beyin_v3.py")
 cli = importlib.util.module_from_spec(CLI_SPEC)
@@ -24,7 +24,7 @@ CLI_SPEC.loader.exec_module(cli)
 
 class KnowledgeLintTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = ScratchDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.vault = Path(self.tmp.name) / "vault"
         self.vault.mkdir()

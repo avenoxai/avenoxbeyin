@@ -3,11 +3,10 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
-from v3_package_helpers import clean_environ, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -18,7 +17,7 @@ from beyin_v3_sync import SyncEngine
 
 class LearningReviewTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = ScratchDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault = self.root / 'Sınama'

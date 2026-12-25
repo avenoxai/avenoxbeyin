@@ -3,10 +3,9 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -105,7 +104,7 @@ class StatelessResolutionLimitsTest(unittest.TestCase):
 
 class InstalledSupersedesDiagnosticsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-supersedes-diagnostic-')
+        self.tmp = ScratchDirectory(prefix='v3-supersedes-diagnostic-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault, self.state = root / 'vault', root / 'state'

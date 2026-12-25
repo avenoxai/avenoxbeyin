@@ -12,12 +12,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from v3_hook_reconcile_test import decoded_command
-from v3_package_helpers import inherited_env, install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -39,7 +38,7 @@ def load_cli():
 
 class SourceCliErrorTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='v3-error-reporting-')
+        temp = ScratchDirectory(prefix='v3-error-reporting-')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -205,7 +204,7 @@ class SourceCliErrorTest(unittest.TestCase):
 
 class SettingsFileErrorTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='v3-settings-error-')
+        temp = ScratchDirectory(prefix='v3-settings-error-')
         self.addCleanup(temp.cleanup)
         self.vault = Path(temp.name)
 
@@ -233,7 +232,7 @@ class RuntimeReaderErrorTest(unittest.TestCase):
     """The bridge and the Hermes plugin read .beyin-runtime.json themselves; a broken file is named."""
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='v3-runtime-reader-')
+        temp = ScratchDirectory(prefix='v3-runtime-reader-')
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
         self.vault, self.project = root / 'Beyin Kasası', root / 'Proje Örnek'
@@ -325,7 +324,7 @@ class RuntimeReaderErrorTest(unittest.TestCase):
 class InstalledEntryErrorTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-entry-errors-')
+        tmp = ScratchDirectory(prefix='v3-entry-errors-')
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
         cls.vault, cls.state = cls.root / 'vault', cls.root / 'state'

@@ -5,11 +5,10 @@ import os
 import stat
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('v3_learning_resolution_evaluator', ROOT / 'scripts/evaluate_v3.py')
@@ -22,7 +21,7 @@ from beyin_v3_sync import SyncEngine
 
 class LearningResolutionErrorsTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = ScratchDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'

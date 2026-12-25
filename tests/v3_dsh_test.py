@@ -6,16 +6,15 @@ taninmasini ve eski surumlerle okunabilir makbuz yazimini dogrular.
 import json
 from contextlib import closing
 from pathlib import Path
-import tempfile
 import sqlite3
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 
 class DshClientTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-dsh-')
+        self.tmp = ScratchDirectory(prefix='v3-dsh-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'Beyin Test'

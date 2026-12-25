@@ -4,10 +4,9 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 
 class PrivateMetadataTriageTest(unittest.TestCase):
@@ -16,7 +15,7 @@ class PrivateMetadataTriageTest(unittest.TestCase):
         # UTC yesterday stays inside the seven-day digest window in every local zone.
         # Use it for private fixtures too: age must never mask a privacy regression.
         cls.recent_date = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-triage-private-')
+        cls.tmp = ScratchDirectory(prefix='beyin-triage-private-')
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
         cls.vault.mkdir()

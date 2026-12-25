@@ -7,10 +7,9 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import build_package, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -44,7 +43,7 @@ def _create_openbot_db(db_path: Path, agents: list[dict]) -> None:
 
 class OpenBotClientContractTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-openbot-')
+        self.tmp = ScratchDirectory(prefix='v3-openbot-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'Beyin Ölçüm Vault'

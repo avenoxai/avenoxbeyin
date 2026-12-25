@@ -3,10 +3,9 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import tempfile
 import unittest
 
-from v3_package_helpers import build_package, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 # The default block exactly as 3.20.0 installed it: what a shared vault brings from the other machine.
@@ -17,7 +16,7 @@ ABOVE, BELOW = '# Kendi kurallar\u0131m\n\n'.encode(), '\n\n\u0130mza: Defne\n'.
 
 class ReleasedAgentsBlockTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-released-block-')
+        tmp = ScratchDirectory(prefix='v3-released-block-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'

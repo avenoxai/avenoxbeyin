@@ -2,10 +2,9 @@
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, patient_hook, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -14,7 +13,7 @@ COMPANION = '🔮 850-Companion'
 
 class DoctorProjectRuleQueryTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-doctor-proj-query-')
+        self.tmp = ScratchDirectory(prefix='v3-doctor-proj-query-')
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
         self.vault = base / 'vault'

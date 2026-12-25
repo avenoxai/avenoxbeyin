@@ -6,10 +6,9 @@ A Threads.md with two `modified` lines never opened, and the only word about it 
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, patient_hook, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, patient_hook, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -46,7 +45,7 @@ class ParserTest(unittest.TestCase):
 
 class InstalledTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-repeated-field-')
+        tmp = ScratchDirectory(prefix='v3-repeated-field-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
