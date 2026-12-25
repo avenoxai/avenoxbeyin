@@ -402,6 +402,15 @@ def _refuse_open_fence(above, heading):
                            "No Threads step of this request was written")
 
 
+def _heading_line(content, starts, heading):
+    """The heading line as the file spells it: exactly as asked, else one that differs only in NFC/NFD."""
+    lines = [content[pos:].split("\n", 1)[0].rstrip("\r \t") for pos in starts]
+    asked = f"### {heading}"
+    same = unicodedata.normalize("NFC", asked)
+    return asked if asked in lines else next(
+        (line for line in lines if unicodedata.normalize("NFC", line) == same), asked)
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
@@ -438,10 +447,8 @@ def _prepare_threads(content, threads, session):
                 replayed = True
                 continue
             starts = _line_headings(content, 3)
-            target_heading = f"### {unicodedata.normalize('NFC', heading)}"
-            heading_line = re.compile(r"### [^\r\n]*\r?\n?")
-            matches = [match for start in starts if (match := heading_line.match(content, start))
-                       and unicodedata.normalize("NFC", match.group(0).rstrip("\r\n \t")) == target_heading]
+            pattern = re.compile(re.escape(_heading_line(content, starts, heading)) + r"[ \t]*(?:\r?\n|\Z)")
+            matches = [match for start in starts if (match := pattern.match(content, start))]
             if len(matches) > 1:
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
@@ -454,8 +461,7 @@ def _prepare_threads(content, threads, session):
                 # A step outside what the opening shows, as under a closed or parked heading,
                 # would be reported written yet never seen. The user closed or parked that
                 # thread, so it is not reopened here either.
-                if not any(unicodedata.normalize("NFC", shown[start:].split("\n", 1)[0].rstrip("\r \t"))
-                           == target_heading for start in headings(shown, 3)):
+                if not any(pattern.match(shown, start) for start in headings(shown, 3)):
                     raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
                                        "the opening shows (e.g. under Closed Threads or Beklemede); "
                                        "no Threads step of this request was written")
@@ -538,10 +544,9 @@ def _changed_topics(content, threads):
         if old and item.get("new"):
             at = content.find(old.replace("\r\n", "\n").replace("\r", "\n").replace("\n", newline))
         else:
-            target_heading = f"### {unicodedata.normalize('NFC', heading)}"
+            line = _heading_line(content, starts, heading)
             at = next((pos for pos in starts if heading and
-                       unicodedata.normalize("NFC", content[pos:].split("\n", 1)[0].rstrip("\r \t"))
-                       == target_heading), -1)
+                       content[pos:].split("\n", 1)[0].rstrip("\r \t") == line), -1)
         topics.append(None if at < 0 else content[max((pos for pos in starts if pos <= at), default=0):
                                                   min((pos for pos in starts if pos > at), default=None)].rstrip())
     return topics
