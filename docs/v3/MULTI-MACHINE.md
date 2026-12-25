@@ -718,7 +718,9 @@ Replay kuralları:
 - `note_update` normal not yazıcısını kullanır; kaynağın tam SHA-256'sı tutmazsa orijinal
   değişmez ve özel olarak oluşturulan benzersiz bir `.sync-conflict-*.md` kopyası açılır
   (`sync` bunu uyarı olarak gösterir, indekslemez). Verilmeyen metadata korunur
-  (`visibility`, `project` dahil). Açık sır süzgeci hem güncellemeye hem kopyaya uygulanır.
+  (`visibility`, `project` dahil). Yeni metin, mevcut gövdenin satır sonlarını kullanır.
+  Gövdede satır sonu yoksa üstbilgideki CRLF veya LF biçimi kullanılır.
+  Açık sır süzgeci hem güncellemeye hem kopyaya uygulanır.
   Kopya, notun gizlilik alanlarını (`visibility: private`, `trust: untrusted`,
   `remote_allowed: false`, kısıtlayıcı `sensitivity`) taşır: kuyruk kaydı bunları kuyruğa
   alındığı anda saklar, not sonradan taşınsa ya da silinse de en kısıtlayıcı değer geçerlidir.
