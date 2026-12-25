@@ -226,7 +226,7 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="makine okunur çıktı")
     parser.add_argument("--vault", default="", help="kasa kökü; verilirse kasa köküne yazma denenir")
     args = parser.parse_args(argv)
-    vault = os.path.abspath(args.vault) if args.vault else ""
+    vault = os.path.abspath(os.path.expanduser(args.vault)) if args.vault else ""
 
     # Tool lookups and probes run from a neutral folder, never from the vault the agent sits in.
     try:
