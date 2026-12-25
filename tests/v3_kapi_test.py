@@ -552,6 +552,19 @@ class LinkTest(Base):
         Path(nfc).mkdir()
         self.assertEqual(kapi._same_place(nfc, nfd), os.path.exists(nfd))
 
+    def test_a_folder_named_in_finder_keeps_its_turkish_letters(self):
+        # Finder stores ğ as g and a combining mark; the mark was dropped and the project got another name.
+        import unicodedata
+        for typed in ('Ödeme Çizgisi', 'İğne Şube', 'ığüşöç'):
+            finder = unicodedata.normalize('NFD', typed)
+            folder = git_init(self.root / 'finder' / finder)
+            with self.subTest(typed=typed):
+                result = kapi.link(self.vault, self.state, folder, confirm=self.answer('yes'))
+                self.assertEqual(ascii(result['project']), ascii(typed))
+                self.assertIn('proje adı: ' + typed + '\n', self.shown[-1])
+                self.assertEqual(kapi._name(finder), typed)  # --ad pasted in this form too
+                self.assertEqual(bridge.origin({'cwd': str(folder)}, 'claude', self.vault)['project'], typed)
+
     def test_confirmed_link_keeps_volume_uuid_in_registry_after_device_number_changes(self):
         uuid = 'a' * 32
         with patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):

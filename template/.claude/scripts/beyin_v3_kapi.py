@@ -221,7 +221,8 @@ def _vault_owned(folder, vault):
 
 
 def _name(text):
-    clean = ''.join(c for c in str(text) if c.isalnum() or c in ' ._-').strip()[:NAME_LIMIT].strip()
+    # Composed first: Finder stores ğ as g and a separate mark, which is not alphanumeric and would be dropped.
+    clean = ''.join(c for c in _nfc(str(text)) if c.isalnum() or c in ' ._-').strip()[:NAME_LIMIT].strip()
     return clean or 'proje'
 
 

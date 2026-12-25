@@ -235,7 +235,8 @@ def origin(payload, harness, vault=None):
         from beyin_v3_projects import resolve_active_project
         name = resolve_active_project(vault, cwd)
     if not name:
-        name = ''.join(c for c in cwd.name if c.isalnum() or c in ' ._-')[:80] or 'project'
+        # Composed first, as Kapı names a folder: a separate mark is not alphanumeric and would be dropped.
+        name = ''.join(c for c in unicodedata.normalize('NFC', cwd.name) if c.isalnum() or c in ' ._-')[:80] or 'project'
     return dict(project=name, project_id=hashlib.sha256(str(cwd).encode()).hexdigest()[:24])
 
 
