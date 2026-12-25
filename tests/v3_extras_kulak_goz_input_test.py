@@ -205,6 +205,25 @@ class MediaInputOfflineTest(unittest.TestCase):
         self.assertEqual({(k, b, a, e) for k, b, a, e in fake.tail_probes},
                          {(str(self.source), "mov", "v:0", 225.0), (str(self.source), "mov", "a:0", 225.0)})
 
+    def test_decoder_warnings_after_the_json_do_not_hide_the_answer(self):
+        fake = FakeMedia(self.source, format_name="mpegts", gap_slices=(2,))
+        probe = fake.calistir
+
+        def calistir(komut, zaman_asimi=60):
+            code, text = probe(komut, zaman_asimi)
+            return code, text + "\n[h264 @ 0x1] non-existing PPS 0 referenced\n[h264 @ 0x1] {no frame!}\n"
+
+        fake.calistir = calistir
+        code, _, err = run_main(["hazirla", str(self.source), "--is", str(self.root / "is"), "--tur", "video"], fake)
+        self.assertEqual(code, 0, err)
+        plan = json.loads((self.root / "is" / "video" / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(plan["sure"], 500.0)
+        self.assertEqual([d["no"] for d in plan["dilimler"]], [1, 3])  # the empty second slice is still seen as empty
+        for text in ("", "[h264 @ 0x1] no frame!\n", "{", "[]"):
+            with self.subTest(text=text), patch.object(kg, "ffmpeg_gerekli", return_value=("f", "p")), \
+                    patch.object(kg, "calistir", return_value=(0, text)), self.assertRaises(kg.Hata):
+                kg.kaynak_bilgisi(self.source)
+
     def raw_audio(self, packets, duration="726.4", source_format="mp3"):
         """A raw audio source whose length ffprobe can only guess, prepared once; (plan, output, probes)."""
         fake = FakeMedia(self.source, format_name=source_format, duration=duration)
@@ -523,6 +542,18 @@ class MediaInputFfmpegTest(unittest.TestCase):
                                        str(work / tur / last["dosya"])], capture_output=True, text=True,
                                       timeout=120, stdin=subprocess.DEVNULL, env=inherited_env())
                 self.assertGreater(int(done.stdout.strip().splitlines()[0]), 0, done.stderr)
+
+    def test_a_broadcast_recording_that_starts_between_key_frames_is_read(self):
+        whole, clip = self.root / "yayin.ts", self.downloads / "kayit.ts"
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=20", "-f", "lavfi", "-i", "sine=d=20",
+                    "-c:v", "libx264", "-preset", "veryfast", "-g", "100", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    str(whole))
+        data = whole.read_bytes()
+        clip.write_bytes(data[188 * (len(data) // 188 // 5):])  # the recorder was started between two key frames
+        code, err = self.prepare(clip, self.root / "is")
+        self.assertEqual(code, 0, err)
+        frames = kg.kare_cikar(clip, [10.0], self.root / "kareler")
+        self.assertTrue(Path(frames[0]["dosya"]).stat().st_size > 0)
 
     def test_an_estimated_duration_does_not_drop_the_end_of_the_recording(self):
         # Loud intro, then quiet speech: without a Xing header ffprobe guesses the length from the intro's bit rate.

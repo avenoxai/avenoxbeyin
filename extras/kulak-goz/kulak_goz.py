@@ -324,6 +324,12 @@ def calistir(komut, zaman_asimi=60):
     return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
 
 
+def ffprobe_json(cikti):
+    """ffprobe'un yazdığı JSON. calistir() stderr'i arkasına ekler: yayının ortasından başlayan bir kayıtta
+    ffprobe geçerli JSON'un yanında çözücü uyarıları da yazar, onlar okunmaz. JSON yoksa ValueError."""
+    return json.JSONDecoder().raw_decode(cikti[cikti.find("{"):])[0]
+
+
 def ffmpeg_gerekli():
     ffmpeg, ffprobe = arac("ffmpeg"), arac("ffprobe")
     if not ffmpeg or not ffprobe:
@@ -377,7 +383,7 @@ def kaynak_bilgisi(yol):
     if kod != 0:
         raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
     try:
-        veri = json.loads(cikti[cikti.find("{"):])
+        veri = ffprobe_json(cikti)
         sure = float(veri["format"]["duration"])
         bicimler = [b.strip() for b in str(veri["format"].get("format_name") or "").split(",") if b.strip()]
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -572,7 +578,7 @@ def _dilim_bos(ffprobe, dosya, tur):
     if kod != 0:
         return False
     try:
-        akislar = json.loads(cikti[cikti.find("{"):]).get("streams") or []
+        akislar = ffprobe_json(cikti).get("streams") or []
     except (ValueError, AttributeError):
         return False
     aranan = {"audio"} if tur == "ses" else {"audio", "video"}  # sesin saat görüntüsü kaynaktan gelmez
