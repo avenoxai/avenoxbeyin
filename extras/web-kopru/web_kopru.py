@@ -90,13 +90,24 @@ def _has_link_in_chain(root: Path, target: Path) -> bool:
     return False
 
 
+def _has_any_link_in_ancestors(path: Path) -> bool:
+    """Check path and every ancestor for symlinks or NTFS junctions.
+
+    On macOS, system directories /tmp, /var, and /var/tmp are symlinks to /private/*.
+    """
+    darwin_sys = ("/tmp", "/var", "/var/tmp") if sys.platform == "darwin" else ()
+    current = path
+    while True:
+        if str(current) not in darwin_sys and _is_link_or_junction(current):
+            return True
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
 def _is_out_symlink(out_path: Path) -> bool:
-    if _is_link_or_junction(out_path):
-        return True
-    parent = out_path.parent
-    if sys.platform == "darwin" and str(parent) in ("/tmp", "/var", "/var/tmp"):
-        return False
-    return _is_link_or_junction(parent)
+    return _has_any_link_in_ancestors(out_path)
 
 
 def _read_regular_bounded(path: Path, max_bytes: int = MAX_NOTE_BYTES) -> bytes:
@@ -960,7 +971,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
 
     if args.file:
         p = Path(args.file)
-        if _is_link_or_junction(p):
+        if _has_any_link_in_ancestors(p):
             print(json.dumps({"status": "error", "error": "file_symlink"}, ensure_ascii=False))
             return 1
         if not p.is_file():
@@ -969,7 +980,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
         targets.append(p)
     elif args.dir:
         d = Path(args.dir)
-        if _is_link_or_junction(d) or not d.is_dir():
+        if _has_any_link_in_ancestors(d) or not d.is_dir():
             print(json.dumps({"status": "error", "error": "invalid_dir"}, ensure_ascii=False))
             return 1
         try:
