@@ -11054,6 +11054,19 @@ def _agent_update_card(vault, job, status, reason='', **fields):
         write_card(path, meta, body)
 
 
+def _agent_queue_job(vault, state, card, job):
+    """Record the prepared job, hand it the card, then mark it queued; a crash between leaves 'preparing'."""
+    folder = _agent_job_dir(vault, state, job['id'])
+    _agent_json(folder / 'job.json', job)
+    meta = dict(card['meta'])
+    meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job['id'], ajan_oturum=job['session_id'],
+                ajan_asama='sirada', ajan_gonderildi=job['created'])
+    meta.pop('ajan_notu', None)
+    write_card(card['path'], meta, card['body'])
+    job['state'] = 'queued'
+    _agent_json(folder / 'job.json', job)
+
+
 def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=None):
     """Durable outbox, then detached wake-up. No URL/DNS/model work on the Tk thread."""
     import uuid
@@ -11115,15 +11128,7 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
             if music is not None:
                 job['music'] = music  # host-authored CLI consent, committed before worker wake-up
             _agent_validate_new_job(job)
-            folder = _agent_job_dir(vault, state, job_id)
-            _agent_json(folder / 'job.json', job)
-            meta = dict(card['meta'])
-            meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job_id, ajan_oturum=session_id,
-                        ajan_asama='sirada', ajan_gonderildi=job['created'])
-            meta.pop('ajan_notu', None)
-            write_card(card['path'], meta, card['body'])
-            job['state'] = 'queued'
-            _agent_json(folder / 'job.json', job)
+            _agent_queue_job(vault, state, card, job)
     try:
         _agent_spawn_worker(vault, state)
     except Exception as exc:
@@ -15394,16 +15399,7 @@ def _agent_batch_commit(vault, state, batch, chosen, config, created_ns):
             _agent_no_links(card['path'])
             if hashlib.sha256(card['path'].read_bytes()).hexdigest() != card['snapshot']:
                 raise ValueError('Kart gonderim sirasinda degisti: ' + card['id'])
-            job_id, session_id = job['id'], job['session_id']
-            folder = _agent_job_dir(vault, state, job_id)
-            _agent_json(folder / 'job.json', job)
-            meta = dict(card['meta'])
-            meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job_id, ajan_oturum=session_id,
-                        ajan_asama='sirada', ajan_gonderildi=job['created'])
-            meta.pop('ajan_notu', None)
-            write_card(card['path'], meta, card['body'])
-            job['state'] = 'queued'
-            _agent_json(folder / 'job.json', job)
+            _agent_queue_job(vault, state, card, job)
         batch['state'] = 'submitted'
         _agent_json(_agent_batch_path(state, batch['id']), batch)
     except Exception as exc:
