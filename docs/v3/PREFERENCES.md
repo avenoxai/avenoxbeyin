@@ -42,7 +42,7 @@ python3 beyin.py preferences --interval-minutes 30
 
 - Profil seçmek bu dört ayarı sıfırlar, sır süzgecine ve öbür ayarlara dokunmaz. Tek ayarı değiştirmek ötekileri korur; aralığı değiştirmek kapalı kontrolü açmaz.
 - Aralık bir zamanlayıcı değildir: kontrol yalnız istemci bir olay gönderince çalışır. Yeni oturum her zaman taze kontrol yapar. Son kontrol hata verdiyse aralık beklenmez.
-- Aralık yüzünden atlanan mesajda eski bilgi güncel diye sunulmaz; kısa bir tazeleme uyarısı gelir. Kontrol zamanı kaydedilemezse (dosya kilitli, disk dolu) o turun kontrolü atlanır ve uyarı nedenini söyler.
+- Aralık yüzünden kontrol atlanırsa notlar son indeksten gelir ve başına bunu söyleyen kısa bir uyarı eklenir. Kontrol zamanı kaydedilemezse (dosya kilitli, disk dolu) o turun kontrolü atlanır ve uyarı nedenini söyler.
 - Karakter sınırı kancanın eklediği bağlamın tamamı içindir, token kotası değildir.
 - Bağlam ve kontrol kapalıyken de not, görev, receipt ve `context` komutları çalışır.
 - Bu kontroller model çağırmaz. Kendi kurduğun cron, LaunchAgent, Görev Zamanlayıcı ya da ücretli ajan otomasyonlarını bu ayarlar kapatmaz.
@@ -53,7 +53,7 @@ python3 beyin.py preferences --interval-minutes 30
 python3 beyin.py preferences --companion-context-chars 9500
 ```
 
-Oturum başında ve "nerede kaldık" gibi sorularda `Core`, `Kurallar`, `Last-Session`, `Threads` ve `Journal` birlikte gelir. Bu ayar o açılışa 1.000 ile 24.000 arasında ayrı bir bütçe verir; `0` yeniden `--context-chars` değerini kullanır. Öbür mesajlar `--context-chars` ile sınırlı kalır.
+Oturum başında ve (`--context-mode turn` iken) "nerede kaldık" gibi sorularda `Core`, `Kurallar`, `Last-Session`, `Threads` ve `Journal` birlikte gelir. Bu ayar o açılışa 1.000 ile 24.000 arasında ayrı bir bütçe verir; `0` yeniden `--context-chars` değerini kullanır. Öbür mesajlar `--context-chars` ile sınırlı kalır.
 
 - **Varsayılan.** Hiçbir boyut seçilmemişse Claude Code ve Codex'te 8.000, öbür istemcilerde 5.000 karakterdir.
 - **8.000 ne zaman düşer.** Kasada `.beyin-preferences.json` oluşunca, yani profilleri ya da sır süzgecini ilk kez kaydedince açılış `--context-chars` değerine iner. Komut bunu söyler; `--companion-context-chars 8000` geri açar.
@@ -251,7 +251,7 @@ Adında `Kasa`, `Şifre`, `Parola`, `Kimlik`, `Finans`, `Müşteri`, `Vergi`, `F
 - `vault`, `wallet`, `finance`, `tax`, `invoice`, `salary`, `passport`, `keys`, `confidential`, `cüzdan`, `banka`, `pasaport`, `hassas`, `mahrem` gibi adlar kendiliğinden **dışlanmaz**. Kurulum planı (`index_scope.review`) ve `doctor` (`Gizlilik (bilgi)` satırı) böyle üst klasörleri dışlama komutuyla birlikte gösterir; karar senindir. Plan zaten atlananları `index_scope.skipped` altında sayar.
 - `doctor` çıktısı klasör adlarını içerir. Herkese açık yere yapıştırmadan önce bak.
 
-<a id="indeks-dışı-klasör-adları-indexjson"></a>
+<a id="indeks-dışı-klasör-adları-indexjson"></a><a id="indeks-dışı-klasörler"></a>
 
 ## İndeks dışı klasörler
 
@@ -293,7 +293,7 @@ python3 beyin.py sync
 | `flat` | `daily/YYYY-MM-DD.md` |
 | `off` | Yok; `knowledge/v3/outcomes.md` de üretilmez |
 
-- Kendi yazdığın günlükler, `receipts/` ve `recap` hiçbir düzende değişmez. `flat` hedefinde kendi günlüğün varsa Beyin ona yazmaz; o günü `python3 beyin.py recap --since 2026-09-28 --until 2026-09-28` ile oku.
+- Kendi yazdığın günlükler, `receipts/` ve `recap` hiçbir düzende değişmez. `flat` hedefinde kendi günlüğün varsa Beyin ona yazmaz; o günü `python3 beyin.py recap --since 2026-09-28 --until 2026-09-28 --limit 100` ile oku (`--limit` yazmazsan yalnız en yeni 20 kayıt gelir).
 - Üretilen sayfaya elle yazma. Yazdıysan korunur, `sync` ve `doctor` uyarır; `sync --recover-views` metnini `.archive/` içine alıp sayfayı yeniden üretir ([kurtarma](RUNTIME.md#receipt-görünümü-çakışması-ve-kurtarma)). `flat` düzende Obsidian günlük not eklentisi aynı dosyayı açabilir.
 - Düzen değişince eski sayfa yalnız değiştirilmemişse kaldırılır.
 - `outcomes.md` en yeni 50 receipt'i gösterir; tümü `receipts/` altında kalır.
@@ -391,7 +391,7 @@ Hepsi varsayılan olarak kapalıdır, dosya taşımaz ve bölmez; `off` ile kapa
 - **`--folder-questions`:** oturum başında, 14 gündür sessiz en çok üç üst klasör için "yazmaya değer bir not var mı" diye sorar. Yalnız klasöre ve ilk düzeyine bakar. Klasör yeniden hareketlenene kadar bir kez sorulur.
 - **`--promotion`:** düzenlenen notların yolunu makinedeki `touch-log.tsv` dosyasına yazar; `doctor` son 30 günün sıcak ve soğuk klasörlerini gösterir.
 
-Companion, hassas adlı, arşiv ve nokta klasörleri üçünden de muaftır. Şablon ve kod klasörleri klasör sorularından ve sıcak/soğuk raporundan muaftır.
+Companion, hassas adlı, arşiv ve nokta klasörleri üçünden de muaftır. Klasör soruları ve sıcak/soğuk raporu ayrıca şu üst klasörleri atlar: `notes`, `knowledge` (`🧠 500-Knowledge` dahil), `daily`, `tasks`, `receipts`, `raw`, `docs`, gelen kutusu, şablon, ek, `scripts`, `tests`. `src` gibi başka kod klasörleri atlanmaz.
 
 ### Gelen kutusu raporu
 
@@ -582,7 +582,7 @@ Runtime klasörünün yolunu `python3 beyin.py doctor --json` çıktısındaki `
 Bozuk dosya sessizce ezilmez. Geçersiz bir değer verirsen komut hiçbir şey kaydetmez.
 
 - **`.beyin-preferences.json`:** otomatik kasa bağlamı durur ve nedeni söylenir; `doctor` onarım adımını `damaged_files` altında gösterir. Dosyayı düzelt ya da `preferences --profile normal` çalıştır: eskisi `.beyin-preferences.json.invalid-<zaman>` adıyla saklanır. Eski sır süzgeci seçimi okunamazsa açık yazılır. Düzelene kadar not ve receipt yazılabilir, sır süzgeci açık sayılır.
-- **Kasadaki öbür dosyalar:** ilgisiz bir ayarı değiştirmeyi engellemezler, `settings_notices` ya da `exclusion_notice` altında adları yazılır. O ayarın kendisini değiştirmek için dosyayı düzelt ya da sil.
+- **Kasadaki öbür dosyalar:** ilgisiz bir ayarı değiştirmeyi engellemezler, `settings_notices` ya da `exclusion_notice` altında adları yazılır; bozuk `.beyin-parts.json` dosyasını yalnız `doctor` gösterir (`damaged_files`). O ayarın kendisini değiştirmek için dosyayı düzelt ya da sil.
 - **`parallel-sessions.json`, `context-dedupe.json`, `project-context.json`, `hermes-platforms.json`:** ayarı yeniden vermek onarır; bozuk dosya `.invalid-<zaman>` adıyla saklanır. Hermes'te eski listeler geri gelmez.
 - **`release-preferences.json`:** sürüm bildirimi kapalı sayılır ve düzeltene kadar **hiçbir tercih değiştirilemez**. Silersen bildirim açık hale döner; kapalı kalsın istiyorsan ardından `--update-notifications off` çalıştır.
 - **Öbür runtime ayar dosyaları:** ayar kapalı ya da varsayılan sayılır, ilgili seçenek reddedilir. Düzelt ya da sil. `index.json` için [yukarı bak](#indeks-dışı-klasörler).
