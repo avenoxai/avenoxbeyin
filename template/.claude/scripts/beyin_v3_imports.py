@@ -250,10 +250,10 @@ def _vault_findings(vault, name, shown):
     return found + ([{'code': 'name_taken', 'path': shown}] if taken else []), taken
 
 
-def review(source, name=None, vault=None):
+def review(source, name=None, vault=None, replace=False):
     """The plan of `skill-import --source <source> [--name <name>]` into vault. Reads only, never raises."""
     try:
-        return _review(source, name, vault)
+        return _review(source, name, vault, replace)
     except FAILED:  # an unforeseen file system error; its message may hold a package name, so it is dropped
         return _report(_name(str(name or ''))[0], None, 'unknown', None, [], [], [{'code': 'unreadable', 'path': None}],
                        0, False, False, True)
@@ -269,7 +269,7 @@ def _report(shown_name, taken, layout, digest, files, components, findings, tota
             'importable': importable, 'names_are_untrusted': True}
 
 
-def _review(source, name, vault):
+def _review(source, name, vault, replace):
     findings, files, components = [], [], []
     try:
         source = Path(source).expanduser().resolve()  # as import_skill: a linked source folder is followed
@@ -286,7 +286,7 @@ def _review(source, name, vault):
         findings.append({'code': 'invalid_name', 'path': shown_name})
     elif vault is not None:
         found, taken = _vault_findings(vault, name, shown_name)
-        findings += found
+        findings += [item for item in found if not (replace and item['code'] == 'name_taken')]
     layout, blocked, complete, total, digest = 'unknown', False, True, 0, hashlib.sha256()
     is_dir = _is_dir(source)
     info = _lstat(source / 'SKILL.md') if is_dir else None

@@ -3,11 +3,13 @@ import importlib.util
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 
 def module():
     spec = importlib.util.spec_from_file_location("v3_skills", ROOT / "template/.claude/scripts/beyin_v3_skills.py")
@@ -174,6 +176,40 @@ class SkillsTest(unittest.TestCase):
         for side in (".agents", ".claude", ".kiro"):
             self.assertEqual((self.vault / side / "skills/sample/SKILL.md").read_text(encoding="utf-8"), "v2")
 
+    def backups(self):
+        return [p for side in (".agents",".claude",".kiro") for p in (self.vault/side/".skill-backups").glob(".v3-backup-*")]
+    def test_replace_updates_one_skill_everywhere_and_keeps_the_old_copies(self):
+        m=module()
+        for mode in ("copy","symlink"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                self.vault=Path(tmp)/"vault";self.vault.mkdir();state=Path(tmp)/"state";new=Path(tmp)/"yeni/ornek";new.mkdir(parents=True)
+                (new/"SKILL.md").write_text("bir");(new/"eski.txt").write_text("x")
+                m.import_skill(self.vault,state,new,mode=mode);self.write(".agents","baska","dokunma");m.sync_skills(self.vault,state,mode=mode)
+                # An edit made in the vault is mirrored first and must survive in the backup.
+                self.write(".agents","ornek","bir, benim satırım")
+                if mode=="copy":
+                    with self.assertRaisesRegex(ValueError,"skill-sync"):m.import_skill(self.vault,state,new,mode=mode,replace=True)
+                    self.assertEqual(self.backups(),[])
+                m.sync_skills(self.vault,state,mode=mode);before=set(self.backups())
+                (new/"SKILL.md").write_text("iki");(new/"eski.txt").rename(new/"yeni.txt")
+                linked=(self.vault/".claude/skills/ornek").is_symlink()
+                result=m.import_skill(self.vault,state,new,mode=mode,replace=True)
+                self.assertEqual((result["conflicts"],result["synced"]),([],["baska","ornek"]))
+                for side in (".agents",".claude",".kiro"):
+                    folder=self.vault/side/"skills/ornek"
+                    self.assertEqual({p.name:p.read_text() for p in folder.iterdir()},{"SKILL.md":"iki","yeni.txt":"x"})
+                    self.assertEqual((self.vault/side/"skills/baska/SKILL.md").read_text(encoding="utf-8"),"dokunma")
+                kept=set(self.backups())-before
+                self.assertEqual(len(kept),1 if linked else 3)
+                for backup in kept:self.assertEqual((backup/"SKILL.md").read_text(encoding="utf-8"),"bir, benim satırım")
+                again=set(self.backups());m.import_skill(self.vault,state,new,mode=mode,replace=True)
+                self.assertEqual(set(self.backups()),again)  # the same folder twice makes no backup
+    def test_replace_refuses_a_missing_skill_and_the_ones_beyin_ships(self):
+        m=module();source=Path(self.tmp.name)/"kaynak";source.mkdir();(source/"SKILL.md").write_text("iki")
+        with self.assertRaisesRegex(ValueError,"kurulu bir skill yok"):m.import_skill(self.vault,self.state,source,replace=True)
+        shipped=self.write(".agents","beyin","ürün")
+        with self.assertRaisesRegex(ValueError,"beyin.py update"):m.import_skill(self.vault,self.state,source,name="beyin",replace=True)
+        self.assertEqual((shipped.read_text(encoding="utf-8"),self.backups()),("ürün",[]))
     def test_import_skill_after_full_removal_without_intermediate_sync_succeeds(self):
         m = module()
         src1 = Path(self.tmp.name) / "src-v1"

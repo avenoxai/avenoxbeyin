@@ -2792,6 +2792,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     skill = sub.add_parser("skill-import", help="Import one explicitly chosen skill directory")
     skill.add_argument("--source", type=Path, required=True)
     skill.add_argument("--name")
+    skill.add_argument("--replace", action="store_true",
+                       help="Update the installed skill of this name from the folder; every old copy stays in .skill-backups")
     skill.add_argument("--plan", action="store_true",
                        help="Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing")
     ingest = sub.add_parser("ingest", help="Ingest one JSON record or a JSON list")
@@ -4415,14 +4417,21 @@ def main(argv=None, return_result=False, outside_check=True):
         elif skill_plan:
             _ensure_scripts_path()
             import beyin_v3_imports as imports
-            result = imports.review(args.source, name=args.name, vault=vault)
+            result = imports.review(args.source, name=args.name, vault=vault, replace=args.replace)
         elif args.command == "skill-import":
             # The import mirrors every skill across the roots, the user's own too: not while that part is off.
             if skill_mirror_stopped(vault) == 'off':
                 raise ValueError('jobs/skill-mirror .beyin-parts.json ile kapalı; skill-import bütün skill '
                                  'köklerini eşitlediği için hiçbir şey yazılmadı. Skill klasörünü kendiniz '
                                  'kopyalayın ya da parçayı açın.')
-            result = load_skills().import_skill(vault, state, args.source, name=args.name)
+            backups, folders = skill_backups(vault), skill_folders(vault)
+            result = load_skills().import_skill(vault, state, args.source, name=args.name, replace=args.replace)
+            overwritten = skill_overwrites(vault, backups, folders, result.get('relocated_backups') or ())
+            for row in overwritten if args.replace else ():
+                if row['skill'] == (args.name or args.source.expanduser().resolve().name):
+                    row['source'] = str(args.source)
+            if overwritten:
+                result['overwritten'] = overwritten
         elif args.command == "project-scope":
             _ensure_scripts_path()
             import beyin_v3_projects as projects

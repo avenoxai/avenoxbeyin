@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import sqlite3
 import stat
 import sys
@@ -616,9 +617,21 @@ class ReadOnlyAndInstalledTest(Base):
         done = run_python(vault / 'beyin.py', ['--json', 'skill-import', '--source', ROOT / 'extras/ruya'], vault, env)
         self.assertEqual(done.returncode, 1)
         error = json.loads(done.stderr or done.stdout)
-        self.assertEqual(error, {'error': 'ValueError', 'message': 'skill name already exists'})
+        self.assertEqual((error['error'], error['message']), ('ValueError', 'skill name already exists'))
+        self.assertIn('--replace', error['hint'])
         again = json.loads(beyin('--json', 'skill-import', '--source', ROOT / 'extras/ruya', '--plan'))
         self.assertEqual((again['importable'], again['id']['taken']), (False, True))
+        newer = self.base / 'yeni/gorsel-tasarim'
+        shutil.copytree(ROOT / 'extras/gorsel-tasarim', newer)
+        (newer / 'SKILL.md').write_text('---\nname: gorsel-tasarim\ndescription: yeni\n---\n', encoding='utf-8')
+        plan = json.loads(beyin('--json', 'skill-import', '--source', newer, '--replace', '--plan'))
+        self.assertEqual((plan['importable'], plan['id']['taken']), (True, True))
+        old = tree(vault / '.agents/skills/gorsel-tasarim')
+        text = beyin('--human', 'skill-import', '--source', newer, '--replace')
+        self.assertIn('Üzerine yazıldı: .agents/skills/gorsel-tasarim (yeni içerik: ' + str(newer) + '). Eski hali: ', text)
+        backup = re.search(r'Eski hali: (\.agents/\.skill-backups/\S+)', text)[1]
+        self.assertEqual(tree(vault / backup), old)
+        self.assertIn('description: yeni', (vault / '.claude/skills/gorsel-tasarim/SKILL.md').read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':
