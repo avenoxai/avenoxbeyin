@@ -172,7 +172,10 @@ export default function (pi) {
   })
 
   pi.on("tool_result", async (event, ctx) => {
-    if (event?.isError || !WRITE_TOOLS.has(String(event?.toolName ?? ""))) return
+    const tool = String(event?.toolName ?? "")
+    if (!WRITE_TOOLS.has(tool)) return
+    // A partly applied edit is an error too, but names the files it changed; ast_edit names none.
+    if (event?.isError && tool !== "ast_edit" && !event.details?.editedPaths?.length) return
     const session = inVaultOf(ctx)
     if (session) await send(state, "PostToolUse", { session_id: session })
   })

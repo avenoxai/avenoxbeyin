@@ -23,7 +23,7 @@ OMP turn. A vault without a valid runtime file registers no hooks.
 `before_agent_start` is `UserPromptSubmit` with `event.prompt` as the prompt and is the only
 request-time injection channel, so each session's opening context is pinned for its first
 prompt, while each later prompt gets its own turn context.
-`tool_result` for the `edit`, `write` and `ast_edit` tools is `PostToolUse` unless the call failed, `session_stop` is
+`tool_result` for the `edit`, `write` and `ast_edit` tools is `PostToolUse` unless the call failed and changed no file, `session_stop` is
 `Stop`, `session_before_compact` is `PreCompact`, and `session_shutdown` is `SessionEnd`. Like
 Claude, the first prompt queues both `SessionStart` and a real `UserPromptSubmit` event.
 
