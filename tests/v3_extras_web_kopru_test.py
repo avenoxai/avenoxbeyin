@@ -152,6 +152,7 @@ class WebKopruPackTest(unittest.TestCase):
             "list fence": "# Threads\n\n## Active Threads\nAKTIF\n- ```bash\n  ls\n  ```\n\n## Closed Threads\nESKI\n",
             "two spaces": "# Threads\n\n## Active Threads\nAKTIF\n\n##  Closed Threads\nESKI\n",
             "tab": "# Threads\n\n## Active Threads\nAKTIF\n\n##\tKapanan konular\nESKI\n",
+            "to be closed": "# Threads\n\n## Kapanması gereken işler\nAKTIF\n\n## Kapanan\nESKI\n",
             "no active heading": "# Threads\n\nAKTIF\n\n## Kapananlar\nESKI\n",
         }
         for name, text in threads.items():
