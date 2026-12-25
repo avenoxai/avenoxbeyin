@@ -55,7 +55,7 @@ py -3 -I -B -X utf8 auto/runner.py view
 .\schedule.ps1 -Apply
 ~~~
 
-**start yalnız yeni araştırmada, bir kez** çalıştırılır. İlk ücretli döngüyü hemen başlatır. Başarısızsa veritabanını sıfırlamayın. status ile sonuca bakın. Merkez için view, sürekli kullanım için zamanlama adımını uygulayın. İlk yedi gün rapor aralığıdır. Sürekli modda sonraki aralıklar 48 saatte bir devam eder. Görevler oturum açıkken çalışır. Haftalık pazar 12.00, aylık kontrol her gün 12.30. Aylık rapor ilk günden itibaren başarılı olduğu ayda tekrarlanmaz. Başarısız deneme bir kez yinelenebilir. `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Get-ScheduledTaskInfo` ile doğrulayın.
+**start yalnız yeni araştırmada, bir kez** çalıştırılır. İlk ücretli döngüyü hemen başlatır. Başarısızsa veritabanını sıfırlamayın. status ile sonuca bakın. Merkez için view, sürekli kullanım için zamanlama adımını uygulayın. İlk yedi gün rapor aralığıdır. Sürekli modda sonraki aralıklar 48 saatte bir devam eder. Görevler oturum açıkken çalışır. Haftalık pazar 12.00, aylık kontrol her gün 12.30. Görevler dizüstü pildeyken de, pencere açmadan çalışır; 3.33.0 ve öncesinde kurulan görevler için `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Unregister-ScheduledTask` ile kaydı silip `.\schedule.ps1 -Apply` komutunu yineleyin. Aylık rapor ilk günden itibaren başarılı olduğu ayda tekrarlanmaz. Başarısız deneme bir kez yinelenebilir. `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Get-ScheduledTaskInfo` ile doğrulayın.
 
 ### 4. Sohbette öneri ve durdurma
 

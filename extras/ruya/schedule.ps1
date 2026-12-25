@@ -53,6 +53,9 @@ if ($env:RUYA_CONFIG) { throw 'This installer expects the default user settings 
 $cfg = Read-RuyaSettings
 if (!$Python) { $Python = (& py -3 -I -c 'import sys;print(sys.executable)') }
 $Python = (Get-Item -LiteralPath $Python).FullName
+# Tasks run without a console: closing the window that python.exe opens would stop a run half way.
+$quiet = Join-Path (Split-Path -Parent $Python) 'pythonw.exe'
+if (!(Test-Path -LiteralPath $quiet)) { $quiet = $Python }
 $plan = @()
 foreach ($job in $jobs) {
     if (!(Test-RuyaGrant $cfg $job)) { continue }
@@ -71,7 +74,7 @@ foreach ($job in $jobs) {
     $task = Get-RuyaTask $job
     if ($Enable) {
         if (!$task -or $task.State -ne 'Disabled') { continue }
-        if ($task.Actions[0].Execute -ne $Python) { throw "Inspect existing task: $name" }
+        if ($task.Actions[0].Execute -notin $quiet, $Python) { throw "Inspect existing task: $name" }
         Write-Output "Resume $name"
     } else {
         if ($task) { throw "Inspect existing task: $name" }
@@ -82,7 +85,8 @@ foreach ($job in $jobs) {
 if (!$Apply -or !$plan.Count) { return }
 & $Python -I -B -X utf8 (Join-Path $root 'kur.py') check
 if ($LASTEXITCODE) { throw 'Setup check failed' }
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 3)
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 3) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $owner -LogonType Interactive -RunLevel Limited
 foreach ($job in $plan) {
@@ -92,7 +96,7 @@ foreach ($job in $plan) {
     if (!(Test-RuyaGrant $now $job)) { Write-Warning "Skipped $($job.Name): permission withdrawn"; continue }
     if ($Enable) {
         $task = Get-RuyaTask $job
-        if ($task -and $task.State -eq 'Disabled' -and $task.Actions[0].Execute -eq $Python) {
+        if ($task -and $task.State -eq 'Disabled' -and $task.Actions[0].Execute -in $quiet, $Python) {
             Enable-ScheduledTask -InputObject $task
         }
         continue
@@ -102,6 +106,6 @@ foreach ($job in $plan) {
         'Weekly' { New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $job.When }
         'Monthly' { New-ScheduledTaskTrigger -Daily -At $job.When }
     }
-    $action = New-ScheduledTaskAction -Execute $Python -Argument $job.Arguments -WorkingDirectory $root
+    $action = New-ScheduledTaskAction -Execute $quiet -Argument $job.Arguments -WorkingDirectory $root
     Register-ScheduledTask -TaskName ('Beyin-Ruya-' + $job.Name) -Action $action -Trigger $trigger -Settings $settings -Principal $principal
 }

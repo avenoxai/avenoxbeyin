@@ -27,10 +27,12 @@ function Get-ScheduledTask($TaskName) {
     $action = @{Arguments=$argsText; Execute=$Exe; WorkingDirectory=$HOME}
     [pscustomobject]@{TaskName=$TaskName; State='Disabled'; Actions=@($action)}
 }
-function New-ScheduledTaskSettingsSet {}
+function New-ScheduledTaskSettingsSet([switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries) {
+    "battery $AllowStartIfOnBatteries $DontStopIfGoingOnBatteries" | Out-Host
+}
 function New-ScheduledTaskPrincipal {}
 function New-ScheduledTaskTrigger {}
-function New-ScheduledTaskAction {}
+function New-ScheduledTaskAction($Execute) { "action $Execute" | Out-Host }
 function Register-ScheduledTask($TaskName) { "register $TaskName" }
 function Disable-ScheduledTask($InputObject) { "disable $($InputObject.TaskName)" }
 function Enable-ScheduledTask($InputObject) { "enable $($InputObject.TaskName)" }
@@ -39,6 +41,16 @@ if ($Enable) { $opts.Enable = $true }
 if ($Disable) { $opts.Python = "$HOME\missing.exe" }
 & "$HOME\schedule.ps1" @opts
 """
+
+
+class Settings(unittest.TestCase):
+    def test_tasks_run_on_battery_and_without_a_console(self):
+        # New-ScheduledTaskSettingsSet neither starts a task on battery nor keeps one running by default.
+        text = (PACKAGE/"schedule.ps1").read_text("utf8")
+        call = text[text.index("New-ScheduledTaskSettingsSet"):text.index("$owner =")]
+        self.assertIn("-AllowStartIfOnBatteries", call)
+        self.assertIn("-DontStopIfGoingOnBatteries", call)
+        self.assertIn("New-ScheduledTaskAction -Execute $quiet ", text)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Task Scheduler")
@@ -77,6 +89,9 @@ class Schedule(unittest.TestCase):
         output = self.schedule("-Apply")
         self.assertIn("register Beyin-Ruya-Weekly", output)
         self.assertIn("register Beyin-Ruya-Monthly", output)
+        self.assertIn("battery True True", output)
+        quiet = Path(sys.executable).with_name("pythonw.exe")
+        self.assertIn(f"action {quiet if quiet.is_file() else sys.executable}", output)
         self.assertNotIn("Research", output)
 
     def test_check_cannot_expand_plan_or_keep_revoked_permissions(self):
