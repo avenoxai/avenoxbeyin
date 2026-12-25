@@ -310,32 +310,6 @@ def fit_client(harness, text):
     return _fit_client_units(harness, text, limit[0]) if limit else text
 
 
-# Instruction filenames for diagnostic import discovery (#610), from the working
-# directory up to the vault root. File references are not evidence that a particular
-# client session loaded them; they must not suppress companion source text.
-INSTRUCTION_FILES = {'claude': ('CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md')}
-# Claude Code's own @import rule (checked against the 2.1 client): an "@" at the start of a
-# Markdown text run or after white space (JavaScript's \s); the path runs to the next white
-# space or backslash, "\ " is a space, "#" starts a fragment, and only a path starting with
-# "./", "~/", "/" or one of A-Z a-z 0-9 . _ - is imported, relative to the importing file,
-# at most four hops deep. Frontmatter, code, HTML blocks, comments and link targets are not
-# scanned. An import resolving outside the working directory waits for the user's one-time
-# approval, so only imports inside it count here. Wherever the Markdown is ambiguous the
-# scan counts nothing: a repeated source costs room, a dropped one costs the rules.
-JS_SPACE = '\t\n\v\f\r    -     　﻿'
-JS_SPACE_CHARS = ''.join(chr(c) for c in (9, 10, 11, 12, 13, 32, 0xa0, 0x1680, *range(0x2000, 0x200b),
-                                          0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff))
-IMPORT = re.compile('(?<![^' + JS_SPACE + '])@((?:[^' + JS_SPACE + '\\\\]|\\\\ )+)')
-IMPORT_START = re.compile(r'~/|/.|[A-Za-z0-9._-]', re.S)
-# Characters that start other inline Markdown (tags, links, code, emphasis) can end the
-# client's text run inside the path; \x00 marks text this scan left out.
-IMPORT_UNSURE = re.compile(r'[\x00<>\[\]`*]|(?<![^\W_])_|_(?![^\W_])')
-IMPORT_TYPES = ('', '.md', '.txt', '.text')  # read as text by the client, by extension
-IMPORT_SIZE = 4 * 1024 * 1024  # bytes: the client skips a larger instruction file
-IMPORT_HOPS = 4
-IMPORT_FILES = 64
-IMPORT_READ = 200000
-IMPORT_TOTAL = 400000  # characters read across all instruction files per session start
 FRONTMATTER = re.compile(r'---\s*\n[\s\S]*?---\s*\n?')  # the client's own pattern
 MD_QUOTE = re.compile(r' {0,3}> ?')
 MD_ITEM = re.compile(r'([-*+]|(\d{1,9})[.)])(?=[ \t]|$)([ \t]*)')
@@ -349,9 +323,6 @@ MD_HTML_ENDS = ((re.compile(r'(?i)<(?:script|pre|style|textarea)(?:[\s>]|$)'),
                 (re.compile(r'<\?'), re.compile(r'\?>')),
                 (re.compile(r'<![A-Za-z]'), re.compile(r'>')))
 MD_DEFINITION = re.compile(r'\[[^\]\n]+\]:')
-# A GFM table delimiter row. The 2.1 client lexes without GFM, an older one with it, where
-# table cells are not scanned: a run holding a table counts no import.
-MD_TABLE = re.compile(r'(?m)^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$')
 MD_TAGS = (re.compile(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), re.compile(r'<[A-Za-z/!?][^<>]*>'))
 
 
@@ -369,8 +340,8 @@ def _columns(text):
 
 
 def _markdown_text(text):
-    """[(run, block)]: the Markdown paragraph and heading text of an instruction file, where
-    the client looks for @imports. Runs are separated by blank lines; a block is one
+    """[(run, block)]: the Markdown paragraph and heading text, where a receipt's learning
+    label can stand. Runs are separated by blank lines; a block is one
     paragraph, heading or list item line with its continuation lines.
 
     A line-level subset of CommonMark: frontmatter, fenced and indented code, HTML blocks,
@@ -588,110 +559,6 @@ def _visible(block):
         depth += delta[index]
         shown.append('\n' if char == '\n' else '\x00' if depth > 0 or index >= poison else char)
     return ''.join(shown), poison < len(block)
-
-
-def claude_import_paths(text):
-    """The @import paths Claude Code reads from one instruction file's text, a conservative
-    subset of its own parser: with the fragment cut and "\\ " unescaped, in file order."""
-    found, runs = [], {}
-    for run, block in _markdown_text(text):
-        runs.setdefault(run, []).append(block)
-    for blocks in runs.values():
-        if not any('@' in block for block in blocks):
-            continue
-        if any('|' in row and MD_TABLE.fullmatch(row) for block in blocks for row in block.split('\n')):
-            continue
-        for block in blocks:
-            shown, poison = _visible(block)
-            for match in IMPORT.finditer(shown):
-                target = match[1].split('#', 1)[0].replace('\\ ', ' ')
-                if not target or not IMPORT_START.match(target) or IMPORT_UNSURE.search(target):
-                    continue
-                target = target.strip(JS_SPACE_CHARS)
-                if target and target not in found:
-                    found.append(target)
-            if poison:
-                break  # a paragraph never crosses a blank line, but can cross these blocks
-    return found
-
-
-def file_key(path):
-    """One existing file through links and letter case; None when it cannot be read."""
-    try:
-        status = os.stat(path)
-        if status.st_ino:
-            return status.st_dev, status.st_ino
-        # A file system without file ids: compare the resolved spelling instead.
-        return unicodedata.normalize('NFC', str(Path(path).resolve(strict=True))).casefold()
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
-def _within(path, root):
-    parts = tuple(unicodedata.normalize('NFC', part) for part in Path(path).parts)
-    base = tuple(unicodedata.normalize('NFC', part) for part in Path(root).parts)
-    return parts[:len(base)] == base
-
-
-def client_imports(vault, harness, cwd):
-    """Diagnostic {file key: instruction file} candidates from local @path references.
-
-    This parser does not observe client delivery or evaluate effective client settings,
-    including claudeMdExcludes. Its results must not justify omitting source text or
-    claiming that it was loaded. Empty for an unknown harness or a cwd outside the vault;
-    only files inside the vault are read."""
-    names = INSTRUCTION_FILES.get(harness)
-    if not names or cwd is None:
-        return {}
-    try:
-        vault = Path(vault).resolve(strict=True)
-        cwd = Path(cwd).resolve(strict=True)
-        if not cwd.is_dir() or not _within(cwd, vault):
-            return {}
-    except (OSError, RuntimeError, ValueError):
-        return {}
-    queue = [(Path(*cwd.parts[:depth]) / name, 0, None)
-             for depth in range(len(cwd.parts), len(vault.parts) - 1, -1) for name in names]
-    loaded, read, budget = {}, set(), IMPORT_TOTAL
-    for index, (path, hop, origin) in enumerate(queue):
-        if len(read) >= IMPORT_FILES or index >= IMPORT_FILES * 8:
-            break  # bounded work at every SessionStart, whatever the files say
-        key = file_key(path)
-        try:
-            real = path.resolve(strict=True)
-            if key is None or not real.is_file() or real.stat().st_size > IMPORT_SIZE:
-                continue  # the client skips an instruction file over its size limit
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if any(os.path.splitext(name)[1].lower() not in IMPORT_TYPES for name in (path.name, real.name)):
-            continue  # not read as text
-        if hop and not (_within(path, cwd) and _within(real, cwd)):
-            continue  # an external import needs an approval this hook cannot see
-        origin = origin or path.relative_to(Path(*cwd.parts[:len(vault.parts)])).as_posix()
-        loaded.setdefault(key, origin)
-        if hop >= IMPORT_HOPS or key in read or not _within(real, vault) or budget <= 0:
-            continue
-        read.add(key)
-        try:
-            with open(real, encoding='utf-8', errors='replace') as source:
-                text = source.read(min(IMPORT_READ, budget) + 1)
-        except (OSError, ValueError):
-            continue
-        if len(text) > min(IMPORT_READ, budget):
-            text = text[:text.rfind('\n', 0, min(IMPORT_READ, budget)) + 1]  # never a cut path
-        budget -= len(text)
-        for target in claude_import_paths(text):
-            if target.startswith('~/'):
-                candidate = Path(os.path.expanduser('~')) / target[2:]
-            elif Path(target).is_absolute():
-                candidate = Path(target)
-            else:
-                candidate = path.parent / target
-                # Relative to the importing file: a linked file must agree with its link.
-                if real.parent != path.parent and file_key(real.parent / target) != file_key(candidate):
-                    continue
-            queue.append((Path(os.path.normpath(candidate)), hop + 1, origin))
-    return loaded
 
 
 THREAD_CHECKPOINT_MARKER = re.compile(r"<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->(?:\r?\n)?\Z")
@@ -2623,14 +2490,12 @@ def separate_identity(records, room, report):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
+            rules_project=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
     records included in the opening. project scopes rules and retrieval;
     rules_project, the project found from the working directory, scopes the rules alone (#288).
-    loaded is accepted for caller compatibility but ignored: filesystem import candidates
-    do not establish client delivery, so every source keeps its normal gates and budget.
     client_used is what the caller puts before this text, in the client's own measure.
     deadline bounds only the search for notes related to query; the rest of the text never waits for it."""
     if not (isinstance(rules_project, str) and rules_project.strip()):

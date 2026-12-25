@@ -14,19 +14,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-from beyin_v3_companion import INSTRUCTION_FILES
 from beyin_v3_source_paths import EXCLUDED_FILES
 from beyin_v3_sync import SyncEngine
 from v3_package_helpers import inherited_env
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 TEXT = 'Synthetic calibration rule for the instruction file guard.\n'
-# Names a supported client loads as instructions, beyond the ones already refused.
-CLIENT_FILES = ('CLAUDE.local.md', 'AGENTS.override.md', 'claude.LOCAL.md', 'Agents.Override.MD')
-
-
-def companion_names():
-    return sorted({Path(name).name for names in INSTRUCTION_FILES.values() for name in names})
+# Names a supported client loads as instructions, in any letter case.
+CLIENT_FILES = ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.override.md', 'claude.LOCAL.md', 'Agents.Override.MD')
 
 
 class InstructionFileWriteTest(unittest.TestCase):
@@ -56,14 +51,13 @@ class InstructionFileWriteTest(unittest.TestCase):
         # A case-insensitive disk answers for every spelling, so this also proves no sibling spelling exists.
         self.assertFalse(os.path.lexists(self.vault / source), source)
 
-    def test_every_companion_instruction_file_is_on_the_excluded_list(self):
-        # The companion's import discovery and the writers must not drift apart again.
-        for name in companion_names() + list(CLIENT_FILES):
+    def test_every_client_instruction_file_is_on_the_excluded_list(self):
+        for name in CLIENT_FILES:
             with self.subTest(name=name):
                 self.assertIn(name.casefold(), EXCLUDED_FILES)
 
     def test_note_edit_refuses_to_create_client_instruction_files(self):
-        for name in dict.fromkeys(companion_names() + list(CLIENT_FILES)):
+        for name in CLIENT_FILES:
             for source in (name, 'notes/' + name):
                 with self.subTest(source=source):
                     done = self.run_cli('note-edit', '--file', '-',
@@ -77,7 +71,7 @@ class InstructionFileWriteTest(unittest.TestCase):
 
     def test_note_create_refuses_client_instruction_files(self):
         # note-create takes only a lowercase .md suffix; other spellings are refused before this check.
-        for name in dict.fromkeys(name for name in companion_names() + list(CLIENT_FILES) if name.endswith('.md')):
+        for name in (name for name in CLIENT_FILES if name.endswith('.md')):
             source = 'notes/sub/' + name
             with self.subTest(source=source):
                 self.refused(self.run_cli('note-create', '--file', '-', payload={'source': source, 'text': TEXT}),
@@ -88,7 +82,7 @@ class InstructionFileWriteTest(unittest.TestCase):
     def test_task_create_refuses_client_instruction_files(self):
         # task-create writes under tasks/ with a caller-chosen name; sync never indexes these names,
         # so the refusal must come before anything is written, not as a failed read-back.
-        names = [name for name in companion_names() + list(CLIENT_FILES) if name.endswith('.md')]
+        names = [name for name in CLIENT_FILES if name.endswith('.md')]
         sources = (['tasks/' + name for name in names] + ['tasks/sub/' + name for name in names] +
                    ['tasks/setup-notes.md', 'tasks/node_modules/plan.md'])
         for index, source in enumerate(dict.fromkeys(sources)):

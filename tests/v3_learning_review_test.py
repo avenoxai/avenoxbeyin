@@ -55,7 +55,8 @@ class LearningReviewTest(unittest.TestCase):
     def test_stop_and_review_agree_on_examples_and_negative_declarations(self):
         for summary in ('~~~md\nÖğrenilen: örnek\n~~~', '    Learned: indented example',
                         '> Learned: quoted example', '<!--\nDers: gizli\n-->', 'Öğrenilen:\n- Başlık',
-                        'Örnek `a\nÖğrenilen: gizli\nb`', '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
+                        'Örnek `a\nÖğrenilen: gizli\nb`', '<details>\nÖğrenilen: gizli\n</details>',
+                        '---\nders: gizli\n---\nİş bitti.', '[a](x.md "\nÖğrenilen: `gizli`") burada', '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
                         'Öğrenilen: HİÇBİRİ', 'Öğrenilen: yok (rutin)', 'Machine learning: examples',
                         'Learned: <one sentence>', 'Öğrenilen: <tek cümle>'):
             with self.subTest(summary=summary):
