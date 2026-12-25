@@ -122,6 +122,12 @@ class LineEndingGateTest(unittest.TestCase):
                             before[path] = self.stamp(path.stat())
                         live = None
                         try:
+                            if (name, gate) == ('.codex/config.toml', 'rollback'):
+                                # The update did not change it, so the user's change is no conflict and stays.
+                                content = path.read_bytes() if path.exists() else None
+                                self.assertEqual(run()['status'], 'rolled_back')
+                                self.assertEqual(path.read_bytes() if path.exists() else None, content)
+                                continue
                             with self.assertRaises(ValueError):
                                 run()
                             # A conflict must stop the gate before it writes anything.
