@@ -443,6 +443,7 @@ _READ_NAMES = frozenset(('visibility', 'private', 'gizli', 'özel', 'ozel', 'tru
                          'remoteallowed', 'sensitivity'))
 _CATEGORY = frozenset(('personal', 'kisisel'))  # as a tag or a kind these sort a note, they do not hide it
 _PRIVATE_SIGN = re.compile('[🔒🔐🔏🗝🙈🤫🤐㊙🚫⛔]')
+_PRIVATE_SIGN_VALUE = re.compile(r'\W*[🔒🔐🔏🙈🤫🤐㊙]\W*')  # `durum: 🔒`; `durum: ⛔` is a status
 _TRUST_WORD = re.compile(r'trust|guven')
 _NAMED_LINE = re.compile(r'\s*(?:[-*+>]\s+)?([^:]{1,60}):(?:\s+(.*))?')
 
@@ -463,6 +464,9 @@ def _unclear_mark(key, value, fresh, block=()):
         return True
     if name in ('tags', 'tag'):
         return _says_private('', items)
+    if _marker(key) not in _TITLE_KEYS and any(
+            _PRIVATE_SIGN_VALUE.fullmatch(str(item)) for item in (value if isinstance(value, list) else [value])):
+        return True
     if fresh:
         return bool(_PRIVATE_SIGN.search(key)) or _says_private(key, value)
     if name in _READ_NAMES:
@@ -585,16 +589,21 @@ def _hides(line):
 def header_hides(text, allowed=('public', 'internal'), trust=False):
     """Whether a note's header keeps it from this audience or asks for that, also when another line of
     the header cannot be read. With `trust`, a source the header calls untrusted counts as well."""
-    try:
-        metadata = parse(text)[0]
-        return effective_visibility(metadata) not in allowed or trust and _untrusted(metadata)
-    except (ValueError, RecursionError) as exc:
-        if 'private' in allowed:
-            return False
-        if _PRIVACY_REFUSAL.match(str(exc)):
-            return True
+    def hides(text):
+        try:
+            metadata = parse(text)[0]
+            return effective_visibility(metadata) not in allowed or trust and _untrusted(metadata)
+        except (ValueError, RecursionError) as exc:
+            return True if _PRIVACY_REFUSAL.match(str(exc)) and 'private' not in allowed else None  # None: not readable
+    found = hides(text)
+    if found is not None or 'private' in allowed:
+        return bool(found)
     lines = text.lstrip('\ufeff').splitlines()[1:]
-    lines = lines[:next((i for i, line in enumerate(lines) if line.strip() == '---'), len(lines))]
+    # Without a closing --- the rest of the note would count as header: a thousand lines of it are enough.
+    lines = lines[:next((i for i, line in enumerate(lines) if line.strip() == '---'), 1000)]
+    # Each property on its own, with its list: `tags:` and `- gizli` say it together.
+    if any(hides(f'---\n{part}\n---\n') for part in re.split(r'\n(?=[^\s-])', '\n'.join(lines))):
+        return True
     pieces = [piece for line in lines for piece in (line, *re.split(r'[,{}]', line))]  # YAML lines and JSON pairs
     return any(_hides(piece) or trust and re.fullmatch(r'\W*trust\W+untrusted\W*', _plain(piece)) for piece in pieces)
 
@@ -790,7 +799,8 @@ SOURCE_MAX_BYTES = 16 * 1024 * 1024
 SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it out of the vault'
 # Scan refusals of a value meant to gate visibility or trust (`visibility: gizli`, a nested
 # `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
-# title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
+# title: agent_sync_warnings keeps such a warning without its path, only `sync` names it. The same
+# holds for a header that hides the note beside a line sync cannot read (header_hides).
 _PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b'
                               r'|unsupported YAML metadata: (?:line \d+|a field) may mean that this note is ')
 # Two notes with one id (Obsidian's "Make a copy" keeps the frontmatter): no copy is picked, so all
@@ -1479,7 +1489,11 @@ class SyncEngine:
         text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
         if _has_conflict_markers(text):
             raise ValueError('unresolved git conflict markers; resolve the merge before sync')
-        metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+        try:
+            metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+        except (ValueError, RecursionError) as exc:
+            exc.header_says_private = header_hides(text)  # `özel: true` above a line sync cannot read
+            raise
         _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
         SyncEngine._check_text_fields(text, metadata)
         if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
@@ -1744,8 +1758,9 @@ class SyncEngine:
                     # Whatever this source's bytes cause stays this source's warning; deeply
                     # nested frontmatter JSON raises RecursionError, not ValueError.
                     reason = FRONTMATTER_TOO_DEEP if isinstance(exc, RecursionError) else str(exc)
+                    refused = _PRIVACY_REFUSAL.match(reason) or getattr(exc, 'header_says_private', False)
                     warnings.append({'source': relative, 'kind': 'privacy_refused', 'reason': reason}
-                                    if _PRIVACY_REFUSAL.match(reason) else {'source': relative, 'reason': reason})
+                                    if refused else {'source': relative, 'reason': reason})
                     unreadable.add(relative)
         self.source_ids = source_ids
         copies = {}

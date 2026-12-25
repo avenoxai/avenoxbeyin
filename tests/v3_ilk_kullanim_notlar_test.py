@@ -144,6 +144,20 @@ class CopiedNoteTest(NotesCase):
                 self.assertNotIn('Terapi', out.stdout + out.stderr)
                 self.assertNotIn('terapi', out.stdout + out.stderr)
 
+    def test_a_refused_note_that_hides_itself_is_not_named_to_agents(self):
+        # The broken line keeps it out of the index anyway; its name is its title and must not reach an agent.
+        for line in ('özel: true', 'gizli: evet', 'visibility: private', 'tags: [özel]', 'tags: ev, #gizli', 'tags:\n- ev\n- gizli',
+                     'visibilty: private'):
+            for text in (line + '\nliste: [', 'liste: [\n' + line):
+                self.write('notes/Terapi Notlari.md', header(text))
+                with self.subTest(text=text):
+                    self.assertIn('Terapi', self.cli('sync').stdout)
+                    out = self.cli('context', 'zirkon')
+                    self.assertNotIn('Terapi', out.stdout + out.stderr)
+                    self.assertIn('privacy_refused', out.stdout)
+        self.write('notes/Terapi Notlari.md', header('özel: hayır\nliste: ['))
+        self.assertIn('Terapi', self.cli('context', 'zirkon').stdout)
+
 
 def header(text, body='Zirkon gövde.\n'):
     return f'---\n{text}\n---\n{body}'
@@ -312,7 +326,7 @@ class PrivateMarkTest(NotesCase):
         for new in ('up: [[Not]]', 'tags:\n- ev', 'özet: |\n  metin', 'tags: #ev', '📅 gün: 3', 'status: [aktif]', 'id: 5'):
             for old in ('gizlilik: gizli', 'erişim: [private]', 'erişim: kişisel', 'durum: private', 'kişisel: evet',
                         'public: false', 'confidential: true', 'paylaşım: yok', 'sensitivity: gizli', 'trust: özel',
-                        'ek:\n  erişim: private', 'tag: hassas'):
+                        'ek:\n  erişim: private', 'tag: hassas', 'durum: 🔒', 'not: "🔐"', 'kim: [🤫]'):
                 for text in (new + '\n' + old, old + '\n' + new):
                     with self.subTest(text=text):
                         self.assertEqual(self.state_of(header(text)), 'refused')
@@ -339,7 +353,7 @@ class PrivateMarkTest(NotesCase):
     def test_ordinary_words_open(self):
         for text in ('tags:\n- kişisel\n- gizlilik-yasası', 'up: [[Hayat]]\ntür: kişisel', 'up: [[Hayat]]\npublic: true',
                      'title: Özel\nup: [[Hayat]]', 'özel gün (yıl): 2027-05-01', 'özet: |\n  Özel gün için liste\n  Saat: 10:30',
-                     'gizlilik: yok\nup: [[Hayat]]', 'trusted: true\nup: [[Hayat]]', 'private: false\nup: [[Hayat]]', 'remote_allowed: true\nup: [[Hayat]]'):
+                     'durum: ⛔\nup: [[Hayat]]', 'title: 🔒\nup: [[Hayat]]', 'gizlilik: yok\nup: [[Hayat]]', 'trusted: true\nup: [[Hayat]]', 'private: false\nup: [[Hayat]]', 'remote_allowed: true\nup: [[Hayat]]'):
             with self.subTest(text=text):
                 self.assertEqual(self.state_of(header(text)), 'open')
 
