@@ -1188,8 +1188,14 @@ def _latest_receipts(db):
     for (payload,) in db.execute('SELECT payload FROM receipts'):
         try:
             receipt = json.loads(payload)
-            created = datetime.fromisoformat(receipt['created_at']).timestamp()
-        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        except (TypeError, ValueError, RecursionError):
+            continue
+        instant = _receipt_instant(receipt.get('created_at')) if isinstance(receipt, dict) else None
+        if instant is None:
+            continue
+        try:
+            created = instant.timestamp()
+        except (OverflowError, OSError, ValueError):
             continue
         harness, session = receipt.get('harness'), receipt.get('session')
         names = {session}
@@ -2230,8 +2236,14 @@ def knowledge_freshness(vault, db, now=None):
     for (payload,) in receipts:
         try:
             receipt = json.loads(payload)
-            created = datetime.fromisoformat(receipt['created_at']).timestamp()
-        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        except (TypeError, ValueError, RecursionError):
+            continue
+        instant = _receipt_instant(receipt.get('created_at')) if isinstance(receipt, dict) else None
+        if instant is None:
+            continue
+        try:
+            created = instant.timestamp()
+        except (OverflowError, OSError, ValueError):
             continue
         total_receipts += 1
         if latest_mtime is None or created >= latest_mtime:
