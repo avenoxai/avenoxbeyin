@@ -46,14 +46,17 @@ def _plain_file(path):
 
 
 def _load(path, *, digest=None):
-    if not _plain_file(path) or path.stat().st_size > 8_000_000:
-        raise ValueError("Unsafe metadata")
-    raw = path.read_bytes()
-    if digest is not None and digest != sha256(raw).hexdigest():
-        raise ValueError("Changed packet")
-    data = json.loads(raw.decode("utf-8-sig"))
-    if not isinstance(data, dict):
-        raise ValueError("Invalid metadata")
+    try:
+        if not _plain_file(path) or path.stat().st_size > 8_000_000:
+            raise ValueError("Unsafe metadata")
+        raw = path.read_bytes()
+        if digest is not None and digest != sha256(raw).hexdigest():
+            raise ValueError("Changed packet")
+        data = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid metadata")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ozet.dosya_hatasi(path, exc, "Dosyayı başka yere taşıyın ya da yedeğinden geri yükleyin.") from exc
     return data
 
 

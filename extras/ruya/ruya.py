@@ -1,6 +1,7 @@
 """Rüya 0.6.0. No scheduling, model calls or source edits at import or invocation."""
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 from datetime import date
 import hashlib
 import json
@@ -58,16 +59,40 @@ def _unique(items):
 def load(path, *, expected=None):
     p = path.absolute()
     weekly._directory(p.parent)
-    if (p.suffix.lower() != ".json" or p.is_symlink() or p.resolve(strict=True) != p
-            or not p.is_file() or p.stat().st_nlink != 1 or p.stat().st_size > 4_000_000):
-        raise ValueError("Unsafe input")
-    raw = p.read_bytes()
-    if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
-        raise ValueError("Changed review packet")
-    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
-    if not isinstance(data,dict):
-        raise ValueError("Invalid input")
+    try:
+        if (p.suffix.lower() != ".json" or p.is_symlink() or p.resolve(strict=True) != p
+                or not p.is_file() or p.stat().st_nlink != 1):
+            raise ozet.DosyaHatasi(f"{p} okunmadı: {_reason(p)}. Bağlantısız, düz bir .json dosyası verin.")
+        if p.stat().st_size > 4_000_000:
+            raise ozet.DosyaHatasi(f"{p} çok büyük, en çok 4 MB olabilir. Dosyayı küçültün.")
+        raw = p.read_bytes()
+        if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError("Changed review packet")
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+        if not isinstance(data,dict):
+            raise ValueError("Invalid input")
+    except ozet.DosyaHatasi:
+        raise
+    except (OSError,ValueError,RecursionError) as exc:
+        raise ozet.dosya_hatasi(p,exc) from exc
     return data
+
+
+def _reason(p):
+    reason = ozet.dosya_nedeni(p)
+    return "adı .json ile bitmiyor" if p.is_file() and not p.is_symlink() and p.suffix.lower() != ".json" else reason
+
+
+@contextmanager
+def _content(path):
+    """An error in what a readable file holds is reported under that file's name, without its text."""
+    try:
+        yield
+    except ozet.DosyaHatasi:
+        raise
+    except (LookupError,ValueError,TypeError,AttributeError,OverflowError) as exc:
+        raise ozet.DosyaHatasi(f"{path.absolute()} beklenen biçimde değil ya da güncel incelemeyle uyuşmuyor. "
+                               "Alanlarını kontrol edin ya da önizlemeyi yeniden alın.") from exc
 
 
 def _adapter(cfg):
@@ -180,7 +205,9 @@ def run(a):
     if op == "projects":
         return ozet.listele()
     if op == "inventory":
-        return review.task_audit.inventory(review.safe_notes(load(a.input)))
+        data = load(a.input)
+        with _content(a.input):
+            return review.task_audit.inventory(review.safe_notes(data))
     if op == "research":
         end = date.fromisoformat(a.as_of)
         return dict(period_start=end.replace(day=1).isoformat(), period_end=end.isoformat(),
@@ -193,7 +220,8 @@ def run(a):
             if "weeks" in data:
                 raise ValueError("Use one source for history")
             data["weeks"] = weekly.history(a.project,a.state,enabled=True)
-        report = strategy.build_report(data,as_of=a.as_of,trial_home=a.trial_home,enabled=True)
+        with _content(a.input):
+            report = strategy.build_report(data,as_of=a.as_of,trial_home=a.trial_home,enabled=True)
         return report if a.json else strategy.render(report)
     if op == "history":
         rows = weekly.history(a.project,a.state,enabled=True)
@@ -221,12 +249,15 @@ def run(a):
                 a.input.parent.name.lower().startswith("weekly-") or a.input.with_name("status.json").exists()):
             raise ValueError("Review legacy evidence manually")
         view = weekly.preview(a.project,a.state,**opts)
-    result, rows, notes = review.prepare(view,packet,_shown(a) if view["pending"] else lambda item: True)
+    with _content(a.input):
+        result, rows, notes = review.prepare(view,packet,_shown(a) if view["pending"] else lambda item: True)
     if op == "review":
         return result
     if op != "close" or not a.confirm:
         raise PermissionError
-    decisions = review.decisions_for(result,rows,load(a.answers))
+    answers = load(a.answers)
+    with _content(a.answers):
+        decisions = review.decisions_for(result,rows,answers)
     return summary(weekly.close(a.project,a.state,view["batch"],decisions,
                                 confirmed=True,note_ids=notes,**opts))
 
@@ -238,6 +269,9 @@ if __name__ == "__main__":
     except (ImportError,LookupError,ValueError,TypeError,AttributeError,OSError,sqlite3.Error,RecursionError,OverflowError,
             ozet.Hata) as exc:
         # Untrusted paths, exception messages, payloads and decision text never land in a traceback.
+        # Only our own sentence about a broken file is shown: its path, what is wrong and the next step.
+        if isinstance(exc, ozet.DosyaHatasi):
+            raise SystemExit(f"İşlem tamamlanamadı. {exc}")
         print("İşlem tamamlanamadı. Kapsamı, izinleri, dosya biçimini, kanıtları ve güncel inceleme kimliğini kontrol edin.",
               type(exc).__name__, file=sys.stderr)
         sys.exit(1)

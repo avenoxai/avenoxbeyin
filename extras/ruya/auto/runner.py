@@ -8,7 +8,11 @@ import hashlib, os, sys, json, uuid, re, argparse
 HERE = Path(__file__).resolve().parent
 V3 = HERE.parent / "research"
 sys.path.extend(map(str,(HERE,V3)))
-import ruya_settings as config
+try:
+    import ruya_settings as config
+except ValueError as exc:
+    if __name__ != "__main__": raise
+    sys.exit(str(exc))
 
 VAULT = config.path("vault")
 SKILL = config.path("skill") if config.SETTINGS else HERE.parents[1]/"ruya"
@@ -43,7 +47,7 @@ def update_view(now, encoder=None):
     try:
         result = refresh(now, encoder)
     except Exception as exc:
-        result = dict(status="failed",error=type(exc).__name__)
+        result = dict(status="failed",**problem(exc))
     atom(PRIVATE/"center-status.json",dict(updated=now.isoformat(),**result))
     return result
 
@@ -72,8 +76,22 @@ def atom(p, obj):
 
 
 def load(p):
-    if p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1: raise ValueError("invalid state")
-    return json.loads(p.read_text("utf-8-sig"))
+    try:
+        if p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1: raise ValueError("invalid state")
+        data=json.loads(p.read_text("utf-8-sig"))
+        if not isinstance(data,dict): raise ValueError("invalid state")
+        return data
+    except (OSError,ValueError,RecursionError) as exc:
+        raise ozet.dosya_hatasi(p,exc,STATUS_STEP) from exc
+
+
+STATUS_STEP="Dosyayı başka yere taşıyın; sonraki çalıştırma bu dönemi yeniden inceler."
+
+
+def problem(exc):
+    """The error name as before. Our own sentence about a broken file is added, no other message text."""
+    if not isinstance(exc,ozet.DosyaHatasi): return dict(error=type(exc).__name__)
+    return dict(error=type(exc.__cause__ or ValueError()).__name__,mesaj=str(exc))
 
 
 @contextmanager
@@ -160,7 +178,7 @@ def inputs(mode, end, now):
         except (FileNotFoundError,PermissionError,ValueError) as exc:
             if view is not None: raise
             # Do not silently report a full weekly pass, and do not advance a cursor.
-            scope.update(chat_status=type(exc).__name__,messages_seen=0,eligible_messages=0)
+            scope.update(chat_status=problem(exc)["error"],messages_seen=0,eligible_messages=0)
             stamp=None
             view=dict(project="notes",batch="notes-only",messages=[],accepted=[],pending=[],rejected=[])
     notes, mapping, stats = notes_auto.collect(VAULT,STATE,PRIVATE,end.isoformat(),mode,messages=raw)
@@ -304,6 +322,8 @@ def execute(mode,action,now,*,local_compare=False):
     with lock(PRIVATE):
         if status.exists():
             previous=load(status)
+            if any(not isinstance(previous.get(k),t) for k,t in (("status",str),("attempt",int),("start",str))):
+                raise ozet.DosyaHatasi(f"{status} içinde status, attempt ya da start alanı eksik veya geçersiz. {STATUS_STEP}")
             if previous["status"]=="ok" or previous["attempt"]>=2:
                 return previous
             if previous["status"]=="running" and now-datetime.fromisoformat(previous["start"])<timedelta(minutes=40):
@@ -316,12 +336,20 @@ def execute(mode,action,now,*,local_compare=False):
             details=run_review(mode,end,now,dest)
             out=dict(**base,status="ok",counts=details,report=str(dest/"REPORT.md"))
         except Exception as e:
-            out=dict(**base,status="failed",error=type(e).__name__)
+            out=dict(**base,status="failed",**problem(e))
         atom(status,out)
         # The paid job is committed. A view failure can only retry the projection.
         if config.allowed("center"):
             update_view(now)
         return out
+
+
+def _pin_reason(pin):
+    try:
+        ozet._kurulum_ayari(VAULT)
+    except (OSError,ValueError) as exc:
+        return ozet.dosya_nedeni(pin,exc)
+    return "okunuyor ama gösterdiği state ya da motor kullanılamıyor" if pin.is_file() else ozet.dosya_nedeni(pin)
 
 
 def main():
@@ -332,16 +360,20 @@ def main():
     args=parser.parse_args()
     if args.local_compare and args.action!="view":parser.error("comparison requires view")
     try:
-        if config.path("auto_dir") != HERE or not config.SETTINGS or (args.action!="view" and not args.mode):
+        if not config.SETTINGS: raise ozet.DosyaHatasi(config.missing())
+        if config.path("auto_dir") != HERE or (args.action!="view" and not args.mode):
             raise ValueError("configuration and mode required")
         if args.action=="run" and not (config.allowed("astra") and config.allowed(args.mode)):
             raise PermissionError("review disabled")
-        if args.action not in ("status","view") and not ozet.tam_suzgec(): raise RuntimeError("no filter")
+        if args.action not in ("status","view") and not ozet.tam_suzgec():
+            pin=VAULT/".beyin-runtime.json"
+            raise ozet.DosyaHatasi(f"Kasanın sır filtresi ya da state klasörü kullanılamıyor: {pin} "
+                                   f"{_pin_reason(pin)}. beyin.py doctor çalıştırın.") from RuntimeError("no filter")
         result=execute(args.mode,args.action,datetime.now(TZ),local_compare=args.local_compare)
         if sys.stdout is not None: print(json.dumps(result,ensure_ascii=False,default=str))
         return 1 if result.get("status")=="failed" else 0
     except Exception as e:
-        if sys.stdout is not None: print(json.dumps(dict(status="error",error=type(e).__name__)))
+        if sys.stdout is not None: print(json.dumps(dict(status="error",**problem(e)),ensure_ascii=False))
         return 2
 
 if __name__=="__main__":

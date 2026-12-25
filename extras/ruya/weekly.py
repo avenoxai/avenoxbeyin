@@ -36,6 +36,8 @@ RISK = re.compile(
     r"(?:https?|file|ftp)://|[A-Za-z]:[/\\]|\\\\[\w.-]+\\|/(?:Users|home|root)/|"
     r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\[REDACTED\]|\[gizlendi\])")
 ID = re.compile(r"[0-9a-f]{64}")
+IZ_ADIMI = "İz ilerletilmedi. Dosyayı yedeğinden geri yükleyin."
+DOKUM_ADIMI = "İz ilerletilmedi. Satırı düzeltin ya da dosyayı proje klasöründen taşıyın."
 
 
 def _digest(*fields):
@@ -95,13 +97,16 @@ def _read(state, key):
     except FileNotFoundError:
         return None, [], set()
     if meta.st_nlink != 1 or not ozet._duz_dosya(path):
-        raise ValueError("Bağlantılı iz okunmadı.")
-    data = ozet.iz_oku(state, key)
+        raise ozet.DosyaHatasi(f"{path} okunmadı: {ozet.dosya_nedeni(path)}. {IZ_ADIMI}")
+    try:
+        data = ozet.iz_oku(state, key)
+    except ozet.Hata as exc:
+        raise ozet.DosyaHatasi(str(exc)) from None
     if not data or data.get("weekly_schema") != 1:
-        raise ValueError("Haftalık iz sürümü bozuk.")
+        raise ozet.DosyaHatasi(f"{path} haftalık izin beklenen sürümünde değil. {IZ_ADIMI}")
     saved = data.pop("checksum", None)
     if saved != _digest(data):
-        raise ValueError("Kapanış geçmişi değişmiş. İz ilerletilmedi.")
+        raise ozet.DosyaHatasi(f"{path} içindeki kapanış geçmişi değişmiş. {IZ_ADIMI}")
     return _timestamp(data["start"]), data["weeks"], set(data["seen"])
 
 
@@ -122,7 +127,11 @@ def _records(path):
     if not stat.S_ISREG(before.st_mode) or getattr(before, "st_reparse_tag", 0) or before.st_nlink != 1:
         raise ValueError("Döküm dosyası değişti.")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    try:
+        opened = os.open(path, flags)
+    except OSError as exc:
+        raise ozet.dosya_hatasi(path, exc, "İz ilerletilmedi. Dosyanın okuma iznini düzeltin.") from exc
+    with os.fdopen(opened, "rb") as stream:
         if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ValueError("Döküm okuma sırasında değişti.")
         previous = None
@@ -150,7 +159,7 @@ def _records(path):
                 text = ozet.metin(content)
                 stamp = _timestamp(row["timestamp"])
             except (KeyError, TypeError, ValueError, RecursionError):
-                raise ValueError(f"Eksik veya bozuk döküm satırı ({number}). İz ilerletilmedi.") from None
+                raise ozet.DosyaHatasi(f"{path} eksik veya bozuk döküm satırı ({number}) taşıyor. {DOKUM_ADIMI}") from None
             if text:
                 yield stamp, role, text, row.get("uuid") or number, bool(row.get("kuyruk"))
         after = path.lstat()

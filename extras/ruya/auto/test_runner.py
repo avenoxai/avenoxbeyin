@@ -38,6 +38,29 @@ class Flow(unittest.TestCase):
         # weekly, monthly and astra are allowed here; center is not.
         self.assertEqual(r.refresh(self.now), dict(status="disabled"))
 
+    def test_a_broken_status_file_is_named_beside_the_error_type(self):
+        import contextlib, io
+        folder=self.dest/"weekly-2026-12-20"
+        folder.mkdir()
+        status=folder/"status.json"
+        for data,error,reason in ((b"","JSONDecodeError","boş"),(b'{"status":\n"gizli-metin',"JSONDecodeError","(satır 2)"),
+                                  (b'["gizli-metin"]',"ValueError","beklenen biçimde değil"),
+                                  (b'{"a":'*100_000+b"1"+b"}"*100_000,"RecursionError","çok derin"),
+                                  (b'{"status":"failed"}',"ValueError","attempt")):
+            status.write_bytes(data)
+            out=io.StringIO()
+            with self.subTest(reason=reason), contextlib.redirect_stdout(out), \
+                 patch.object(sys,"argv",["runner.py","run","weekly"]), patch.object(r.ozet,"tam_suzgec",return_value=True), \
+                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
+                 patch.object(r,"datetime",MagicMock(now=lambda tz:self.now)), \
+                 patch.object(r,"run_review",side_effect=AssertionError("paid job")):
+                self.assertEqual(r.main(),2)
+            answer=json.loads(out.getvalue())
+            self.assertEqual((answer["status"],answer["error"]),("error",error))
+            self.assertTrue(answer["mesaj"].startswith(str(status)),answer)
+            self.assertIn(reason,answer["mesaj"])
+            self.assertNotIn("gizli-metin",out.getvalue())
+
     def test_no_duplicate(self):
         with patch.object(r,"run_review",return_value={}) as fn:
             first=r.execute("weekly","run",self.now)

@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -43,6 +45,45 @@ class Weekly(unittest.TestCase):
     def done(self, view, decisions=None, **kwargs):
         return w.close(self.proj, self.state, view["batch"], decisions or [], confirmed=True,
                        enabled=True, now=NOW, **kwargs)
+
+    def cli(self, *args):
+        done = subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(w.__file__).with_name("ruya.py")), *map(str, args)],
+                              capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertNotIn("gizli-metin", done.stderr)
+        self.assertTrue(done.stderr.startswith("İşlem tamamlanamadı. "), done.stderr)
+        return done.stderr
+
+    def test_the_command_names_a_broken_input_trace_transcript_and_database(self):
+        source, scope = self.root/"input.json", ("--enable", "--project", self.proj, "--state", self.state)
+        for data, reason in ((b"", "boş"), (b'{"notes":\n"gizli-metin', "(satır 2)"),
+                             ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"),
+                             (b'["gizli-metin"]', "beklenen biçimde değil"), (b'{"goals": 5}', "beklenen biçimde değil"),
+                             (b'{"a":' * 100_000 + b"1" + b"}" * 100_000, "çok derin iç içe"), (None, "klasör")):
+            with self.subTest(reason=reason):
+                source.unlink(missing_ok=True)
+                source.mkdir() if data is None else source.write_bytes(data)
+                error = self.cli("monthly", "--enable", "--input", source)
+                self.assertIn(str(source), error)
+                self.assertIn(reason, error)
+        self.add()
+        self.add("gizli-metin")
+        with self.path.open("a", encoding="utf-8") as out:
+            out.write('{"type": "user", "gizli-metin')
+        error = self.cli("preview", *scope)
+        self.assertIn(str(self.path), error)
+        self.assertIn("(3)", error)
+        key = "weekly-" + w._digest(os.path.normcase(str(self.proj)))[:24]
+        trace = w.ozet.iz_yolu(self.state, key)
+        trace.parent.mkdir(parents=True)
+        for text in ("", "gizli-metin", json.dumps(dict(schema=1, proje=key, zaman=NOW.isoformat(), weekly_schema=1))):
+            trace.write_text(text, encoding="utf-8")
+            self.assertIn(str(trace), self.cli("history", *scope))
+        database = self.root/"trial.db"
+        for data in (b"", b"gizli-metin" * 200):
+            database.write_bytes(data)
+            self.assertIn(f"{database} bozuk", self.cli("research", "--enable", "--trial-home", self.root))
 
     def decision(self, choice, ids, **kwargs):
         return {**dict(topic="İlk çizim", decision=choice, reason="Kule tasarımı değişti",
