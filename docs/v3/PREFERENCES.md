@@ -521,7 +521,7 @@ Bildirim gerçek masaüstünde yalnız Windows 11'de denendi; macOS ve Linux yal
 
 Ajan kasada bir not düzenleyip o oturuma receipt yazmadan durursa Stop kancası onu durdurup receipt ister. Claude Code, Codex, Pi ve Antigravity'de çalışır. Her düzenleme dönemi için bir kez hatırlatır; receipt'ten sonraki yeni düzenleme yeni bir dönem açar. Ajan aynı cevapta receipt'ten sonra yalnız oturum kartını, `knowledge/` notunu ya da Claude'un kendi hafızasını yazdıysa yeni receipt istenmez.
 
-Claude Code arka planda çalışan bir alt ajanı ya da iş akışını beklerken Beyin receipt istemez; bunu iş bittikten sonraki ilk duruşta yapar. Bu sırada receipt yazıldıysa hiç istemez.
+Claude Code arka planda çalışan bir alt ajanı ya da iş akışını beklerken Beyin receipt istemez; bunu iş bittikten sonraki ilk duruşta yapar. Bu sırada receipt yazıldıysa ve sonrasında yeni düzenleme olmadıysa hiç istemez.
 
 **Kapatmak ya da ertelemek:**
 
