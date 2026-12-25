@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
-import sys
+import os
+import stat
 import tempfile
 import threading
 import time
+import types
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
@@ -114,10 +115,33 @@ def _endpoint_allowed(endpoint):
 
 
 def _get_client(vault):
-    scripts = str(Path(vault) / ".claude" / "scripts")
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
-    return importlib.import_module("beyin_v3_jev_client")
+    vault_path = Path(vault).absolute()
+    claude_dir = vault_path / ".claude"
+    scripts_dir = claude_dir / "scripts"
+    for directory in (vault_path, claude_dir, scripts_dir):
+        meta = directory.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or stat.S_ISLNK(meta.st_mode)
+                or getattr(meta, "st_reparse_tag", 0) or directory.resolve(strict=True) != directory):
+            raise ValueError("unsafe client path")
+    client_path = scripts_dir / "beyin_v3_jev_client.py"
+    before = client_path.lstat()
+    if (not stat.S_ISREG(before.st_mode) or stat.S_ISLNK(before.st_mode)
+            or getattr(before, "st_reparse_tag", 0) or before.st_nlink != 1
+            or client_path.resolve(strict=True) != client_path):
+        raise ValueError("unsafe client path")
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(os.open(client_path, flags), "rb") as handle:
+        after = os.fstat(handle.fileno())
+        if (not os.path.samestat(before, after) or not stat.S_ISREG(after.st_mode)
+                or after.st_nlink != 1):
+            raise ValueError("unsafe client path")
+        source = handle.read()
+    module = types.ModuleType("ruya_ranking_jev_client")
+    module.__file__ = str(client_path)
+    module.__package__ = ""
+    exec(compile(source, str(client_path), "exec"), module.__dict__)
+    return module
 
 
 def _score_packet(client, live_state, experiment_state, tools, policy, active, query, group,
