@@ -1,5 +1,5 @@
 """Local review and explicit feedback. No write access to source notes."""
-import argparse,hashlib,html,json,os,re,sqlite3,time,uuid
+import argparse,hashlib,html,json,os,re,sqlite3,stat,time,uuid
 from pathlib import Path
 from contextlib import closing
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
@@ -37,8 +37,18 @@ def clean(text):
 def render(text):
     return re.sub(r'([\\\[\]*_#`|!])',r'\\\1',html.escape(text,quote=False))
 
+def _is_link_or_reparse(path):
+    try:
+        info=Path(path).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_reparse_tag',0)) or bool(getattr(info,'st_file_attributes',0)&0x400)
+
 def write(path,body):
-    if path.resolve()!=path:raise ValueError('redirected output')
+    path=Path(path)
+    if _is_link_or_reparse(path.parent) or _is_link_or_reparse(path) or path.resolve()!=path:raise ValueError('redirected output')
     tmp=path.with_name('.review-'+uuid.uuid4().hex)
     with tmp.open('x',encoding='utf8',newline='\n') as f:
         f.write(body);f.flush();os.fsync(f.fileno())
@@ -315,8 +325,9 @@ def display(c,vault,home):
                      *(['**Kapsam** · '+render(item['scope']),''] if item.get('scope') else []),
                      render(item['reason']),'','**Öneri** · '+render(item['action']),'',*links,''])
         if item['kind']=='skill':
-            d=home/'taslak'/k
-            if d.resolve()!=d:raise ValueError('unsafe draft path')
+            taslak=home/'taslak'
+            d=taslak/k
+            if _is_link_or_reparse(taslak) or _is_link_or_reparse(d) or d.resolve()!=d:raise ValueError('unsafe draft path')
             d.mkdir(parents=True,exist_ok=True)
             p=d/'SKILL.md';raw=method(item,k,links)
             if not p.exists() and not p.is_symlink():
@@ -359,7 +370,7 @@ def _active(c,vault,home):
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
     m=meta(c)
     persistent = m.get('continuous') is True and m.get('interval_hours') == 48 and m['end']-m['start']==604800
-    if m['mode']!='live' or not m['start']<=time.time()<(float('inf') if persistent else m['end']) or (home/'DUR').exists():raise ValueError('inactive')
+    if m['mode']!='live' or not m['start']<=time.time()<(float('inf') if persistent else m['end']) or os.path.lexists(home/'DUR'):raise ValueError('inactive')
     return vault,home,state
 
 
@@ -401,8 +412,14 @@ if __name__=='__main__':
     ap.add_argument('--hours',type=int)
     ap.add_argument('--note',default='')
     a=ap.parse_args()
-    db=a.home.resolve()/'trial.db'
-    if db.is_symlink():raise ValueError('database path')
+    home=Path(os.path.abspath(a.home))
+    db=home/'trial.db'
+    if _is_link_or_reparse(home) or _is_link_or_reparse(db) or db.resolve()!=db:raise ValueError('database path')
+    try:
+        info=db.lstat()
+    except OSError:
+        raise ValueError('database path') from None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise ValueError('database path')
     with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True)) as c,c:
         if a.command=='show':
             current=len(display(c,a.vault,a.home))
