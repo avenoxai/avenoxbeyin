@@ -1185,6 +1185,23 @@ def _moved_from(operations, vault, state):
     return moved
 
 
+def _lost_state(operations, vault, state):
+    """The state folder that cancelling a stopped move would pin again, when it is gone and recover can
+    finish the move instead: recover takes every target only at its recorded old or new bytes."""
+    try:
+        pin = next(item for item in operations if item['scope'] == 'vault' and item['name'] == '.beyin-runtime.json')
+        old = Path(json.loads(decode(pin['old']))['state'])
+        if not old.is_absolute() or old == state or os.path.lexists(old):
+            return None
+    except (StopIteration, ValueError, KeyError, TypeError, OSError):
+        return None
+    for item in operations:
+        path = _destination(vault, state, item)
+        if (path.read_bytes() if path.exists() else None) not in (decode(item['old']), decode(item['new'])):
+            return None
+    return old
+
+
 def rollback(vault, state):
     vault, state = roots(vault, state)
     with locked(vault, state):
@@ -1235,6 +1252,12 @@ def rollback(vault, state):
         if moved:
             raise ValueError('rollback refused: this backup is from before the vault or its state folder was moved and '
                              'leads back to ' + moved + '. Nothing was changed. The next update makes a new backup')
+        lost = _lost_state(original['operations'], vault, state) if from_pending else None
+        if lost:
+            here = 'beyin.py --state "' + str(state) + '" recover'
+            raise ValueError('rollback refused: it would lead back to the state folder ' + str(lost) + ', which is no '
+                             'longer there. Nothing was changed. To finish the stopped move, run ' + here + '. To cancel '
+                             'it, move the state folder back first, then run rollback with --state and that path')
         # Registration ownership follows the vault, even across an older backup.
         # Offline callers also load this module directly by file path.
         directory = str(Path(__file__).resolve().parent)
