@@ -42,3 +42,19 @@ sayılmaz, o görevin üç koşulu birlikte dışarıda kalır.
 Kanca metni isteğin sonuna eklenir; istemcinin kancayı çalıştırması, açılış bağlamı ve receipt'ler sınanmaz. Kasa
 küçük, notlar kısadır ve proje klasörünün içindedir; büyük ve dağınık bir kasada arama daha zordur. Genel kodlama
 başarısı hakkında bir şey söylemez.
+
+## Son ölçüm
+
+25 Aralık 2026, Claude Code 2.1.358, `sonnet`, üç tekrar, 540 çağrı, hata yok, yaklaşık 15 dolar. Doğru biten görev, yüzde:
+
+| Görevler | `none` | `hooks` | `search` |
+| --- | --- | --- | --- |
+| 40 `note` | 0 | 97,5 (92,5–100) | 100 |
+| 10 `project` | 100 | 100 | 100 |
+| 10 `outdated` | 100 | 100 | 96,7 (90–100) |
+| ortalama adım (60 görev) | 7,1 | 5,9 | 7,6 |
+
+Kanca `note` görevlerinin yüzde 72,5'inde doğru notu getirdi ve hepsi doğru bitti. Kalan 11 görevin 10'unda ajan notu
+kasada kendisi buldu; kasayı göremeyen bir ajan orada `none` gibi kalırdı. Kanca ile arama cümlesi arasındaki fark
+aralığın içindedir. Eski not üç koşulda da neredeyse hiç yanıltmadı. Bütün görevler aynı sonucu verince aralık sıfır
+genişlikte çıkar; 40 görevde 0 ya da 100, gerçekte yaklaşık 9 puanlık bir belirsizlik taşır, 10 görevde 28 puanlık.
