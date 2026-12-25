@@ -110,8 +110,8 @@ RELEASED_AGENTS_BLOCKS = frozenset((
     "cd7672b90a2670d731e9dfb54c50da3520ccf77c3a8eb23fe0b21cdd67215316",  # v3.18.0
     "496d21e957e96e9ae8fbaea859d509b61ab0fa330bcf37ce768b8265e25bf232",  # v3.19.0
     "3d8ee30630fc32f28e496d1ce07ba632c251bc90ac93b53a7f4100f55cf0724d",  # v3.20.0
-    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.33.0
-    "ee4c610d85691128d382b316b917362219c956a069dde6d8cfd2aa7d43160601",  # v3.34.0
+    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.34.0
+    "ee4c610d85691128d382b316b917362219c956a069dde6d8cfd2aa7d43160601",  # v3.35.0
 ))
 # template/.claude/skills/beyin-doktor/SKILL.md: shipped in the tree but never written by the
 # planner, so an upgraded vault can still hold it at the .claude path.
@@ -1174,6 +1174,10 @@ def finish_uninstall(vault, state, journal, result):
 
 
 def nothing_to_uninstall(vault, state):
+    if (vault / ".beyin-runtime.json").is_file() and not _has_record(state):
+        return ValueError("Kasada Beyin dosyaları var, ama neyin kurulduğunu tutan kayıt bulunamadı: " + str(vault) +
+                          "\nBakılan state klasörü: " + str(state) + "\nHiçbir şey değiştirilmedi. State klasörünü "
+                          "taşıdıysan ya da kopyası duruyorsa yolunu --state ile ver.")
     return ValueError("Bu klasörde kaldırılacak bir Beyin kurulumu bulunamadı: " + str(vault) + "\nBakılan state klasörü: " +
                       str(state) + "\nHiçbir şey değiştirilmedi. Klasörün yolunu kontrol et; kurulumda --state "
                       "verdiysen aynı yolu yine --state ile ver.")
@@ -1216,8 +1220,11 @@ def state_for(vault, default, uninstall=False):
     record: for an uninstall always (which has its own check for a copied vault), for an install when
     the state was made for this very folder or for one that is gone (stop_moved_vault names the way out)."""
     pinned = _pinned_state(vault)
-    if pinned is None or not _has_record(pinned):
+    if pinned is None:
         return default
+    if not _has_record(pinned):
+        # Nothing to remove either way; the answer names the folder this vault really used.
+        return pinned if uninstall and not _has_record(default) else default
     bound = installed_vault(pinned, vault)
     if uninstall or (bound is not None and (bound == str(vault) or _same_spelling(bound, vault) or
                                             (Path(bound).is_absolute() and _gone(bound)))):
@@ -1239,6 +1246,20 @@ def stop_moved_vault(vault, state):
         installer_command("--vault", vault, "--state", state, "--rebind-state"))
 
 
+def steps_after_rebind(vault, state):
+    """What outside the vault still names its old path, with the command that renews each. Their hooks end
+    quietly when the old path is gone, so nothing else would tell the user."""
+    python, steps = "py -3" if os.name == "nt" else "python3", []
+    if (state / "kapi-kur.json").is_file():
+        steps.append("Kapı eski yolu gösteriyor. Yenilemek için kasa klasöründe: " + python + " beyin.py kapi kur")
+    elif own_bridges(vault, state):
+        steps.append("Kendi kurduğun genel köprü eski yolu gösteriyor. Önceki bridge --install komutunu yeni kasa "
+                     "klasöründe yinele.")
+    if (state / "yakala.json").is_file():
+        steps.append("Yakala eski yolu gösteriyor. Yenilemek için kasa klasöründe: " + python + " beyin.py yakala kur")
+    return steps
+
+
 def installer_command(*arguments, script="scripts/install_v3.py"):
     """A command line of this package, ready to paste into the system's terminal."""
     words = [str(ROOT / script), *map(str, arguments)]
@@ -1256,7 +1277,9 @@ def vault_rebind(vault, state, manifest, allowed):
     this folder under another name, or is a copy that provably reads another state root; and
     when this vault carries the runtime pin this state's install record wrote. Returns the
     recorded path to replace, or None. Writes nothing."""
-    bound = recorded_vault(state)
+    # Without an index the install record still names the folder: a copy made before the first scan must
+    # not take this state over, and a rename at that point still has a `beyin` command to follow it.
+    bound = installed_vault(state, vault) if allowed else recorded_vault(state)
     if bound is None or bound == str(vault):
         return None
     old = Path(bound)
@@ -2177,7 +2200,9 @@ On an empty local context search, use a configured note-language hint to retry w
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
     rebound, repaired = None, []
-    if rebind is not None:
+    if rebind is not None and recorded_vault(state) is None:
+        rebound = {"from": rebind, "to": str(vault)}  # no index yet: only the files below name the vault
+    elif rebind is not None:
         backup, unusable = rebind_index(state, rebind, vault)
         rebound = {"from": rebind, "to": str(vault), "backup": str(backup)}
         if unusable:
@@ -2253,7 +2278,9 @@ On an empty local context search, use a configured note-language hint to retry w
         result['restored_deleted'] = sorted(restored)
     if rebound:
         result['rebound'] = rebound
-    if rebound:
+        steps = steps_after_rebind(vault, state)
+        if steps:
+            result['rebound_next'] = steps
         # The user's `beyin` command still opens the old path. The vault itself is done either way.
         try:
             launcher_result = user_launcher().renew_bound(vault, rebind)
@@ -2617,7 +2644,7 @@ def other_vaults(vault):
 # Result fields install_lines says in words; any other field with something in it is shown as it is.
 SAID_IN_LINES = frozenset((
     "status", "files", "version", "trust_review_required", "companion", "update_notice", "skills", "index_exclusions",
-    "index_scope", "other_vaults", "rebound", "restored_changed", "restored_deleted", "launcher", "install_resumed", "elevated_shell_warning",
+    "index_scope", "other_vaults", "rebound", "rebound_next", "restored_changed", "restored_deleted", "launcher", "install_resumed", "elevated_shell_warning",
     "notice"))
 
 
@@ -2629,6 +2656,7 @@ def install_lines(result, vault):
         lines.append(result["notice"])
     if result.get("rebound"):
         lines.append("Kasa yeni yoluna bağlandı. Eski yol: " + result["rebound"]["from"])
+    lines.extend(result.get("rebound_next") or ())
     if result.get("other_vaults"):
         lines.append("Dikkat: " + result["other_vaults"]["notice"])
     companion = result.get("companion") or {}

@@ -208,6 +208,31 @@ class UpdateAfterRenameTest(Case):
         with self.assertRaisesRegex(ValueError, 'runtime belongs to another vault'):
             self.update(vault)
 
+    def test_a_copy_before_the_first_scan_does_not_take_the_state_over(self):
+        (self.state / 'memory.sqlite3').unlink()
+        shutil.copytree(self.old, self.new, symlinks=True)
+        before = snapshot(self.new), snapshot(self.state)
+        with self.assertRaisesRegex(ValueError, 'still exists'):
+            self.update(self.new, rebind_state=True)
+        self.assertEqual((snapshot(self.new), snapshot(self.state)), before)
+        shutil.rmtree(self.old)
+        done = self.update(self.new, rebind_state=True)
+        self.assertEqual(done['rebound'], {'from': str(self.old), 'to': str(self.new)})
+
+    def test_what_still_names_the_old_path_is_said(self):
+        (self.home / '.claude').mkdir()
+        self.ok(self.old / 'beyin.py', '--json', 'kapi', 'kur', '--istemci', 'claude', cwd=self.old)
+        (self.state / 'yakala.json').write_text('{"schema": 1}', encoding='utf-8')
+        vault = self.rename()
+        steps = self.update(vault, rebind_state=True)['rebound_next']
+        self.assertEqual([step.rsplit(' beyin.py ', 1)[1] for step in steps], ['kapi kur', 'yakala kur'])
+        # Going back brings the hooks of the old path back; they end quietly, so the answer says it.
+        back = self.ok(vault / 'beyin.py', '--json', 'rollback', cwd=vault)
+        self.assertIn(str(self.old).replace('\\', '/'), back['notice'])
+        self.assertIn('hook-reconcile', back['notice'])
+        self.ok(vault / 'beyin.py', '--json', 'hook-reconcile', cwd=vault)
+        self.assertEqual(self.ok(vault / 'beyin.py', '--json', 'doctor', cwd=vault)['hook_paths']['status'], 'ok')
+
     def test_one_option_repairs_it_at_the_same_version(self):
         vault = self.rename()
         plan = self.update(vault, preview=True, rebind_state=True)
@@ -290,6 +315,14 @@ class InstallerAfterRenameTest(Case):
             message = self.refused(INSTALLER, '--vault', folder, *extra, '--uninstall')
             self.assertIn('bulunamadı', message)
             self.assertIn(str(folder), message)
+
+    def test_uninstall_without_its_record_says_what_is_missing(self):
+        shutil.rmtree(self.state)
+        before = snapshot(self.old)
+        message = self.refused(INSTALLER, '--vault', self.old, '--uninstall')
+        self.assertIn('kay\u0131t bulunamad\u0131', message)
+        self.assertIn(str(self.state), message)
+        self.assertEqual(snapshot(self.old), before)
 
     def test_uninstall_of_a_copy_leaves_the_original_its_record(self):
         shutil.copytree(self.old, self.new, symlinks=True)
@@ -578,6 +611,22 @@ class UserCommandAfterRenameTest(Case):
         self.assertEqual(self.opens(), (0, str(vault)))
         os.rename(vault, self.old)
         self.ok(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall')
+        self.assertFalse(self.command.exists() or self.config.exists())
+
+    def test_the_same_folder_under_another_spelling_is_not_another_vault(self):
+        # A volume that ignores letter case still finds the recorded path; a link stands in for that here.
+        vault = self.rename()
+        os.symlink(vault, self.old)
+        code, _, err = self.launcher(vault, 'repair')
+        self.assertEqual(code, 0, err)
+        self.config.write_text(self.config.read_text(encoding='utf-8').replace(json.dumps(str(vault)), json.dumps(str(self.old))),
+                               encoding='utf-8')
+        self.ok(INSTALLER, '--vault', vault, '--uninstall')
+        self.assertFalse(self.command.exists() or self.config.exists())
+
+    def test_a_rollback_that_removes_beyin_takes_the_command_along(self):
+        done = self.ok(self.old / 'beyin.py', '--json', 'rollback', cwd=self.old)
+        self.assertEqual(done['status'], 'uninstalled')
         self.assertFalse(self.command.exists() or self.config.exists())
 
     def test_a_client_that_is_not_there_is_said_before_the_profile_changes(self):

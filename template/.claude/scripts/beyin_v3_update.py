@@ -897,12 +897,16 @@ def _preflight(stage, files):
             raise ValueError('release preflight did not succeed')
 
 
-def _managed_helpers():
-    """This release's beyin_v3_managed, beside this module; callers also load this module by path."""
-    spec = importlib.util.spec_from_file_location('beyin_update_managed', Path(__file__).resolve().parent / 'beyin_v3_managed.py')
+def _load_beside(name):
+    """A module of this release from the folder of this one; callers also load this module by path."""
+    spec = importlib.util.spec_from_file_location('beyin_update_' + name, Path(__file__).resolve().parent / (name + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _managed_helpers():
+    return _load_beside('beyin_v3_managed')
 
 
 def _require_bound_vault(vault, state):
@@ -970,7 +974,7 @@ def _explicit_update(stage, vault, state, manifest, options):
                                        result, installed.get('excluded_components') or ())
     if steps:
         result['after_update_steps'] = steps
-    for key in ('rebound', 'rebind_repaired', 'restored_changed', 'launcher', 'removed', 'preserved_excluded', 'excluded_components',
+    for key in ('rebound', 'rebound_next', 'rebind_repaired', 'restored_changed', 'launcher', 'removed', 'preserved_excluded', 'excluded_components',
                 'orphaned_legacy_state', 'stale_legacy_locks'):
         if installed.get(key):
             result[key] = installed[key]
@@ -1123,6 +1127,22 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
                 if later:
                     result[key] = later
         return result
+
+
+def _names_another_vault(managed, vault, state):
+    """The vault path in the recorded hook commands when it is another folder; None otherwise."""
+    other = None
+    try:
+        for command in json.loads((state / 'v3-install.json').read_text(encoding='utf-8')).get('commands', []):
+            words = managed._command_words(command)
+            for flag, value in zip(words, words[1:]):
+                if flag == '--vault':
+                    if value == str(vault).replace('\\', '/') or managed.same_spelling(value, vault):
+                        return None
+                    other = value
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return other
 
 
 def _own_choice_removed(group):
@@ -1331,7 +1351,10 @@ def rollback(vault, state):
         if found is not None:
             journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
-        kapi = _managed_helpers().remove_kapi(vault, state) if removes else None
+        if removes:
+            _load_beside('beyin_v3_user_launcher').uninstall_bound(vault)  # the `beyin` command opens this vault
+        managed = _managed_helpers()  # before the files go back: the older release may have none, or another one
+        kapi = managed.remove_kapi(vault, state) if removes else None
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         _apply(vault, state, journal)
@@ -1342,6 +1365,12 @@ def rollback(vault, state):
         result = _rolled_back(vault, kept, aside)
         if kapi is not None:
             result['kapi'] = kapi
+        moved = None if removes else _names_another_vault(managed, vault, state)
+        if moved is not None:
+            # The step taken back was the one after a move: the older files name the folder that is gone,
+            # and their hooks end quietly there.
+            result['notice'] = ('Geri dönülen kancalar kasanın eski yolunu gösteriyor: ' + moved + '. Yeni yolda çalışmaları '
+                                'için: ' + ('py -3' if os.name == 'nt' else 'python3') + ' beyin.py hook-reconcile')
         if merged:
             result['kept_user_text'] = sorted(merged)  # the user's own additions in these files stayed
         return result
