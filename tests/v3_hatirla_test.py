@@ -173,8 +173,28 @@ class SearchTest(IndexedVault):
         self.assertLessEqual(len(passage), hatirla.EXCERPT_CHARS)
         self.assertIn('Soyadı kayıt masasında', passage)
 
+    def test_a_row_cut_inside_an_unbroken_word_still_locates_the_passage(self):
+        text = 'Başlangıç ' * 120 + 'karar ' + 'x' * 300
+        passage = hatirla.excerpt(hatirla._engine(), {'text': text}, 'karrar', '...karar xxxxx...')
+        self.assertIn('karar ', passage)
+
 
 class CapturedCardTest(unittest.TestCase):
+    def test_preview_does_not_widen_a_prefix_in_an_earlier_word(self):
+        with ScratchDirectory(prefix='v3-hatirla-kart-') as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            vault.mkdir()
+            # The last row ends in the exact word. An earlier copy of its text ends inside Çınaraltı.
+            form = 'toplantı bilgileri ' * 9 + 'mekân: '
+            body = 'Eski kayıt: ' + form + 'Çınaraltı. ' + 'ara metin ' * 120 + 'Yeni kayıt: ' + form + 'Çınar'
+            yakala.capture(vault, text=body, state=state)
+            self.assertEqual(cli(vault, state, 'sync').returncode, 0)
+            result, = hatirla.search(vault, state, 'Çınar')['sonuclar']
+            self.assertTrue(result['ozet'].endswith('mekân: Çınar'))
+            self.assertIn('Yeni kayıt:', result['alinti'])
+            self.assertNotIn('Çınaraltı', result['alinti'])
+
     def test_a_yakala_card_is_found_after_sync_and_tagged_private(self):
         with ScratchDirectory(prefix='v3-hatirla-kart-') as tmp:
             root = Path(tmp).resolve()

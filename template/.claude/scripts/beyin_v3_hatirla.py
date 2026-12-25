@@ -128,7 +128,11 @@ def excerpt(engine, record, query, shown=''):
     words = words[:-3] if words.endswith('...') else words
     words = words.split()
     if words:
-        found = re.search(r'\s+'.join(re.escape(word) for word in words), text)
+        # The engine cuts at whitespace when it can. Prefer those edges so an earlier
+        # "Çınaraltı" does not stand in for a row ending in "Çınar". A long unbroken
+        # token can still force a mid-word cut.
+        pattern = r'\s+'.join(re.escape(word) for word in words)
+        found = re.search(r'(?<!\S)' + pattern + r'(?!\S)', text) or re.search(pattern, text)
         if found:
             return _around(text, found.start(), found.end())
     passage, _cut = engine._list_snippet(text, query=query, max_chars=EXCERPT_CHARS)
