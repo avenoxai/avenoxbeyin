@@ -143,6 +143,15 @@ class KnowledgeDistillationTest(unittest.TestCase):
         self.assertEqual(freshness['latest_source'], 'knowledge/concepts/json.md')
         self.assertGreaterEqual(freshness['days_ago'], 106)
 
+    def test_the_latest_note_in_a_sensitive_folder_is_dated_not_named(self):
+        engine = SyncEngine(self.vault, self.state)
+        note = self.vault / 'knowledge/Müşteriler/Veli Borcu.md'
+        note.parent.mkdir(parents=True)
+        note.write_text('# Veli\n', encoding='utf-8')
+        with engine.store._connect() as db:
+            freshness = knowledge_freshness(self.vault, db)
+        self.assertEqual((freshness['latest_source'], freshness['days_ago']), (None, 0))
+
     def test_a_map_written_by_moc_is_not_a_distillation(self):
         import beyin_v3_lint
         engine = SyncEngine(self.vault, self.state)

@@ -2101,6 +2101,7 @@ def knowledge_freshness(vault, db, now=None):
     """Diagnose knowledge distillation recency, with no receipts when no index exists."""
     if now is None:
         now = time.time()
+    from beyin_v3_hygiene import sensitive_source
     vault = Path(vault)
     latest_mtime = None
     latest_source = None
@@ -2159,7 +2160,8 @@ def knowledge_freshness(vault, db, now=None):
         'days_ago': days_ago,
         'receipts_since': receipts_since,
         'total_receipts': total_receipts,
-        'latest_source': latest_source,
+        # doctor says these folders are skipped, so it dates such a note without naming it.
+        'latest_source': None if sensitive_source(latest_source) else latest_source,
     }
 
 

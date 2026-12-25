@@ -861,7 +861,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
     if not folder.is_dir() or folder.is_symlink():
         return {'closed_count': 0, 'closed': [], 'truncated': False, 'days': days}
     for directory, folders, files in os.walk(folder):
-        folders[:] = sorted(name for name in folders if not name.startswith('.'))
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
         for name in sorted(files):
             path = Path(directory) / name
             if not name.lower().endswith('.md') or name.startswith('.') or path.is_symlink():
