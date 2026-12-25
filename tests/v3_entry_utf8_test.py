@@ -49,7 +49,7 @@ class InstalledHumanUtf8Test(unittest.TestCase):
 
     def test_bridge_management_reports_turkish_project_roots_in_cp1252_redirects(self):
         with tempfile.TemporaryDirectory(prefix='v3-bridge-utf8-') as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()  # macOS reaches it through a link, and OpenBot refuses links
             vault, state, project = root / 'vault', root / 'state', root / 'Projelerim İş'
             vault.mkdir()
             project.mkdir()
