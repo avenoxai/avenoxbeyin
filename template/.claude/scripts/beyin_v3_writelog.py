@@ -819,6 +819,7 @@ def restore_journals(vault, sources, own=None, store=None):
         return [], []
     root = Path(vault).resolve() / LOCAL_DIRECTORY / 'session-undo'
     try:
+        _unlinked(root.parent)
         _unlinked(root)
         journals = sorted(root.glob('*/transaction.json')) if root.is_dir() else []
     except (OSError, ValueError):
