@@ -510,6 +510,18 @@ class RuyaPackTest(unittest.TestCase):
         self.assertEqual(set(before) - set(tree(vault)), set())
         self.assertFalse(Path(info["yol"]).parent.exists())
 
+    def test_bom_cursor_and_run_marker_are_accepted(self):
+        info = self.summary("-home-u-kasa", "--since", SINCE)
+        marker = Path(info["yol"]).parent / ".ruya-kosu"
+        marker.write_bytes(b"\xef\xbb\xbf" + marker.read_bytes())
+        closed = self.run_script("ozet.py", "--kapat", info["yol"])
+        self.assertTrue(json.loads(closed.stdout)["klasor_silindi"])
+        cursor = next((self.ruya / "durum").glob("*.json"))
+        cursor.write_bytes(b"\xef\xbb\xbf" + cursor.read_bytes())
+        rerun = self.summary("-home-u-kasa")
+        self.assertEqual(rerun["kaynak"], "iz")
+        self.run_script("ozet.py", "--temizle", rerun["yol"])
+
 
 if __name__ == "__main__":
     unittest.main()
