@@ -1515,6 +1515,18 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
+    def test_a_dated_open_task_survives_the_cut_also_when_written_with_due(self):
+        with ScratchDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for name, fields in (('a', 'status: active'), ('b', 'status: active\ndue_at: 2026-12-28'), ('c', 'status: waiting\ndue: 2026-12-25')):
+                (vault / 'tasks' / (name + '.md')).write_text(f'---\nid: {name}\nkind: task\n{fields}\n---\n# {name}\n', encoding='utf-8')
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                self.assertEqual([(row['id'], row['bitis']) for row in core.tasks()['gorevler']], [('c', '2026-12-25')])
+
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
         with tempfile.TemporaryDirectory() as temp:

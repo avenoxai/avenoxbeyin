@@ -12,6 +12,8 @@ class Element {
   }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
+  contains(node) { return this === node || this.children.some(child => child.contains(node)); }
+  focus() { document.activeElement = this; }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
   setAttribute() {}
   addEventListener(name, handler) { this.handlers[name] = handler; }
@@ -79,6 +81,16 @@ const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
   await settle();
   assert.match(get('bugun-gorevler').text(), /okunmaz \| bitiş 03\.04\.2026.*olmayan \| bitiş 2026-02-31/);
 
+  // A page left open overnight asks again when the tab comes back; on the same day it does not.
+  asked.length = 0;
+  document.visibilitychange();
+  assert.deepEqual(asked, []);
+  get('bugun-tarih').textContent = 'dün';
+  document.visibilitychange();
+  assert.notEqual(get('bugun-tarih').textContent, 'dün');
+  await settle();
+  assert.deepEqual(asked, ['/api/gorevler', '/api/makbuzlar']);
+
   rows[1].children[0].handlers.click();
   await settle();
   assert.equal(get('kutu').open, true);
@@ -94,6 +106,11 @@ const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(get('bugun-isler').hidden, true);
   waiting['/api/ara?q=kapak'](found('yeni'));
   await settle();
+  get('bugun-sonuclar').children[0].children[0].focus();
+  await type('kapakl');
+  waiting['/api/ara?q=kapakl'](found('yeni'));
+  await settle();
+  assert.equal(document.activeElement, get('bugun-sorgu'));  // the focused row was replaced
   waiting['/api/ara?q=ka'](found('eski'));
   await settle();
   assert.match(get('bugun-sonuclar').text(), /^yeni \|.*<b>$/);

@@ -233,7 +233,7 @@ APP_JS = r"""
       const veri = await api('/api/gorevler');
       const acik = siradaki(veri.gorevler);
       bosalt(liste);
-      if (!acik.length && !veri.acik_sayilari.toplam) { liste.append(el('li', { class: 'bos', text: 'Açık görev yok. Ajanına "bunu görev olarak ekle" diyebilirsin.' })); }
+      if (!acik.length && !veri.acik_sayilari.toplam) { liste.append(el('li', { class: 'bos', text: 'Burada gösterilecek açık görev yok. Ajanına "bunu görev olarak ekle" diyebilirsin.' })); }
       acik.slice(0, 5).forEach(function (g) {
         const bilgi = el('span', { class: 'ust-bilgi' }, bitisYazisi(g), el('span', { text: DURUM[g.durum] || g.durum }),
           g.proje ? el('span', { text: g.proje }) : null);
@@ -241,7 +241,6 @@ APP_JS = r"""
       });
       const not = [];
       if (veri.acik_sayilari.toplam > 5) { not.push('Toplam ' + veri.acik_sayilari.toplam + ' açık görev var.'); }
-      if (veri.kisaltildi) { not.push('Sıralama ilk ' + veri.gorevler.length + ' görev içinden.'); }
       if (veri.eski) { not.push(veri.eski + ' görev dosyası dizinden sonra değişti; Eşitle ile güncelle.'); }
       $('bugun-gorev-notu').textContent = not.join(' ');
     } catch (error) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
@@ -255,8 +254,11 @@ APP_JS = r"""
       veri.makbuzlar.slice(0, 3).forEach(function (m) { liste.append(makbuzSatiri(m)); });
     } catch (error) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
   }
+  function bugunTarihi() {
+    return new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  }
   async function bugun() {
-    $('bugun-tarih').textContent = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    $('bugun-tarih').textContent = bugunTarihi();
     await Promise.all([bugunIsler(), bugunMakbuzlar()]);
   }
   let sonArama = 0;
@@ -271,6 +273,7 @@ APP_JS = r"""
     let veri = null, hata = '';
     try { veri = await api('/api/ara?q=' + encodeURIComponent(sorgu)); } catch (error) { hata = error.message; }
     if (istek !== sonArama) { return; }  // a later key was typed; its answer counts
+    if (liste.contains(document.activeElement)) { $('bugun-sorgu').focus(); }  // its row goes away
     bosalt(liste);
     $('bugun-sonuc-notu').textContent = hata || (veri.sonuclar.length ? veri.sonuclar.length + ' sonuç' : 'Sonuç yok.');
     if (hata) { return; }
@@ -702,6 +705,10 @@ APP_JS = r"""
     $('bugun-sorgu').addEventListener('input', function () { clearTimeout(aramaSayaci); aramaSayaci = setTimeout(bugunAra, 200); });
     $('kutu-kapat').addEventListener('click', function () { $('kutu').close(); });
     window.addEventListener('keydown', bugunTus);
+    // A page left open overnight must not call yesterday today.
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !$('gorunum-bugun').hidden && $('bugun-tarih').textContent !== bugunTarihi()) { bugun(); }
+    });
     ['keydown', 'pointerdown', 'wheel'].forEach(function (name) { window.addEventListener(name, etkinlik, { passive: true }); });
     window.addEventListener('hashchange', goster);
     api('/api/durum').then(function (d) {
