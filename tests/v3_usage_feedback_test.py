@@ -86,6 +86,15 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         refused()  # this turn delivered nothing that is counted
         self.assertEqual(self.rows(), {"ordinary": (1, 0, 0, 1, 0)})
 
+    def test_a_full_path_is_not_refused_for_the_words_above_the_vault(self):
+        # On a Mac the temporary folder is /private/...; the note itself has an ordinary name.
+        beyin_v3_usage.record_injected(self.state_path, [{"id": "one", "source": "notes/zebra.md"}],
+                                       session="session", turn="one")
+        for folder in ("private", "token"):
+            target = Path(self.state_path.anchor or "/", folder, "Kasa", "notes", "zebra.md")
+            with self.assertRaisesRegex(ValueError, "tek bir notla"):
+                beyin_v3_usage.record_feedback(self.state_path, str(target), "wrong", session="session")
+
     def test_feedback_finds_a_note_whose_stored_name_is_decomposed(self):
         # The same visible path: other programs and archives can store NFD, a keyboard types NFC.
         stored, typed = (unicodedata.normalize(form, "notes/görüşme özeti.md") for form in ("NFD", "NFC"))

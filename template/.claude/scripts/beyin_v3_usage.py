@@ -289,7 +289,9 @@ def _delivered_version(db, session, note_id):
 
 def record_feedback(state, target, verdict, *, session):
     # No session holds such a note, so an error about the session would send the reader the wrong way.
-    left_out = NAME_LEFT_OUT if target.strip().casefold().endswith(".md") and _sensitive_name(target) else None
+    # The words above the vault in a full path (/private/tmp on a Mac) say nothing about the note.
+    left_out = (NAME_LEFT_OUT if target.strip().casefold().endswith(".md") and not os.path.isabs(target.strip())
+                and _sensitive_name(target) else None)
     if not session or not (state / DATABASE).is_file():
         raise ValueError(left_out or NO_SESSION)
     if verdict not in VERDICTS:
