@@ -529,13 +529,6 @@ def _names_vault(prefix, vault, resolve=True):
         return False
 
 
-def _gone(path):
-    try:
-        return not os.path.lexists(path)
-    except (OSError, ValueError):
-        return False
-
-
 def beyin_runner(text, vault, kept=(), legacy=True, resolve=True):
     """The Beyin runner a hook command starts: (path, True) when it is this vault's, (path, False)
     for a stale one of another location, None for any other command.
