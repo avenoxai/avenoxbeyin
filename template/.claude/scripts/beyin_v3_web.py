@@ -857,7 +857,7 @@ def _running_path(state):
 
 def read_running(state):
     try:
-        data = json.loads(_running_path(state).read_text(encoding='utf-8'))
+        data = json.loads(_running_path(state).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return None
     if (not isinstance(data, dict) or type(data.get('port')) is not int or not isinstance(data.get('token'), str)
