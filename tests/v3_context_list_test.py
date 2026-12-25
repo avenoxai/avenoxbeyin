@@ -445,6 +445,14 @@ class ContextListModeTest(unittest.TestCase):
         self.assertRegex(skill, r'context[^\n]*--list')
         self.assertIn('note-read', skill)
 
+    def test_skill_doc_asks_again_in_other_words_whatever_the_language(self):
+        """The search knows no synonyms, the agent does: "peder" finds a note that says "baba" only when it asks again."""
+        skill = (ROOT / 'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
+        again = [line for line in skill.replace('. ', '.\n').splitlines() if 'bir kez daha ara' in line]
+        self.assertEqual(len(again), 1, again)
+        self.assertIn('başka adlarla', again[0])
+        self.assertNotIn('başka dil', again[0])
+
 
 if __name__ == '__main__':
     unittest.main()
