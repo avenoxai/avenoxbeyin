@@ -23,6 +23,23 @@ _CREATE = ("CREATE TABLE IF NOT EXISTS hook_done_ledger ("
            "key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL)")
 
 
+def recover_index(state):
+    """Let SQLite undo a write that a power cut or a kill stopped halfway.
+
+    The next reader has to roll the leftover journal back, and a read-only connection cannot:
+    every hook and doctor then failed until a command happened to write. One read on a writable
+    connection does it. A live writer's journal is neither touched nor waited for, and a state
+    folder that refuses writes stays as it was."""
+    database = Path(state) / "memory.sqlite3"
+    if database.is_symlink() or not database.is_file():
+        return
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+            db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+    except sqlite3.Error:
+        pass  # the read that follows reports what is wrong
+
+
 @contextmanager
 def _reader(state):
     """Read only an existing bound runtime DB; never create one from a hook/doctor."""

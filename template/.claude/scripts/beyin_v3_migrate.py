@@ -240,7 +240,11 @@ def migration_guard(vault_root, state_dir):
         if stale:
             plan['stale_legacy_locks'] = sorted(stale)
         if prior.exists():
-            plan['previous'] = json.loads(prior.read_text(encoding='utf-8'))
+            try:
+                plan['previous'] = json.loads(prior.read_text(encoding='utf-8'))
+            except ValueError as exc:
+                raise RuntimeError('invalid v2-migration.json in the state folder; '
+                                   'run beyin.py doctor for its repair step') from exc
         # Runners the user kept at install time stay theirs on every later update.
         manifest = state/'v3-install.json'
         if manifest.exists():

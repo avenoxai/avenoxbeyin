@@ -81,7 +81,7 @@ Gelen kutusuna yeni bir not fırlatır.
 ```
 
 Düz metin (raw text) gönderildiğinde de otomatik olarak ayrıştırılıp ilk satırı başlık yapılarak gelen kutusuna kaydedilir. Üstte yalnız etiketlerden oluşan satırlar (`#market #ev`) varsa başlık onların altındaki ilk satırdan alınır; o satır zaten bir Markdown başlığıysa ikinci kez yazılmaz.
-Düz metin olarak gönderilen sayılar, diziler, mantıksal değerler ve tırnaklı alıntılar JSON sözdizimine uysalar da düz metin olarak kaydedilir. Python’un çözümleyebildiği JSON nesneleri `text/plain` başlığıyla da başlık, metin ve diğer alanlarıyla işlenir. Nesne çözümlemesi başarısız olursa gövde düz metin olarak kaydedilir.
+Düz metin olarak gönderilen sayılar, diziler, mantıksal değerler ve tırnaklı alıntılar JSON sözdizimine uysalar da düz metin olarak kaydedilir. Python’un çözümleyebildiği JSON nesneleri `text/plain` başlığıyla da başlık, metin ve diğer alanlarıyla işlenir. Nesne çözümlemesi başarısız olursa gövde düz metin olarak kaydedilir. `text`, `title` ve `url` alanlarının hiçbiri yoksa `text/plain` gövdesi olduğu gibi kaydedilir, `application/json` isteği HTTP 400 (`missing_fields`) ile reddedilir.
 
 ---
 

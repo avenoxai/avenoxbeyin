@@ -258,17 +258,32 @@ def terminal_text(value):
     return str(value if value is not None else '?').replace('\r\n', '\n').translate(_TERMINAL_CONTROLS)
 
 
-def state_location_lines(location):
-    """Doctor lines for the state_location warnings (#113); information only, never a status."""
+def state_location_lines(location, *, include_foreign_pin=True):
+    """Doctor lines for the state_location warnings (#113); information only, never a status.
+
+    include_foreign_pin=False is the attention count: a pin written on another machine is left out
+    while this machine has its own installation, and counted when it has none (a lost state).
+    """
     if not isinstance(location, dict):
         return []
     codes = {str(warning).split(':', 1)[0] for warning in location.get('warnings') or []}
+    foreign = codes & {'pinned_state_not_absolute', 'foreign_default_state'}
+    not_installed = bool(foreign) and location.get('installed_at_effective_state') is False
+    if 'foreign_default_state' in codes:
+        # Both only restate that this machine does not use that pin; it was not moved.
+        codes.difference_update(('pinned_state_empty', 'effective_state_differs'))
+    if foreign and not include_foreign_pin and not not_installed:
+        codes.difference_update(foreign, ('pinned_in_package_container',))
     prefix = 'State konumu (bilgi): '  # docs/v3/UPDATE.md step 7 tells users to look for this prefix
     lines = []
     if 'note_folder_refused' in codes:
         lines.append(prefix + 'bu istemci kasadaki .beyin-note-write klasörünü açamıyor; not yazma komutları burada'
                      ' çalışmaz. Klasör yalnız sizin hesabınıza açık oluşturulur, sandbox içindeki istemci bu erişimi'
                      ' almayabilir. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
+    if 'journal_folder_refused' in codes:
+        lines.append(prefix + 'bu istemci state içindeki markdown-journal klasörünü açamıyor. note-create,'
+                     ' task-create, task-update, receipt, observation approve ve checkpoint içindeki makbuz burada yazılamaz;'
+                     ' sync çalışır ama yarım kalmış bir yazmayı tamamlayamaz. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
     if 'state_split' in codes:
         lines.append(prefix + 'bu kasa için paket yönlendirmesinin iki tarafında da kurulu bir state klasörü var (' +
                      ', '.join(plain_text(root) for root in location.get('sibling_state_roots') or []) +
@@ -285,6 +300,14 @@ def state_location_lines(location):
         lines.append(prefix + '.beyin-runtime.json içindeki state yolu bu makinede mutlak bir yol değil; başka bir'
                      ' işletim sisteminden eşitlenmiş olabilir. beyin.py bu makinenin varsayılan state klasörünü'
                      ' kullanıyor. Kurulum dosyaları makineye özeldir, eşitlemeyin: https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
+    if 'foreign_default_state' in codes:
+        lines.append(prefix + '.beyin-runtime.json içindeki state yolu başka bir kullanıcının ya da bilgisayarın varsayılan'
+                     ' klasörü; kasa oradan eşitlenmiş ya da taşınmış olabilir. beyin.py bu makinenin varsayılan state klasörünü'
+                     ' kullanıyor. Kurulum dosyaları makineye özeldir, eşitlemeyin: https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
+    if not_installed:
+        lines.append(prefix + 'bu makinenin state klasöründe kurulum kaydı yok. Kasayı buraya taşıdıysanız ya da state klasörü'
+                     ' silindiyse kurulumu bu makinede yenileyin; aynı klasörü iki işletim sistemi açıyorsa kurmayın:'
+                     ' https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
     if 'pinned_state_empty' in codes:
         lines.append(prefix + 'sabitlenmiş state klasöründe kurulum bulunamadı. Klasör taşındıysa kurucuyu yeni'
                      ' --state ile yeniden çalıştırın.')
@@ -302,15 +325,24 @@ def receipt_line_endings_lines(report):
     return []
 
 
+def _stored_sync_count(result, key):
+    health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
+    sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
+    count = sync_info.get(key)
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+
+
+def privacy_open_count(result):
+    """How many notes the last stored sync left open although a property reads like a wish to hide them."""
+    return _stored_sync_count(result, 'privacy_open_count')
+
+
 def privacy_spelling_count(result):
     """How many notes the last stored sync kept private or read through a non-standard spelling (#963).
 
     doctor carries only this count, never the paths; `sync` names the notes.
     """
-    health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
-    sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
-    count = sync_info.get('privacy_frontmatter_count')
-    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+    return max(_stored_sync_count(result, 'privacy_frontmatter_count') - privacy_open_count(result), 0)
 
 
 def sync_copy_lines(result):
@@ -381,6 +413,29 @@ def supersedes_lines(issues, count):
     if count > min(3, len(issues)):
         lines.append('+' + str(count - min(3, len(issues))) + ' referans daha.')
     lines.append('Hedefi ve yönü kontrol edin; doğru notu açık id veya tam kasa yoluyla belirtin. Ayrıntı: --json.')
+    return lines
+
+
+def lint_lines(result):
+    """Lint counts and the first findings; a withheld target is only counted, never named."""
+    lines = [f"Baglanti denetimi: {result['scanned_files_count']} not ve {result['total_links_count']} baglanti tarandi; "
+             f"{result['broken_links_count']} kirik, {result['ambiguous_links_count']} belirsiz baglanti, "
+             f"{result['orphan_count']} yetim not" + (' (liste icin --json).' if result['orphan_count'] else '.')]
+    if result['withheld_targets_count']:
+        lines[0] += (' Taranmayan (gizli, arsiv, emekli, cok buyuk ya da on bilgisi bozuk) notlara giden ' +
+                     str(result['withheld_targets_count']) + ' baglanti kirik sayilmadi.')
+    for key, title in (('broken_links', 'Kirik baglantilar (not, baslik ya da ek bulunamadi):'),
+                       ('ambiguous_links', 'Belirsiz baglantilar (birden cok nota uyuyor):')):
+        shown = result[key][:5]
+        if shown:
+            lines.append(title)
+        for link in shown:
+            # The link as written: a missing heading is not visible in the target alone.
+            lines.append(f"  {plain_text(link['source'])}:{link['line']} -> {plain_text(link.get('raw') or link['target'])}" +
+                         (f" ({link['candidate_count']} aday)" if 'candidate_count' in link else ''))
+        more = result[key + '_count'] - len(shown)
+        if more > 0:
+            lines.append(f'+{more} tane daha; ayrinti icin --json (en cok 100 kayit), daraltmak icin --folder.')
     return lines
 
 
@@ -670,6 +725,8 @@ def doctor_attention_count(result):
         count += 1  # missing Core.md and the like (#964): SessionStart cannot load them
     if privacy_spelling_count(result):
         count += 1  # the line names no note; `sync` does
+    if privacy_open_count(result):
+        count += 1
     if result.get('hook-error.json'):
         count += 1
     if isinstance(result.get('claude_hook_times'), dict) and result['claude_hook_times'].get('slow'):
@@ -765,7 +822,7 @@ def doctor_attention_count(result):
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
         count += 1
-    if state_location_lines(result.get('state_location')):
+    if state_location_lines(result.get('state_location'), include_foreign_pin=False):
         count += 1
     rle = result.get('receipt_line_endings') if isinstance(result.get('receipt_line_endings'), dict) else {}
     if rle.get('status') == 'warning':
@@ -1031,6 +1088,9 @@ def unreadable_note_reason(reason):
     low = raw.lower()
     if not raw:
         return 'okunamadı veya ayrıştırılamadı'
+    if low.startswith('interrupted receipt of an earlier version'):
+        return ('eski sürümden yarım kalan oturum kaydı okunamadı ve kenara alındı; metni state klasöründe '
+                'markdown-journal/*.diverged dosyasında duruyor, gerekiyorsa kaydı yeniden yazdırın')
     if 'unterminated frontmatter' in low:
         return "üst bilgi (frontmatter) '---' kapatılmamış; kapanış '---' satırı ekleyin"
     if 'not valid utf-8' in low or ('utf-8' in low and any(tok in low for tok in ('codec', 'decode', 'invalid', 'surrogate'))):
@@ -1172,6 +1232,12 @@ def missing_companion_lines(report):
 
 def update_conflict_text(message):
     """Turkish view of the installer's refusal: every blocked file and the next step (#995)."""
+    outside = 'Managed destination escapes vault: '
+    if isinstance(message, str) and message.startswith(outside) and ' leads outside the vault' in message:
+        return ('Güncelleme durdu, kasada hiçbir dosya değişmedi. Bir bağlantı kasanın dışına çıkıyor: ' +
+                plain_text(message[len(outside):].split(' leads outside the vault', 1)[0]) +
+                '. Beyin yalnız kasanın içindeki dosyaları yönetir; bağlantının gösterdiği dosyayı ya da '
+                'klasörü kasanın içine alıp güncellemeyi yeniden çalıştırın.')
     if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
     rows, unmanaged = [], False
@@ -1188,6 +1254,9 @@ def update_conflict_text(message):
              'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
+    if any(row.endswith(' (silinmiş)') for row in rows):
+        lines.append('Silinmiş dosyaları geri getirmek için resmi paketin kurucusunu (scripts/install_v3.py) aynı '
+                     '--vault ve --state ile çalıştırın; notlarınıza dokunmaz.')
     if unmanaged:
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
         if any('.beyin-runtime.json' in row for row in rows):
@@ -1240,6 +1309,15 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(lines)
     if command == 'devices':
         return json.dumps(result, ensure_ascii=False, indent=2)
+    if command == 'lint':
+        return '\n'.join(lint_lines(result))
+    if command == 'moc':
+        # Its status "updated" is a rewritten map, not a Beyin version update.
+        action = {'created': 'olusturuldu', 'updated': 'guncellendi', 'unchanged': 'zaten guncel'}.get(status, str(status))
+        skipped = sum((result.get('skipped') or {}).values())
+        return ('Icerik haritasi ' + action + ': ' + plain_text(result.get('file')) + ' (' +
+                str(result.get('indexed_notes_count', 0)) + ' not, ' + str(result.get('categories_count', 0)) + ' kategori).' +
+                (' Atlanan not: ' + str(skipped) + '; nedenleri icin --json.' if skipped else ''))
     if command == 'hook-reconcile':
         status = result.get('status')
         kept = result.get('kept_state_pin') or {}
@@ -1367,6 +1445,8 @@ def human_result(result, command, installed_version=None):
                  'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
                  'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
+        if result.get('update_notifications_notice'):
+            lines.append(result['update_notifications_notice'])
         if result.get('project_context_notice'):
             lines.append(result['project_context_notice'])
         if result.get('note_language'):
@@ -1647,6 +1727,12 @@ def human_result(result, command, installed_version=None):
                          'yazılmış (ör. private: true, tags: [private], Visibility: Private). Bu sürüm onları tanıyor; '
                          'eski bir sürüme dönülürse not açığa çıkabilir ya da indeksten düşebilir. Not adlarını ve '
                          'doğru yazımı görmek için: ' + py_cmd + ' beyin.py sync')
+        privacy_open = privacy_open_count(result)
+        if privacy_open:
+            lines.append('Gizlilik uyarısı: ' + str(privacy_open) + ' notta gizlilik isteği gibi duran ama notu gizlemeyen '
+                         'bir alan var (ör. gizlilik: gizli, is_private: true). Bu notlar açık; aramada ve ajan bağlamında '
+                         'çıkabilir. Gizlemek için üst bilgiye visibility: private, açık kalacaksa visibility: internal '
+                         'yazın. Not adları için: ' + py_cmd + ' beyin.py sync')
         lines += unreadable_notes_lines(result)
         weekly = result.get('weekly_write_evidence')
         if weekly:
@@ -2647,7 +2733,8 @@ def main(argv=None):
         try:
             config = read_runtime_pin(vault)
         except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
-            raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
+            raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + '). '
+                             'Dosyayi silip resmi paketin kurucusunu ayni vault ve state ile calistirin.') from None
         directory = vault / '.claude/scripts'
         _guard_scripts_folder(directory)
         cli = None
@@ -2698,6 +2785,12 @@ def main(argv=None):
         if leading in _ENTRY_COMMANDS:
             argv = rest
             if '--state' in given:
+                # These commands never reach cli.main, which refuses this too. Checked without its helper:
+                # recover must also run beside the CLI file of an interrupted update.
+                import os
+                import re
+                if os.name != 'nt' and re.match(r'(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))', given['--state']):
+                    raise ValueError('--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.')
                 cli = load_cli(directory)
                 state = state.expanduser().resolve()
                 if cli.state_inside_vault(state, vault):

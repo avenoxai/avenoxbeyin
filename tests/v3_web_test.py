@@ -578,7 +578,8 @@ class WebWriteTest(WebFixture):
         # task-create always writes a canonical status; a task file written by hand or by another tool
         # may use any case, the Turkish `durum` alias, or a word the board has no column for.
         for name, fields in (('buyuk-harf', {'status': 'Active'}), ('turkce', {'durum': 'blocked'}),
-                             ('bilinmeyen', {'status': 'todo'}), ('kapali', {'status': 'Done'})):
+                             ('bilinmeyen', {'status': 'todo'}), ('kapali', {'status': 'Done'}),
+                             ('arsiv', {'durum': 'Arşivlendi'})):
             meta = dict({'id': 'el-' + name, 'kind': 'task', 'title': 'El ' + name, 'revision': 1}, **fields)
             self.write(f'tasks/el-{name}.md', '---\n' + json.dumps(meta) + '\n---\nElle yazılmış görev.\n')
         self.core.run('sync')
@@ -593,6 +594,7 @@ class WebWriteTest(WebFixture):
         # Open tasks come before closed ones, so the MAX_TASKS cut drops a closed task first.
         order = [g['id'] for g in data['gorevler']]
         self.assertLess(order.index('el-bilinmeyen'), order.index('el-kapali'))
+        self.assertLess(order.index('el-bilinmeyen'), order.index('el-arsiv'))
         # The board can move a task that only had the alias into a column of its own.
         response, body = self.request('POST', '/api/gorev/durum', self.write_headers(cookie, csrf),
                                       {'id': 'el-turkce', 'revizyon': 1, 'durum': 'active'})
@@ -676,6 +678,26 @@ class WebWriteTest(WebFixture):
                                           {'baslik': 'Sayfadan OpenCode görevi', 'sorumlu': 'ben'})
             self.assertEqual(response.status, 200, body)
             self.assertEqual(os.environ.get('OPENCODE_SESSION_ID'), 'ses_web')
+        self.assertEqual(seen, [None])
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
+
+    def test_a_write_from_the_page_is_not_the_launching_codex_sessions_write(self):
+        # Codex's shell tool exports CODEX_THREAD_ID, which the CLI logs as that session's write.
+        cookie, csrf = self.login()
+        seen = []
+        original_main = self.core.cli.main
+        def observe_env(*args, **kwargs):
+            seen.append(os.environ.get('CODEX_THREAD_ID'))
+            return original_main(*args, **kwargs)
+        with patch.object(self.core.cli, 'main', side_effect=observe_env), \
+                patch.dict(os.environ, {'CODEX_THREAD_ID': 'codex-oturumu-1'}):
+            for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
+                         'OPENCODE_SESSION_ID'):
+                os.environ.pop(name, None)
+            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
+                                          {'baslik': 'Sayfadan Codex görevi', 'sorumlu': 'ben'})
+            self.assertEqual(response.status, 200, body)
+            self.assertEqual(os.environ.get('CODEX_THREAD_ID'), 'codex-oturumu-1')
         self.assertEqual(seen, [None])
         self.assertFalse((self.state / 'writes.sqlite3').exists())
 
@@ -1311,7 +1333,7 @@ class WebTaskSummaryTest(unittest.TestCase):
             for ident, status, visibility in (
                 ('active', 'Active', 'public'), ('blocked', 'blocked', 'public'),
                 ('custom', 'todo', 'public'), ('closed', 'Done', 'public'),
-                ('hidden', 'blocked', 'private'),
+                ('retired', 'superseded', 'public'), ('hidden', 'blocked', 'private'),
             ):
                 metadata = {'id': ident, 'kind': 'task', 'title': ident, 'revision': 1,
                             'status': status, 'visibility': visibility}
@@ -1324,7 +1346,7 @@ class WebTaskSummaryTest(unittest.TestCase):
                 core.run('sync')
                 data = core.tasks()
             self.assertTrue(data['kisaltildi'])
-            self.assertEqual(data['toplam'], 4)
+            self.assertEqual(data['toplam'], 5)
             self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 

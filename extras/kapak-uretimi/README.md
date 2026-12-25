@@ -38,6 +38,8 @@ Sonra hangi yolun hazır olduğuna bak (skill klasöründe):
 python3 uret.py kontrol
 ```
 
+`agy` kuruluysa bu komut oturumu denemek için `agy usage` çalıştırır, yani ağa çıkar; görsel üretmez.
+
 JPG önizleme ve yükleme kopyası için `ffmpeg` önerilir. Yoksa macOS'ta `sips` kullanılır; ikisi de
 yoksa görseller PNG kalır ve betik bunu açıkça söyler.
 

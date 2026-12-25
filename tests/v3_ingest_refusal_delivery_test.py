@@ -116,8 +116,10 @@ class IngestRefusalDeliveryTest(unittest.TestCase):
                 stack.enter_context(patcher)
                 stack.enter_context(patch.multiple(ingest_server, REFUSED_BODY_SECONDS=60.0, READ_TIMEOUT_SECONDS=60.0))
                 server = self.serve()
-                for _ in range(12):
-                    self.connect(server, 'Content-Length: 30')
+                refused = [self.connect(server, 'Content-Length: 30') for _ in range(12)]
+                for client in refused:  # all twelve are in and answered, so the caps below no longer move up
+                    with contextlib.suppress(ConnectionError):
+                        client.recv(4096)
                 deadline = time.monotonic() + 10
                 while len(server._slots) > 4 and time.monotonic() < deadline:
                     time.sleep(0.02)

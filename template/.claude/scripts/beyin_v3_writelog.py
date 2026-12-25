@@ -461,7 +461,7 @@ EVIDENCE_LIMITS = ('Evidence from the write log up to the receipt time, for the 
 def remember_receipt(store, event, session, cutoff):
     """Keep local evidence separate from the immutable receipt and its rollback-compatible payload."""
     from beyin_v3 import _json
-    from beyin_v3_retention import EVENT_RETENTION_DAYS, PRUNE_BATCH
+    from beyin_v3_retention import PRUNE_BATCH, window_start
     fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
     if not re.fullmatch(r'[0-9a-f]{24}', session):
         return
@@ -472,7 +472,7 @@ def remember_receipt(store, event, session, cutoff):
             db.execute('CREATE INDEX IF NOT EXISTS receipt_write_cutoff ON receipt_write_context(cutoff)')
             db.execute('DELETE FROM receipt_write_context WHERE rowid IN '
                        '(SELECT rowid FROM receipt_write_context WHERE cutoff < ? LIMIT ?)',
-                       (cutoff - EVENT_RETENTION_DAYS * 86400, PRUNE_BATCH))
+                       (window_start(db, 'receipt_write_context', 'cutoff', cutoff), PRUNE_BATCH))
             db.execute('INSERT OR IGNORE INTO receipt_write_context VALUES (?,?,?)', (fingerprint, session, cutoff))
         # Save only the aggregate at submission. Opening context must never rescan
         # the history of every ref, and older readers insert three context columns.
@@ -487,7 +487,7 @@ def remember_receipt(store, event, session, cutoff):
             db.execute('CREATE INDEX IF NOT EXISTS snapshot_cutoff ON receipt_evidence_snapshot(cutoff)')
             db.execute('DELETE FROM receipt_evidence_snapshot WHERE rowid IN '
                        '(SELECT rowid FROM receipt_evidence_snapshot WHERE cutoff < ? LIMIT ?)',
-                       (cutoff - EVENT_RETENTION_DAYS * 86400, PRUNE_BATCH))
+                       (window_start(db, 'receipt_evidence_snapshot', 'cutoff', cutoff), PRUNE_BATCH))
             db.execute('INSERT OR IGNORE INTO receipt_evidence_snapshot VALUES (?,?,?)', (fingerprint, status, cutoff))
     except Exception:
         pass  # Evidence is optional: the receipt itself already succeeded.

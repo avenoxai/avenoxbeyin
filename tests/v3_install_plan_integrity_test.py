@@ -16,6 +16,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -260,6 +261,137 @@ class CodexConfigTomlTest(InstallerCase):
                 self.installed(vault, state, '--uninstall')
                 self.assertEqual(config.read_text(encoding='utf-8'), text)
 
+    def test_file_saved_with_a_bom_keeps_one_features_table(self):
+        # Codex reads past a UTF-8 BOM but does not start on a [features] table declared twice.
+        for label, text in dict(self.VALID, hooks_first='features.hooks = true\n').items():
+            with self.subTest(label=label):
+                vault, state = self.fresh()
+                config = vault / '.codex/config.toml'
+                config.parent.mkdir()
+                original = b'\xef\xbb\xbf' + text.encode()
+                config.write_bytes(original)
+                expected = tomllib.loads(text)
+                expected['features']['hooks'] = True
+                for _ in range(2):  # a reinstall reads its own result
+                    self.installed(vault, state)
+                    written = config.read_bytes()
+                    self.assertTrue(written.startswith(b'\xef\xbb\xbf'))
+                    self.assertEqual(tomllib.loads(written.decode('utf-8-sig')), expected)
+                config.write_bytes(written + b'\n[profiles.kendi]\nmodel = "x"\n')
+                self.installed(vault, state, '--uninstall')
+                after = config.read_bytes()
+                self.assertTrue(after.startswith(b'\xef\xbb\xbf'))
+                self.assertEqual(tomllib.loads(after.decode('utf-8-sig')),
+                                 tomllib.loads(text + '\n[profiles.kendi]\nmodel = "x"\n'))
+
+    def test_second_features_table_from_an_earlier_install_is_taken_out(self):
+        originals = {
+            'header': '[features]\nhooks = false\nweb_search_request = true\n',
+            'dotted-hooks': 'features.hooks = false\nfeatures.web_search_request = true\n',
+            'dotted-other': 'model = "x"\nfeatures.web_search_request = true\n',
+        }
+        for label, text in originals.items():
+            original = b'\xef\xbb\xbf' + text.encode()
+            damaged = original + b'\n[features]\nhooks = true\n'
+            expected = tomllib.loads(text)
+            expected['features']['hooks'] = True
+            for step in ('reinstall', 'uninstall'):
+                with self.subTest(label=label, step=step):
+                    vault, state = self.fresh()
+                    config = vault / '.codex/config.toml'
+                    config.parent.mkdir()
+                    config.write_bytes(original)
+                    self.installed(vault, state)
+                    config.write_bytes(damaged)
+                    record = state / 'v3-install.json'
+                    manifest = json.loads(record.read_text(encoding='utf-8'))
+                    manifest['files']['.codex/config.toml'].update(
+                        installed_hash=hashlib.sha256(damaged).hexdigest(),
+                        installed_content=base64.b64encode(damaged).decode())
+                    record.write_text(json.dumps(manifest), encoding='utf-8')
+                    if step == 'reinstall':
+                        self.installed(vault, state)
+                        self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8-sig')), expected)
+                    self.installed(vault, state, '--uninstall')
+                    self.assertEqual(config.read_bytes(), original)
+
+    def test_a_features_table_that_is_not_a_duplicate_stays(self):
+        # `[features.x]` before `[features]` is legal TOML: nothing of the user's is taken out.
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        original = b'\xef\xbb\xbf[features.x]\ny = 1\n\n[other]\nfeatures.z = 1\n\n[features]\nhooks = true\n'
+        config.write_bytes(original)
+        self.installed(vault, state)
+        self.assertEqual(config.read_bytes(), original)
+        self.installed(vault, state, '--uninstall')
+        self.assertEqual(config.read_bytes(), original)
+
+    def test_added_table_is_found_after_dotted_keys_and_in_an_edited_file(self):
+        spec = importlib.util.spec_from_file_location('beyin_codex_toml_installer', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        bom, added = '\ufeff', '\n[features]\nhooks = true\n'
+        for text in ('features.hooks = false\n', 'model = "x"\nfeatures.web_search_request = true\n',
+                     '[features]\nhooks = false\n', '[features]\nhooks = true\n'):
+            original = (bom + text).encode()
+            for later in ('', '\n# not\n[profiles.kendi]\nmodel = "x"\n'):
+                for newline in ('\n', '\r\n'):
+                    with self.subTest(text=text, later=later, newline=newline):
+                        expected = tomllib.loads(text + later)
+                        damaged = (bom + text + added + later).replace('\n', newline)
+                        item = {'original': base64.b64encode(original).decode()}
+                        after = installer.uninstalled_content('.codex/config.toml', item, damaged.encode(), [], ())
+                        self.assertEqual(tomllib.loads(after.decode('utf-8-sig')), expected)
+                        if not later:
+                            self.assertEqual(after, original)
+                        expected['features']['hooks'] = True
+                        repaired = installer.codex_hooks_enabled(damaged.replace('\r\n', '\n'))  # as install reads it
+                        self.assertEqual(tomllib.loads(repaired.removeprefix(bom)), expected)
+        # The same lines as the file's only table, or under [features.x], are not a second one.
+        for text in ('model = "x"\n' + added, '[features.x]\na = 1\n' + added):
+            self.assertEqual(installer.codex_hooks_enabled(bom + text), bom + text)
+
+    def test_a_table_added_below_a_file_without_a_last_line_break_keeps_its_own_line(self):
+        # The added table brought the only line break between the user's last line and a table added later:
+        # taken out with it, `# flag[mcp_servers.demo]` still parsed and the server became a feature.
+        spec = importlib.util.spec_from_file_location('beyin_codex_toml_joined_lines', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        later = '[mcp_servers.demo]\ncommand = "run"\n'
+        for text in ('[features]\nweb_search_request = true # flag', 'model = "x"\nfeatures.hooks = false # flag'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    original = ('\ufeff' + text).replace('\n', newline).encode()
+                    damaged = ('\ufeff' + text + '\n[features]\nhooks = true\n' + later).replace('\n', newline)
+                    expected = tomllib.loads(text + '\n' + later)
+                    item = {'original': base64.b64encode(original).decode()}
+                    after = installer.uninstalled_content('.codex/config.toml', item, damaged.encode(), [], ())
+                    self.assertEqual(tomllib.loads(after.decode('utf-8-sig')), expected)
+                    expected['features']['hooks'] = True
+                    repaired = installer.codex_hooks_enabled(damaged.replace('\r\n', '\n'))
+                    self.assertEqual(tomllib.loads(repaired.removeprefix('\ufeff')), expected)
+
+    def test_uninstall_changes_no_other_value_or_stops(self):
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_bytes(b'features.hooks = false')
+        self.installed(vault, state)
+        config.write_bytes(config.read_bytes() + b'[mcp_servers.demo]\ncommand = "run"\n')
+        self.installed(vault, state, '--uninstall')
+        self.assertEqual(config.read_bytes(), b'features.hooks = false\n[mcp_servers.demo]\ncommand = "run"\n')
+        # The same line inside the user's own text comes first: which one is the switch is not guessed.
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_bytes(b'[features]\nweb_search_request = true\n')
+        self.installed(vault, state)
+        config.write_bytes(b'[features]\nnote = """\nhooks = true\n"""\nhooks = true\nweb_search_request = true\n')
+        before = tree(vault)
+        self.assertIn('.codex/config.toml', self.refused(vault, state, '--uninstall'))
+        self.assertEqual(tree(vault), before)
+
     def test_form_that_cannot_take_the_switch_is_refused_unchanged(self):
         vault, state = self.fresh()
         config = vault / '.codex/config.toml'
@@ -389,6 +521,215 @@ def _spellings(base):
             found.append((label, name, other))
         probe.rmdir()
     return found
+
+
+class DeletedManagedFilesTest(InstallerCase):
+    """A vault copied without its hidden files, or a deleted .claude folder: the CLI sends the user to
+    the installer, which used to refuse the same missing files as conflicts."""
+
+    def lose(self, vault, *names):
+        for name in names:
+            path = vault / name
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    def test_the_installer_puts_deleted_files_back(self):
+        for case in ('.beyin-runtime.json', '.claude', 'every hidden file'):
+            with self.subTest(case=case):
+                vault, state = self.fresh()
+                self.assertNotIn('restored_deleted', self.installed(vault, state))
+                managed = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+                whole = tree(vault)
+                self.lose(vault, *([case] if case.startswith('.') else
+                                   [path.name for path in vault.iterdir() if path.name.startswith('.')]))
+                left = tree(vault)
+                gone = sorted(set(managed) - set(left))
+                self.assertTrue(gone)
+                self.assertEqual(self.installed(vault, state, '--plan')['restored_deleted'], gone)
+                self.assertEqual(tree(vault), left)
+                self.assertEqual(self.installed(vault, state)['restored_deleted'], gone)
+                back = tree(vault)
+                self.assertEqual({name: back.get(name) for name in managed}, {name: whole[name] for name in managed})
+                self.assertEqual(back['not.md'], whole['not.md'])
+
+    def test_settings_the_user_deleted_alone_stay_deleted_and_do_not_block_uninstall(self):
+        vault, state = self.fresh()
+        settings = vault / '.claude/settings.json'
+        settings.parent.mkdir()
+        settings.write_text('{"permissions": {"allow": ["Bash(ls)"]}}', encoding='utf-8')
+        self.installed(vault, state)
+        settings.unlink()
+        self.assertNotIn('restored_deleted', self.installed(vault, state, '--plan'))
+        self.assertNotIn('restored_deleted', self.installed(vault, state))
+        self.assertFalse(settings.exists())
+        self.installed(vault, state, '--uninstall')
+        self.assertFalse(settings.exists())
+
+    def test_a_damaged_machine_file_is_named_and_comes_back_after_it_is_deleted(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        whole = tree(vault)
+        for name in ('.beyin-version', '.beyin-runtime.json'):
+            with self.subTest(name=name):
+                (vault / name).write_bytes(b'\x8e{')
+                stopped = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'rollback'], env=self.env,
+                                         capture_output=True, text=True, encoding='utf-8', cwd=str(vault), timeout=300)
+                self.assertEqual(stopped.returncode, 1, stopped.stdout)
+                self.assertIn(name, json.loads(stopped.stderr)['message'])
+                self.lose(vault, name)
+                self.assertEqual(self.installed(vault, state)['restored_deleted'], [name])
+                self.assertEqual({key: value for key, value in tree(vault).items() if key in whole}, whole)
+
+    def test_a_client_file_with_a_json_slip_is_named(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        for name in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
+            for damage in (b'{"env": {"A": "1",}}', b'[]', b''):
+                with self.subTest(name=name, damage=damage):
+                    path = vault / name
+                    kept = path.read_bytes() if path.exists() else None
+                    path.write_bytes(damage)
+                    before = tree(vault)
+                    message = self.refused(vault, state)
+                    self.assertIn(name + ' is not valid JSON', message)
+                    self.assertIn('Nothing was changed', message)
+                    self.assertEqual(tree(vault), before)
+                    path.unlink() if kept is None else path.write_bytes(kept)
+
+    def shared(self):
+        """A vault whose shared files hold the user's own part, recorded by an installer run."""
+        vault, state = self.fresh()
+        settings = vault / '.claude/settings.json'
+        settings.parent.mkdir()
+        settings.write_text('{"model": "benim-modelim"}\n', encoding='utf-8')
+        self.installed(vault, state)
+        agents, local, config = (vault / name for name in ('AGENTS.md', '.claude/settings.local.json', '.codex/config.toml'))
+        agents.write_text(agents.read_text(encoding='utf-8') + '\n' + USER_RULES, encoding='utf-8')
+        data = json.loads(local.read_text(encoding='utf-8'))
+        data['permissions'] = {'deny': ['Bash(curl:*)']}
+        local.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        config.write_text('model = "x"\n' + config.read_text(encoding='utf-8'), encoding='utf-8')
+        self.installed(vault, state)
+        return vault, state, {path: path.read_bytes() for path in (agents, local, config, settings)}
+
+    def test_a_shared_file_comes_back_with_the_users_part(self):
+        # Written from nothing it held only Beyin's part, and the record, the last copy of the user's
+        # rules and deny list, was replaced with that.
+        vault, state, whole = self.shared()
+        self.lose(vault, *(path.relative_to(vault).as_posix() for path in whole))
+        names = sorted(path.relative_to(vault).as_posix() for path in whole)
+        left, record = tree(vault), tree(state)
+        self.assertEqual(self.installed(vault, state, '--plan')['restored_deleted'], names)
+        self.assertEqual((tree(vault), tree(state)), (left, record))
+        self.assertEqual(self.installed(vault, state)['restored_deleted'], names)
+        self.assertEqual({path: path.read_bytes() for path in whole}, whole)
+        files = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+        for path, content in whole.items():
+            self.assertEqual(base64.b64decode(files[path.relative_to(vault).as_posix()]['installed_content']), content)
+            if os.name != 'nt':
+                self.assertEqual(path.stat().st_mode & 0o077, 0, path)  # the mode it had is not recorded
+        self.installed(vault, state, '--uninstall')
+        self.assertIn(USER_RULES, (vault / 'AGENTS.md').read_text(encoding='utf-8'))
+        self.assertEqual(json.loads((vault / '.claude/settings.local.json').read_text(encoding='utf-8')),
+                         {'permissions': {'deny': ['Bash(curl:*)']}})
+        self.assertEqual((vault / '.codex/config.toml').read_text(encoding='utf-8').strip(), 'model = "x"')
+        self.assertEqual((vault / '.claude/settings.json').read_text(encoding='utf-8'), '{"model": "benim-modelim"}\n')
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX permission bits and file links')
+    def test_a_linked_settings_file_comes_back_private(self):
+        for lost in (('private.json',), ('private.json', '.claude')):
+            with self.subTest(lost=lost):
+                vault, state = self.fresh()
+                target, link = vault / 'private.json', vault / '.claude/settings.json'
+                content = '{\n  "env": {\n    "SECRET": "synthetic"\n  }\n}\n'
+                target.write_text(content, encoding='utf-8')
+                target.chmod(0o600)
+                link.parent.mkdir()
+                link.symlink_to('../private.json')
+                self.installed(vault, state)
+                programs = [path for path in vault.rglob('*') if path.is_file() and path.stat().st_mode & 0o100]
+                self.lose(vault, *lost, *(path.relative_to(vault).as_posix() for path in programs))
+                self.assertIn('private.json', self.installed(vault, state)['restored_deleted'])
+                self.assertEqual(target.read_text(encoding='utf-8'), content)
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                self.assertEqual({path.stat().st_mode & 0o777 for path in programs}, {0o700} if programs else set())
+
+    def test_a_shared_file_without_a_usable_recorded_copy_is_refused(self):
+        vault, state, whole = self.shared()
+        self.lose(vault, 'AGENTS.md')
+        path = state / 'v3-install.json'
+        for damage in (None, base64.b64encode(b'another text').decode()):
+            with self.subTest(damage=damage):
+                record = json.loads(path.read_text(encoding='utf-8'))
+                record['files']['AGENTS.md']['installed_content'] = damage
+                path.write_text(json.dumps(record), encoding='utf-8')
+                before = tree(vault), tree(state)
+                message = self.refused(vault, state)
+                self.assertIn('AGENTS.md (deleted)', message)
+                self.assertIn('restore that file from a backup', message)
+                self.assertEqual((tree(vault), tree(state)), before)
+
+    def test_the_record_of_another_vault_is_not_a_list_of_deleted_files(self):
+        vault, state, _ = self.shared()
+        other, _ = self.fresh()
+        before = tree(other), tree(vault), tree(state)
+        message = self.refused(other, state)
+        self.assertIn('this --state folder', message)
+        self.assertIn('AGENTS.md (deleted)', message)
+        self.assertEqual((tree(other), tree(vault), tree(state)), before)
+
+    def test_a_correct_index_does_not_vouch_for_the_record_of_another_vault(self):
+        vault, state, _ = self.shared()
+        other, other_state = self.fresh()
+        self.installed(other, other_state)
+        shutil.copy(state / 'v3-install.json', other_state / 'v3-install.json')  # a mixed-up state backup
+        with contextlib.closing(sqlite3.connect(other_state / 'memory.sqlite3')) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT)')
+            db.execute("INSERT OR REPLACE INTO metadata VALUES('vault_root', ?)", (str(other),))
+        self.lose(other, 'AGENTS.md')
+        before = tree(other), tree(other_state)
+        for flags in ((), ('--rebind-state',)):  # the vault the record names is still there: nothing moved
+            with self.subTest(flags=flags):
+                message = self.refused(other, other_state, *flags)
+                self.assertIn('AGENTS.md (deleted)', message)
+                self.assertIn('this --state folder', message)
+                self.assertEqual((tree(other), tree(other_state)), before)
+        # The same record after a move: the old folder is gone and the user says so.
+        moved = self.base / 'moved'
+        os.replace(vault, moved)
+        self.lose(moved, 'AGENTS.md')
+        self.assertIn('--rebind-state', self.refused(moved, state))
+        self.assertEqual(self.installed(moved, state, '--rebind-state')['restored_deleted'], ['AGENTS.md'])
+        self.assertIn(USER_RULES, (moved / 'AGENTS.md').read_text(encoding='utf-8'))
+
+    def test_a_lost_exclusion_list_does_not_bring_the_excluded_parts_back(self):
+        vault, state = self.fresh()
+        self.installed(vault, state, '--exclude-component', 'adapters', '--exclude-component', 'harnesses/antigravity')
+        whole = tree(vault)
+        self.lose(vault, *(path.name for path in list(vault.iterdir()) if path.name.startswith('.')))
+        self.assertIn('.beyin-exclusions.json', self.installed(vault, state, '--plan')['restored_deleted'])
+        result = self.installed(vault, state)
+        self.assertEqual(result['excluded_components'], ['adapters', 'harnesses/antigravity'])
+        self.assertIn('.beyin-exclusions.json', result['restored_deleted'])
+        self.assertEqual(set(tree(vault)), {name for name in whole if not name.startswith('.beyin-note-write/')})
+        # An explicit wish still wins over the record.
+        self.lose(vault, '.beyin-exclusions.json')
+        result = self.installed(vault, state, '--include-component', 'adapters')
+        self.assertEqual(result['excluded_components'], ['harnesses/antigravity'])
+        self.assertTrue((vault / '.opencode').is_dir())
+
+    def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        self.lose(vault, '.beyin-runtime.json')
+        script = vault / '.claude/scripts/beyin_v3_lint.py'
+        script.write_bytes(script.read_bytes() + b'# benim satirim\n')
+        before = tree(vault), tree(state)
+        refused = self.run_installer(vault, state)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        message = json.loads(refused.stderr)['message']
+        self.assertIn('beyin_v3_lint.py (content differs)', message)
+        self.assertNotIn('.beyin-runtime.json', message)
+        self.assertEqual((tree(vault), tree(state)), before)
 
 
 class StateOutsideVaultByIdentityTest(InstallerCase):

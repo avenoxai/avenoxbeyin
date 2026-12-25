@@ -120,6 +120,58 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertNotIn('Codex', older)
         self.assertNotIn('Hook tanimi', entry.human_result(dict(updated, trust_review_required=False), 'update'))
 
+    def test_human_moc_and_lint_say_what_happened(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-moc-lint-') as t:
+            root = Path(t); vault = root / 'vault'; (vault / 'knowledge').mkdir(parents=True)
+            state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+
+            def human(*args):
+                result = run_python(vault / 'beyin.py', [*args, '--human'], vault, env)
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+                return result.stdout.decode('utf-8')
+
+            (vault / 'knowledge/bir.md').write_text('# Bir\n', encoding='utf-8')
+            self.assertIn('olusturuldu: knowledge/MOC.md (1 not', human('moc'))
+            # The second write returns status "updated", which is not a Beyin version update.
+            (vault / 'knowledge/iki.md').write_text('# Iki\n', encoding='utf-8')
+            self.assertIn('guncellendi: knowledge/MOC.md (2 not', human('moc'))
+            self.assertIn('knowledge/iki.md', (vault / 'knowledge/MOC.md').read_text(encoding='utf-8'))
+            self.assertIn('zaten guncel: knowledge/MOC.md (2 not', human('moc'))
+
+            clean = human('lint', '--folder', 'knowledge')
+            self.assertEqual(len(clean.splitlines()), 1, clean)
+            self.assertIn('0 kirik, 0 belirsiz', clean)
+            (vault / 'knowledge/sakli.md').write_text('---\nvisibility: private\n---\n# Sakli\n', encoding='utf-8')
+            (vault / 'knowledge/bir.md').write_text('# Bir\n\n[[olmayan-hedef]]\n[[sakli]]\n', encoding='utf-8')
+            text = human('lint', '--folder', 'knowledge')
+            self.assertIn('1 kirik, 0 belirsiz', text)
+            self.assertIn('  knowledge/bir.md:3 -> [[olmayan-hedef]]', text.splitlines())
+            # A link to a withheld note is counted; its target is never named.
+            self.assertIn('giden 1 baglanti kirik sayilmadi', text)
+            self.assertNotIn('sakli', text)
+
+    def test_human_lint_limits_the_list_and_cleans_note_text(self):
+        spec = importlib.util.spec_from_file_location('v3_entry_lint_lines', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        broken = [{'source': 'a.md', 'line': n, 'target': f'yok-{n}', 'raw': f'[[yok-{n}]]'} for n in range(1, 101)]
+        broken[0]['raw'] = '[[yok\x1b[2J\nsahte satir]]'
+        broken[1].update(target='iki', raw='[[iki#Baslik]]')  # the note exists, its heading does not
+        result = {'status': 'issues_found', 'scanned_files_count': 4, 'total_links_count': 300,
+                  'broken_links_count': 250, 'broken_links': broken, 'ambiguous_links_count': 1,
+                  'ambiguous_links': [{'source': 'b.md', 'line': 7, 'target': 'plan', 'candidate_count': 2}],
+                  'orphan_count': 3, 'withheld_targets_count': 0}
+        lines = entry.human_result(result, 'lint').splitlines()
+        self.assertIn('250 kirik, 1 belirsiz baglanti, 3 yetim not', lines[0])
+        self.assertIn('  a.md:1 -> [[yok?[2J / sahte satir]]', lines)
+        self.assertIn('  a.md:2 -> [[iki#Baslik]]', lines)
+        self.assertEqual(sum(line.startswith('  a.md:') for line in lines), 5)
+        # The rest comes from the full count, not from the list JSON already cut at 100.
+        self.assertTrue(any(line.startswith('+245 tane daha') for line in lines), lines)
+        self.assertIn('  b.md:7 -> plan (2 aday)', lines)
+
     def test_human_doctor_formats_project_companion_over_limit_without_keyerror(self):
         spec = importlib.util.spec_from_file_location('v3_entry_hygiene_proj', ROOT / 'scripts/beyin_entry.py')
         entry = importlib.util.module_from_spec(spec)

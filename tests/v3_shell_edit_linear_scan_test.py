@@ -98,6 +98,9 @@ class ShellEditLinearScanTest(unittest.TestCase):
             'CRLF blank lines': '\r\n' * (room // 2),
             'tab and blank lines': '\t\n' * (room // 2),
             'escaped double quotes': '"' + '\\"' * (room // 2 - 1),
+            'backslashes after cd': 'cd ' + '\\' * (room - 3),
+            'escaped blanks after cd': 'cd ' + 'a\\ ' * (room // 3 - 1),
+            'cd and backslash runs': ';cd \\' * (room // 5),
         }
         for name, run in shapes.items():
             with self.subTest(shape=name):
@@ -141,6 +144,9 @@ class ShellEditLinearScanTest(unittest.TestCase):
                                  old_tokens(command, powershell), repr(command))
             self.assertEqual([m.group(1) for m in module._CHANGE_DIR.finditer(command)],
                              [m.group(1) for m in OLD_CHANGE_DIR.finditer(command)], repr(command))
+            plain = command.replace('\\', '')  # the POSIX pattern differs only in backslash escapes
+            self.assertEqual([m.group(1) for m in module._POSIX_CHANGE_DIR.finditer(plain)],
+                             [m.group(1) for m in OLD_CHANGE_DIR.finditer(plain)], repr(plain))
 
 
 if __name__ == '__main__':

@@ -119,7 +119,7 @@ class AutoContextTest(unittest.TestCase):
 
     def test_on_adds_a_loose_match_only_above_the_rescue_bar(self):
         self.config()
-        self.answers.update(pricing=0.9, rollback=advisor.AUTO_RESCUE - 0.05)
+        self.answers.update(pricing=0.9, rollback=client.THRESHOLDS[('typesafe', '*')]['rescue'] - 0.05)
         self.assertNotIn('rollback', self.ids(self.filtered()))
         self.answers.update(rollback=0.9)
         shutil.rmtree(self.state / '.cache')  # same request body, so the first answer is cached

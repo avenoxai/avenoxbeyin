@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 
 import beyin_v3_mutation as mutation
-from beyin_v3_sync import SyncEngine, _hash
+from beyin_v3_sync import SyncEngine, _hash, render
 from v3_package_helpers import inherited_env
 CLI = ROOT / "scripts/beyin_v3.py"
 
@@ -182,6 +182,54 @@ class MutationQueueTest(unittest.TestCase):
         result = mutation.replay_mutations(self.vault, self.state, self.sync)
         self.assertEqual(result['failed'], 1)
         self.assertEqual(outside.read_text(), 'preserve')
+
+    def test_queued_update_masks_its_own_fields_and_never_rewrites_a_field_the_person_wrote(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {'secret_filter': True})
+        token = 'ghp_' + 'B' * 36
+        path = self.vault / 'notes/ag.md'
+        path.parent.mkdir()
+        for field, outcome in ((f'aciklama: Depo {token}\n', 'failed'), ('aciklama: Depo\n', 'applied')):
+            path.write_text(f'---\n{field}---\nEski.\n', encoding='utf-8')
+            before = path.read_bytes()
+            mutation.enqueue_mutation(self.state, 'note_update', 'notes/ag.md', {
+                'text': 'Yeni.', 'metadata': {'summary': f'Yeni {token}'}, 'expected_hash': _hash(before)})
+            result = mutation.replay_mutations(self.vault, self.state, self.sync)
+            self.assertEqual(result[outcome], 1, result)
+            if outcome == 'failed':
+                self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn(token, path.read_text(encoding='utf-8'))
+        self.assertIn('Yeni [REDACTED]', path.read_text(encoding='utf-8'))
+
+    def test_queued_update_refuses_a_nested_secret_of_the_person_that_the_text_does_not_show(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {'secret_filter': True})
+        secret, note = 'Xy7kL9am2pQ4zR8w', self.vault / 'notes/ag.md'
+        note.parent.mkdir()
+        words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split()
+        phrase = {f'kelime{number}': word for number, word in enumerate(words, 1)}
+        half = dict(list(phrase.items())[:6])
+        for own, brought, outcome in (
+                ({'facts': {'parola': [secret]}}, {}, 'failed'),
+                ({'facts': phrase}, {'summary': 'Yeni'}, 'failed'),
+                (phrase, {}, 'failed'),
+                (half, {name: word for name, word in phrase.items() if name not in half}, 'failed'),
+                ({'facts': {'parola': [secret]}}, {'facts': {'renk': 'mavi'}}, 'applied'),  # it takes the secret out
+                ({'facts': {'parola': ['[REDACTED]']}}, {}, 'applied'),
+                ({'aciklama': 'Depo'}, {'facts': {'parola': [secret]}, 'mnemonic': words}, 'applied')):  # its own, masked
+            with self.subTest(own=own, brought=brought):
+                note.write_text(render(own, 'Eski.\n'), encoding='utf-8')
+                before = note.read_bytes()
+                mutation.enqueue_mutation(self.state, 'note_update', 'notes/ag.md', {
+                    'text': 'Yeni.', 'metadata': brought, 'expected_hash': _hash(before)})
+                result = mutation.replay_mutations(self.vault, self.state, self.sync)
+                self.assertEqual(result[outcome], 1, result)
+                if outcome == 'failed':
+                    self.assertEqual(note.read_bytes(), before)
+                    self.assertIn('secret_filter rejected', result['mutations'][0]['error'])
+                else:
+                    self.assertNotIn(secret, note.read_text(encoding='utf-8'))
+                    self.assertNotIn('sausage', note.read_text(encoding='utf-8'))
 
     def test_update_and_conflict_redact_secrets_and_keep_distinct_copies(self):
         from beyin_v3_preferences import save

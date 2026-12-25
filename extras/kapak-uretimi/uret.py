@@ -92,7 +92,7 @@ TAHMIN_USD = 0.085                         # --kuru için gorsel_basi_usd'nin yu
 ORTAM_API_MODEL = 'KAPAK_API_MODEL'
 ORTAM_CODEX_MODEL = 'KAPAK_CODEX_MODEL'
 ORTAM_CODEX_BIN = 'KAPAK_CODEX_BIN'
-AGY_VARSAYILAN_MODEL = 'gemini-4-neon-low'  # ana ajan modeli; görseli agy'nin image-generator alt ajanı çizer (9 Aralık 2026)
+AGY_VARSAYILAN_MODEL = 'gemini-helium-low'  # ana ajan modeli; görseli agy'nin image-generator alt ajanı çizer (24 Aralık 2026)
 AGY_OLCUM = {'tarih': '2026-12-09', 'sn': 44, 'donen_boyut': '1344x756'}  # tek ölçüm, Windows
 ORTAM_AGY_MODEL = 'KAPAK_AGY_MODEL'
 ORTAM_AGY_BIN = 'KAPAK_AGY_BIN'
@@ -1588,7 +1588,9 @@ def reddedilenler(result):
 
 def png_yap(src, dst):
     """agy görseli JPG yazar; çıktı düzeni PNG ister. (True, '') ya da (False, neden)."""
-    if src.suffix.lower() == '.png':
+    with src.open('rb') as f:
+        png = f.read(len(PNG_IMZA)) == PNG_IMZA  # uzantı yanıltabilir: .png adlı JPG de çevrilmeli
+    if png:
         shutil.copyfile(src, dst)
         return True, ''
     tool, binary = donusturucu()

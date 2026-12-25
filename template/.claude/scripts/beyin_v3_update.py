@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import zipfile
 
 MAX_PACKAGE = 32 * 1024 * 1024
@@ -99,7 +100,8 @@ def encode(data):
 
 
 def decode(data):
-    return base64.b64decode(data) if data is not None else None
+    # Strict: the lenient decoder drops what it does not know, so a damaged value became an empty file.
+    return base64.b64decode(data, validate=True) if data is not None else None
 
 
 def jbytes(value):
@@ -120,10 +122,48 @@ def roots(vault, state):
     return vault, state
 
 
+def _this_vault(recorded, vault):
+    """Whether a journal or backup is this vault's: the same path, or the same folder spelled with
+    another letter case or Unicode form (the index's same_vault_spelling rule, which this module
+    cannot import: recover and rollback also run beside a half-replaced runtime)."""
+    if recorded == str(vault):
+        return True
+    def key(text):
+        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', text).casefold())
+    try:
+        return isinstance(recorded, str) and key(recorded) == key(str(vault)) and os.path.samefile(recorded, vault)
+    except (OSError, ValueError):
+        return False
+
+
+def _read_journal(path):
+    """A journal or backup from the state folder. A damaged one is named: the decoder's message
+    ("Expecting value: line 1") says neither which file nor what to do."""
+    try:
+        journal = json.loads(path.read_bytes())  # as bytes: a file saved with a BOM is not damaged
+        if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
+            raise ValueError('not a journal')
+        # Every stored file is checked here, before any of them is written back.
+        for operation in journal['operations']:
+            decode(operation['old']), decode(operation['new'])
+        decode(journal.get('migration_backup')), decode(journal.get('migration_result'))
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise ValueError(path.name + ' in the state folder is damaged; restore it from a backup of that folder. ' +
+                         ('Without one, move it out of the folder and run the installer of the release that the '
+                          'stopped update or rollback was going to'
+                          if path.name == 'update-journal.json' else
+                          'Without one there is no earlier version to return to')) from exc
+    return journal
+
+
 def current_version(vault):
     path = vault / '.beyin-version'
-    value = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
-    version(value)
+    try:
+        value = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
+        version(value)
+    except ValueError as exc:
+        raise ValueError('.beyin-version is damaged; delete it, then run scripts/install_v3.py from the release '
+                         'package with this --vault and --state') from exc
     return value
 
 
@@ -327,7 +367,18 @@ def locked(vault, state):
             connections.append(connection)
             connection.execute('BEGIN IMMEDIATE')
         yield
-    except sqlite3.OperationalError as exc:
+    except sqlite3.DatabaseError as exc:
+        code = (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff
+        if code in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+            # "file is not a database" names no file.
+            raise ValueError(path.name + ' in the state folder is damaged; ' +
+                             ('it holds no data: move it out of that folder and run this again'
+                              if path.name == 'update-lock.sqlite3' else
+                              'run beyin.py doctor for its repair step, then run this again')) from exc
+        if code == sqlite3.SQLITE_FULL:
+            raise ValueError('the disk that holds the state folder is full; free some space, then run this again') from exc
+        if not isinstance(exc, sqlite3.OperationalError):
+            raise
         raise ValueError('runtime/updater busy; retry after active work finishes') from exc
     finally:
         for connection in reversed(connections): connection.close()
@@ -618,11 +669,13 @@ def _planned_mode(new_mode, old_mode):
 
     Install and update merge into files the user owns (client configs that may hold credentials,
     AGENTS.md). A file kept at 0600 stays private; a new file gets the planned mode as it is, and a
-    launcher still gets its execute bit back for its owner.
+    launcher still gets its execute bit back for its owner. A file the user locked read-only stays
+    locked, also when recover finishes a replacement that stopped before its mode was put back.
     """
     if new_mode is None or old_mode is None:
         return new_mode
-    return (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
+    mode = (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
+    return mode if old_mode & stat.S_IWUSR else mode & ~0o222
 
 
 def previous_release(vault, state, installed, target):
@@ -630,8 +683,11 @@ def previous_release(vault, state, installed, target):
     path = state / 'last-update.json'
     if installed != target or not path.exists():
         return None
-    record = json.loads(path.read_bytes())
-    if (record.get('direction') == 'update' and record.get('vault') == str(vault)
+    try:
+        record = _read_journal(path)
+    except ValueError:
+        return None  # a damaged backup restores nothing; it must not stop a reinstall
+    if (record.get('direction') == 'update' and _this_vault(record.get('vault'), vault)
             and record.get('to_version') == target and record.get('from_version') not in (None, '0.0.0', target)):
         return record
 
@@ -719,6 +775,12 @@ def _apply(vault, state, journal, migration=None):
         # Keep the pending journal separate so a stopped reinstall can still be cancelled.
         if previous is not None:
             finalized_bytes = jbytes(_reinstall_backup(previous, journal))
+        elif journal['from_version'] == journal['to_version'] and (state / 'last-update.json').exists():
+            try:
+                _read_journal(state / 'last-update.json')
+            except ValueError:
+                # A reinstall is no newer release: the damaged backup may still be repaired by hand.
+                _set_aside(state, state / 'last-update.json')
         atomic(state / 'last-update.json', finalized_bytes if finalized_bytes is not None else jbytes(journal))
     elif journal.get('source') != 'pending':
         # A rollback that cancelled a stopped update never used last-update.json: that is still
@@ -825,8 +887,10 @@ def _without_moved_hooks(vault, state, journal):
 def _recover_locked(vault, state):
     path = state / 'update-journal.json'
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
-    journal = json.loads(path.read_text(encoding='utf-8'))
-    if journal.get('vault') != str(vault): raise ValueError('journal belongs to another vault')
+    journal = _read_journal(path)
+    if not _this_vault(journal.get('vault'), vault):
+        raise ValueError('journal belongs to another vault: ' + str(journal.get('vault')) + '. If this vault was moved from '
+                         'there while an update was unfinished, move it back, run beyin.py recover, then move it again')
     resumed = _without_moved_hooks(vault, state, journal)
     if resumed is not journal:
         journal = resumed
@@ -1066,13 +1130,13 @@ def _merge_json(base, current, target):
 
 
 def _set_aside(state, pending):
-    """Keep a pending journal that is cancelled only in part beside the state, never delete it.
+    """Keep a pending journal that is cancelled only in part, or a damaged backup, beside the state.
 
     It holds the only copy of the bytes it recorded for the files it could not touch."""
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
-    target, number = state / ('update-journal.abandoned-' + stamp + '.json'), 1
+    target, number = state / (pending.stem + '.abandoned-' + stamp + '.json'), 1
     while target.exists():
-        target, number = state / ('update-journal.abandoned-' + stamp + '-' + str(number) + '.json'), number + 1
+        target, number = state / (pending.stem + '.abandoned-' + stamp + '-' + str(number) + '.json'), number + 1
     atomic(target, pending.read_bytes())
     return target.name
 
@@ -1093,8 +1157,9 @@ def rollback(vault, state):
         from_pending = pending.exists()
         backup = pending if from_pending else state / 'last-update.json'
         if not backup.exists(): raise ValueError('no update backup available')
-        original = json.loads(backup.read_text(encoding='utf-8'))
-        if original.get('vault') != str(vault): raise ValueError('backup belongs to another vault')
+        original = _read_journal(backup)
+        if not _this_vault(original.get('vault'), vault):
+            raise ValueError('backup belongs to another vault: ' + str(original.get('vault')))
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
                              'or run the installer to finish it and install again')
@@ -1220,6 +1285,6 @@ def _same_backup(state, journal):
     An update stopped after writing it but before removing its journal: cancelling the update
     consumes that backup, as a rollback of the finished update would."""
     try:
-        return json.loads((state / 'last-update.json').read_text(encoding='utf-8')) == journal
+        return json.loads((state / 'last-update.json').read_bytes()) == journal
     except (OSError, ValueError, UnicodeError):
         return False

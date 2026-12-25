@@ -52,7 +52,11 @@ _FLAT_DAILY = re.compile(r'daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md')
 # A directory change inside the same command: its relative names are tried from there as well.
 # Blanks after the separator stop at a newline, which starts its own candidate: a run of blank
 # lines is read once rather than once per line.
-_CHANGE_DIR = re.compile(r'(?:^|[;&|(\n])[^\S\n]*(?:cd|pushd|Set-Location|sl)\s+("[^"\n]+"|\'[^\'\n]+\'|[^\s;&|()<>]+)', re.I)
+_CHANGE = r'(?:^|[;&|(\n])[^\S\n]*(?:cd|pushd|Set-Location|sl)\s+("[^"\n]+"|\'[^\'\n]+\'|'
+_CHANGE_DIR = re.compile(_CHANGE + r'[^\s;&|()<>]+)', re.I)
+# A backslash separates folders in PowerShell and escapes the next character in a POSIX word
+# (`cd Kasa\ Adim`, group 2). Only the first branch takes a backslash, so a line continuation ends the word.
+_POSIX_CHANGE_DIR = re.compile(_CHANGE + r'((?:\\.|[^\s;&|()<>\\])+))', re.I)
 MAX_DIRS = 4
 # Git Bash and Cygwin name C:\x as /c/x or /cygdrive/c/x; Python's Windows paths do not.
 _MSYS_DRIVE = re.compile(r'^/(?:cygdrive/)?([A-Za-z])(?:/|$)')
@@ -158,7 +162,8 @@ def turn_commands(lines):
         if not isinstance(record, dict):
             continue
         if record.get('type') == 'user':
-            if _is_prompt(record):
+            # The summary of a compaction in mid-turn is a user row too; the turn began above it.
+            if _is_prompt(record) and record.get('isCompactSummary') is not True:
                 start = index + 1
                 break
             continue
@@ -565,8 +570,10 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
                 if candidate.is_absolute() and not other_share(candidate, probe.root) and candidate not in bases:
                     bases.append(candidate)
             limit = len(bases) + MAX_DIRS
-            for match in _CHANGE_DIR.finditer(command):
+            for match in (_CHANGE_DIR if powershell else _POSIX_CHANGE_DIR).finditer(command):
                 folder = match.group(1).strip('\'"')
+                if not powershell and match.group(2):  # an escaped quote belongs to the name
+                    folder = _ESCAPE.sub(r'\1', match.group(2))
                 if folder == '~' or folder.startswith(('~/', '~\\')):  # ~baska hesap sorgusu ister
                     folder = os.path.expanduser(folder)
                 if not folder or '$' in folder or '`' in folder or folder.startswith('~'):

@@ -116,6 +116,134 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn("İlk gövde.", last_session_text)
         self.assertIn("12345678", last_session_text)
 
+    def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
+        path = self.comp / "Last-Session.md"
+        original = path.read_bytes().replace(b"\r\n", b"\n")  # Windows writes the fixture with CRLF
+        cases = (("```\nTraceback", "```\nTraceback\n```\n"),
+                 ("~~~~text\n~~~\nTraceback", "~~~~text\n~~~\nTraceback\n~~~~\n"),
+                 ("```\nTraceback\n```", "```\nTraceback\n```\n"))  # already closed: unchanged
+        for newline in ("\n", "\r\n"):
+            for body, closed in cases:
+                with self.subTest(body=body, newline=newline):
+                    path.write_bytes(original.replace(b"\n", newline.encode()))
+
+                    def checkpoint(session, text, now):
+                        result = run_checkpoint(self.sync, self.vault, self.state, {
+                            "card": {"label": session, "body": text}, "now": now}, session=session)
+                        self.assertEqual(result["steps"]["card"], "written")
+                        return path.read_bytes().decode("utf-8")
+
+                    checkpoint("open-session", "İş sürüyor.", "2026-11-22T10:00:00")
+                    text = checkpoint("other-session", body, "2026-11-22T10:10:00")
+                    self.assertIn((closed + "<!-- /beyin-checkpoint:").replace("\n", newline), text)
+                    # The session below still finds its own card and replaces it.
+                    text = checkpoint("open-session", "İş bitti.", "2026-11-22T10:20:00")
+                    self.assertNotIn("İş sürüyor.", text)
+                    self.assertEqual(text.count("· open-session ·"), 1)
+
+    def test_an_open_code_fence_in_a_list_item_is_closed_at_its_own_indent(self):
+        path = self.comp / "Last-Session.md"
+        for indent in ("  ", "   ", "\t"):
+            with self.subTest(indent=indent):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                for session, text in (("open-session", "İş sürüyor."), ("open-session", "İş bitti.")):
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": session, "body": text}}, session=session)
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": "other", "body": f"- Hata:\n{indent}```\n{indent}Traceback"}}, session="other")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(f"\n{indent}Traceback\n{indent}```\n<!-- /beyin-checkpoint:", text)
+                self.assertNotIn("İş sürüyor.", text)
+                self.assertEqual(text.count("· open-session ·"), 1)
+
+    def test_a_closed_block_on_the_line_of_a_list_item_gets_no_second_closing_line(self):
+        path = self.comp / "Last-Session.md"
+        for body in ("- ```sh\n  echo hi\n  ```\n\nBitti.", "1. ~~~\n   echo hi\n   ~~~",
+                     "~~~md\n- ```sh\n~~~\nBitti.", "- ```sh\n  echo hi\n- sonraki"):
+            with self.subTest(body=body):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                for session, text in (("older", "İş sürüyor."), ("newer", body), ("older", "İş bitti.")):
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": session, "body": text}}, session=session)
+                saved = path.read_text(encoding="utf-8")
+                self.assertIn(f" -->\n{body}\n<!-- /beyin-checkpoint:", saved)
+                # The card below it is still found and replaced.
+                self.assertNotIn("İş sürüyor.", saved)
+                self.assertEqual(saved.count("· older ·"), 1)
+
+    def test_a_step_is_not_written_into_a_code_block_that_threads_never_closes(self):
+        path = self.comp / "Threads.md"
+        path.write_text("# Threads\n\n### Sera\n- eski adım\n\n### Hata\n```\nTraceback\n\n### Fatura\n- KDV\n", encoding="utf-8")
+        before = path.read_bytes()
+
+        def step(heading, *edits, **options):
+            return run_checkpoint(self.sync, self.vault, self.state, {
+                "threads": [*edits, {"heading": heading, "next_step": f"{heading} adımı"}]}, session="s", **options)["steps"]["threads"]
+
+        for heading in ("Fatura", "Hata", "Yeni konu"):
+            for options in ({}, {"dry_run": True}):
+                with self.subTest(heading=heading, **options):
+                    result = step(heading, **options)
+                    self.assertEqual(result["status"], "needs_attention")
+                    self.assertIn("never closed (```)", result["message"])
+                    self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(step("Sera"), "written")  # the block is below this topic
+        self.assertEqual(step("Fatura", {"old": "Traceback\n", "new": "Traceback\n```\n"}), "written")
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(text.count("### Fatura"), 1)
+        self.assertIn("### Fatura\n- KDV\n- Fatura adımı\n", text)
+
+    def test_a_closed_block_on_the_line_of_a_list_item_or_below_a_bom_takes_no_step_away(self):
+        path = self.comp / "Threads.md"
+        topic = "### Fatura\n- eski adım\n"
+        for name, text in (
+                ("bullet", topic + "- ```sh\n  npm test\n  ```\n- bir adım daha\n"),
+                ("number", topic + "1. ```sh\n   npm test\n   ```\n"),
+                ("tab", topic + "-\t~~~\n\tnpm test\n\t~~~\n"),
+                ("nested", topic + "- a\n  - ```sh\n    npm test\n    ```\n"),
+                ("ends with its item", topic + "- ```sh\n  npm test\n"),
+                ("example inside another block", topic + "  ~~~markdown\n- ```sh\n  ~~~\n"),
+                ("ended above", "### Sera\n- ```sh\n  npm test\n\n" + topic),
+                ("byte order mark", "\ufeff```\nörnek\n```\n" + topic)):
+            for newline in ("\n", "\r\n"):
+                with self.subTest(name, newline=newline):
+                    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+                    for step in ("KDV'yi yatır", "Dekontu sakla"):
+                        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, {
+                            "threads": [{"heading": "Fatura", "next_step": step}]}, session="s")["steps"]["threads"], "written")
+                    saved = path.read_bytes().decode("utf-8")
+                    self.assertEqual(saved.count("### Fatura"), 1)
+                    self.assertTrue(saved.endswith(f"- KDV'yi yatır{newline}- Dekontu sakla{newline}"), saved)
+
+    def test_a_step_finds_its_topic_below_a_block_on_the_line_of_a_list_item(self):
+        path = self.comp / "Threads.md"
+        text = "# Threads\n\n### Kurulum\n- ```sh\n  npm test\n  ```\n\n### Fatura\n- KDV\n"
+        for heading in ("Fatura", "Kurulum", "Yeni konu"):
+            with self.subTest(heading):
+                path.write_text(text, encoding="utf-8")
+                for step in ("ilk adım", "ikinci adım"):
+                    self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, {
+                        "threads": [{"heading": heading, "next_step": step}]}, session="s")["steps"]["threads"], "written")
+                saved = path.read_text(encoding="utf-8")
+                self.assertEqual(saved.count(f"### {heading}\n"), 1)
+                self.assertIn("- ilk adım\n- ikinci adım\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
+
+    def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
+        from beyin_v3_parallel import touch
+        path = self.comp / "Last-Session.md"
+        path.write_text("# Last-Session\n", encoding="utf-8")
+        now = datetime(2026, 11, 22, 10, 0, tzinfo=timezone.utc)
+        touch(self.state, "claude", "open-session", now=now.timestamp(), vault=self.vault)
+        for session, body in (("open-session", "İş sürüyor."), ("other-session", "```\nTraceback"),
+                              ("last-session", "x" * 3000)):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": session, "body": body}, "now": now.isoformat()}, session=session)
+            now += timedelta(minutes=1)
+        self.assertEqual(result["steps"]["compact"], "compacted")
+        live = path.read_text(encoding="utf-8")
+        self.assertNotIn("Traceback", live)  # the finished session's card moved to the archive
+        self.assertIn("İş sürüyor.", live)
+
     def test_first_card_updates_in_place_after_a_bom(self):
         path = self.comp / "Last-Session.md"
         session = "123456789012345678901234"
@@ -433,6 +561,95 @@ class CheckpointTest(unittest.TestCase):
         self.assertIsInstance(res["steps"]["receipt"], dict)
         self.assertEqual(res["steps"]["receipt"]["status"], "error")
 
+    def test_a_parallel_save_between_read_and_write_costs_no_step(self):
+        import beyin_v3_checkpoint as checkpoint
+        apply, busy = checkpoint.note_apply, []
+
+        def other_session_first(sync, request):
+            if request['source'] not in busy:
+                busy.append(request['source'])
+                path = self.vault / request['source']
+                path.write_text(path.read_text(encoding='utf-8') + '\n### Diğer oturum\n- satırı\n', encoding='utf-8')
+            return apply(sync, request)
+
+        request = {'card': {'label': 'kapanış', 'body': 'Kartım.'},
+                   'threads': [{'heading': 'Aktif İşler', 'next_step': 'yeni adım'}]}
+        with patch.object(checkpoint, 'note_apply', other_session_first):
+            result = run_checkpoint(self.sync, self.vault, self.state, request, 'claude', 'a' * 24)
+        self.assertEqual((result['status'], len(busy)), ('succeeded', 2))
+        for name, mine in (('Last-Session.md', 'Kartım.'), ('Threads.md', '- yeni adım')):
+            text = (self.comp / name).read_text(encoding='utf-8')
+            self.assertEqual((text.count(mine), text.count('### Diğer oturum')), (1, 1))
+
+    def edited_in_between(self, request, name, old, new, session='a' * 24):
+        """Run the checkpoint while someone replaces old with new after its first read of the note."""
+        import beyin_v3_checkpoint as checkpoint
+        apply, path, edited = checkpoint.note_apply, self.comp / name, []
+
+        def edit_first(sync, note_request):
+            if not edited:
+                text = path.read_bytes().decode('utf-8')
+                newline = '\r\n' if '\r\n' in text else '\n'
+                before, after = (part.replace('\r\n', '\n').replace('\n', newline) for part in (old, new))
+                self.assertEqual(text.count(before), 1)
+                path.write_bytes(text.replace(before, after).encode('utf-8'))
+                edited.append(path.read_bytes())
+            return apply(sync, note_request)
+
+        with patch.object(checkpoint, 'note_apply', edit_first):
+            steps = run_checkpoint(self.sync, self.vault, self.state, request, 'claude', session)['steps']
+        return steps, path.read_bytes() == edited[0], path.read_text(encoding='utf-8')
+
+    def test_an_edit_inside_the_own_card_is_a_conflict_and_stays(self):
+        def card(body):
+            return {'card': {'label': 'kapanış', 'body': body}}
+
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                path = self.comp / 'Last-Session.md'
+                path.write_bytes('# Last-Session\n\n## 2026-11-01 10:00 · eski · 12345678\nEski kart.\n'.replace('\n', newline).encode('utf-8'))
+                run_checkpoint(self.sync, self.vault, self.state, card('v1'), 'claude', 'a' * 24)
+                steps, untouched, text = self.edited_in_between(
+                    card('v2'), 'Last-Session.md', 'v1\n', 'v1\nHukuk onayı gelmeden gönderme.\n')
+                self.assertEqual(steps['card']['status'], 'error')
+                self.assertIn('edited while', steps['card']['message'])
+                self.assertTrue(untouched)
+                # The next checkpoint has read the edit; one outside the card still costs nothing.
+                steps, _, text = self.edited_in_between(card('v2, onay bekleniyor'), 'Last-Session.md', 'Eski kart.', 'Eski kart, düzeltildi.')
+                self.assertEqual(steps['card'], 'written')
+                self.assertIn('v2, onay bekleniyor', text)
+                self.assertIn('Eski kart, düzeltildi.', text)
+
+    def test_a_card_the_same_session_saved_in_between_is_replaced_only_by_the_same_text(self):
+        from beyin_v3_checkpoint import _prepare_card
+        request = {'card': {'label': 'kapanış', 'body': 'v2'}}
+        for body, expected, newline in (('v2', 'unchanged', '\n'), ('v2', 'unchanged', '\r\n'),
+                                        ('v3', 'error', '\n'), ('v3', 'error', '\r\n')):
+            with self.subTest(body=body, newline=newline):
+                path = self.comp / 'Last-Session.md'
+                path.write_text('# Last-Session\n\nSON\n', encoding='utf-8', newline=newline)
+                other = _prepare_card('', {'label': 'kapanış', 'body': body}, 'a' * 24, datetime(2026, 11, 2, 9))[0]
+                steps, untouched, _ = self.edited_in_between(request, 'Last-Session.md', 'SON\n', other)
+                status = steps['card'] if isinstance(steps['card'], str) else steps['card']['status']
+                self.assertEqual((status, untouched), (expected, True))
+
+    def test_an_edit_of_the_topic_a_step_changes_is_a_conflict_and_stays(self):
+        path = self.comp / 'Threads.md'
+        step, swap = {'heading': 'Fatura', 'next_step': 'gönder'}, {'old': '- KDV', 'new': '- KDV ödendi'}
+        for name, item, old, new, status in (
+                ('a line in the topic', step, '- KDV\n', '- KDV\n- onay bekle\n', 'error'),
+                ('the topic is gone', step, '### Fatura\n- KDV\n', 'Fatura işi bitti.\n', 'error'),
+                ('the line to replace', swap, '- KDV\n', '- KDV (iptal)\n', 'error'),
+                ('another topic', step, '- su\n', '- su, akşam\n', 'written'),
+                ('another topic, a replacement', swap, '- su\n', '- su, akşam\n', 'written')):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(name, newline=newline):
+                    path.write_text('# Threads\n\n### Fatura\n- KDV\n\n### Sera\n- su\n', encoding='utf-8', newline=newline)
+                    steps, untouched, text = self.edited_in_between({'threads': [item]}, 'Threads.md', old, new)
+                    self.assertEqual(steps['threads'] if status == 'written' else steps['threads']['status'], status)
+                    self.assertEqual(untouched, status == 'error')
+                    self.assertIn(new, text)
+
     def test_retry_after_interrupted_candidate_does_not_duplicate_writes(self):
         request = {
             "threads": [{"heading": "Aktif İşler", "next_step": "Şifreyi yenile"}],
@@ -605,6 +822,17 @@ class CheckpointTest(unittest.TestCase):
                 other = run_checkpoint(self.sync, self.vault, self.state, request, session=session + "-b")
                 self.assertEqual(other["steps"]["threads"], "unchanged")
                 self.assertEqual(threads.read_bytes(), written)
+
+    def test_next_step_stays_live_when_a_newer_update_brings_its_own_next_step_field(self):
+        # The topic's only field below the updates is live; with a second one it belongs to the oldest update.
+        from beyin_v3_compact import plan
+        initial = self._dated_topic((24, 23, 22)).replace("\n\n## Closed", "\n\n**Sonraki adım:** ESKI\n\n## Closed")
+        self.assertIn("ESKI", initial)
+        written = self._checkpoint_thread_section(initial, "Fatura")
+        later = written.replace("- 2026-12-24:", "2026-12-25: yeni\n\n**Sonraki adım:** YENI\n\n- 2026-12-24:", 1)
+        result = plan(later, "Threads.md", 1000, "Arşivlenen metin: `x`")
+        self.assertIn("**Sonraki adım:** ESKI", result["archive"])
+        self.assertIn("- Sonraki adımı bitir\n", result["live"])
 
     def test_next_step_above_a_dated_paragraph_leaves_that_update_its_own_entry(self):
         from beyin_v3_compact import LINE, blocks

@@ -146,6 +146,21 @@ class OpenItemCarryTest(unittest.TestCase):
         self.assertNotIn('Nested detail', threads)
         self.assertNotIn('wrapped line', threads)
 
+    def test_code_or_a_line_wrapped_to_the_margin_does_not_cut_the_standalone_list_short(self):
+        for name, detail, first in (
+                ('block', ('- Replace the valve.', '  ```sh', '  - npm test', '  ```', '  Then look again.'), 'Replace the valve.'),
+                ('block on a nested line', ('- Replace the valve.', '  - ```sh', '    npm test', '    ```'), 'Replace the valve.'),
+                ('margin', ('- Replace the valve,', 'but not before noon.'), 'Replace the valve, but not before noon.')):
+            with self.subTest(name):
+                self.write(self.last, '# Son oturum\n\n' + card(24, 18, 'a0000001')
+                           + card(23, 10, 'b0000002', '**Açık:**', *detail, '- Order the fuse.', '', 'Done for today.'))
+                self.write(self.threads, THREADS)
+                self.assertEqual(self.compact()['files']['Last-Session.md']['open_items_carried'], 2)
+                threads = self.threads.read_text(encoding='utf-8')
+                self.assertIn(f'- Açık: {first} (kart:', threads)
+                self.assertIn('- Açık: Order the fuse. (kart:', threads)
+                self.assertNotIn('npm test', threads)
+
     def test_empty_open_label_in_a_list_does_not_carry_its_sibling(self):
         recent = card(24, 18, 'a0000001')
         sibling = '- **Sonuç:** this is a sibling list item.'
@@ -394,6 +409,98 @@ class OpenItemNoiseTest(unittest.TestCase):
         report, again = self.carry('**Açık:** deploy the hotfix.', threads=threads)
         self.assertEqual(report.get('open_items_carried', 0), 0, 'the active copy still counts')
         self.assertEqual(again, threads)
+
+    def test_a_wrapped_value_is_carried_whole(self):
+        for lines, expected in (
+                (('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'), 'Teklifi gönder, ama onay gelmeden gönderme.'),
+                (('- **Açık:** Yedeği al ve', '  sonra eskisini sil.', '  Geri yüklemeyi dene.'),
+                 'Yedeği al ve sonra eskisini sil. Geri yüklemeyi dene.')):
+            with self.subTest(lines=lines):
+                report, threads = self.carry(*lines)
+                self.assertEqual(report['open_items_carried'], 1)
+                self.assertIn('- Açık: ' + expected + ' (kart:', threads)
+
+    def test_a_wrapped_value_stops_at_the_next_part_of_the_card(self):
+        for end in ('', 'Yapılan iş ayrı bir cümledir.', '- Ayrı madde.', '**Dosyalar:** a.py', '```', '> alıntı', '| a |', '---'):
+            with self.subTest(end=end):
+                report, threads = self.carry('**Açık:** Teklifi gönder.', end)
+                self.assertEqual(report['open_items_carried'], 1)
+                self.assertIn('- Açık: Teklifi gönder. (kart:', threads)
+        report, threads = self.carry('- **Açık:** yok', '  bütün işler bitti.')
+        self.assertEqual(report.get('open_items_carried', 0), 0)
+        report, threads = self.carry('**Açık:** Teklifi gönder,', '**Dosyalar:** a.py')
+        self.assertIn('- Açık: Teklifi gönder, (kart:', threads)
+
+    def test_an_item_threads_already_holds_wrapped_is_not_added_again(self):
+        for lines, copy in ((('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'), 'Teklifi gönder,\nama onay gelmeden gönderme.'),
+                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve\n  geri yüklemeyi dene.'),
+                            # Two spaces at the end of a line are a Markdown line break.
+                            (('**Açık:** Teklifi gönder,  ', 'ama onay gelmeden gönderme.'), 'Teklifi gönder,  \nama onay gelmeden gönderme.'),
+                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve  \n  geri yüklemeyi dene.\t')):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(copy=copy, newline=newline):
+                    held = THREADS.replace('**Durum:** sürüyor.\n', copy + '\n').replace('\n', newline)
+                    report, _ = self.carry(*lines, threads=held)
+                    self.assertEqual(report.get('open_items_carried', 0), 0)
+                    self.assertEqual(self.threads.read_bytes().decode('utf-8'), held)
+        # Only the first half of it is there: the whole item still goes.
+        report, threads = self.carry('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.',
+                                     threads=THREADS.replace('**Durum:** sürüyor.\n', '- Teklifi gönder,\n\nBaşka cümle.\n'))
+        self.assertIn('- Açık: Teklifi gönder, ama onay gelmeden gönderme. (kart:', threads)
+
+    def test_an_example_in_a_code_block_of_threads_is_not_the_open_item(self):
+        for example in ('- Teklifi gönder,\n  ama onay gelmeden gönderme.', '- Teklifi gönder, ama onay gelmeden gönderme.'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(example=example, newline=newline):
+                    held = THREADS.replace('**Durum:** sürüyor.\n', '```md\n' + example + '\n```\n').replace('\n', newline)
+                    lines = '**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'
+                    report, threads = self.carry(*lines, threads=held)
+                    self.assertEqual(report['open_items_carried'], 1)
+                    self.assertIn('- Açık: Teklifi gönder, ama onay gelmeden gönderme. (kart:', threads)
+                    report, again = self.carry(*lines, threads=threads)
+                    self.assertEqual((report.get('open_items_carried', 0), again), (0, threads))
+
+    def test_a_wrapped_copy_is_found_whatever_follows_it_in_its_list(self):
+        for below in ('', '  - Kardeş madde', '  sarılmış üst satır', '\n    İkinci paragraf.', '- Başka madde'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(below=below, newline=newline):
+                    copy = '- Üst madde\n  - Teklifi gönder,\n    ama onay gelmeden gönderme.\n' + below
+                    held = THREADS.replace('**Durum:** sürüyor.\n', copy + '\n').replace('\n', newline)
+                    report, _ = self.carry('**Açık:** Teklifi gönder,', '  ama onay gelmeden gönderme.', threads=held)
+                    self.assertEqual(report.get('open_items_carried', 0), 0)
+                    self.assertEqual(self.threads.read_bytes().decode('utf-8'), held)
+
+    def test_a_block_on_the_line_of_a_list_item_hides_no_open_work_below_it(self):
+        block = '- ```sh', '  **Açık:** örnek', '  ```'
+        report, threads = self.carry(*block, '**Açık:** Teklifi gönder.')
+        self.assertEqual(report['moved_entries'], 1, 'the card below the block is still a card of its own')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: Teklifi gönder. (kart:', threads)
+        self.assertNotIn('örnek (kart:', threads)
+        # In Threads.md such a block hides neither the item below it nor the closed section.
+        held = THREADS.replace('**Durum:** sürüyor.\n', '\n'.join(block) + '\n- Teklifi gönder.\n')
+        report, threads = self.carry('**Açık:** Teklifi gönder.', '**Açık iş:** Yeni iş.', threads=held)
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: Yeni iş. (kart:', threads.split('## Closed Threads')[0])
+
+    def test_a_line_carried_below_a_block_that_never_closes_is_not_added_again(self):
+        held = THREADS.replace('**Durum:** sürüyor.\n', '```\nTraceback\n')
+        report, threads = self.carry('**Açık:** Teklifi gönder.', threads=held)
+        self.assertEqual(report['open_items_carried'], 1)
+        report, again = self.carry('**Açık:** Teklifi gönder.', threads=threads)
+        self.assertEqual((report.get('open_items_carried', 0), again), (0, threads))
+
+    def test_a_wrapped_decision_reaches_the_ledger_whole(self):
+        for lines, expected in (
+                (('**Karar:** Teklifi gönder,', 'ama onay gelmeden gönderme.', 'Ayrı cümle.'), '**Karar:** Teklifi gönder, ama onay gelmeden gönderme.\n'),
+                (('- **Karar (Ayşe):** Yedek alınsın', '  ve eskisi silinmesin.', '- Ayrı madde.'), '- **Karar (Ayşe):** Yedek alınsın ve eskisi silinmesin.\n'),
+                (('**Karar:** Teklifi gönder.', 'Ayrı cümle.'), '**Karar:** Teklifi gönder.\n')):
+            with self.subTest(lines=lines):
+                report, _ = self.carry(*lines)
+                self.assertEqual(report['decisions_added'], 1)
+                ledger = self.directory / 'Kararlar.md'
+                self.assertTrue(ledger.read_text(encoding='utf-8').endswith(expected))
+                ledger.unlink()
 
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):

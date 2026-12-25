@@ -584,12 +584,69 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         (vault / 'tasks/two.md').write_text(
             '---\nkind: task\ntitle: RETIRED MARKER\nstatus: superseded\n---\nOld task.\n',
             encoding='utf-8')
+        for name, indent in (('three', '    '), ('four', '\t')):
+            (vault / f'tasks/{name}.md').write_text(
+                f'---\nkind: task\ntitle: EXAMPLE {name}\nstatus: active\ndue_at: 2026-01-05\n---\n'
+                f'Şablonda şu satır olacak:\n\n{indent}status: done\n\nDaha yapılmadı.\n', encoding='utf-8')
         result = self._run_entry(vault, ['recap', '--human'], env)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = result.stdout.decode('utf-8')
+        self.assertIn('EXAMPLE three', output)
+        self.assertIn('EXAMPLE four', output)
         self.assertEqual(output.count('sıradaki adım'), 1, output)
         self.assertNotIn('BODY CLOSED MARKER', output)
         self.assertNotIn('RETIRED MARKER', output)
+
+    def _pending(self, threads):
+        _, vault, _, env = self._make_vault()
+        comp = vault / '🔮 850-Companion'
+        comp.mkdir(exist_ok=True)
+        (comp / 'Threads.md').write_text(threads, encoding='utf-8')
+        result = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = result.stdout.decode('utf-8')
+        self._assert_no_jargon(text)
+        return _section_text(text, 'Bekleyenler', 'Sizden beklenen')
+
+    def test_open_work_lines_reach_the_summary(self):
+        pending = self._pending(
+            '## Active Threads\n'
+            '### Düz satır\nAçık: faturayı gönder\nAçık: ikinci satır\n'
+            '### Kalın satır\n- **Açık iş:** tabloyu paylaş\n'
+            '### İngilizce\n**Open**: call the bank\n'
+            '### İki nokta dışarıda\n**Next step**: raporu yaz\n'
+            '### İkisi de var\nAçık: gölgede kalan\n**Next:** asıl adım\n'
+            '### Boş adım\n**Next:** yok\nAçık: gerçek iş\n'
+            '### Bitmiş\n**Açık:** kalmadı.\n'
+            '### Benzer sözcük\n**Açıklama:** bu bir iş değil\nAçık kaynak: MIT\n'
+            '## Closed Threads\n### Eski\nAçık: kapalı konu\n')
+        for line in ('"Düz satır" için açık kalan iş: faturayı gönder',
+                     '"Kalın satır" için açık kalan iş: tabloyu paylaş',
+                     '"İngilizce" için açık kalan iş: call the bank',
+                     '"İki nokta dışarıda" için sıradaki adım: raporu yaz',
+                     '"İkisi de var" için sıradaki adım: asıl adım',
+                     '"Boş adım" için açık kalan iş: gerçek iş'):
+            self.assertIn(line, pending)
+        for text in ('ikinci satır', 'gölgede kalan', 'Bitmiş', 'Benzer sözcük', 'kapalı konu'):
+            self.assertNotIn(text, pending)
+
+    def test_every_item_companion_compact_carried_is_listed(self):
+        carried = ''.join(f'- Açık: iş {n:02d} (ek: tablo) (kart: 2026-12-0{n % 9 + 1} 10:00; arşiv: `a/b.md`)\n'
+                          for n in range(17))
+        pending = self._pending("## Active Threads\n### Last-Session'dan taşınan açık işler\n" + carried)
+        self.assertEqual(pending.count('- Önceki oturumdan açık kalan iş: iş '), 15, pending)
+        self.assertIn('açık kalan iş: iş 00 (ek: tablo).', pending)
+        self.assertIn('- Önceki oturumlardan 2 açık iş daha bulunuyor.', pending)
+        self.assertNotIn('arşiv:', pending)
+
+    def test_task_with_turkish_closed_status_is_not_pending(self):
+        _, vault, _, env = self._make_vault()
+        (vault / 'tasks').mkdir(exist_ok=True)
+        (vault / 'tasks/kapali.md').write_text(
+            '---\nkind: task\ntitle: KAPALI ISARETI\nstatus: kapalı\n---\nEski.\n', encoding='utf-8')
+        result = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('KAPALI ISARETI', result.stdout.decode('utf-8'))
 
     def test_direct_json_wins_over_human_and_disallows_write(self):
         _, vault, state, env = self._make_vault()

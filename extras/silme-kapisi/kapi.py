@@ -17,6 +17,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import sys
 import unicodedata
 
@@ -36,7 +37,7 @@ KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--h
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
 SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
-    'sudo': '-u -g -h -p -C -D -R -T -U --user --group --host --prompt --chdir', 'doas': '-u -C', 'env': '-u -C -S --unset --chdir',
+    'sudo': '-u -g -h -p -C -D -R -T -U --user --group --host --prompt --chdir', 'doas': '-u -C', 'env': '-u -C -P --unset --chdir',
     'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
     'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
     'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
@@ -397,6 +398,14 @@ def argumanlari_denetle(args, d):
         onceki = soz.yazi
 
 
+def bol(metin):
+    """env -S metni böyle bölünür: tırnak birleştirir, ; ve && ayırmaz."""
+    try:
+        return shlex.split(metin)
+    except ValueError:
+        return metin.split()
+
+
 def sarmali_soy(sozler, d, giris):
     """sudo, env, timeout, xargs gibi önekleri atar. (kalan sözcükler, durum, bitti mi)"""
     while sozler:
@@ -407,13 +416,20 @@ def sarmali_soy(sozler, d, giris):
         if ad == 'command' and set(harfler(secenekler)) & set('vV'):
             return [], d, True
         if ad == 'env':
-            for soz in secenekler:
-                if re.search(r'\s', soz.yazi):  # env -S 'rm x'
-                    yaziyi_denetle(re.sub(r'^-\w*S', '', soz.yazi), d)
+            # env -S'git push' --force: bölünen metin de sonrası da env'in argümanıdır; -uSSH_AUTH_SOCK içindeki S ise değildir
+            yer = next((i for i, s in enumerate(secenekler, 1) if re.match(r'-[^-uCPS]*S|--split-string(?:=|$)', s.yazi)), None)
+            if yer:
+                bolunen, kalan = sozler[yer], sozler[yer + 1:]
+                metin = re.sub(r'^(?:-[^-S]*S|--split-string=?)', '', bolunen.yazi)
+                if not metin and kalan:
+                    bolunen, kalan = kalan[0], kalan[1:]
+                    metin = bolunen.yazi
+                sozler = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan]
+                continue
         if ad in ('sudo', 'doas') and not kalan and set(harfler(secenekler, 'ugpCDRThU')) & set('si'):
             giris.calissin(d)
         kalan = kalan[ad in ONCE_ARGUMAN:]
-        while kalan and ad in ('env', 'sudo') and kalan[0].atama:
+        while kalan and ad in ('env', 'sudo') and (ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'):  # env "PATH=$PATH" rm x
             kalan = kalan[1:]
         if ad == 'flock' and kalan and kalan[0].yazi == '-c':
             kalan = kalan[1:]
@@ -498,10 +514,11 @@ def shred(args, d, giris):
 
 
 def find(args, d, giris):
-    i = 0
-    while i < len(args) and args[i].yazi in ('-H', '-L', '-P'):
-        i += 1
-    kokler = []
+    i, kokler = 0, []
+    while i < len(args) and re.fullmatch(r'-[EHLPXdsx]+|-O\d*|-D|-f|--', args[i].yazi):  # find -O3 klasör, find -D tree klasör; -E, -f macOS'ta
+        if args[i].yazi == '-f':
+            kokler += [s.yazi for s in args[i + 1:i + 2]]
+        i += 1 + (args[i].yazi in ('-D', '-f'))
     while i < len(args) and not args[i].yazi.startswith('-') and args[i].yazi not in ('(', '!'):
         kokler.append(args[i].yazi)
         i += 1
@@ -555,7 +572,7 @@ def git(args, d, giris):
     uzun = {s.yazi.split('=')[0] for s in once if s.yazi.startswith('--')}
     kisa = harfler(once, {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, ''))
     adlar = [s.yazi for s in once if not s.yazi.startswith('-')]
-    deneme = '--dry-run' in uzun or 'n' in kisa
+    deneme = ('--dry-run' in uzun or 'n' in kisa) and '--no-dry-run' not in uzun  # --no-dry-run denemeyi kapatır
     zorla = '--force' in uzun or 'f' in kisa
     islem = None
     if alt == 'reset' and '--hard' in uzun:
@@ -702,8 +719,16 @@ def neden(komut, cwd=None):
 
 # İstemcinin mesaja eklediği bloklar: adında tire ya da alt çizgi olan etiketler (system-reminder, ide_selection ...)
 ETIKET = re.compile(r'<(/?)([a-z]+(?:[-_][a-z]+)+|wake|event)\b([^<>]*)>')
-YAZILMADI = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped', 'textNotTyped', 'mayNotBeTyped')
+YAZILMADI = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped')
 KESINTI = re.compile(r'\[Request interrupted by user[^\]]*\]')
+
+
+def yazilmadi(kayit):
+    """İstemcinin 'kullanıcı yazmadı' dediği kayıt. Telefondan (Remote Control) yazılan mesajda textNotTyped ile
+    mayNotBeTyped birlikte true gelir; biri tek başına, düğmenin ya da ajanın gönderdiği metinde de vardır."""
+    ikili = kayit.get('textNotTyped'), kayit.get('mayNotBeTyped')
+    telefon = all(deger is True for deger in ikili)
+    return any(kayit.get(a) for a in YAZILMADI) or any(ikili) and not telefon
 
 
 def temiz(yazi):
@@ -755,28 +780,29 @@ def kullanici_sozleri(yol):
                 kayit = json.loads(satir)
             except ValueError:
                 continue
-            if not isinstance(kayit, dict) or any(kayit.get(a) for a in YAZILMADI):
+            if not isinstance(kayit, dict) or yazilmadi(kayit):
                 continue
             ek, mesaj = kayit.get('attachment'), kayit.get('message')
             if kayit.get('type') == 'attachment' and isinstance(ek, dict):  # ajan çalışırken yazılan mesaj
-                if ek.get('type') == 'queued_command' and koken(ek) == 'human' and not ek.get('isMeta'):
+                if ek.get('type') == 'queued_command' and koken(ek) == 'human' and not yazilmadi(ek):  # işaretler ekin içindedir
                     yield from metinler(ek.get('prompt'))
                 continue
             if not isinstance(mesaj, dict) or mesaj.get('role') != kayit.get('type'):
                 continue
             icerik = mesaj.get('content')
             bloklar = [b for b in icerik if isinstance(b, dict)] if isinstance(icerik, list) else []
-            if kayit['type'] == 'assistant':
+            if kayit.get('type') == 'assistant':
                 kartlar.update(b['id'] for b in bloklar if b.get('type') == 'tool_use' and b.get('name') == 'AskUserQuestion'
                                and isinstance(b.get('id'), str) and b['id'])
-            elif kayit['type'] == 'user':
+            elif kayit.get('type') == 'user':
                 sonuclar = [b for b in bloklar if b.get('type') == 'tool_result']
                 sonuc = kayit.get('toolUseResult')
                 cevaplar = sonuc.get('answers') if isinstance(sonuc, dict) else None
                 if sonuclar:
                     if (isinstance(cevaplar, dict) and koken(kayit) in (None, 'human')
                             and all(isinstance(b.get('tool_use_id'), str) and b['tool_use_id'] in kartlar for b in sonuclar)):
-                        yield from (temiz(c) for c in cevaplar.values() if isinstance(c, str))
+                        for cevap in cevaplar.values():  # çoklu seçimde cevap, işaretlenen seçeneklerin listesidir
+                            yield from (temiz(c) for c in (cevap if isinstance(cevap, list) else [cevap]) if isinstance(c, str))
                 elif koken(kayit) == 'human':
                     yield from metinler(icerik)
 
@@ -811,7 +837,7 @@ def karar(komut, dokum, cwd=None):
     try:
         if soyledi_mi(soz, kullanici_sozleri(dokum)):
             return ''
-    except (OSError, TypeError, ValueError):
+    except Exception:  # alıntı doğrulanmadan komut geçmesin
         return f'DURDU ({islem}): oturum dökümü okunamadı, alıntı doğrulanamıyor. Komutu kullanıcı kendisi çalıştırabilir.'
     return (f'DURDU ({islem}): KULLANICI_SOZU bu oturumda kullanıcının mesajlarında ve kart cevaplarında aynen geçmiyor. '
             'Cümleyi kopyala, kendin yazma; yoksa kullanıcıya sor.')
