@@ -888,10 +888,13 @@ def _parse_singleline_docs_block(block: str, *, spelled: bool = False) -> dict[s
         if not found or found[0].start():
             return None
         found = [m for m, field in zip(found, _in_place([_field_name(m.group(1)) for m in found])) if field]
+        # Who writes `baslik:` as asked writes `tur:` so too: a `tür:` between them is a word of the text.
+        if {m.group(1).lower() for m in found} & set(NOTE_FIELDS) - {"tarih", "proje", "kararlar"}:
+            return None
         if all(m.group(1).lower() in NOTE_FIELDS for m in found):
             return None
     for m in found:
-        key = _field_name(m.group(1))
+        key = _field_name(m.group(1)) if spelled else m.group(1).lower()
         if key in seen:
             return None  # yinelenen alan reddedilir
         seen.add(key)
@@ -1005,6 +1008,7 @@ def parse_beyin_notu_blocks(
     for match in block_re.finditer(norm):
         block, c = plain(match.group(1), match.group(0).startswith(r"\["))
         parsed, own_lines = _parse_block(block)
+        apart = own_lines
         if not own_lines or NEEDED_FIELDS - parsed.keys():
             own, own_c = plain(_own_block(match.group(0)), match.group(0).rpartition("[/")[0].endswith("\\"))
             own = unicodedata.normalize("NFC", own)
@@ -1012,7 +1016,8 @@ def parse_beyin_notu_blocks(
             if again and (parsed is None or own_lines and parsed.keys() <= again.keys()):
                 parsed, c = again, own_c
             # Other spellings count only where they give a field that is needed and was not found.
-            for again in (_parse_spelled_lines(own), _parse_singleline_docs_block(own, spelled=True)):
+            on_one_line = None if apart else _parse_singleline_docs_block(own, spelled=True)
+            for again in (_parse_spelled_lines(own), on_one_line):
                 have = parsed.keys() if parsed else set()
                 if again and have <= again.keys() and (not have or (again.keys() - have) & NEEDED_FIELDS):
                     parsed, c = again, own_c

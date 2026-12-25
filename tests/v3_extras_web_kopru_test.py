@@ -635,6 +635,8 @@ class WebKopruPackTest(unittest.TestCase):
                  dict(tur=None, baslik=None, ozet=["Tür: domates seçildi", "Başlık: kısa olsun"], kararlar=["x"])),
                 ("tarih: 2026-12-24 proje: Sera baslik: Vana ozet: Bakılan tür: domates ve biber kararlar: - x",
                  dict(tur=None, ozet=["Bakılan tür: domates ve biber"], kararlar=["x"])),
+                *((f"tarih: 2026-12-24{end}proje: Sera, tür: cam{end}baslik: Yeni özet: kısa{end}kararlar: - x{end}",
+                   dict(proje="Sera, tür: cam", tur=None, baslik="Yeni özet: kısa", kararlar=["x"])) for end in " \n"),
                 ("biçimini anlatayım.\nBaşlık: kısa yaz.\nÖzet: iki cümle yaz.\n", None)):
             with self.subTest(block=block):
                 wanted = [] if fields is None else [{k: v for k, v in {**want, **fields}.items() if v is not None}]
