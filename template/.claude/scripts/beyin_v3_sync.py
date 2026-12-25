@@ -2162,7 +2162,9 @@ class SyncEngine:
                              for w in actionable_warnings[:100]],
                 'truncated': len(actionable_warnings) > 100,
             }
-            duplicate_ids = [c for c in conflicts if 'sources' in c]
+            # An id is often the note's title too. One that only hidden notes share stays out of doctor,
+            # which then points to sync as before.
+            duplicate_ids = [c for c in conflicts if c.get('sources')]
             if duplicate_ids:
                 sync_health['duplicate_ids'] = duplicate_ids  # doctor names the files, also after a CLI sync
             if not index_only and provenance_durable and not layout_issue:

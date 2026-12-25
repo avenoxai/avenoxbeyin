@@ -361,6 +361,19 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertNotIn('duplicate_ids', self.beyin_json('doctor'))
         self.assertNotIn('vergi-odemesi', self.beyin('doctor', '--human'))
 
+    def test_an_id_that_only_private_notes_share_stays_out_of_doctor(self):
+        # An id is often the title as a slug, and doctor output reaches agents. The user's own sync still says it.
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        for name in ('bir.md', 'iki.md'):
+            (tasks / name).write_text('---\nid: gizli-dava\nkind: note\nvisibility: private\n---\nDava.\n',
+                                      encoding='utf-8', newline='\n')
+        self.assertEqual([c['id'] for c in self.beyin_json('sync')['conflicts']], ['gizli-dava'])
+        self.assertNotIn('gizli-dava', json.dumps(self.beyin_json('doctor'), ensure_ascii=False))
+        human = self.beyin('doctor', '--human')
+        self.assertNotIn('gizli-dava', human)
+        self.assertIn('Kaynak eşitlemesinde sorun var', human)
+
     def test_prompt_turn_keeps_the_short_sync_line_without_filenames(self):
         # Names open the session only; every turn while a note stays broken keeps 3.18.0's line.
         notes = self.vault / 'notes'
