@@ -61,6 +61,22 @@ class Consent(unittest.TestCase):
                 self.assertEqual(cfg.read(), {})
                 self.assertIn("klasör", cfg.missing())
 
+    def test_a_trial_database_is_called_damaged_only_when_it_is(self):
+        import sqlite3
+        import trial
+        with tempfile.TemporaryDirectory() as tmp, patch.object(trial, "HOME", Path(tmp)):
+            step = trial.problem(sqlite3.OperationalError("x"))
+            self.assertIn("trial.db yok. Dosyayı yedeğinden", step)
+            (Path(tmp)/"trial.db").write_bytes(b"x")
+            for text in ("attempt to write a readonly database", "unable to open database file"):
+                answer = trial.problem(sqlite3.OperationalError(text))
+                self.assertIn("iznini", answer)
+                self.assertNotIn("bozuk", answer)
+            for text in ("file is not a database", "database disk image is malformed"):
+                answer = trial.problem(sqlite3.DatabaseError(text))
+                self.assertIn("bozuk", answer)
+                self.assertIn("Onu başka yere taşıyın, sonra", answer)  # start refuses while the file is there
+
     def test_only_literal_true_grants_and_private_storage_stays_out_of_git(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

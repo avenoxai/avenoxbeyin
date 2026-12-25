@@ -125,11 +125,16 @@ def problem(exc):
     if file.is_dir():reason='bir dosya değil, klasör'
     elif file.is_symlink():reason='bir bağlantı'
     elif not file.exists():reason='yok'
-    elif not os.access(file,os.R_OK):reason='okunamıyor, okuma izni yok'
+    elif not os.access(file,os.R_OK):return f'{file} okunamıyor, okuma izni yok. Dosyanın iznini düzeltin.'
     elif 'locked' in str(exc):return f'{file} başka bir işlem tarafından kullanılıyor. Biraz sonra yeniden deneyin.'
-    elif isinstance(exc,(sqlite3.Error,json.JSONDecodeError)):reason='bozuk ya da bir deney veritabanı değil'
+    elif 'not a database' in str(exc) or 'malformed' in str(exc):reason='bozuk ya da bir deney veritabanı değil'
+    elif 'no such table' in str(exc) or isinstance(exc,json.JSONDecodeError):reason='beklenen biçimde bir deney veritabanı değil'
+    elif isinstance(exc,sqlite3.Error):
+        return f'{file} açılamıyor ya da yazılamıyor ({exc}). Dosyanın ve klasörünün iznini, diskteki yeri kontrol edin.'
     else:return f'{type(exc).__name__}: {exc}'
-    return f'{file} {reason}. Dosyayı yedeğinden geri yükleyin ya da kur.py start --apply ile yeni deney başlatın.'
+    # kur.py start never replaces an existing trial.db.
+    move='Onu başka yere taşıyın, sonra' if os.path.lexists(file) else 'Dosyayı'
+    return f'{file} {reason}. {move} yedeğinden geri yükleyin ya da kur.py start --apply ile yeni deney başlatın.'
 if __name__=='__main__':
     import sys
     if not settings.SETTINGS: raise SystemExit(settings.missing())

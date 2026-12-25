@@ -72,6 +72,27 @@ class Setup(unittest.TestCase):
                 self.assertIn(reason, str(raised.exception))
                 self.assertNotIn("gizli-metin", str(raised.exception))
 
+    def test_a_linked_install_record_is_read_and_its_real_fault_is_named(self):
+        pin, real = self.vault/".beyin-runtime.json", self.base/"kayit.json"
+        real.write_text("[]", encoding="utf8")
+        pin.unlink()
+        try:
+            pin.symlink_to(real)
+        except OSError:
+            self.skipTest("no links here")
+        with self.assertRaisesRegex(kur.DosyaHatasi, "beklenen biçimde değil"):
+            kur.draft(self.vault, self.base/"home")
+
+    def test_unreadable_jev_status_is_not_blamed_on_the_settings(self):
+        cfg = self.ready()
+        for out in (b"gizli-metin", b"[]"):
+            with patch.object(Path, "home", return_value=self.base), \
+                 patch.object(kur.subprocess, "check_output", return_value=out), \
+                 self.assertRaises(kur.DosyaHatasi) as raised:
+                kur.check(self.vault, cfg)
+            self.assertIn("jev status", str(raised.exception))
+            self.assertNotIn("gizli-metin", str(raised.exception))
+
     def test_commands_end_with_a_sentence_not_a_traceback(self):
         import os
         import subprocess

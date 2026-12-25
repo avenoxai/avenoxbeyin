@@ -56,7 +56,7 @@ def _load(path, *, digest=None):
         if not isinstance(data, dict):
             raise ValueError("Invalid metadata")
     except (OSError, ValueError, RecursionError) as exc:
-        raise ozet.dosya_hatasi(path, exc, "Dosyayı başka yere taşıyın ya da yedeğinden geri yükleyin.") from exc
+        raise ozet.dosya_hatasi(path, None if path.is_symlink() else exc, "Dosyayı başka yere taşıyın ya da yedeğinden geri yükleyin.") from exc
     return data
 
 

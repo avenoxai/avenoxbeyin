@@ -101,7 +101,9 @@ def _read(state, key):
     try:
         data = ozet.iz_oku(state, key)
     except ozet.Hata as exc:
-        raise ozet.DosyaHatasi(str(exc)) from None
+        # Only an ordinary broken file lets the weekly run go on without the chat; see auto/runner.py.
+        cause = exc.__context__
+        raise ozet.DosyaHatasi(str(exc)) from (cause if isinstance(cause, (OSError, RecursionError)) else None)
     if not data or data.get("weekly_schema") != 1:
         raise ozet.DosyaHatasi(f"{path} haftalık izin beklenen sürümünde değil. {IZ_ADIMI}")
     saved = data.pop("checksum", None)

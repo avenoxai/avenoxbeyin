@@ -83,8 +83,10 @@ def dosya_nedeni(yol, hata=None):
     """Dosya neden kullanılamadı. Dosyanın içeriği yazılmaz; ayrıştırma hatasından yalnız satır numarası alınır."""
     if os.path.isdir(yol):
         return "bir dosya değil, klasör"
-    if os.path.islink(yol):
-        return "bir bağlantı" if os.path.exists(yol) else "olmayan bir dosyaya bağlantı"
+    if os.path.islink(yol) and not os.path.exists(yol):
+        return "olmayan bir dosyaya bağlantı"
+    if os.path.islink(yol) and hata is None:  # bağlantı kabul edilen yerde asıl neden hatadadır
+        return "bir bağlantı"
     if isinstance(hata, PermissionError):
         return "okunamıyor, okuma izni yok"
     if isinstance(hata, FileNotFoundError) or not os.path.exists(yol):
@@ -391,6 +393,11 @@ def _anlik(ts):
     return an
 
 
+def _satir_hatasi(yol, sira):
+    return Hata(f"{yol} dökümünün {sira}. satırı beklenen biçimde değil; özet çıkarılmadı, iz ilerlemedi. "
+                "O satırı düzelt ya da sil, sonra yeniden çalıştır.")
+
+
 def mesajlar(since, proje, kok=None, sayac=None):
     """Seçilen projede, `since` sonrasındaki her oturum için (dosya, [(ts, rol, metin)]) üretir.
 
@@ -410,14 +417,17 @@ def mesajlar(since, proje, kok=None, sayac=None):
         except OSError as e:
             raise Hata(f"{f} {dosya_nedeni(f, e)}; özet çıkarılmadı. Dosyanın okuma iznini düzelt, sonra yeniden çalıştır.")
         with akis:
-            for line in akis:
+            for sira, line in enumerate(akis, 1):
                 try:
                     d = json.loads(line)
-                except (ValueError, RecursionError):
+                except ValueError:
                     continue
-                if not isinstance(d, dict):  # döküm satırı değil; bozuk satır gibi atlanır
-                    continue
-                d, previous = sohbet_kaydi(d, previous)
+                except RecursionError:
+                    raise _satir_hatasi(f, sira) from None
+                try:
+                    d, previous = sohbet_kaydi(d, previous)
+                except (AttributeError, TypeError):
+                    raise _satir_hatasi(f, sira) from None
                 if d is None:
                     continue
                 ts = d.get("timestamp")
@@ -426,11 +436,11 @@ def mesajlar(since, proje, kok=None, sayac=None):
                     continue
                 try:
                     yeni = _zaman(ts) > since
-                except (AttributeError, TypeError, ValueError):  # zamanı okunamayan satır, zamansız satır gibi atlanır
-                    continue
-                if not yeni and tur == "assistant":
-                    continue
-                ham = HATIRLATMA.sub("", govde(d))
+                    if not yeni and tur == "assistant":
+                        continue
+                    ham = HATIRLATMA.sub("", govde(d))
+                except (AttributeError, TypeError, ValueError):  # atlanırsa iz bu mesajı geçer, kullanıcı hiç görmez
+                    raise _satir_hatasi(f, sira) from None
                 # "/komut [kaydetme] ..." dökümde <command-args> içindedir ve aşağıda atlanır; işareti yine geçerlidir.
                 isaret = tur == "user" and bool(KAYDETME.search(ham))
                 isaretli |= isaret
@@ -567,7 +577,7 @@ def kimlik(yol):
     return [bilgi.st_dev, bilgi.st_ino] if bilgi.st_ino else None
 
 
-KOSU_ADIMI = "Bu geçici klasörü elle sil, sonra özeti yeniden oluştur."
+KOSU_ADIMI = "Özeti yeniden oluştur."  # klasörün bu koşuya ait olduğu kanıtlanamadı: silinmesi önerilmez
 
 
 def kosu_klasoru(ozet_yolu):
@@ -586,7 +596,7 @@ def kosu_klasoru(ozet_yolu):
     except (OSError, ValueError, RecursionError) as e:
         raise Hata(f"İşaret dosyası okunamadı, dokunulmadı: {isaret_yolu} {dosya_nedeni(isaret_yolu, e)}. {KOSU_ADIMI}")
     if not isinstance(isaret, dict) or isaret.get("klasor_kimlik") != kimlik(klasor):
-        raise Hata(f"İşaret dosyası bu klasörde oluşturulmamış, dokunulmadı: {isaret_yolu}. {KOSU_ADIMI}")
+        raise Hata(f"İşaret dosyası bu klasörde oluşturulmamış, dokunulmadı: {klasor}")
     return klasor, isaret
 
 

@@ -123,7 +123,11 @@ TRIAL_STEP = "Veritabanını yedeğinden geri yükleyin."
 
 def _trial(home, start, end, tz=None):
     """Read scalar answer metadata only. No card body, user text or queue operations."""
-    path = weekly._directory(Path(home).absolute()) / "trial.db"
+    try:
+        path = weekly._directory(Path(home).absolute()) / "trial.db"
+    except (OSError, ValueError) as exc:
+        raise weekly.ozet.DosyaHatasi(f"Deney klasörü {Path(home).absolute()} yok, bağlantılı ya da açılamıyor. "
+                                      "Deneyin gerçek klasörünü verin.") from exc
     if path.is_symlink() or not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
         raise weekly.ozet.DosyaHatasi(f"{path} geçersiz deney yolu, {weekly.ozet.dosya_nedeni(path)}. {TRIAL_STEP}")
     try:
@@ -131,8 +135,15 @@ def _trial(home, start, end, tz=None):
     except sqlite3.Error as exc:
         if "locked" in str(exc):
             raise weekly.ozet.DosyaHatasi(f"{path} başka bir işlem tarafından kullanılıyor. Biraz sonra yeniden deneyin.") from exc
-        reason = "bozuk" if os.access(path, os.R_OK) else "okunamıyor, okuma izni yok"
+        if "unable to open" in str(exc) or "readonly" in str(exc) or not os.access(path, os.R_OK):
+            raise weekly.ozet.DosyaHatasi(f"{path} açılamıyor. Dosyanın ve klasörünün iznini düzeltin.") from exc
+        reason = ("bozuk" if "not a database" in str(exc) or "malformed" in str(exc)
+                  else "beklenen biçimde bir deney veritabanı değil")
         raise weekly.ozet.DosyaHatasi(f"{path} {reason}. {TRIAL_STEP}") from exc
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        if isinstance(exc, weekly.ozet.DosyaHatasi):
+            raise
+        raise weekly.ozet.DosyaHatasi(f"{path} içindeki deney kaydı okunamadı. {TRIAL_STEP}") from exc
 
 
 def _trial_metrics(path, start, end, tz):

@@ -61,6 +61,42 @@ class Flow(unittest.TestCase):
             self.assertIn(reason,answer["mesaj"])
             self.assertNotIn("gizli-metin",out.getvalue())
 
+    def test_only_a_plain_broken_file_lets_the_weekly_run_go_on_without_the_chat(self):
+        def broken(cause):
+            error=r.ozet.DosyaHatasi("iz okunamadı")
+            error.__cause__=cause
+            return error
+        with patch.object(r,"snapshot",return_value=()), patch.object(r.notes_auto,"collect",return_value=([],{},{})):
+            for cause in (RecursionError(),OSError(5,"I/O")):
+                with patch.object(r.weekly,"preview",side_effect=broken(cause)), self.assertRaises(ValueError):
+                    r.inputs("weekly",self.now.date(),self.now)
+            for cause in (None,ValueError(),PermissionError(),FileNotFoundError()):
+                with patch.object(r.weekly,"preview",side_effect=broken(cause)):
+                    scope=r.inputs("weekly",self.now.date(),self.now)[-1]
+                self.assertEqual(scope["chat_status"],type(cause or ValueError()).__name__)
+
+    def test_a_too_deep_trace_keeps_its_cause(self):
+        project,state=self.dest/"p",self.dest/"h"
+        project.mkdir()
+        key="weekly-"+r.weekly._digest(r.os.path.normcase(str(project)))[:24]
+        trace=r.ozet.iz_yolu(state,key)
+        trace.parent.mkdir(parents=True)
+        for text,cause in (('{"a":'*100_000+"1"+"}"*100_000,RecursionError),("{",type(None))):
+            trace.write_text(text)
+            with self.assertRaises(r.ozet.DosyaHatasi) as raised:
+                r.weekly._read(state,key)
+            self.assertIsInstance(raised.exception.__cause__,cause)
+
+    def test_the_answer_is_ascii_for_any_console(self):
+        import contextlib, io
+        for effect in (dict(side_effect=r.ozet.DosyaHatasi("ş bozuk")),dict(return_value=dict(status="ok",mesaj="ş"))):
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out), patch.object(sys,"argv",["runner.py","status","weekly"]), \
+                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), patch.object(r,"execute",**effect):
+                r.main()
+            self.assertTrue(out.getvalue().isascii(),out.getvalue())
+            self.assertIn("ş",json.loads(out.getvalue())["mesaj"])
+
     def test_no_duplicate(self):
         with patch.object(r,"run_review",return_value={}) as fn:
             first=r.execute("weekly","run",self.now)

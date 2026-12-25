@@ -134,10 +134,10 @@ def satirlari_oku(yol, sonuc):
             for sira, satir in enumerate(akis, 1):
                 if satir.strip():
                     satirlar.append(json.loads(satir))
-    except (json.JSONDecodeError, RecursionError):
-        sys.exit(f"{yol} geçerli JSON değil (satır {sira}); {sonuc}. O satırı düzelt ya da sil.")
     except (OSError, UnicodeError) as e:
         sys.exit(f"{yol} {ozet.dosya_nedeni(yol, e)}; {sonuc}. Dosyayı düzelt, sonra yeniden çalıştır.")
+    except (ValueError, RecursionError):  # çok uzun tam sayı düz ValueError verir
+        sys.exit(f"{yol} geçerli JSON değil (satır {sira}); {sonuc}. O satırı düzelt ya da sil.")
     return satirlar
 
 

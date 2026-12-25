@@ -82,7 +82,7 @@ def load(p):
         if not isinstance(data,dict): raise ValueError("invalid state")
         return data
     except (OSError,ValueError,RecursionError) as exc:
-        raise ozet.dosya_hatasi(p,exc,STATUS_STEP) from exc
+        raise ozet.dosya_hatasi(p,None if p.is_symlink() else exc,STATUS_STEP) from exc
 
 
 STATUS_STEP="Dosyayı başka yere taşıyın; sonraki çalıştırma bu dönemi yeniden inceler."
@@ -177,6 +177,8 @@ def inputs(mode, end, now):
             view["messages"]=rows
         except (FileNotFoundError,PermissionError,ValueError) as exc:
             if view is not None: raise
+            if (isinstance(exc,ozet.DosyaHatasi) and exc.__cause__ is not None
+                    and not isinstance(exc.__cause__,(FileNotFoundError,PermissionError,ValueError))): raise
             # Do not silently report a full weekly pass, and do not advance a cursor.
             scope.update(chat_status=problem(exc)["error"],messages_seen=0,eligible_messages=0)
             stamp=None
@@ -370,10 +372,10 @@ def main():
             raise ozet.DosyaHatasi(f"Kasanın sır filtresi ya da state klasörü kullanılamıyor: {pin} "
                                    f"{_pin_reason(pin)}. beyin.py doctor çalıştırın.") from RuntimeError("no filter")
         result=execute(args.mode,args.action,datetime.now(TZ),local_compare=args.local_compare)
-        if sys.stdout is not None: print(json.dumps(result,ensure_ascii=False,default=str))
+        if sys.stdout is not None: print(json.dumps(result,default=str))
         return 1 if result.get("status")=="failed" else 0
     except Exception as e:
-        if sys.stdout is not None: print(json.dumps(dict(status="error",**problem(e)),ensure_ascii=False))
+        if sys.stdout is not None: print(json.dumps(dict(status="error",**problem(e))))
         return 2
 
 if __name__=="__main__":

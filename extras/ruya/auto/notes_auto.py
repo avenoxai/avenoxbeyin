@@ -74,7 +74,7 @@ def _plain_file(path):
 
 def _identity_error(exc):
     return weekly.ozet.dosya_hatasi(
-        IDENTITIES, exc, "Yalnız 'hard' ve 'aliases' metin listelerini içeren geçerli bir JSON dosyası yapın.")
+        IDENTITIES, None if IDENTITIES.is_symlink() else exc, "Yalnız 'hard' ve 'aliases' metin listelerini içeren geçerli bir JSON dosyası yapın.")
 
 
 class _Index(Corpus):

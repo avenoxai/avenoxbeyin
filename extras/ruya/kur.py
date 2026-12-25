@@ -158,7 +158,13 @@ def check(vault, cfg, *, encode=False):
             raise DosyaHatasi(f"{identity} içindeki 'hard' ve 'aliases' alanları liste olmalı. {KIMLIK_ADIMI}")
     if cfg["weekly_jev"] or cfg["research_jev"]:
         out = subprocess.check_output([sys.executable,"-B",str(vault/"beyin.py"),"jev","status"],cwd=vault)
-        j = json.loads(out)
+        try:
+            j = json.loads(out)
+            if not isinstance(j, dict):
+                raise TypeError
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise DosyaHatasi(f"{vault/'beyin.py'} jev status çıktısı okunamadı, geçerli bir JSON nesnesi değil. "
+                              "Kasada beyin.py doctor çalıştırın.") from exc
         if not (j.get("configured") and j.get("provider")=="typesafe" and
                 j.get("mode") in ("on","shadow") and j.get("features",{}).get("context") is True and
                 not j.get("kill_switch") and j.get("key_present")):

@@ -220,6 +220,10 @@ def run(a):
             if "weeks" in data:
                 raise ValueError("Use one source for history")
             data["weeks"] = weekly.history(a.project,a.state,enabled=True)
+        try:
+            strategy._day(a.as_of)
+        except ValueError as exc:
+            raise ozet.DosyaHatasi("--as-of değeri geçerli bir gün değil. YYYY-MM-DD biçiminde verin.") from exc
         with _content(a.input):
             report = strategy.build_report(data,as_of=a.as_of,trial_home=a.trial_home,enabled=True)
         return report if a.json else strategy.render(report)
@@ -249,8 +253,9 @@ def run(a):
                 a.input.parent.name.lower().startswith("weekly-") or a.input.with_name("status.json").exists()):
             raise ValueError("Review legacy evidence manually")
         view = weekly.preview(a.project,a.state,**opts)
+    shown = _shown(a) if view["pending"] else lambda item: True
     with _content(a.input):
-        result, rows, notes = review.prepare(view,packet,_shown(a) if view["pending"] else lambda item: True)
+        result, rows, notes = review.prepare(view,packet,shown)
     if op == "review":
         return result
     if op != "close" or not a.confirm:

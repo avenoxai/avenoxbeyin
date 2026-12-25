@@ -81,9 +81,32 @@ class Weekly(unittest.TestCase):
             trace.write_text(text, encoding="utf-8")
             self.assertIn(str(trace), self.cli("history", *scope))
         database = self.root/"trial.db"
-        for data in (b"", b"gizli-metin" * 200):
+        for data, reason in ((b"", "beklenen biçimde bir deney veritabanı değil"), (b"gizli-metin" * 200, "bozuk")):
             database.write_bytes(data)
-            self.assertIn(f"{database} bozuk", self.cli("research", "--enable", "--trial-home", self.root))
+            self.assertIn(f"{database} {reason}", self.cli("research", "--enable", "--trial-home", self.root))
+
+    def test_monthly_blames_the_wrong_option_not_the_healthy_input(self):
+        source = self.root/"input.json"
+        source.write_text('{"goals": []}', encoding="utf-8")
+        for option, value, expected in (("--as-of", "2026-13-01", "--as-of değeri"),
+                                        ("--trial-home", self.root/"yok", str(self.root/"yok"))):
+            with self.subTest(option=option):
+                error = self.cli("monthly", "--enable", "--input", source, option, value)
+                self.assertIn(expected, error)
+                self.assertNotIn(str(source), error)
+
+    def test_a_healthy_trial_database_that_cannot_be_opened_is_not_called_damaged(self):
+        import sqlite3
+        import strategy
+        from unittest.mock import patch
+        database = self.root/"trial.db"
+        database.write_bytes(b"x")
+        for text in ("unable to open database file", "attempt to write a readonly database"):
+            with patch.object(strategy, "_trial_metrics", side_effect=sqlite3.OperationalError(text)), \
+                 self.assertRaises(ValueError) as raised:
+                strategy._trial(self.root, NOW.date(), NOW.date())
+            self.assertIn(f"{database} açılamıyor", str(raised.exception))
+            self.assertNotIn("bozuk", str(raised.exception))
 
     def decision(self, choice, ids, **kwargs):
         return {**dict(topic="İlk çizim", decision=choice, reason="Kule tasarımı değişti",

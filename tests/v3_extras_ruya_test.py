@@ -138,7 +138,11 @@ class RuyaPackTest(unittest.TestCase):
                     error = self.refused("ozet.py", command, info["yol"])
                     self.assertIn(str(marker), error)
                     self.assertIn(reason, error)
-                    self.assertIn("elle sil", error)
+                    self.assertNotIn(" sil", error)  # nobody proved the folder is this run's
+        marker.write_text(json.dumps({**json.loads(good), "klasor_kimlik": [1, 2]}), encoding="utf-8")
+        error = self.refused("ozet.py", "--temizle", info["yol"])
+        self.assertIn(f"bu klasörde oluşturulmamış, dokunulmadı: {marker.parent}", error)
+        self.assertNotIn(" sil", error)
         marker.write_text(good, encoding="utf-8")
         self.run_script("ozet.py", "--kapat", info["yol"])
         trace = next((self.ruya / "durum").glob("*.json"))
@@ -153,20 +157,30 @@ class RuyaPackTest(unittest.TestCase):
             self.assertIn(reason, error)
             trace.write_text(before, encoding="utf-8")
 
-    def test_transcript_rows_of_the_wrong_type_are_skipped_like_malformed_ones(self):
-        with (self.projects / "-home-u-kasa" / "aaaaaaaa1111.jsonl").open("a", encoding="utf-8") as out:
-            out.write('["x"]\n' + '{"a":' * 100_000 + "1" + "}" * 100_000 + "\n")
-            for stamp in (5, "dün", "2026-02-01T10:00:00"):
-                out.write(json.dumps({"type": "user", "timestamp": stamp, "message": {"content": "ZAMANSIZ"}}) + "\n")
+    def test_a_transcript_row_that_cannot_be_placed_stops_the_summary_by_line(self):
+        path = self.projects / "-home-u-kasa" / "aaaaaaaa1111.jsonl"
+        good = path.read_text(encoding="utf-8") + "{bozuk\n"  # a half-written line is still skipped
+        number = len(good.splitlines()) + 1
+        row = lambda stamp, content="GIZLI-METIN": json.dumps(
+            {"type": "user", "timestamp": stamp, "message": {"content": content}})
+        for line in (row(5), row("dün"), row("2026-02-01T10:00:00"), '["GIZLI-METIN"]',
+                     row("2026-02-01T10:00:00Z", [{"type": "text", "text": 7}]),
+                     '{"a":' * 100_000 + "1" + "}" * 100_000):
+            with self.subTest(line=line[:60]):
+                path.write_text(good + line + "\n", encoding="utf-8")
+                error = self.refused("ozet.py", "--proje=-home-u-kasa", "--ruya", str(self.ruya),
+                                     "--projects-dir", str(self.projects), "--since", SINCE)
+                self.assertIn(f"{path} dökümünün {number}. satırı", error)
+        path.write_text(good, encoding="utf-8")
         text = Path(self.summary("-home-u-kasa", "--since", SINCE)["yol"]).read_text(encoding="utf-8")
         self.assertIn("Bundan sonra kısa yaz.", text)
-        self.assertNotIn("ZAMANSIZ", text)
 
     def test_broken_measurement_files_are_named(self):
         rows, report = self.base / "sonuc.jsonl", self.base / "rapor.md"
         report.write_text("(aaaaaaaa, 2026-02-01 10:00)", encoding="utf-8")
         good = json.dumps({"oturum": "aaaaaaaa", "ts": "2026-02-01T10:00", "metin": "x", "noul": 0.9}) + "\n"
         for data, reason in ((good.encode() + b'{"metin": "GIZLI-METIN', "satır 2"),
+                             (good.encode() + b'{"noul": ' + b"7" * 5000 + b"}", "satır 2"),
                              ('{"metin": "GIZLI-METIN ş"}'.encode("cp1254"), "UTF-8 değil"),
                              (b'["GIZLI-METIN"]', "beklenen biçimde değil"), (None, "klasör")):
             with self.subTest(reason=reason):
@@ -179,6 +193,10 @@ class RuyaPackTest(unittest.TestCase):
         rows.write_text(good, encoding="utf-8")
         report.write_bytes("GIZLI-METIN ş".encode("cp1254"))
         self.assertIn(f"{report} UTF-8 değil", self.refused("jev_onele.py", "--olc", str(rows), "--rapor", str(report)))
+        if links_supported():  # a link is read here, so it is never the reason
+            link = self.base / "bag.md"
+            link.symlink_to(report)
+            self.assertIn(f"{link} UTF-8 değil", self.refused("jev_onele.py", "--olc", str(rows), "--rapor", str(link)))
 
     # --- import and project choice ---
 
