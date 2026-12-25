@@ -358,7 +358,11 @@ class DoctorMessageTest(InstalledCase):
         lines = self.beyin('doctor', '--human').splitlines()
         self.assertEqual(lines[0], 'Notlarınız henüz okunmadı. Okumak için: ' + PY + ' beyin.py sync')
         self.assertIn('/hooks', lines[1])
-        self.assertIs(self.data('doctor')['first_sync_done'], False)
+        report = self.data('doctor')
+        self.assertIs(report['first_sync_done'], False)
+        self.assertEqual((report['privacy']['private_notes'], report['privacy']['remote_only_notes']), (None, None))
+        self.assertNotIn('Özel: 0 not', '\n'.join(lines))  # nothing was counted yet
+        self.assertIn('Özel: aranmayan klasörler: Finans, Müşteriler', '\n'.join(lines))
         self.beyin('sync')
         lines = self.beyin('doctor', '--human').splitlines()
         self.assertEqual(lines[0], 'Her şey yolunda; sırada ilk oturumu açmak var.')
@@ -388,6 +392,7 @@ class DoctorMessageTest(InstalledCase):
         self.assertTrue(human.startswith('Bakmanız gereken '), human)
         self.assertNotIn('İlk adım', human)
         self.assertNotIn('henüz okunmadı', human)
+        self.assertNotIn('Özel: 0 not', human)
         self.assertIn('memory.sqlite3', human)
 
     def test_a_folder_that_cannot_be_written_promises_no_search_before_the_first_sync(self):

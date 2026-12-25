@@ -4063,9 +4063,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 indexed_sources = [row[0] for row in rows]
                 indexed_records = [json.loads(row[1]) if row[1] else {'source': row[0]} for row in rows]
                 # Counts and folder names only: how much is private, and what the search never sees.
-                private_notes, remote_only = privacy_records(indexed_records, companion_name(vault))
+                # Without a read index the notes are not counted: 0 would claim that none is private.
+                private_notes, remote_only = (privacy_records(indexed_records, companion_name(vault))
+                                              if result['first_sync_done'] else (None, None))
                 skipped, deeper = unsearched_folders(vault)
-                result['privacy'] = {'private_notes': private_notes, 'remote_only_notes': len(remote_only),
+                result['privacy'] = {'private_notes': private_notes, 'remote_only_notes': None if remote_only is None else len(remote_only),
                                      'unsearched_folders': skipped[:20], 'unsearched_subfolder_count': deeper}
                 result['index_exclusions'] = index_settings.doctor(state, vault, indexed_sources, records=indexed_records)
                 result['index_exclusions']['always_excluded'] = sorted(sys.modules['beyin_v3_sync'].EXCLUDED_DIRS)
