@@ -250,6 +250,42 @@ def place(waits=True):
 
 
 @place()
+def exclusions(state, vault, busy):
+    import beyin_v3_exclusions as module
+    module.save_exclusions(vault, [])
+    busy()
+    module.save_exclusions(vault, ['skills/beyin'])
+    return module.exclusions_path(vault)
+
+
+@place()
+def project_scopes(state, vault, busy):
+    import beyin_v3_projects as module
+    module._save_project_scopes(vault, {'a': 1})
+    busy()
+    module._save_project_scopes(vault, {'a': 2})
+    return vault / module.PROJECT_SCOPES_FILE
+
+
+@place()
+def workspace_registry(state, vault, busy):
+    import beyin_v3_workspaces as module
+    module._save_registry(vault, {'a': 1})
+    busy()
+    module._save_registry(vault, {'a': 2})
+    return vault / module.WORKSPACES_FILE
+
+
+@place()
+def index_exclusions(state, vault, busy):
+    import beyin_v3_index as module
+    module._write_json(state, 'index.json', {'a': 1})
+    busy()
+    module._write_json(state, 'index.json', {'a': 2})
+    return state / 'index.json'
+
+
+@place()
 def preferences(state, vault, busy):
     import beyin_v3_preferences as module
     module.save(vault, {}, 'normal')

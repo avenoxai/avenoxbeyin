@@ -1,9 +1,9 @@
 """User-owned component exclusions for local install and update. No models."""
+import importlib.util
 import json
 import os
 from pathlib import Path
 import stat
-import tempfile
 
 # Never add a name here without a rollback plan: the vault-local .beyin-exclusions.json is read by
 # every installed version (rollback, another device on the same vault), and released 3.12.0 and
@@ -79,22 +79,27 @@ def read_exclusions(vault):
     return validate_exclusions(items)
 
 
+def write_file(path, data, **options):
+    """beyin_v3_files.write_file. This module is also loaded by its path, without its folder on sys.path."""
+    def load(name):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    try:
+        write = load('beyin_v3_files').write_file
+    except FileNotFoundError:  # interrupted update, rollback
+        return load('beyin_v3_update').atomic(Path(path), data)
+    write(path, data, **options)
+
+
 def save_exclusions(vault, items):
     path = exclusions_path(vault)
     valid = validate_exclusions(items)
     path.parent.mkdir(parents=True, exist_ok=True)
     content = (json.dumps({'excluded_components': valid}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    fd, temporary = tempfile.mkstemp(prefix='.beyin-exclusions-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+    write_file(path, content)
     return valid

@@ -16,7 +16,6 @@ import json
 import os
 from pathlib import Path
 import re
-import tempfile
 import unicodedata
 import uuid
 
@@ -33,6 +32,12 @@ try:
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
     def read_settings_bytes(path):
         return Path(path).read_bytes()
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3_projects import (
     PROJECT_SCOPES_FILE,
     _save_project_scopes,
@@ -158,19 +163,7 @@ def _save_registry(vault_root, registry):
     if path.is_symlink():
         raise ValueError("workspace registry must be a regular vault-local file")
     content = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    fd, temporary = tempfile.mkstemp(prefix=".beyin-workspaces-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+    write_file(path, content)
 
 
 def _read_scopes(vault_root):
