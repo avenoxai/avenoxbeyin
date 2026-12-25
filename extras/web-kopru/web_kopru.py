@@ -489,21 +489,19 @@ def _receipt_sources_allowed(
     return True
 
 
-def _load_excluded_dirs(vault: Path, state_dir: Path, core: dict[str, ModuleType]) -> tuple[frozenset[str], str | None]:
+def _load_excluded_dirs(
+    vault: Path, state_dir: Path, core: dict[str, ModuleType]
+) -> tuple[tuple[frozenset[str], frozenset[str]], str | None]:
+    """The folders the user keeps out of the index, at any depth and only at the root, as sync reads them."""
+    index, nothing = core["beyin_v3_index"], (frozenset(), frozenset())
     try:
-        excluded_dirs, excluded_report = core["beyin_v3_index"].exclusions(state_dir, vault)
+        keys, report = index.exclusions(state_dir, vault)
     except (OSError, ValueError, RecursionError) as exc:
-        return frozenset(), f"index_exclusions_invalid: {exc}"
-    if excluded_report and excluded_report.get("error"):
-        return frozenset(), f"index_exclusions_invalid: {excluded_report['error']}"
-    return excluded_dirs, None
-
-
-def _is_excluded_dir(rel_posix: str, excluded_dirs: frozenset[str], index_mod: ModuleType) -> bool:
-    if not excluded_dirs:
-        return False
-    parts = [p for p in rel_posix.replace("\\", "/").split("/") if p]
-    return any(index_mod.dir_key(part) in excluded_dirs for part in parts[:-1])
+        return nothing, f"index_exclusions_invalid: {exc}"
+    if report and report.get("error"):
+        return nothing, f"index_exclusions_invalid: {report['error']}"
+    skips = core["beyin_v3_sync"].EXCLUDED_DIRS
+    return (index.applied_keys(keys, skips), index.root_applied_keys(index.root_keys(report), skips)), None
 
 
 def _read_vault_note(
@@ -535,7 +533,7 @@ def _read_vault_note(
     if excluded_err:
         skipped.append({"source": rel, "reason": "index_exclusions_invalid"})
         return None, None
-    if any(_is_excluded_dir(r, excluded_dirs, core["beyin_v3_index"]) for r in rels_to_check):
+    if any(core["beyin_v3_index"].path_excluded(r, *excluded_dirs) for r in rels_to_check):
         skipped.append({"source": rel, "reason": "excluded_dir"})
         return None, None
     if any(_is_local_only(r, policy, core["beyin_v3_jev"]) for r in rels_to_check):

@@ -23,7 +23,7 @@ def _load_web_kopru():
 class WebKopruExcludedDirsTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
+        self.root = Path(self._tmp.name).resolve()
         self.vault = self.root / "vault"
         self.state = self.root / "state"
         self.out = self.root / "BEYIN-OZET.md"
@@ -78,6 +78,20 @@ class WebKopruExcludedDirsTest(unittest.TestCase):
         self.assertIn("PAYLASILABILIR-ICERIK-67890", summary)
         self.assertIn({"source": "gunluk-notlar/ic-not.md", "reason": "excluded_dir"}, report["skipped"])
         self.assertNotIn("gunluk-notlar/ic-not.md", report["included"])
+
+    def test_root_only_exclusion_keeps_the_same_name_deeper(self):
+        deeper = self.vault / "public-notes" / "gunluk-notlar"
+        deeper.mkdir()
+        (deeper / "derin.md").write_text("---\nvisibility: public\n---\nDERIN-ICERIK-24680\n", encoding="utf-8")
+        self.config.write_text(json.dumps(
+            {"ek_notlar": ["gunluk-notlar/ic-not.md", "public-notes/gunluk-notlar/derin.md"]}), encoding="utf-8")
+        (self.state / "index-root.json").write_text(
+            json.dumps({"root_excluded_dirs": ["gunluk-notlar"]}), encoding="utf-8")
+        rc, report = self._run_ozet()
+        self.assertEqual(rc, 0, report)
+        summary = self.out.read_text(encoding="utf-8")
+        self.assertNotIn("GIZLI-HARIC-ICERIK-12345", summary)
+        self.assertIn("DERIN-ICERIK-24680", summary)
 
     def test_skips_turkish_case_folded_excluded_dir(self):
         (self.vault / "KİŞİSEL").mkdir(parents=True)
