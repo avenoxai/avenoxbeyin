@@ -7,7 +7,8 @@ import subprocess
 import sys
 import unittest
 
-from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env, run_installer, run_python
+from v3_in_process import as_text, beyin_here, install_here
+from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env, run_installer
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 
@@ -22,15 +23,38 @@ class ComponentExclusionTest(unittest.TestCase):
         self.state = self.base / "state"
         self.env = isolated_env(self.base / "home")
 
-    def cli(self, *args):
-        return run_installer(self.vault, self.state, self.env, *args, timeout=120, text=True)
+    def cli(self, *args, process=False, repeated=True):
+        """The installer in this process, unless `process` asks for a real one. repeated=False: no
+        other test installs over these files, so there is no first installation to copy."""
+        if process:
+            return run_installer(self.vault, self.state, self.env, *args, timeout=120, text=True)
+        return install_here(self.vault, self.state, self.env, *args, text=True, repeated=repeated)
+
+    def beyin(self, *args):
+        return as_text(beyin_here(self.vault, self.env, *args))
+
+    def use_installed(self, *args):
+        """Read one installation shared by the tests that leave its files as they are."""
+        shared = self.__class__.__dict__.get("shared")
+        if shared is None:
+            shared = type(self).shared = {}
+            self.addClassCleanup(delattr, type(self), "shared")
+        if args not in shared:
+            tmp = ScratchDirectory(prefix="v3-component-shared-")
+            self.addClassCleanup(tmp.cleanup)
+            base = Path(tmp.name)
+            (base / "vault").mkdir()
+            result = run_installer(base / "vault", base / "state", isolated_env(base / "home"), *args,
+                                   bytecode=False, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            shared[args] = base
+        self.vault, self.state = shared[args] / "vault", shared[args] / "state"
 
     def manifest(self):
         return json.loads((self.state / "v3-install.json").read_text(encoding="utf-8"))
 
     def test_exclude_starter_skill_initial_install(self):
-        result = self.cli("--exclude-component", "skills/beyin-guncelle")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.use_installed("--exclude-component", "skills/beyin-guncelle")
         self.assertFalse((self.vault / ".claude/skills/beyin-guncelle/SKILL.md").exists())
         self.assertFalse((self.vault / ".agents/skills/beyin-guncelle/SKILL.md").exists())
         self.assertTrue((self.vault / ".claude/skills/beyin/SKILL.md").exists())
@@ -44,7 +68,7 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertEqual(initial.returncode, 0, initial.stderr)
         self.assertTrue((self.vault / ".claude/skills/beyin-guncelle/SKILL.md").exists())
 
-        update = self.cli("--exclude-component", "skills/beyin-guncelle")
+        update = self.cli("--exclude-component", "skills/beyin-guncelle", process=True)
         self.assertEqual(update.returncode, 0, update.stderr)
         self.assertFalse((self.vault / ".claude/skills/beyin-guncelle/SKILL.md").exists())
         self.assertFalse((self.vault / ".agents/skills/beyin-guncelle/SKILL.md").exists())
@@ -55,8 +79,7 @@ class ComponentExclusionTest(unittest.TestCase):
     def test_doctor_names_the_step_that_applies_a_waiting_exclusion(self):
         self.assertEqual(self.cli().returncode, 0)
         def beyin(*args):
-            result = subprocess.run([sys.executable, str(self.vault / "beyin.py"), *map(str, args)], cwd=self.vault,
-                                    env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+            result = self.beyin(*args)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
         saved = json.loads(beyin("preferences", "--exclude-component", "launchers", "--json"))
@@ -104,7 +127,7 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertNotIn(".claude/skills/beyin-guncelle/SKILL.md", manifest["files"])
 
     def test_exclude_launchers(self):
-        result = self.cli("--exclude-component", "launchers")
+        result = self.cli("--exclude-component", "launchers", repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.vault / "Beyni Guncelle.cmd").exists())
         self.assertFalse((self.vault / "Beyni Guncelle.command").exists())
@@ -112,7 +135,7 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertFalse((self.vault / "Beyni Güncelle.desktop").exists())
 
     def test_core_paths_and_unknown_names_are_refused(self):
-        self.assertEqual(self.cli().returncode, 0)
+        self.use_installed()
         for name in ("beyin.py", ".claude/scripts/beyin_v3_hook.py", "harnesses/claude", "harnesses/codex", "skils"):
             result = self.cli("--exclude-component", name)
             self.assertNotEqual(result.returncode, 0, name)
@@ -122,12 +145,13 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertNotIn("excluded_components", self.manifest())
         exclusions = self.vault / ".beyin-exclusions.json"
         exclusions.write_text(json.dumps({"excluded_components": ["skils"]}), encoding="utf-8")
+        self.addCleanup(exclusions.unlink)
         self.assertIn("excludable:", self.cli().stderr)
 
     def test_exclude_agents_block_on_existing_install_keeps_user_text(self):
         agents_md = self.vault / "AGENTS.md"
         agents_md.write_text("# My rules\nNever delete my notes.\n", encoding="utf-8")
-        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.cli(repeated=False).returncode, 0)
         self.assertIn(START, agents_md.read_text(encoding="utf-8"))
         result = self.cli("--exclude-component", "agents_block")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -175,7 +199,7 @@ class ComponentExclusionTest(unittest.TestCase):
     def test_exclude_agents_block(self):
         agents_md = self.vault / "AGENTS.md"
         agents_md.write_text("# My rules\nNever delete my notes.\n", encoding="utf-8")
-        result = self.cli("--exclude-component", "agents_block")
+        result = self.cli("--exclude-component", "agents_block", repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = agents_md.read_text(encoding="utf-8")
         self.assertNotIn(START, text)
@@ -184,7 +208,7 @@ class ComponentExclusionTest(unittest.TestCase):
     def test_exclusions_file_excluded_components_respected(self):
         exclusions_file = self.vault / ".beyin-exclusions.json"
         exclusions_file.write_text(json.dumps({"excluded_components": ["skills/beyin-doktor"]}), encoding="utf-8")
-        result = self.cli()
+        result = self.cli(repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.vault / ".claude/skills/beyin-doktor/SKILL.md").exists())
         self.assertTrue((self.vault / ".claude/skills/beyin/SKILL.md").exists())
@@ -200,7 +224,7 @@ class ComponentExclusionTest(unittest.TestCase):
 
     def test_rollback_compatibility_with_3_4_0(self):
         # Point 1: preferences file must not contain excluded_components
-        self.assertEqual(self.cli("--exclude-component", "skills/beyin-guncelle").returncode, 0)
+        self.use_installed("--exclude-component", "skills/beyin-guncelle")
         prefs_path = self.vault / ".beyin-preferences.json"
         if prefs_path.exists():
             data = json.loads(prefs_path.read_text(encoding="utf-8"))
@@ -216,7 +240,7 @@ class ComponentExclusionTest(unittest.TestCase):
         # Exclude agents_block
         self.assertEqual(self.cli("--exclude-component", "agents_block").returncode, 0)
         # Uninstall must succeed cleanly
-        uninst = self.cli("--uninstall")
+        uninst = self.cli("--uninstall", process=True)
         self.assertEqual(uninst.returncode, 0, uninst.stderr)
 
     def test_agents_block_empty_file_removed(self):
@@ -230,7 +254,7 @@ class ComponentExclusionTest(unittest.TestCase):
         # Point 3: Exact bytes including newlines restored
         orig_bytes = b"# Rules\n\nPreserve this exact spacing.\n\n"
         (self.vault / "AGENTS.md").write_bytes(orig_bytes)
-        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.cli(repeated=False).returncode, 0)
         self.assertEqual(self.cli("--exclude-component", "agents_block").returncode, 0)
         self.assertEqual((self.vault / "AGENTS.md").read_bytes(), orig_bytes)
 
@@ -258,7 +282,7 @@ class ComponentExclusionTest(unittest.TestCase):
         hooks_path.parent.mkdir()
         original = b'{\r\n    "local": {"Stop": [{"type": "command", "command": "mine"}]}\r\n}\r\n'
         hooks_path.write_bytes(original)
-        result = self.cli("--exclude-component", "harnesses/antigravity")
+        result = self.cli("--exclude-component", "harnesses/antigravity", repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(hooks_path.read_bytes(), original)
         self.assertNotIn(".agents/hooks.json", self.manifest()["files"])
@@ -267,13 +291,13 @@ class ComponentExclusionTest(unittest.TestCase):
 
     def test_include_unknown_component_fails_cli(self):
         # Point 7: include unknown component must fail
-        res = self.cli("--include-component", "olmayan-bilesen")
+        res = self.cli("--include-component", "olmayan-bilesen", repeated=False)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("excludable:", res.stderr)
 
     def test_windows_backslashes_normalized(self):
         # Point 7: backslashes normalized
-        res = self.cli("--exclude-component", "skills\\beyin-guncelle")
+        res = self.cli("--exclude-component", "skills\\beyin-guncelle", repeated=False)
         self.assertEqual(res.returncode, 0, res.stderr)
         exclusions = json.loads((self.vault / ".beyin-exclusions.json").read_text(encoding="utf-8"))
         self.assertEqual(exclusions["excluded_components"], ["skills/beyin-guncelle"])
@@ -283,7 +307,7 @@ class ComponentExclusionTest(unittest.TestCase):
         # A user's own CLAUDE.md import (#84) and an empty AGENTS.md are not V3's to delete.
         (self.vault / "AGENTS.md").write_bytes(b"")
         (self.vault / "CLAUDE.md").write_bytes(b"@AGENTS.md\n")
-        result = self.cli("--exclude-component", "agents_block")
+        result = self.cli("--exclude-component", "agents_block", repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.vault / "AGENTS.md").read_bytes(), b"")
         self.assertEqual((self.vault / "CLAUDE.md").read_bytes(), b"@AGENTS.md\n")
@@ -296,7 +320,7 @@ class ComponentExclusionTest(unittest.TestCase):
             os.symlink("AGENTS.md", self.vault / "CLAUDE.md")
         except OSError:
             self.skipTest("symlink not permitted")
-        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.cli(repeated=False).returncode, 0)
         result = self.cli("--exclude-component", "agents_block")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.state / "update-journal.json").exists())
@@ -308,7 +332,7 @@ class ComponentExclusionTest(unittest.TestCase):
     def test_agents_block_exclusion_restores_crlf_original(self):
         original = b"# Mine\r\nkeep\r\n"
         (self.vault / "AGENTS.md").write_bytes(original)
-        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.cli(repeated=False).returncode, 0)
         result = self.cli("--exclude-component", "agents_block")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.vault / "AGENTS.md").read_bytes(), original)
@@ -316,7 +340,7 @@ class ComponentExclusionTest(unittest.TestCase):
 
     def test_agents_block_exclusion_keeps_paragraphs_around_a_moved_block(self):
         (self.vault / "AGENTS.md").write_text("# Mine\n", encoding="utf-8")
-        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.cli(repeated=False).returncode, 0)
         path = self.vault / "AGENTS.md"
         text = path.read_text(encoding="utf-8")
         block = text[text.index(START):text.index(END) + len(END)]
@@ -326,8 +350,9 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), "# Mine\nbefore\n\nafter\n")
 
     def test_exclusion_read_errors_keep_kind_and_name_without_mutation(self):
-        self.assertEqual(self.cli().returncode, 0)
+        self.use_installed()
         config = self.vault / ".beyin-exclusions.json"
+        self.addCleanup(lambda: config.rmdir() if config.is_dir() else config.unlink(missing_ok=True))
         for module_path in (ROOT / "template/.claude/scripts/beyin_v3_exclusions.py",
                             self.vault / ".claude/scripts/beyin_v3_exclusions.py"):
             spec = importlib.util.spec_from_file_location("exclusions_errors", module_path)
@@ -361,7 +386,7 @@ class ComponentExclusionTest(unittest.TestCase):
                 self.assertEqual(module.read_exclusions(self.vault), [])
 
     def test_unreadable_exclusions_do_not_hide_doctor_or_other_preferences(self):
-        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.cli(process=True).returncode, 0)  # with compiled modules for the four processes
         config = self.vault / ".beyin-exclusions.json"
         config.mkdir()
         def run(*args):
@@ -377,14 +402,15 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertEqual(data["preferences"]["context_chars"], 6000)
         self.assertIn(config.name, data["exclusion_notice"])
         self.assertNotEqual(run("preferences", "--exclude-component", "skills").returncode, 0)
-        self.assertNotEqual(self.cli().returncode, 0)
+        self.assertNotEqual(self.cli(process=True).returncode, 0)
         self.assertTrue(config.is_dir())
 
     def test_doctor_reports_invalid_exclusions_file(self):
-        self.assertEqual(self.cli().returncode, 0)
-        (self.vault / ".beyin-exclusions.json").write_text('{"excluded_components": ["skils"]}', encoding="utf-8")
-        doctor = subprocess.run([sys.executable, str(self.vault / "beyin.py"), "doctor", "--json"], cwd=self.vault,
-                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.use_installed()
+        config = self.vault / ".beyin-exclusions.json"
+        self.addCleanup(config.unlink)
+        config.write_text('{"excluded_components": ["skils"]}', encoding="utf-8")
+        doctor = self.beyin("doctor", "--json")
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertIn("skils", json.loads(doctor.stdout)["exclusions_error"])
         # --human counts the file as one thing to look at; the JSON status an agent reads must agree.
@@ -398,9 +424,7 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.manifest().get("excluded_components"), ["skills"])
         self.assertFalse((self.vault / ".claude/skills/beyin/SKILL.md").exists())
-        doctor = subprocess.run([sys.executable, str(self.vault / "beyin.py"),
-                                 "--state", str(self.state), "doctor", "--json"], cwd=self.vault,
-                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        doctor = self.beyin("--state", self.state, "doctor", "--json")
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         doctor_data = json.loads(doctor.stdout)
         self.assertFalse(doctor_data.get("exclusions_error"), doctor_data)

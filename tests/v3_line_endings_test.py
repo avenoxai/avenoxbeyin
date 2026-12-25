@@ -5,6 +5,7 @@ import base64
 from functools import lru_cache
 import hashlib
 import importlib.util
+import io
 import json
 import json.encoder
 import os
@@ -24,30 +25,74 @@ def module(path, name):
     return loaded
 
 
+def copied(value):
+    """A copy of parsed JSON, so that no gate run sees what another one changed in it."""
+    if isinstance(value, dict):
+        return {key: copied(item) for key, item in value.items()}
+    return [copied(item) for item in value] if isinstance(value, list) else value
+
+
+def remember_conversions(cleanup):
+    """Convert nothing twice in this process until `cleanup`, an addCleanup function, runs.
+
+    Installer runs convert the same few contents again and again: the managed files, and the install records
+    of several megabytes that hold them all. Files of the vault and the state are still read from disk every
+    time; only a conversion of bytes or text that was converted before is not repeated."""
+    def once(convert):
+        # Whole install records take megabytes each: only the last few of them are kept.
+        small, large = lru_cache(maxsize=4096)(convert), lru_cache(maxsize=4)(convert)
+        return lambda value, *args, **options: (small if len(value) < 10 ** 6 else large)(value, *args, **options)
+
+    loads, read_bytes, read_text = json.loads, Path.read_bytes, Path.read_text
+    parsed = once(loads)
+    text = once(lambda data, *options: io.TextIOWrapper(io.BytesIO(data), *options).read())
+    stock = str(ROOT / 'template') + os.sep  # nothing here writes to the checkout
+    unchanging = lru_cache(maxsize=None)(lambda name: read_bytes(Path(name)))
+
+    def cached_loads(source, **options):
+        return copied(parsed(source)) if isinstance(source, (str, bytes)) and not options else loads(source, **options)
+
+    def cached_read_bytes(path):
+        return unchanging(str(path)) if str(path).startswith(stock) else read_bytes(path)
+
+    def cached_read_text(path, encoding=None, errors=None, newline=None):
+        if encoding is None:
+            return read_text(path)
+        return text(path.read_bytes(), encoding, errors, newline)
+
+    for owner, name, convert in (
+            *((owner, name, once(getattr(owner, name)))
+              for owner, name in ((base64, 'b64encode'), (base64, 'b64decode'), (json.encoder, 'encode_basestring'))),
+            (json, 'loads', cached_loads), (Path, 'read_bytes', cached_read_bytes), (Path, 'read_text', cached_read_text)):
+        patcher = patch.object(owner, name, convert)
+        patcher.start()
+        cleanup(patcher.stop)
+
+
 class LineEndingGateTest(unittest.TestCase):
-    def setUp(self):
-        # Some 1,400 gate runs read and write the same contents of the managed files again and again.
-        # These two pure conversions were half of the time; each value is still converted once.
-        for owner, name in ((base64, 'b64encode'), (base64, 'b64decode'), (json.encoder, 'encode_basestring')):
-            convert = patch.object(owner, name, lru_cache(maxsize=4096)(getattr(owner, name)))
-            convert.start()
-            self.addCleanup(convert.stop)
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-line-endings-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
-        self.vault = self.base / 'Örnek Beyin'
-        self.vault.mkdir()
-        self.state = self.base / 'state'
-        self.installer = module(ROOT / 'scripts/install_v3.py', 'beyin_line_ending_installer')
-        self.updater = module(ROOT / 'template/.claude/scripts/beyin_v3_update.py', 'beyin_line_ending_updater')
-        self.installer.install(self.vault, self.state)
+    @classmethod
+    def setUpClass(cls):
+        remember_conversions(cls.addClassCleanup)
+        tmp = tempfile.TemporaryDirectory(prefix='beyin-line-endings-')
+        cls.addClassCleanup(tmp.cleanup)
+        # One installation for the class: setUp puts back every file that a test left changed.
+        cls.vault = Path(tmp.name) / 'Örnek Beyin'
+        cls.vault.mkdir()
+        cls.state = Path(tmp.name) / 'state'
+        installer = module(ROOT / 'scripts/install_v3.py', 'beyin_line_ending_installer')
+        installer.install(cls.vault, cls.state)
         # A second install makes the rollback journal restore real bytes instead of absence,
         # so deleting a managed file is a rollback conflict rather than the intended end state.
-        self.installer.install(self.vault, self.state)
-        self.managed = list(json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files'])
-        self.saved = self.fingerprint()
+        installer.install(cls.vault, cls.state)
+        cls.managed = list(json.loads((cls.state / 'v3-install.json').read_text(encoding='utf-8'))['files'])
+        cls.saved = cls.fingerprint()
         # Immutable bytes also cover journals removed by successful uninstall or rollback.
-        self.stock = {path: path.read_bytes() for path in self.saved}
+        cls.stock = {path: path.read_bytes() for path in cls.saved}
+
+    def setUp(self):
+        self.restore()
+        self.installer = module(ROOT / 'scripts/install_v3.py', 'beyin_line_ending_installer')
+        self.updater = module(ROOT / 'template/.claude/scripts/beyin_v3_update.py', 'beyin_line_ending_updater')
 
     def restore(self, live=None):
         if live is None:
@@ -64,17 +109,18 @@ class LineEndingGateTest(unittest.TestCase):
     def stamp(stat):
         return stat.st_size, stat.st_mtime_ns
 
-    def fingerprint(self):
+    @classmethod
+    def fingerprint(cls):
         # DirEntry reuses enumeration metadata, especially on Windows.
         stamps = {}
-        directories = [root for root in (self.vault, self.state) if root.is_dir()]
+        directories = [root for root in (cls.vault, cls.state) if root.is_dir()]
         while directories:
             with os.scandir(directories.pop()) as entries:
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False):
                         directories.append(entry.path)
                     elif entry.is_file():
-                        stamps[Path(entry.path)] = self.stamp(entry.stat())
+                        stamps[Path(entry.path)] = cls.stamp(entry.stat())
         return stamps
 
     def crlf(self, name):

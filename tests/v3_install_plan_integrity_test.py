@@ -10,8 +10,10 @@
 import base64
 import contextlib
 import hashlib
+import importlib
 import importlib.util
 from importlib.machinery import SourceFileLoader
+import io
 import json
 import os
 import sqlite3
@@ -23,6 +25,9 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import run_here
+from v3_line_endings_test import remember_conversions
+import v3_package_helpers
 from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, run_installer
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
@@ -46,10 +51,34 @@ def tree(root):
             for path in sorted(root.rglob('*')) if path.is_file()}
 
 
+def installer_result(vault, state, env, *options, cwd, plain, own_process=False):
+    """One run of the source installer; `own_process` starts it as a user does.
+
+    Only a `plain` vault, one that holds nothing of the case yet, is worth a kept copy of the installation.
+    Compiled modules are left out: these tests hardly ever start the installed runtime."""
+    run = v3_package_helpers.run_python if own_process else run_here
+    if plain:
+        with patch.object(v3_package_helpers, 'run_python', run):
+            return run_installer(vault, state, env, *options, cwd=cwd, bytecode=False, text=True)
+    result = run(v3_package_helpers.INSTALLER, ['--vault', vault, '--state', state, *options], cwd, env)
+    result.stdout, result.stderr = (io.TextIOWrapper(io.BytesIO(data), 'utf-8').read()
+                                    for data in (result.stdout, result.stderr))
+    return result
+
+
 class InstallerCase(unittest.TestCase):
+    own_process = False  # a test that sets it runs the installer as a process of its own
+
+    @classmethod
+    def setUpClass(cls):
+        remember_conversions(cls.addClassCleanup)
+
     def setUp(self):
+        self.begin()
+        self.addCleanup(lambda: self.tmp.cleanup())
+
+    def begin(self):
         self.tmp = ScratchDirectory(prefix='beyin-install-plan-')
-        self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.home = self.base / 'home'
         self.home.mkdir()
@@ -64,9 +93,24 @@ class InstallerCase(unittest.TestCase):
         (vault / 'not.md').write_text('# not\n', encoding='utf-8')
         return vault, self.base / ('state-%d' % self.count)
 
+    def next_case(self):
+        """fresh() for the next case of a table, in place of the last one: an installation of an untouched vault
+        is copied only to the path it was made at."""
+        self.tmp.cleanup()
+        self.begin()
+        return self.fresh()
+
     def run_installer(self, vault, state, *extra):
-        return run_installer(vault, state, self.env, '--version', '3.0.0', *map(str, extra), cwd=self.base,
-                             timeout=600, text=True)
+        return installer_result(vault, state, self.env, '--version', '3.0.0', *map(str, extra), cwd=self.base,
+                                plain=not extra and not state.exists() and [path.name for path in vault.iterdir()] == ['not.md'],
+                                own_process=self.own_process)
+
+    def beyin(self, vault, *args):
+        """The vault's own beyin.py."""
+        run = v3_package_helpers.run_python if self.own_process else run_here
+        result = run(vault / 'beyin.py', args, vault, self.env)
+        result.stdout, result.stderr = result.stdout.decode('utf-8'), result.stderr.decode('utf-8')
+        return result
 
     def installed(self, vault, state, *extra):
         result = self.run_installer(vault, state, *extra)
@@ -87,6 +131,7 @@ class AgentsBlockMarkersTest(InstallerCase):
         return text[text.index(START):text.index(END) + len(END)]
 
     def test_lone_start_marker_is_refused_and_nothing_changes(self):
+        self.own_process = True
         vault, state = self.fresh()
         agents = '# Proje kuralları\n\nKendi notlarım.\n\n' + START + '\n## Yarım kalmış blok\n'
         (vault / 'AGENTS.md').write_text(agents, encoding='utf-8')
@@ -111,7 +156,7 @@ class AgentsBlockMarkersTest(InstallerCase):
         agents = '# Ekip\n\n' + prose + '\n\n' + USER_RULES + '\n' + block + '\n'
         for fix in ('remove', 'reword'):
             with self.subTest(fix=fix):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 path = vault / 'AGENTS.md'
                 path.write_text(agents, encoding='utf-8')
                 before = tree(vault)
@@ -153,7 +198,7 @@ class AgentsBlockMarkersTest(InstallerCase):
         }
         for label, line in lines.items():
             with self.subTest(label=label, when='first install'):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 path = vault / 'AGENTS.md'
                 path.write_text('# Kurallar\n\n' + line + '\n\n' + USER_RULES, encoding='utf-8')
                 self.installed(vault, state)
@@ -168,7 +213,7 @@ class AgentsBlockMarkersTest(InstallerCase):
         lines['start-at-line-start'] = START + ' satırı Beyin bloğunu başlatır.'
         for label, line in lines.items():
             with self.subTest(label=label, when='added after install'):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 self.installed(vault, state)
                 path = vault / 'AGENTS.md'
                 path.write_text(path.read_text(encoding='utf-8') + '\n' + USER_RULES + line + '\n', encoding='utf-8')
@@ -198,7 +243,7 @@ class AgentsBlockMarkersTest(InstallerCase):
         block = self.real_block()
         for extra in ((), ('--exclude-component', 'agents_block')):
             with self.subTest(extra=extra):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 (vault / 'AGENTS.md').write_text(PROSE + block + '\n', encoding='utf-8')
                 self.installed(vault, state, *extra)
                 after = (vault / 'AGENTS.md').read_text(encoding='utf-8')
@@ -218,6 +263,7 @@ class AgentsBlockMarkersTest(InstallerCase):
         self.assertEqual((vault / 'AGENTS.md').read_text(encoding='utf-8'), after)
 
     def test_prose_added_after_install_does_not_wedge_reinstall_or_uninstall(self):
+        self.own_process = True
         vault, state = self.fresh()
         (vault / 'AGENTS.md').write_text('# Ekip kuralları\n', encoding='utf-8')
         self.installed(vault, state)
@@ -245,7 +291,7 @@ class CodexConfigTomlTest(InstallerCase):
     def test_legal_spellings_stay_valid_and_uninstall_restores_them(self):
         for label, text in self.VALID.items():
             with self.subTest(label=label):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 config = vault / '.codex/config.toml'
                 config.parent.mkdir()
                 config.write_text(text, encoding='utf-8')
@@ -262,7 +308,7 @@ class CodexConfigTomlTest(InstallerCase):
         # Codex reads past a UTF-8 BOM but does not start on a [features] table declared twice.
         for label, text in dict(self.VALID, hooks_first='features.hooks = true\n').items():
             with self.subTest(label=label):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 config = vault / '.codex/config.toml'
                 config.parent.mkdir()
                 original = b'\xef\xbb\xbf' + text.encode()
@@ -294,7 +340,7 @@ class CodexConfigTomlTest(InstallerCase):
             expected['features']['hooks'] = True
             for step in ('reinstall', 'uninstall'):
                 with self.subTest(label=label, step=step):
-                    vault, state = self.fresh()
+                    vault, state = self.next_case()
                     config = vault / '.codex/config.toml'
                     config.parent.mkdir()
                     config.write_bytes(original)
@@ -532,7 +578,7 @@ class DeletedManagedFilesTest(InstallerCase):
     def test_the_installer_puts_deleted_files_back(self):
         for case in ('.beyin-runtime.json', '.claude', 'every hidden file'):
             with self.subTest(case=case):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 self.assertNotIn('restored_deleted', self.installed(vault, state))
                 managed = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))['files']
                 whole = tree(vault)
@@ -549,6 +595,7 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertEqual(back['not.md'], whole['not.md'])
 
     def test_settings_the_user_deleted_alone_stay_deleted_and_do_not_block_uninstall(self):
+        self.own_process = True
         vault, state = self.fresh()
         settings = vault / '.claude/settings.json'
         settings.parent.mkdir()
@@ -565,8 +612,7 @@ class DeletedManagedFilesTest(InstallerCase):
         vault, state = self.fresh()
         self.installed(vault, state)
         def said(*args):
-            result = subprocess.run([sys.executable, str(vault / 'beyin.py'), *args], env=self.env, cwd=str(vault),
-                                    capture_output=True, text=True, encoding='utf-8', timeout=300)
+            result = self.beyin(vault, *args)
             self.assertEqual(result.returncode, 1, result.stdout)
             return result.stderr
         # Whichever module is missing, also one that only the CLI or a single command loads.
@@ -589,14 +635,14 @@ class DeletedManagedFilesTest(InstallerCase):
         self.installed(vault, state)
 
     def test_a_damaged_machine_file_is_named_and_comes_back_after_it_is_deleted(self):
+        self.own_process = True
         vault, state = self.fresh()
         self.installed(vault, state)
         whole = tree(vault)
         for name in ('.beyin-version', '.beyin-runtime.json'):
             with self.subTest(name=name):
                 (vault / name).write_bytes(b'\x8e{')
-                stopped = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'rollback'], env=self.env,
-                                         capture_output=True, text=True, encoding='utf-8', cwd=str(vault), timeout=300)
+                stopped = self.beyin(vault, '--json', 'rollback')
                 self.assertEqual(stopped.returncode, 1, stopped.stdout)
                 self.assertIn(name, json.loads(stopped.stderr)['message'])
                 self.lose(vault, name)
@@ -662,7 +708,7 @@ class DeletedManagedFilesTest(InstallerCase):
     def test_a_linked_settings_file_comes_back_private(self):
         for lost in (('private.json',), ('private.json', '.claude')):
             with self.subTest(lost=lost):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 target, link = vault / 'private.json', vault / '.claude/settings.json'
                 content = '{\n  "env": {\n    "SECRET": "synthetic"\n  }\n}\n'
                 target.write_text(content, encoding='utf-8')
@@ -697,7 +743,7 @@ class DeletedManagedFilesTest(InstallerCase):
         # the install record held no usable copy of it.
         for copy in ('usable', None, base64.b64encode(b'another text').decode()):
             with self.subTest(copy=copy):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 self.installed(vault, state)
                 whole, path = tree(vault), state / 'v3-install.json'
                 names = ['beyin.py', '.claude/scripts/beyin_v3.py']
@@ -708,8 +754,7 @@ class DeletedManagedFilesTest(InstallerCase):
                     path.write_text(json.dumps(record), encoding='utf-8')
                 self.lose(vault, *names)
                 self.assertEqual(self.installed(vault, state)['restored_deleted'], sorted(names))
-                result = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'rollback'], env=self.env,
-                                        capture_output=True, text=True, encoding='utf-8', cwd=str(vault), timeout=300)
+                result = self.beyin(vault, '--json', 'rollback')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 after = tree(vault)
                 self.assertEqual([name for name in whole if after.get(name) != whole[name]], [])
@@ -765,9 +810,7 @@ class DeletedManagedFilesTest(InstallerCase):
 
     def test_settings_lost_with_the_hidden_files_are_kept_off_or_said(self):
         def preferences(vault, *options):
-            result = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'preferences', *options],
-                                    env=self.env, cwd=str(vault), capture_output=True, text=True, encoding='utf-8',
-                                    timeout=300)
+            result = self.beyin(vault, '--json', 'preferences', *options)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)['preferences']
 
@@ -776,7 +819,7 @@ class DeletedManagedFilesTest(InstallerCase):
 
         for off in (False, True):
             with self.subTest(codex_off=off):
-                vault, state = self.fresh()
+                vault, state = self.next_case()
                 self.assertNotIn('settings_notice', self.installed(vault, state))  # a new vault has lost nothing
                 preferences(vault, '--profile', 'manual', '--secret-filter', 'on')
                 parts = vault / '.beyin-parts.json'

@@ -11,7 +11,8 @@ import sys
 import textwrap
 import unittest
 
-from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
+from v3_in_process import as_text, beyin_here, install_here
+from v3_package_helpers import ScratchDirectory, build_package, inherited_env, run_installer
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
@@ -68,20 +69,45 @@ class InstructionBlockTest(unittest.TestCase):
         self.state = self.base / 'state'
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
 
+    @classmethod
+    def installed_once(cls):
+        """One installation beside a CLAUDE.md, made by a real process, for the tests that only read it."""
+        if 'shared' not in cls.__dict__:
+            tmp = ScratchDirectory(prefix='beyin-instruction-shared-')
+            cls.addClassCleanup(lambda: delattr(cls, 'shared'))
+            cls.addClassCleanup(tmp.cleanup)
+            vault, state = Path(tmp.name) / 'Örnek Beyin', Path(tmp.name) / 'state'
+            vault.mkdir()
+            (vault / 'CLAUDE.md').write_bytes(CLAUDE.encode())
+            env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+            result = run_installer(vault, state, env, '--version', '3.0.0', cwd=vault, bytecode=False, text=True)
+            if result.returncode:
+                raise AssertionError(result.stderr)
+            cls.shared = vault, state
+        return cls.shared
+
     def run_cli(self, script, *args):
         result = subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True,
                                 text=True, encoding='utf-8', env=self.env, cwd=self.vault, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def beyin(self, *args, process=False):
+        if process:
+            return self.run_cli(self.vault / 'beyin.py', *args)
+        result = as_text(beyin_here(self.vault, self.env, *args))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
     def install(self, *extra):
         # These upgrade fixtures intentionally start from the synthetic 3.0.0 release.
-        result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', *extra, cwd=self.vault, timeout=120, text=True)
+        result = install_here(self.vault, self.state, self.env, '--version', '3.0.0', *extra, cwd=self.vault, text=True,
+                              repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
     def install_conflict(self):
-        result = run_installer(self.vault, self.state, self.env, cwd=self.vault, timeout=120, text=True)
+        result = install_here(self.vault, self.state, self.env, cwd=self.vault, text=True)
         self.assertEqual(result.returncode, 1, result.stdout)
         return json.loads(result.stderr)['message']
 
@@ -103,11 +129,11 @@ class InstructionBlockTest(unittest.TestCase):
         (self.state / 'v3-install.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         return data
 
-    def update(self):
+    def update(self, process=False):
         package = self.base / 'upgrade.zip'
         if not package.exists():
-            self.run_cli(ROOT / 'scripts/build_v3_release.py', '--output', package, '--version', '3.0.3')
-        self.assertEqual(self.run_cli(self.vault / 'beyin.py', 'update', '--package', package)['version'], '3.0.3')
+            build_package(package, '3.0.3', self.env)
+        self.assertEqual(self.beyin('update', '--package', package, process=process)['version'], '3.0.3')
 
     def block(self, name='AGENTS.md'):
         text = (self.vault / name).read_text(encoding='utf-8')
@@ -146,8 +172,7 @@ class InstructionBlockTest(unittest.TestCase):
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
     def test_generated_block_records_direct_user_statements_in_both_languages(self):
-        self.seed('CLAUDE.md', CLAUDE)
-        self.install()
+        self.vault, self.state = self.installed_once()
         for name in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(file=name):
                 block = self.block(name)
@@ -157,8 +182,7 @@ class InstructionBlockTest(unittest.TestCase):
     def test_correction_target_is_chosen_before_recording(self):
         # #375: the target of a user correction was fixed to Kurallar.md and scope was only a label,
         # so project rules piled up in the global file every session opens with.
-        self.seed('CLAUDE.md', CLAUDE)
-        self.install()
+        self.vault, self.state = self.installed_once()
         for name in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(file=name):
                 block = ' '.join(self.block(name).split())
@@ -197,8 +221,7 @@ class InstructionBlockTest(unittest.TestCase):
                 self.assertNotIn(forbidden, text)
 
     def test_generated_block_paragraphs_are_single_line_softwrapped(self):
-        self.seed('CLAUDE.md', CLAUDE)
-        self.install()
+        self.vault, self.state = self.installed_once()
         block = self.block('AGENTS.md')
         paragraphs = [p.strip() for p in block.strip().split('\n\n') if p.strip()]
         for p in paragraphs:
@@ -241,12 +264,12 @@ class InstructionBlockTest(unittest.TestCase):
 
     def test_block_carries_no_machine_path(self):
         # #112: AGENTS.md may be synced between machines; the block must read the same on each.
-        self.seed('CLAUDE.md', CLAUDE)
-        self.install()
+        self.vault, self.state = self.installed_once()
         other_vault, other_state = self.base / 'İkinci Makine' / 'Beyin', self.base / 'other-state'
         other_vault.mkdir(parents=True)
         (other_vault / 'CLAUDE.md').write_bytes(CLAUDE.encode())
-        self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', other_vault, '--state', other_state)
+        result = install_here(other_vault, other_state, self.env, cwd=other_vault, text=True, repeated=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
         for name in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(file=name):
                 self.assertEqual(self.block(name), (other_vault / name).read_text(encoding='utf-8').split(START)[1].split(END)[0])
@@ -296,14 +319,14 @@ class InstructionBlockTest(unittest.TestCase):
         self.seed('CLAUDE.md', CLAUDE)
         self.install()
         self.downgrade()
-        self.update()
+        self.update(process=True)
         for name in ('AGENTS.md', 'CLAUDE.md'):
             text = (self.vault / name).read_text(encoding='utf-8')
             self.assertEqual((text.count(START), text.count(END)), (1, 1))
             for sentence in (TURKISH, SCOPE_TURKISH, SCOPE_ENGLISH):
                 self.assertIn(' '.join(sentence.split()), ' '.join(self.block(name).split()))
         self.assertIn(NOTE.strip(), (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
-        self.assertEqual(self.run_cli(self.vault / 'beyin.py', 'rollback')['status'], 'rolled_back')
+        self.assertEqual(self.beyin('rollback', process=True)['status'], 'rolled_back')
         for name in ('AGENTS.md', 'CLAUDE.md'):
             for sentence in (TURKISH, SCOPE_TURKISH):
                 self.assertNotIn(' '.join(sentence.split()), ' '.join(self.block(name).split()))
@@ -446,8 +469,7 @@ class InstructionBlockTest(unittest.TestCase):
 
     def test_generated_block_mandates_note_read_and_note_edit_for_human_notes(self):
         """#465: AGENTS.md closing protocol must instruct note-read and note-edit for existing human notes."""
-        self.seed('CLAUDE.md', CLAUDE)
-        self.install()
+        self.vault, self.state = self.installed_once()
         for name in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(file=name):
                 block = self.block(name)
@@ -458,8 +480,7 @@ class InstructionBlockTest(unittest.TestCase):
 
     def test_block_names_every_starter_skill(self):
         """Codex 0.180 lists skills by name only, so the block has to say what each one is for."""
-        self.seed('CLAUDE.md', CLAUDE)
-        self.install()
+        self.vault, self.state = self.installed_once()
         skills = sorted(path.name for path in (self.vault / '.agents/skills').iterdir())
         self.assertIn('veri-cek', skills)
         for name in skills:
@@ -470,8 +491,7 @@ class InstructionBlockTest(unittest.TestCase):
         self.assertIn('veri-cek', asked)
 
     def test_closing_protocol_indexes_concepts_before_final_receipt(self):
-        self.seed('CLAUDE.md', CLAUDE)
-        self.install()
+        self.vault, self.state = self.installed_once()
         texts = [self.block(name) for name in ('AGENTS.md', 'CLAUDE.md')]
         texts.append((ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8'))
         for text in texts:

@@ -12,9 +12,10 @@ import subprocess
 import sys
 import unittest
 
+from v3_in_process import beyin_here, install_here, run_here
 from v3_install_resume_epilogue_test import INTERRUPT
 from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, build_package, inherited_env, isolated_env,
-                                run_installer, run_python)
+                                run_python)
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_parts as parts  # noqa: E402
@@ -180,8 +181,9 @@ class ReaderTest(unittest.TestCase):
         for content, off in ((json.dumps(OFF), {'seed/companion', 'jobs/skill-mirror'}), ('{bozuk', set())):
             (vault / parts.PARTS_FILE).write_text(content, encoding='utf-8', newline='\n')
             before = all_files(vault)
-            done = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', vault, '--state', base / 'missing', 'parts'],
-                              vault, env)
+            run = run_python if off else run_here  # one real process of the source command
+            done = run(ROOT / 'scripts/beyin_v3.py', ['--vault', vault, '--state', base / 'missing', 'parts'],
+                       vault, env)
             self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
             result = json.loads(done.stdout)
             self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'off'}, off)
@@ -212,36 +214,34 @@ class InstalledVaultTest(unittest.TestCase):
         self.write(parts.PARTS_FILE, json.dumps(OFF) + '\n')
         return (self.vault / parts.PARTS_FILE).read_bytes()
 
-    def install(self):
-        done = run_installer(self.vault, self.state, self.env)
+    def install(self, repeated=True):
+        """repeated=False: no other test installs over these files, so there is nothing to copy."""
+        done = install_here(self.vault, self.state, self.env, repeated=repeated)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
 
-    def hook_turn(self):
-        hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
+    def run_hook(self, *options, process=False, **data):
+        """One hook call, in this process unless `process` asks for a client's real one."""
+        run = run_python if process else run_here
+        done = run(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                   ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *options],
+                   self.vault, self.env, payload=data)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        return done.stdout
+
+    def hook_turn(self, process=False):
         for event, extra in (('SessionStart', {'source': 'startup'}), ('UserPromptSubmit', {'prompt': 'kahve'}),
                              ('Stop', {})):
-            data = {'session_id': 'parts-file', 'hook_event_name': event, 'cwd': str(self.vault), **extra}
-            done = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
-                              self.vault, self.env, payload=data)
-            self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        done = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
-                          self.vault, self.env, payload={})
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        self.assertEqual(json.loads(done.stdout)['failed'], 0)
+            self.gate_hook(event, 'parts-file', process, **extra)
+        self.assertEqual(json.loads(self.run_hook('--drain-queue', process=process))['failed'], 0)
 
     def beyin(self, *args):
-        done = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
+        done = beyin_here(self.vault, self.env, '--json', *args)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
 
-    def gate_hook(self, event, session='gate', **extra):
-        data = {'session_id': session, 'hook_event_name': event, 'cwd': str(self.vault), **extra}
-        hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
-        done = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
-                          self.vault, self.env, payload=data)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout
+    def gate_hook(self, event, session='gate', process=False, **extra):
+        return self.run_hook(process=process, session_id=session, hook_event_name=event, cwd=str(self.vault), **extra)
 
     def test_receipt_gate_on_matches_default_bytes(self):
         self.install()
@@ -249,8 +249,8 @@ class InstalledVaultTest(unittest.TestCase):
         for setting in (None, 'on'):
             if setting:
                 self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"on"}}')
-            self.gate_hook('PostToolUse')
-            responses.append(self.gate_hook('Stop'))
+            self.gate_hook('PostToolUse', process=True)
+            responses.append(self.gate_hook('Stop', process=True))
             self.assertEqual(json.loads(responses[-1])['decision'], 'block')
             for marker in (self.state / 'receipt-reminders').glob('*.done'):
                 marker.unlink()
@@ -355,7 +355,7 @@ class InstalledVaultTest(unittest.TestCase):
     def test_manual_receipt_without_gate_or_views(self):
         self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
         self.write('note.md', '# Note\n')
-        self.install()
+        self.install(repeated=False)
         self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', 'manual',
                    '--summary', 'Manual receipt', '--ref', 'note.md')
         self.beyin('sync')
@@ -371,7 +371,7 @@ class InstalledVaultTest(unittest.TestCase):
     def test_triage_omits_disabled_sections(self):
         self.switch_off()
         self.install()
-        result = run_python(self.vault / 'beyin.py', ['--human', 'triage'], self.vault, self.env)
+        result = beyin_here(self.vault, self.env, '--human', 'triage')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotRegex(result.stdout, b'Threads|Eslikci|companion-compact')
 
@@ -384,7 +384,7 @@ class InstalledVaultTest(unittest.TestCase):
         before = tree(self.vault, 'MyEcho')
         for data in (json.dumps(OFF), BROKEN_OFF):
             self.write(parts.PARTS_FILE, data)
-            self.install()
+            self.install(repeated=False)
             self.hook_turn()
             self.assertEqual(tree(self.vault, 'MyEcho'), before)
             self.assertFalse((self.state / 'companion-bootstrap.json').exists())
@@ -412,14 +412,11 @@ class InstalledVaultTest(unittest.TestCase):
                 with self.subTest(skill, data=data):
                     text = (self.vault / '.agents/skills' / skill / 'SKILL.md').read_text(encoding='utf-8')
                     self.assertNotIn(instruction, text)
-            hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
             for source in ('startup', 'compact'):
-                done = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
-                                  self.vault, self.env, payload={'session_id': 'parts-file', 'source': source,
-                                                               'hook_event_name': 'SessionStart', 'cwd': str(self.vault)})
+                shown = self.gate_hook('SessionStart', 'parts-file', source=source)
                 with self.subTest(source, data=data):
-                    self.assertIn(b'Receipt session=', done.stdout)
-                    self.assertNotRegex(done.stdout, b'FOREIGN_CARD|companion|Memory hygiene|Threads.md')
+                    self.assertIn(b'Receipt session=', shown)
+                    self.assertNotRegex(shown, b'FOREIGN_CARD|companion|Memory hygiene|Threads.md')
             marker.unlink()
 
     def test_person_seed_in_plan_install_and_update(self):
@@ -427,11 +424,11 @@ class InstalledVaultTest(unittest.TestCase):
         for data in (BROKEN_OFF, '{"parts":{"seed/person-template":"off"}}'):
             self.write(parts.PARTS_FILE, data)
             before = all_files(self.vault)
-            plan = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state, '--plan'], ROOT, self.env)
+            plan = install_here(self.vault, self.state, self.env, '--plan')
             self.assertEqual(all_files(self.vault), before)
             with self.subTest(plan=data):
                 self.assertNotIn(parts.PERSON_TEMPLATE, json.loads(plan.stdout)['write'])
-            self.install()
+            self.install(repeated=False)
             with self.subTest(install=data):
                 self.assertFalse(path.exists())
             path.unlink(missing_ok=True)
@@ -493,7 +490,7 @@ class InstalledVaultTest(unittest.TestCase):
     def test_file_present_before_the_first_install(self):
         written = self.switch_off()
         self.assertEqual(self.install()['companion'], {'status': 'off'})
-        self.hook_turn()
+        self.hook_turn(process=True)
         self.assertEqual(self.mirror_area(), {})
         self.assertEqual((self.vault / parts.PARTS_FILE).read_bytes(), written)
         # The user's skill stays where it was, alone; the shipped skills still arrive in every root.
@@ -521,7 +518,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.switch_off()
         self.install()
         self.write('.claude/scripts/beyin_v3_parts.py', "raise RuntimeError('yarim guncelleme')\n")
-        self.hook_turn()
+        self.hook_turn(process=True)
         self.assertFalse((self.state / 'hook-error.json').exists())
         self.assertEqual(self.mirror_area(), {})
         (self.vault / parts.PARTS_FILE).unlink()
@@ -544,14 +541,14 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertLess(len(line), 1500)
         # The human line of a switched-off skill-sync says why nothing was written.
         self.write(parts.PARTS_FILE, json.dumps(OFF))
-        done = run_python(self.vault / 'beyin.py', ['--human', 'skill-sync'], self.vault, self.env)
+        done = beyin_here(self.vault, self.env, '--human', 'skill-sync')
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         self.assertIn(parts.PARTS_FILE + ' ile kapalı', done.stdout.decode('utf-8'))
 
     def test_file_with_only_unknown_entries_changes_nothing(self):
         # Forward compatibility: a newer release's entries leave this one's install as without the file.
         self.write(parts.PARTS_FILE, json.dumps({'version': 2, 'parts': {'gelecek/parca': 'replaced'}}))
-        self.assertEqual(self.install()['companion']['status'], 'initialized')
+        self.assertEqual(self.install(repeated=False)['companion']['status'], 'initialized')
         self.hook_turn()
         self.assertIn('.agents/skills/kendi-skill/SKILL.md', self.mirror_area())
         self.assertTrue((self.vault / COMPANION / 'Core.md').is_file())
@@ -604,15 +601,15 @@ class InstalledVaultTest(unittest.TestCase):
         damaged = [item for item in doctor['damaged_files'] if item['file'] == parts.PARTS_FILE]
         self.assertEqual(len(damaged), 1, doctor.get('damaged_files'))
         self.assertIn('seed/person-template, seed/companion, jobs/skill-mirror ve jobs/receipt-gate', damaged[0]['repair'])
-        done = run_python(self.vault / 'beyin.py', ['--human', 'doctor'], self.vault, self.env)
+        done = beyin_here(self.vault, self.env, '--human', 'doctor')
         text = done.stdout.decode('utf-8')
         self.assertIn('Bozuk dosya: ' + parts.PARTS_FILE, text)
-        done = run_python(self.vault / 'beyin.py', ['--human', 'parts'], self.vault, self.env)
+        done = beyin_here(self.vault, self.env, '--human', 'parts')
         self.assertIn('dosya düzelene kadar çalışmaz', done.stdout.decode('utf-8'))
         # A command the user runs writes nothing and fails with the reason.
         for command in (['skill-sync'], ['skill-import', '--source', str(self.source_skill())]):
             with self.subTest(command[0]):
-                done = run_python(self.vault / 'beyin.py', ['--json', *command], self.vault, self.env)
+                done = beyin_here(self.vault, self.env, '--json', *command)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn('beklemede', done.stderr.decode('utf-8'))
         self.assertEqual(all_files(self.vault), before)
@@ -626,14 +623,14 @@ class InstalledVaultTest(unittest.TestCase):
         # A second machine on a newer release (or a rollback) wrote a state this one does not know.
         self.write(parts.PARTS_FILE, json.dumps({'version': 1, 'parts': {'seed/companion': 'replaced',
                                                                           'jobs/skill-mirror': 'replaced'}}))
-        self.assertEqual(self.install()['companion'], {'status': 'held', 'reason': 'unknown_state'})
+        self.assertEqual(self.install(repeated=False)['companion'], {'status': 'held', 'reason': 'unknown_state'})
         self.hook_turn()
         self.assertEqual(self.mirror_area(), {})
         doctor = self.beyin('doctor')
         self.assertEqual(doctor['status'], 'needs_attention')
         self.assertEqual([entry['name'] for entry in doctor['parts_held']], BOTH)
         self.assertNotIn('damaged_files', doctor)
-        done = run_python(self.vault / 'beyin.py', ['--human', 'doctor'], self.vault, self.env)
+        done = beyin_here(self.vault, self.env, '--human', 'doctor')
         self.assertIn('Parca ayari: .beyin-parts.json icinde jobs/skill-mirror', done.stdout.decode('utf-8'))
 
     def source_skill(self):
@@ -648,15 +645,13 @@ class InstalledVaultTest(unittest.TestCase):
         self.switch_off()
         self.install()
         before = all_files(self.vault)
-        done = run_python(self.vault / 'beyin.py', ['--json', 'skill-import', '--source', str(self.source_skill())],
-                          self.vault, self.env)
+        done = beyin_here(self.vault, self.env, '--json', 'skill-import', '--source', str(self.source_skill()))
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('jobs/skill-mirror', done.stderr.decode('utf-8'))
         self.assertEqual(all_files(self.vault), before)
         # Switched back on, the same import works and mirrors as it always did.
         self.write(parts.PARTS_FILE, json.dumps({'parts': {'jobs/skill-mirror': 'on'}}))
-        done = run_python(self.vault / 'beyin.py', ['--json', 'skill-import', '--source', str(self.source_skill())],
-                          self.vault, self.env)
+        done = beyin_here(self.vault, self.env, '--json', 'skill-import', '--source', str(self.source_skill()))
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         self.assertTrue((self.vault / '.kiro/skills/yeni-skill/SKILL.md').is_file())
 

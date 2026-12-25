@@ -11,7 +11,10 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ScratchDirectory, inherited_env, isolated_env, run_installer
+from v3_in_process import run_here
+from v3_install_plan_integrity_test import installer_result
+from v3_line_endings_test import remember_conversions
+from v3_package_helpers import ScratchDirectory, build_package, inherited_env, isolated_env
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
@@ -25,21 +28,34 @@ CONFLICT = 'Uninstall conflict: managed file changed; preserve and reconcile '
 
 
 class UninstallKeepsUserTextTest(unittest.TestCase):
+    own_process = False  # a test that sets it runs the installer as a process of its own
+    tmp = None
+
+    @classmethod
+    def setUpClass(cls):
+        remember_conversions(cls.addClassCleanup)
+
     def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-uninstall-user-text-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        self.addCleanup(lambda: self.tmp.cleanup())
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        self.count = 0
         self.fresh()
 
     def fresh(self):
-        self.count += 1
-        self.vault = self.base / ('Örnek Beyin %d' % self.count)
+        """An empty vault in place of the last one: an installation of an untouched vault is copied only to
+        the path it was made at."""
+        if self.tmp:
+            self.tmp.cleanup()
+        self.tmp = ScratchDirectory(prefix='beyin-uninstall-user-text-')
+        self.base = Path(self.tmp.name)
+        self.vault = self.base / 'Örnek Beyin'
         self.vault.mkdir()
-        self.state = self.base / ('state-%d' % self.count)
+        self.state = self.base / 'state'
 
     def run_cli(self, script, *args):
+        if script == ROOT / 'scripts/install_v3.py' and not self.own_process:
+            result = run_here(script, args, self.vault, self.env)
+            result.stdout, result.stderr = result.stdout.decode('utf-8'), result.stderr.decode('utf-8')
+            return result
         return subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True,
                               encoding='utf-8', env=self.env, cwd=self.vault, timeout=120)
 
@@ -50,7 +66,9 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
 
     def install(self, *extra):
         # These upgrade fixtures intentionally start from the synthetic 3.0.0 release.
-        result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', *extra, cwd=self.vault, timeout=120, text=True)
+        result = installer_result(self.vault, self.state, self.env, '--version', '3.0.0', *extra, cwd=self.vault,
+                                  plain=not (extra or self.state.exists() or any(self.vault.iterdir())),
+                                  own_process=self.own_process)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -58,6 +76,7 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         return self.install('--uninstall')
 
     def test_uninstall_without_state_uses_the_folder_the_vault_names(self):
+        self.own_process = True
         self.env.update(isolated_env(self.base / 'home'))
         self.install()
         installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
@@ -185,7 +204,7 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         elif via == 'update':
             package = self.base / 'upgrade.zip'
             if not package.exists():
-                self.ok(ROOT / 'scripts/build_v3_release.py', '--output', package, '--version', '3.0.3')
+                build_package(package, '3.0.3', self.env)
             self.assertEqual(self.ok(self.vault / 'beyin.py', 'update', '--package', package)['version'], '3.0.3')
 
     def path(self, name):
@@ -342,19 +361,21 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
 
     def test_an_empty_hook_list_from_before_does_not_stop_the_uninstall(self):
         mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
-        for name in ('.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json'):
-            for empty in ({}, {'Stop': []}, {'Stop': [{'hooks': []}]}):
+        names = ('.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json')
+        for empty in ({}, {'Stop': []}, {'Stop': [{'hooks': []}]}):
+            # One vault per list: the installer treats each of the three files on its own.
+            self.fresh()
+            for name in names:
+                self.seed(name, json.dumps({'hooks': empty, 'model': 'm1'}))
+            self.install()
+            for name in names:
+                data = self.read_json(name)
+                data.setdefault('hooks', {}).setdefault('Stop', []).append(mine)
+                self.path(name).write_text(json.dumps(data), encoding='utf-8')
+            self.uninstall()
+            for name in names:
                 with self.subTest(file=name, hooks=empty):
-                    self.fresh()
-                    path = self.vault / name
-                    path.parent.mkdir()
-                    path.write_text(json.dumps({'hooks': empty, 'model': 'm1'}), encoding='utf-8')
-                    self.install()
-                    data = json.loads(path.read_text(encoding='utf-8'))
-                    data.setdefault('hooks', {}).setdefault('Stop', []).append(mine)
-                    path.write_text(json.dumps(data), encoding='utf-8')
-                    self.uninstall()
-                    self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'model': 'm1', 'hooks': {'Stop': [mine]}})
+                    self.assertEqual(self.read_json(name), {'model': 'm1', 'hooks': {'Stop': [mine]}})
 
     @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
     def test_restored_files_keep_their_permissions(self):
@@ -487,6 +508,7 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual(self.path('.codex/config.toml').read_bytes(), original)
 
     def test_untouched_install_still_removes_every_created_file(self):
+        self.own_process = True
         self.install()
         self.install()
         result = self.uninstall()
