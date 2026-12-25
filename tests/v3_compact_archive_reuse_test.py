@@ -72,6 +72,11 @@ class ArchiveReuseTest(unittest.TestCase):
         archived = (self.vault / report['archive']).read_text(encoding='utf-8')
         self.assertIn('# Threads.md arşivi: 2027-01', archived)
         self.assertIn('## 2026-12-31 22:00 UTC, Threads.md, ', archived)  # the stamp that says UTC stays UTC
+        # A checkpoint retried in the same night asks with the UTC time: it finds that archive too.
+        locations = {}
+        compact_module._archive_history(self.target, 'Threads.md', self.vault, backup=BODY, locations=locations,
+                                        now=datetime(2026, 12, 31, 22, 30, tzinfo=timezone.utc))
+        self.assertEqual(list(locations.values()), ['850-Companion/Arşiv/Threads-2027-01.md'])
 
     def test_renamed_archive_folder_is_used_instead_of_a_second_one(self):
         # #1269: a vault with ASCII folder names keeps its archive in Arsiv/ or Archive/.
