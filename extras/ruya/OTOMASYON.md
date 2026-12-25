@@ -65,6 +65,8 @@ python -E -s -B -X utf8 research/queue_store.py --vault KASA --home TRIAL show
 
 Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. Yeni deneyde ilk cycle hemen, sonraki çağrılar 48 saatte bir yapılabilir. İlk raporda 168 saatte dört fırsat vardır. continuous kapalıysa son aralık 24 saat sürer. Açıksa aynı takvim devam eder. Öneri sunumları arasında da 48 saat beklenir. Eski deneyler 12 saatlik araştırma ve 24 saatlik sunum aralığını korur. Harici zamanlayıcıyı ayrıca ayarlayın. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Hangi yoldan çağrılırsa çağrılsın bu kasanın ayarında `chat` ve `research`, ilk haftadan sonra `continuous` açık olmalıdır. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
 
+`evaluate` ilk haftadaki koşuları deneyin başlangıcından beri geçen süreye göre sayar. Saat farkını değiştirirseniz önceki koşular da raporda kalır ve takvim yeni saat farkıyla gösterilir.
+
 Karar için show yerine kullanıcının açık seçimiyle `answer KART beklet --hours 24`, `answer KART reddet --note GEREKÇE` veya `answer KART uygula` kullanın. Ayrı sonuç örneği `outcome KART faydali --note KANIT`. Kaynak düzenlemesi ve beceri etkinleştirmesi ayrıca onay gerektirir.
 
 ### Geri bildirim ve kaynak kontrolü

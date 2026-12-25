@@ -304,6 +304,17 @@ class HygieneCliTest(unittest.TestCase):
         self.assertIn('Before other memory writes run:', text)
         self.assertNotIn('--last-session-chars', text)
 
+    def test_compact_human_distinguishes_disabled_limit_from_within_limit(self):
+        self.write('Threads.md', '# Threads\n' + 'x' * 9000)
+        for limit, status, message in (('0', 'limit_off', 'sinir kapali'),
+                                       ('20000', 'within_limit', 'sinir icinde')):
+            with self.subTest(limit=limit):
+                self.run_cli('preferences', '--threads-chars', limit)
+                plan = self.run_cli('companion-compact', '--dry-run')
+                self.assertEqual(plan['files']['Threads.md']['status'], status)
+                text = human_entry().human_result(plan, 'companion-compact')
+                self.assertIn(f'Threads.md: {message}, degisiklik yok.', text.splitlines())
+
     def test_limits_are_configurable_machine_local_and_validated_before_saving(self):
         self.oversized()
         saved = self.run_cli('preferences', '--last-session-chars', '0', '--threads-chars', '200000')

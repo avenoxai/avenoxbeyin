@@ -1717,7 +1717,7 @@ def pinned_view(body, pin, budget):
     """The identity's pinned items, then as much of the rest from its head as budget allows,
     then the marker (#1239). Pins never repeat in the head part."""
     text, spans, _ = pin
-    if budget <= len(text) + len(CLIP_MARKER):
+    if budget < len(text) + len(CLIP_MARKER):
         return clip(text, budget)
     rest, last = [], 0
     for a, b in spans:

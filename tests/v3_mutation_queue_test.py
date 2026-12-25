@@ -837,6 +837,25 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(path.read_bytes().decode('utf-8'),
                          header.replace('title: Plan ', 'title: "Yeni plan" ') + 'bir\r\niki\r\n')
 
+    def test_note_update_uses_header_crlf_only_when_body_has_no_line_break(self):
+        source = 'notes/plan.md'
+        path = self.vault / source
+        path.parent.mkdir()
+        header = '\ufeff---\r\ntitle: Plan  # başlık\r\n---\r\n'
+        for body, metadata, ending in (('önce', {}, '\r\n'),
+                                       ('önce', {'title': 'İş'}, '\r\n'),
+                                       ('önce\n', {}, '\n')):
+            with self.subTest(body=body, metadata=metadata):
+                before = (header + body).encode('utf-8')
+                path.write_bytes(before)
+                self.sync.sync()
+                payload = {'text': 'İlk\nÖlçü', 'metadata': metadata, 'expected_hash': _hash(before)}
+                mutation.enqueue_mutation(self.state, 'note_update', source, payload)
+                result = mutation.replay_mutations(self.vault, self.state, self.sync)
+                self.assertEqual((result['applied'], result['failed'], result['conflicts']), (1, 0, 0), result)
+                expected = header.replace('Plan', '"İş"') if metadata else header
+                self.assertEqual(path.read_bytes().decode('utf-8'), expected + 'İlk' + ending + 'Ölçü' + ending)
+
     def test_note_update_below_a_bare_header_and_with_windows_text_is_applied_once(self):
         path = self.vault / 'notes/plan.md'
         path.parent.mkdir(exist_ok=True)

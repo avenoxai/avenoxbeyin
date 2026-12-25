@@ -1985,7 +1985,9 @@ def human_result(result, command, installed_version=None):
                 lines.append(name + ': islem sirasinda dosya degisti; hicbir sey tasinmadi, tekrar dene.')
             elif entry.get('status') == 'needs_attention':
                 lines.append(name + ': ' + str(entry.get('reason', 'kontrol gerekiyor')) + '.')
-            elif entry.get('status') in ('within_limit', 'limit_off'):
+            elif entry.get('status') == 'limit_off':
+                lines.append(name + ': sinir kapali, degisiklik yok.')
+            elif entry.get('status') == 'within_limit':
                 lines.append(name + ': sinir icinde, degisiklik yok.')
         if result.get('status') == 'needs_attention' and not result.get('files'):
             lines.append('Sinir ayari okunamadi; hicbir sey tasinmadi.' if result.get('limits_file') == 'invalid'

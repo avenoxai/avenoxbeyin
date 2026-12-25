@@ -590,13 +590,19 @@ def _created_note(engine, payload):
     return render(metadata, text + '\n').encode('utf-8')
 
 
+def _note_newline(raw, body):
+    # A single unterminated line, like an empty body, leaves only the header to tell us.
+    sample = body if '\n' in body else raw
+    return '\r\n' if '\r\n' in sample else '\n'
+
+
 def _kept_frontmatter(engine, raw, payload):
     """An update that carries no metadata changes the body only: the note's own frontmatter stays as
     written (comments, quoting, order, line ends) and a plain note gets no `{}` block. None: not such."""
     from beyin_v3_sync import parse
     body = parse(raw)[1]
     header = raw[:len(raw) - len(body)]
-    newline = '\r\n' if '\r\n' in (body or raw) else '\n'
+    newline = _note_newline(raw, body)
     text = engine._protect(payload.get('text', ''))[0].replace('\r\n', '\n').rstrip('\n') + '\n'
     # The reader takes `---` behind a BOM for frontmatter too: such a text must stay text.
     if payload.get('metadata') or not header and re.match(r'[\ufeff\s]*---', text):
@@ -616,7 +622,7 @@ def _updated_note(engine, raw, payload):
     fields, _ = engine._protect_metadata(payload.get('metadata') or {})
     meta.update(fields)
     text, _ = engine._protect(payload.get('text', ''))
-    newline = '\r\n' if '\r\n' in (body or raw) else '\n'
+    newline = _note_newline(raw, body)
     text = (text.replace('\r\n', '\n').rstrip('\n') + '\n').replace('\n', newline)
     header = rewrite_header(raw, body, meta)
     return header + (newline if header and not header.endswith('\n') else '') + text
