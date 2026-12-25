@@ -342,13 +342,48 @@ class IngestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _header_values(self, name: str) -> list[str]:
+        get_all = getattr(self.headers, "get_all", None)
+        if get_all is not None:
+            return get_all(name) or []
+        val = self.headers.get(name)
+        return [val] if val is not None else []
+
+    def _loopback_host_valid(self):
+        # On a tokenless loopback listener, reject mismatched or duplicate Host headers (DNS rebinding).
+        # HTTP/1.0 local clients may omit Host entirely.
+        if self.token:
+            return True
+        hosts = self._header_values("Host")
+        if not hosts:
+            return True
+        if len(hosts) != 1:
+            return False
+        host = hosts[0].strip().lower()
+        port = self.server.server_address[1]
+        return host in (
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            f"[::1]:{port}",
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+        )
+
     def _browser_write_forbidden(self):
         # Native local captures carry no Origin. Browser sites cannot write to a
         # tokenless loopback listener, including sandboxed origins ("null").
-        return not self.token and (self.headers.get("Origin") is not None or
-                                   self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site")
+        if self.token:
+            return False
+        if self._header_values("Origin"):
+            return True
+        fetch_sites = self._header_values("Sec-Fetch-Site")
+        return any(site.strip().lower() == "cross-site" for site in fetch_sites)
 
     def do_OPTIONS(self):
+        if not self._loopback_host_valid():
+            self._send_json(403, {"error": "forbidden_host"})
+            return
         if self._browser_write_forbidden():
             self._send_json(403, {"error": "cross_origin_forbidden"})
             return
@@ -360,6 +395,9 @@ class IngestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if not self._loopback_host_valid():
+            self._send_json(403, {"error": "forbidden_host"})
+            return
         path = self.path.split("?")[0].rstrip("/")
         if path in ("", "/health", "/durum"):
             self._send_json(200, {
@@ -374,6 +412,9 @@ class IngestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._refused_early = True
+        if not self._loopback_host_valid():
+            self._send_json(403, {"error": "forbidden_host"})
+            return
         if self._browser_write_forbidden():
             self._send_json(403, {"error": "cross_origin_forbidden"})
             return
@@ -390,7 +431,14 @@ class IngestHandler(BaseHTTPRequestHandler):
                 self._send_json(429, {"error": "too_many_attempts",
                                       "message": "Too many failed Bearer token attempts; try again later"})
                 return
-            auth_header = self.headers.get("Authorization")
+            auth_headers = self._header_values("Authorization")
+            if len(auth_headers) > 1:
+                self._record_auth(client, failed=True)
+                sys.stderr.write(f"[ingest-server] {client} coklu Authorization basligi reddedildi\n")
+                self.close_connection = True
+                self._send_json(401, {"error": "unauthorized", "message": "Multiple Authorization headers"})
+                return
+            auth_header = auth_headers[0] if auth_headers else None
             # http.server reads header bytes as Latin-1: compare the bytes that were on the wire,
             # with every form a client may send them in. Each form is compared, none is skipped.
             presented = (auth_header or "").encode("latin-1", "replace")
@@ -406,24 +454,33 @@ class IngestHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"error": "unauthorized", "message": "Invalid or missing Bearer token"})
                 return
 
-        # Read and bound request body
-        cl_header = self.headers.get("Content-Length")
-        if cl_header is None:
+        # Reject ambiguous framing (Transfer-Encoding or duplicate/non-ASCII Content-Length).
+        if self._header_values("Transfer-Encoding"):
+            self.close_connection = True
+            self._send_json(400, {"error": "bad_request", "message": "Transfer-Encoding is not supported"})
+            return
+
+        cl_headers = self._header_values("Content-Length")
+        if not cl_headers:
             self.close_connection = True
             self._send_json(411, {"error": "length_required", "message": "Content-Length header required"})
             return
+        if len(cl_headers) > 1:
+            self.close_connection = True
+            self._send_json(400, {"error": "bad_request", "message": "Duplicate Content-Length headers"})
+            return
 
-        try:
-            length = int(cl_header)
-        except ValueError:
+        cl_header = cl_headers[0].strip()
+        if cl_header.startswith("-") and cl_header[1:].isascii() and cl_header[1:].isdigit():
+            self.close_connection = True
+            self._send_json(400, {"error": "bad_request", "message": "Negative Content-Length"})
+            return
+        if not cl_header.isascii() or not cl_header.isdigit():
             self.close_connection = True
             self._send_json(400, {"error": "bad_request", "message": "Invalid Content-Length"})
             return
 
-        if length < 0:
-            self.close_connection = True
-            self._send_json(400, {"error": "bad_request", "message": "Negative Content-Length"})
-            return
+        length = int(cl_header)
         if length > MAX_PAYLOAD_BYTES:
             self.close_connection = True
             self._send_json(413, {"error": "payload_too_large", "message": "Payload exceeds 1MB limit"})
