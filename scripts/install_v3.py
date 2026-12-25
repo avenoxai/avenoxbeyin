@@ -1597,7 +1597,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 result["hook_registrations_left"] = left
             # A journal like install's: a file that cannot be replaced or deleted stops the uninstall,
             # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
-            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
+            # The file on disk is the user's by now: it keeps its mode, or the replacement's private one would stay.
+            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content),
+                           "new_mode": None if currents[name] is None or content is None else
+                           stat.S_IMODE((vault / name).stat().st_mode)}
                           for name, content in restore.items()]
             operations.append({"scope": "state", "name": "v3-install.json",
                                "old": encode(manifest_path.read_bytes()), "new": None})

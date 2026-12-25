@@ -70,6 +70,19 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertFalse((self.vault / 'beyin.py').exists())
         self.assertEqual(self.ok(*installer), {'status': 'uninstalled', 'restored': 0})
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX permission bits')
+    def test_a_file_that_stays_keeps_its_mode(self):
+        for name, mode in (('AGENTS.md', 0o644), ('CLAUDE.md', 0o640), ('.codex/config.toml', 0o600)):
+            path = self.vault / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text('# benim\n', encoding='utf-8')
+            path.chmod(mode)
+        self.install()
+        self.uninstall()
+        for name, mode in (('AGENTS.md', 0o644), ('CLAUDE.md', 0o640), ('.codex/config.toml', 0o600)):
+            self.assertEqual((self.vault / name).read_text(encoding='utf-8'), '# benim\n')
+            self.assertEqual((self.vault / name).stat().st_mode & 0o777, mode, name)
+
     def test_a_stopped_uninstall_is_finished_by_the_same_command(self):
         self.env.update(isolated_env(self.base / 'home'))
         self.install()
