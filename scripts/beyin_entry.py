@@ -1336,7 +1336,7 @@ def human_result(result, command, installed_version=None):
     if command == 'devices':
         return json.dumps(result, ensure_ascii=False, indent=2)
     if (command == 'chat-trace' or (command == 'learn' and 'candidates' in result)
-            or (command == 'workspace' and status not in ('created', 'connected', 'disconnected', 'archived', 'unarchived'))):
+            or (command == 'workspace' and result.get('action') not in ('create', 'connect', 'disconnect', 'archive', 'unarchive'))):
         # No text form: the generic one-line summary would drop the list or setting that was asked for.
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'lint':

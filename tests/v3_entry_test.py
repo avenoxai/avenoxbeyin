@@ -109,6 +109,7 @@ class EntryPresentationTest(unittest.TestCase):
         cases = (('learn', {'candidates': [{'id': 'a1', 'candidate': 'Kira vadesi hatırlansın'}]}, 'Kira vadesi hatırlansın'),
                  ('workspace', {'status': 'ok', 'action': 'list', 'workspaces': [{'id': 'liman'}], 'count': 1}, 'liman'),
                  ('workspace', {'id': 'liman', 'rules_file': 'projects/liman/Kurallar.md'}, 'projects/liman/Kurallar.md'),
+                 ('workspace', {'id': 'liman', 'status': 'archived', 'sources': ['notes/kira.md']}, 'notes/kira.md'),
                  ('chat-trace', {'enabled': False, 'config_valid': True}, '"enabled": false'),
                  ('chat-trace', {'status': 'dry_run', 'pending': [{'session': 'abc123'}]}, 'abc123'))
         for command, result, expected in cases:
