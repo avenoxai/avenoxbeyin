@@ -344,6 +344,12 @@ def _step_end(content, start, end):
     return start + len(lines[0]) + len(above)
 
 
+def _keeps_lines(old, new):
+    """True when new holds every line of old in the same order: the edit only added lines between them."""
+    rest = iter(new.split("\n"))
+    return all(line in rest for line in old.split("\n"))
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
@@ -362,9 +368,18 @@ def _prepare_threads(content, threads, session):
             anchor, result = old.replace("\n", newline), new.replace("\n", newline)
             # The mark says this session made this edit once. The same request is a retry while its
             # result is in the file; with the old text back and the result gone it is a new edit.
-            if key in applied and (content.count(anchor) != 1 or result in content):
+            # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
+            adds = old in new or _keeps_lines(old, new)
+            if key in applied and (adds or content.count(anchor) != 1 or result in content):
                 replayed = True
-                if content.count(anchor) == 1 and anchor not in result:
+                if adds:
+                    # Like a next step below: what was removed or reworded since is named, not added back.
+                    # An added line that this very request reworded is not missing.
+                    reworded = [other.get("old") or "" for other in threads]
+                    if any(line.strip() and line not in old.split("\n") and line not in content
+                           and not any(line in text for text in reworded) for line in new.split("\n")):
+                        not_written.append(new)
+                elif content.count(anchor) == 1:
                     not_written.append(new)  # the result stands elsewhere: a retry cannot be told apart
                 continue
             if old == new:

@@ -1041,6 +1041,40 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn("threads_not_written", retry)  # this request itself reworded the step
         self.assertEqual(threads.read_bytes(), written)
 
+    def test_a_retried_insert_is_not_added_again_when_its_place_changed(self):
+        # The documented retry after a partial result: the same request again. An insert keeps its old text, so
+        # that text says nothing about whether the edit is still there.
+        threads = self.comp / "Threads.md"
+        initial = "# Threads\n\n### Fatura\n**Durum:** bekliyor\n- Belgeyi hazırla.\n"
+        two = [{"old": "### Fatura\n", "new": "### Fatura\n- 2026-12-24: Teklif gitti.\n"},
+               {"old": "### Fatura\n", "new": "### Fatura\n- 2026-12-25: Onay geldi.\n"}]
+        after = [{"old": "**Durum:** bekliyor", "new": "**Durum:** bekliyor\n- Teklif gitti."},
+                 {"old": "**Durum:** bekliyor", "new": "**Durum:** bekliyor\n- Onay geldi."}]
+        between = [{"old": "**Durum:** bekliyor\n- Belgeyi", "new": "**Durum:** bekliyor\n- Teklif gitti.\n- Belgeyi"}]
+        draft = [{"old": "### Fatura\n", "new": "### Fatura\n**Not:** taslak\n"}]
+        cases = (("two inserts below one heading", two, None, None), ("two lines after one status", after, None, None),
+                 ("another session wrote there too", two[:1], ("### Fatura\n", "### Fatura\n- Başka oturum.\n"), None),
+                 ("only the text around it changed", after[:1], ("bekliyor", "bitti"), None),
+                 ("inserted line reworded", draft, ("taslak", "kesin"), "**Not:** taslak"),
+                 ("inserted line done and removed", between, ("- Teklif gitti.\n", ""), "- Teklif gitti."))
+        for newline in ("\n", "\r\n"):
+            for number, (name, edits, since, missing) in enumerate(cases):
+                with self.subTest(case=name, newline=newline):
+                    session = f"insert-{number}"
+                    threads.write_bytes(initial.replace("\n", newline).encode("utf-8"))
+                    first = run_checkpoint(self.sync, self.vault, self.state, {"threads": edits}, session=session)
+                    self.assertEqual(first["steps"]["threads"], "written")
+                    if since:
+                        threads.write_bytes(threads.read_bytes().replace(
+                            *(part.replace("\n", newline).encode("utf-8") for part in since), 1))
+                    before = threads.read_bytes()
+                    for _ in range(2):
+                        retry = run_checkpoint(self.sync, self.vault, self.state, {"threads": edits}, session=session)
+                        self.assertEqual(retry["steps"]["threads"], "unchanged")
+                        self.assertEqual(threads.read_bytes(), before)
+                        named = retry.get("threads_not_written", [])
+                        self.assertEqual([missing in text for text in named], [True] if missing else [])
+
     def test_a_removed_step_that_is_asked_for_again_is_named(self):
         threads = self.comp / "Threads.md"
         request = {"threads": [{"heading": "Aktif İşler", "next_step": "Raporu gönder"}]}
