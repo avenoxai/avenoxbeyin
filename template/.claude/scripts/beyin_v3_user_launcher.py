@@ -16,6 +16,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import unicodedata
 import zipfile
 
 CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
@@ -282,6 +283,19 @@ def settings_lock(directory):
         yield
 
 
+def same_vault(bound, vault):
+    """The recorded vault is this folder, also under another letter case or Unicode form of its name on a
+    volume that does not tell them apart (the runtime's same_vault_spelling rule)."""
+    if bound == str(vault):
+        return True
+    def key(text):
+        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', text).casefold())
+    try:
+        return isinstance(bound, str) and key(bound) == key(str(vault)) and os.path.samefile(bound, vault)
+    except (OSError, ValueError):
+        return False
+
+
 def vault_gone(path):
     """True only when nothing is at the recorded vault path any more: it was renamed, moved or deleted.
     A path that cannot be checked (another disk, no permission) proves nothing."""
@@ -309,7 +323,7 @@ def bound_vault():
 def uninstall_bound(vault, moved_from=None):
     """moved_from: the path this vault had when it was installed, once nothing is there any more."""
     bound = bound_vault()
-    if bound == str(vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
+    if same_vault(bound, vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
         manage(vault, ['uninstall'])
 
 
@@ -343,6 +357,8 @@ def manage_locked(vault, opt, directory, config, report):
     data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
     if exists and not isinstance(data, dict):
         raise ValueError('Mevcut kullanıcı ayarı okunamadı, korundu: ' + str(config))
+    if exists and same_vault(data.get('vault'), vault):
+        vault = Path(data['vault'])  # the command and its settings keep the spelling they were written with
     # A vault that is gone from its recorded path cannot be opened by the command any more, so the
     # settings are free for the vault the user stands in: the same one renamed, or another one.
     moved = exists and data.get('vault') != str(vault)
@@ -439,7 +455,7 @@ def entry(vault, argv):
             return manage(vault, argv[1:])
         _, config = directories()
         data = json.loads(config.read_text(encoding='utf-8'))
-        if data['vault'] != str(vault):
+        if not same_vault(data['vault'], vault):
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
             # Project binding and external-write privacy are derived from the caller's cwd.

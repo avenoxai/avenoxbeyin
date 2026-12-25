@@ -1175,6 +1175,19 @@ def _windows_side_hook(command) -> bool:
         for argument in _hook_arguments(command))
 
 
+def _names_vault(bound: str, here: Path) -> bool:
+    """Whether a recorded vault path leads to this vault, also under another letter case or Unicode form
+    of its name on a volume that does not tell them apart (resolve() keeps the spelling it was given)."""
+    try:
+        resolved = Path(bound).resolve()
+    except OSError:
+        return False
+    if resolved == here:
+        return True
+    from beyin_v3 import same_vault_spelling
+    return same_vault_spelling(str(resolved), str(here))
+
+
 def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
@@ -1233,11 +1246,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                 reasons.append(("hook_script_missing", script))
             if "--vault" in arguments[:-1]:
                 bound = arguments[arguments.index("--vault") + 1]
-                try:
-                    same = Path(bound).resolve() == here
-                except OSError:
-                    same = False
-                if not same:
+                if not _names_vault(bound, here):
                     reasons.append(("other_vault", bound))
             bound = None  # read as the hook's argparse does: "--state X" or "--state=X", the last one wins
             for index, argument in enumerate(arguments):
@@ -1274,11 +1283,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
         adapters_checked += 1
         for event, kind, value in embedded:
             if kind == "vault":
-                try:
-                    same = Path(value).resolve() == here
-                except OSError:
-                    same = False
-                if not same:
+                if not _names_vault(value, here):
                     entry = {"file": name, "event": event, "reason": "other_vault", "path": value}
                     if entry not in stale:
                         stale.append(entry)

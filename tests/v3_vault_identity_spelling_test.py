@@ -9,12 +9,14 @@ time ("runtime belongs to another vault"), and the update refused to run without
 
 The index now follows the folder: a binding that differs only in letter case or Unicode form
 and names this same directory is this vault. A different folder, or the same folder reached
-through a link under another name, is still refused.
+through a link under another name, is still refused. doctor's hook check and the user's `beyin`
+command follow the same rule: a clean install must not look like another vault to either.
 """
 from contextlib import closing
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -88,6 +90,11 @@ class VaultSpellingTest(unittest.TestCase):
     def cli(self, vault, *args):
         return self.ok(CLI, '--vault', vault, '--state', self.state, *args)
 
+    def launcher(self, vault, *args):
+        result = self.run_python(vault / 'beyin.py', 'launcher', *args)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout) if args[0] == 'status' else result.stdout.splitlines()
+
     def test_hook_first_then_cli_and_update(self):
         self.assertIn(str(self.typed), (self.real / '.claude/settings.local.json').read_text(encoding='utf-8'))
         started = self.hook('SessionStart')
@@ -110,6 +117,32 @@ class VaultSpellingTest(unittest.TestCase):
         self.assertNotIn('rebound', installed)
         self.assertEqual(binding(self.state), bound)
         self.assertEqual(self.cli(self.real, *goal)['goals'], ['ilk hedef'])
+
+    def test_a_clean_install_is_not_another_vault_to_doctor(self):
+        for vault in (self.typed, self.real):
+            report = self.ok(vault / 'beyin.py', 'doctor')['hook_paths']
+            self.assertEqual((report['status'], report.get('stale')), ('ok', None))
+            self.assertGreater(report['adapters_checked'], 0)
+        copy = self.base / 'Kopya'
+        shutil.copytree(self.real, copy)
+        report = self.ok(copy / 'beyin.py', 'doctor')['hook_paths']  # a copy still names the original
+        self.assertEqual({row['reason'] for row in report['stale']}, {'other_vault'})
+
+    def test_the_user_command_opens_changes_and_leaves_under_either_spelling(self):
+        command = Path(self.launcher(self.typed, 'install', '--default', 'claude')[0])
+        written = command.read_bytes()
+        self.assertEqual(self.launcher(self.real, 'status')['vault'], str(self.typed))
+        self.launcher(self.real, 'configure', '--default', 'codex')
+        self.launcher(self.real, 'repair')
+        self.assertEqual(command.read_bytes(), written)
+        status = self.launcher(self.typed, 'status')
+        self.assertEqual((status['vault'], status['default']), (str(self.typed), 'codex'))
+        self.assertIn('version', self.ok(self.real / 'beyin.py', 'user-launch', '--version', '--json'))
+        self.launcher(self.real, 'uninstall')
+        self.assertFalse(command.exists())
+        self.launcher(self.typed, 'install', '--default', 'claude')
+        self.ok(INSTALLER, '--vault', self.real, '--state', self.state, '--uninstall')
+        self.assertFalse(command.exists())
 
     def test_receipt_preview_reads_an_index_bound_under_the_other_spelling(self):
         started = self.hook('SessionStart')
@@ -191,6 +224,7 @@ class VaultSpellingTest(unittest.TestCase):
 
     def test_a_link_under_another_name_is_still_another_vault(self):
         self.cli(self.real, 'sync')
+        self.launcher(self.typed, 'install', '--default', 'claude')
         moved = self.base / 'Tasinan'
         os.rename(self.real, moved)
         try:
@@ -203,6 +237,7 @@ class VaultSpellingTest(unittest.TestCase):
         refused = self.run_python(INSTALLER, '--vault', moved, '--state', self.state)
         self.assertEqual(refused.returncode, 1, refused.stdout)
         self.assertIn('--rebind-state', json.loads(refused.stderr)['message'])
+        self.assertIn(str(self.typed), self.run_python(moved / 'beyin.py', 'launcher', 'status').stderr)
 
 
 class VaultUnicodeFormTest(VaultSpellingTest):
