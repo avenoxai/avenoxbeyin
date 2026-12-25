@@ -187,9 +187,10 @@ def run_review(mode,end,now,dest,*,probe=False):
             if stamp==current: return True
             try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now)
             except (OSError,ValueError,ozet.Hata): continue
+            if found["batch"]!=view["batch"]: return False # the stamp stays old, so every later look refuses too
             # Rows that land during this scan are later than the batch too. The next look scans them.
             stamp=current
-            return found["batch"]==view["batch"]
+            return True
         return False
     def guard():
         return ((probe and config.permitted(stops=(HERE,PRIVATE)) or permitted())

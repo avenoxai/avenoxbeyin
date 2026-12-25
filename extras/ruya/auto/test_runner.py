@@ -228,6 +228,26 @@ class Flow(unittest.TestCase):
                         saved=r.load(self.dest/"packet.json")
                         self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now)["batch"],saved["batch"])
 
+    def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
+        # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.
+        with tempfile.TemporaryDirectory() as tmp:
+            file=Path(tmp)/"demo.jsonl"
+            file.write_text("{}\n",encoding="utf8")
+            views=iter([dict(batch="scanned",messages=[],project="p",skipped_private=0,skipped_links=0,sessions=1)])
+            answers=[]
+            def build(view,notes,ask,jev,**_):
+                file.write_text("{}\n{}\n",encoding="utf8")
+                answers.extend(jev.guard() for _ in range(3))
+                raise PermissionError("stop here")
+            with patch.object(r,"PROJECT",Path(tmp).resolve()),patch.object(r.notes_auto,"collect",return_value=([],{},{})), \
+                 patch.object(r.notes_auto,"filter_messages",return_value=[]),patch.object(r.notes_auto,"guard",return_value=True), \
+                 patch.object(r.weekly,"preview",side_effect=lambda *a,**k:next(views,dict(batch="changed"))), \
+                 patch.object(r.weekly_jev,"Meter",side_effect=lambda v,s,guard,**k:MagicMock(guard=guard)), \
+                 patch.object(r.config,"permitted",return_value=True),patch.object(r.config,"allowed",return_value=r.notes_auto.EXPANDED), \
+                 patch.object(r.weekly_auto,"build",side_effect=build),self.assertRaisesRegex(PermissionError,"stop here"):
+                r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+            self.assertEqual(answers,[False]*3)
+
     def test_no_report_is_written_when_the_last_look_at_the_sources_says_no(self):
         for mode in ("weekly","monthly"):
             for change in (None,"source",mode,"DUR"):
