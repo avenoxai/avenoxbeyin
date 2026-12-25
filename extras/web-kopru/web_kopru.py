@@ -878,13 +878,20 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     return None, "not_multiline"
 
 
-def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
+def _parse_singleline_docs_block(block: str, *, spelled: bool = False) -> dict[str, object] | None:
     """Google Docs'un tek satıra sıkıştırdığı [BEYIN-NOTU] çıktısı için sıkı uyumluluk yolu."""
-    field_re = re.compile(r"(?:^|\s)(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    field_re = re.compile(rf"(?:^|\s)({FIELD_SPELLINGS if spelled else '|'.join(NOTE_FIELDS)})\s*:", re.IGNORECASE)
     matches: list[tuple[str, int, int]] = []
     seen: set[str] = set()
-    for m in field_re.finditer(block):
-        key = m.group(1).lower()
+    found = list(field_re.finditer(block))
+    if spelled:
+        if not found or found[0].start():
+            return None
+        found = [m for m, field in zip(found, _in_place([_field_name(m.group(1)) for m in found])) if field]
+        if all(m.group(1).lower() in NOTE_FIELDS for m in found):
+            return None
+    for m in found:
+        key = _field_name(m.group(1))
         if key in seen:
             return None  # yinelenen alan reddedilir
         seen.add(key)
@@ -907,11 +914,60 @@ def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
     return parsed
 
 
+# The field names as a Turkish-writing model spells them: `özet`, `Başlık`, `İlgili not`.
+FIELD_SPELLINGS = r"tarih|proje|t[uü]r|ba[sş]lik|[oö]zet|kararlar|sonraki(?:[ ]|\\?_)adim|ilgili(?:[ ]|\\?_)not"
+SPELLED_FIELD = re.compile(rf"([-*][ \t]+)?(\*\*)?({FIELD_SPELLINGS})(\*\*)?[ \t]*:(\*\*)?(.*)", re.IGNORECASE)
+NEEDED_FIELDS = frozenset(NOTE_FIELDS[:5])
+
+
+def _field_name(spelled: str) -> str:
+    return spelled.lower().replace("\u0307", "").translate(str.maketrans("ıüöş ", "iuos_", "\\"))
+
+
+def _in_place(names: list[str]) -> list[bool]:
+    """Which of these names are fields: each once, the first four before the lists, and no list is skipped over.
+
+    The others are words of the text: `Başlık: ...` in a summary, `Sonraki adım: ...` above the decisions."""
+    rank = {name: max(0, min(place, 6) - 3) for place, name in enumerate(NOTE_FIELDS)}
+    last = {name: place for place, name in enumerate(names)}
+    seen: set[str] = set()
+    reached, found = 0, []
+    for place, name in enumerate(names):
+        skips = any(0 < rank[other] < rank[name] and other not in seen and last[other] > place for other in last)
+        found.append(name not in seen and rank[name] >= reached and not skips)
+        if found[-1]:
+            seen.add(name)
+            reached = rank[name]
+    return found
+
+
+def _parse_spelled_lines(block: str) -> dict[str, object] | None:
+    """Fields such as `Özet:` or `**Tarih:**` on lines of their own, from the first line on."""
+    lines = [re.sub(r"^([ \t]*)• ", r"\1- ", line) for line in block.split("\n")]
+    found = [None if line.startswith(("  ", "\t")) else SPELLED_FIELD.match(line.strip()) for line in lines]
+    if not found[0]:
+        return None
+    # Written with the bullet of the first field, or without one like it; otherwise it is an item of a list.
+    fields = [number for number, m in enumerate(found) if m and bool(m[1]) == bool(found[0][1])]
+    names = [_field_name(found[number][3]) for number in fields]
+    if names.count("tarih") > 1 and names.count("ozet") > 1:
+        return None  # two notes in one block
+    taken = {number for number, field in zip(fields, _in_place(names)) if field}
+    if all(found[number][3].lower() in NOTE_FIELDS and not found[number][2] for number in taken):
+        return None  # spelled as asked: refused above for its own reason
+    for number, m in enumerate(found):
+        if number in taken:
+            value = m[6].replace("**", "", 1) if m[2] and not (m[4] or m[5]) else m[6]
+            lines[number] = f"{_field_name(m[3])}: {value.strip()}"
+        elif m:
+            lines[number] = "  " + lines[number]  # text of the field above
+    return _parse_multiline_block("\n".join(lines))[0]
+
+
 def _own_block(whole: str) -> str:
     """The fields of a block that was given again after a cut-off answer, or that stands in a list step or a quote."""
     # Only a mark alone on its line, or with a field after it, starts a block: `[BEYIN-NOTU] bloğu ...` is text.
-    names = "|".join(NOTE_FIELDS).replace("_", r"\\?_")
-    text = re.split(rf"(?im)^[ \t>]*\\?\[BEYIN-NOTU\\?\](?=[ \t]*(?:$|(?:{names})[ \t]*:))", whole[: whole.rindex("[/")])[-1]
+    text = re.split(rf"(?im)^[ \t>]*\\?\[BEYIN-NOTU\\?\](?=[ \t]*(?:$|(?:[-*][ \t]+)?(?:\*\*)?(?:{FIELD_SPELLINGS})(?:\*\*)?[ \t]*:))", whole[: whole.rindex("[/")])[-1]
     text = text.removesuffix("\\")
     first, _, rest = text.partition("\n")
     if first.strip() or not rest:
@@ -925,8 +981,10 @@ def _parse_block(block: str) -> tuple[dict[str, object] | None, bool]:
     """The note, and whether its fields stand on lines of their own."""
     parsed, status = _parse_multiline_block(block)
     if parsed is None and status != "duplicate_field":
-        return _parse_singleline_docs_block(block), False
-    return parsed, parsed is not None
+        parsed, status = _parse_singleline_docs_block(block), "single_line"
+    if parsed:  # `İlgili_not`.lower() keeps a combining dot
+        parsed = {key if _field_name(key) in parsed else _field_name(key): value for key, value in parsed.items()}
+    return parsed, status == "ok"
 
 
 def parse_beyin_notu_blocks(
@@ -947,11 +1005,17 @@ def parse_beyin_notu_blocks(
     for match in block_re.finditer(norm):
         block, c = plain(match.group(1), match.group(0).startswith(r"\["))
         parsed, own_lines = _parse_block(block)
-        if not own_lines:
+        if not own_lines or NEEDED_FIELDS - parsed.keys():
             own, own_c = plain(_own_block(match.group(0)), match.group(0).rpartition("[/")[0].endswith("\\"))
-            again, own_lines = _parse_block(own) if own != block else (None, False)
+            own = unicodedata.normalize("NFC", own)
+            again, own_lines = _parse_block(own) if not own_lines and own != block else (None, False)
             if again and (parsed is None or own_lines and parsed.keys() <= again.keys()):
                 parsed, c = again, own_c
+            # Other spellings count only where they give a field that is needed and was not found.
+            for again in (_parse_spelled_lines(own), _parse_singleline_docs_block(own, spelled=True)):
+                have = parsed.keys() if parsed else set()
+                if again and have <= again.keys() and (not have or (again.keys() - have) & NEEDED_FIELDS):
+                    parsed, c = again, own_c
         redacted_total += c
         if parsed is None:
             continue
