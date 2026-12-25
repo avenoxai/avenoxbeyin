@@ -153,16 +153,21 @@ def _held_by(cwd, root):
 
     A root is kept as it was typed at install, the client reports the folder as the disk spells it:
     another letter case or Unicode form of one folder is still that folder (Finder stores decomposed
-    names). Only the disk decides that, and only two names that read alike are put to it: some
-    volumes report no usable file identity, and a wrong match would open another folder to the bridge.
+    names). Only the disk decides that, by a file identity that Kapı trusts too, and only two names
+    that read alike are put to it: a volume without one (a network share) reports every folder as the
+    same, and a wrong match would open another folder to the bridge.
     """
     if cwd.is_relative_to(root):
         return root
 
     def key(path):
         return unicodedata.normalize('NFC', str(path)).casefold()
-    return next((folder for folder in (cwd, *cwd.parents)
-                 if key(folder) == key(root) and _same_directory(folder, root)), None)
+    alike = next((folder for folder in (cwd, *cwd.parents) if key(folder) == key(root)), None)
+    if alike is None:
+        return None
+    from beyin_v3_kapi import fs_id
+    identity = fs_id(alike)
+    return alike if identity is not None and identity == fs_id(root) else None
 
 
 def repo_root(cwd, roots):

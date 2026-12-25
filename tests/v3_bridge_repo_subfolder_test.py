@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_bridge as bridge
+import beyin_v3_kapi as kapi
 import beyin_v3_writelog as writelog
 from v3_package_helpers import inherited_env
 
@@ -123,10 +124,32 @@ class RepoSubfolderTest(unittest.TestCase):
             self.skipTest('this volume tells letter case and Unicode forms apart')
 
     def test_a_volume_without_file_identity_never_widens_a_root(self):
-        # os.path.samefile() is True for any two folders where the volume reports no inode.
-        with unittest.mock.patch.object(bridge.os.path, 'samefile', return_value=True):
+        # Two folders whose names differ are not even compared, whatever numbers the volume reports.
+        with unittest.mock.patch.object(kapi, 'fs_id', return_value=[1, 1]):
             self.assertFalse(bridge.eligible(self.plain, self.vault, [self.repo]))
             self.assertIsNone(bridge.repo_root(self.plain / 'sub', [self.repo]))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows paths compare without letter case already')
+    def test_two_folders_that_read_alike_are_one_root_only_by_a_usable_identity(self):
+        # Simulated on every volume: what the typed root names, and the file number it reports.
+        turkish = [unicodedata.normalize(form, 'Çizgi') for form in ('NFD', 'NFC')]
+        real_stat = os.stat
+        for name, typed_name in (('Proje', 'proje'), turkish):
+            disk, typed = self.root / name, self.root / typed_name
+            (disk / 'src').mkdir(parents=True)
+            for volume, served in (('one folder', True), ('two folders', False), ('no file numbers', False)):
+                def stat(path, *args, **kwargs):
+                    asked = Path(path) == typed
+                    found = list(real_stat(disk if asked else path, *args, **kwargs))
+                    if volume == 'no file numbers':
+                        found[1] = 0
+                    elif volume == 'two folders' and asked:
+                        found[1] += 1
+                    return os.stat_result(found)
+                with self.subTest(disk=ascii(name), volume=volume):
+                    with unittest.mock.patch('os.stat', stat):
+                        held = bridge._held_by(disk / 'src', typed)
+                    self.assertEqual(held, disk if served else None)
 
     def test_session_start_project_lookup_uses_verified_git_root_for_subfolders(self):
         for name in ('repo', 'api', 'inner'):
