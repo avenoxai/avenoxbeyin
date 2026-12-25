@@ -41,18 +41,36 @@ _now = time.monotonic
 INBOX_CANDIDATES = ("000-Inbox", "📥 000-Inbox", "Inbox", "inbox", "Gelen Kutusu")
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if path is a POSIX symlink or Windows symlink/NTFS junction."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+        st = os.lstat(path)
+        return getattr(st, "st_reparse_tag", 0) in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT)
+    except OSError:
+        return False
+
+
 def _find_inbox_dir(vault: Path) -> Path:
     """Dynamically resolve preferred inbox directory inside vault."""
     vault = Path(vault).resolve()
     for candidate in INBOX_CANDIDATES:
         candidate_path = vault / candidate
-        if candidate_path.is_symlink():
+        if _is_link_or_junction(candidate_path):
             continue
         if candidate_path.is_dir():
             return candidate_path
     target = vault / "000-Inbox"
-    if target.is_symlink():
-        raise ValueError("Inbox symlink is not allowed")
+    if _is_link_or_junction(target):
+        raise ValueError("Inbox symlink or junction is not allowed")
     target.mkdir(parents=True, exist_ok=True)
     return target
 
@@ -153,7 +171,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     counter = 0
     while True:
         target = inbox_dir / (filename if not counter else f"{stamp}-{slug}-{counter}.md")
-        if inbox_dir.is_symlink() or not inbox_dir.resolve().is_relative_to(vault):
+        if _is_link_or_junction(inbox_dir) or not inbox_dir.resolve().is_relative_to(vault):
             raise ValueError("Invalid inbox path")
         try:
             with target.open("xb") as output:
