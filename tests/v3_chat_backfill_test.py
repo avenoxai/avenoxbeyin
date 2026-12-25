@@ -342,8 +342,9 @@ class BackfillTest(unittest.TestCase):
     def test_busy_writer_lock_before_the_note_write_changes_nothing_and_a_retry_succeeds(self):
         self.enable()
         before = self.snapshot()
+        from unittest.mock import patch
         with self.trace._lock(self.state):
-            with self.assertRaises(OSError):
+            with patch.object(self.trace, 'WRITER_WAIT', 0), self.assertRaises(OSError):
                 self.backfill.write(self.vault, self.state, self.s1, 'Sentetik özet: ray kararı.')
         self.assertFalse((self.vault / 'knowledge').exists())
         self.assertFalse((self.state / self.backfill.LEDGER).exists())
