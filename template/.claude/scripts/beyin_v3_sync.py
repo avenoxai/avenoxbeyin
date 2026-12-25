@@ -1667,7 +1667,9 @@ class SyncEngine:
         if links is not None:
             if not isinstance(links, list) or not links:
                 raise ValueError('invalid receipt links')
-            self._links(links)  # Synced/restored receipts obey the same unconditional secret gate.
+            # Synced/restored receipts obey the same unconditional secret gate, as far as 3.33.0 knew it: a receipt
+            # is never edited, so one accepted with `?_csrfToken=...` would be refused at every sync from now on.
+            self._links(links, stored=True)
             event['links'] = links
         created_at, session = metadata.get('created_at'), metadata.get('session')
         if created_at is not None:
@@ -2671,7 +2673,7 @@ class SyncEngine:
         return dict(record, redacted=redacted, secrets_redacted=redacted,
                     warnings=warnings, conflicts=result['conflicts'], source_sync=source_sync)
 
-    def _links(self, links):
+    def _links(self, links, stored=False):
         """External results (a pull request, a published page) as plain http(s) URLs.
 
         Unlike refs they are not vault sources: nothing checks that they exist and they are never
@@ -2688,7 +2690,7 @@ class SyncEngine:
             if not isinstance(link, str) or not _plain_link(link):
                 raise ValueError('link must be an http(s) URL without spaces or credentials')
             import urllib.parse
-            if redact_secrets(urllib.parse.unquote(link), self.state)[1]:
+            if redact_secrets(urllib.parse.unquote(link), self.state, late=not stored)[1]:
                 raise ValueError('link contains a secret')
             if link not in kept:
                 kept.append(link)
