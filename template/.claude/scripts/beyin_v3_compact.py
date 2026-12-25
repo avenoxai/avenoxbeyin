@@ -62,7 +62,7 @@ ITEM = re.compile(r'(?:[-*+]|\d{1,3}[.)])[ \t]')
 LEADING = re.compile(r'(?:(?:[-*+>]|\d{1,3}[.)])[ \t]+)?[*_`\[(]*' + _DATE, re.IGNORECASE)
 # The same section names the context extractor already treats as history.
 HISTORY = {'Last-Session.md': re.compile(r'(?i)## (?:Previous|Önceki)'),
-           'Threads.md': re.compile(r'(?i)## (?:Closed|Kapan(?!ma|aca)|Kapalı)')}
+           'Threads.md': re.compile(r'(?i)## (?:Closed|Kapan(?!ma(?:s[ıi] gerek|m[ıi]ş|yan)|aca)|Kapalı)')}
 # Headings up to this level are containers, never entries: Last-Session cards sit under
 # its title; in Threads every ### heading is a thread whose newest update stays.
 CONTAINER = {'Last-Session.md': 1, 'Threads.md': 3}
