@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -35,8 +36,9 @@ class IndexReplaceRetryTest(unittest.TestCase):
                     raise err
                 return real_replace(src, dst)
 
-            with mock.patch.object(beyin_v3_sync.os, "name", "nt"), \
-                    mock.patch.object(beyin_v3_sync.os, "replace", side_effect=flaky_replace), \
+            # Only this module's view of os: patching os.name itself breaks Path() on Linux and macOS.
+            windows_os = SimpleNamespace(**{**vars(os), "name": "nt", "replace": flaky_replace})
+            with mock.patch.object(beyin_v3_sync, "os", windows_os), \
                     mock.patch.object(beyin_v3_sync.time, "sleep"):
                 result = beyin_v3_index.save(state, vault, add=("vendor",))
 
