@@ -40,7 +40,7 @@ NOT_COVERED = {
     'parts',  # Read-only listing of the part registry and today's switches.
     'rehber',  # Prints the skill's own text.
     'journey',  # Counts and optional fixed-format publication take no caller-supplied content.
-    'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
+    'recap', 'hafta', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'goal', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',
     'jev-audit', 'jev-answer', 'history', 'project-scope', 'selftest', 'ingest-server', 'bridge',
     'learn', 'workspace', 'lint', 'moc', 'session-writes', 'session-undo', 'receipt-forget-preview',

@@ -112,7 +112,7 @@ class IndexLockedTest(unittest.TestCase):
     def test_recap_history_and_journey_say_that_another_process_is_syncing(self):
         self.index()
         with self.locked():
-            for args in (['recap'], ['recap', '--human'], ['history', 'pompa'], ['journey'], ['journey', '--details']):
+            for args in (['recap'], ['hafta'], ['recap', '--human'], ['history', 'pompa'], ['journey'], ['journey', '--details']):
                 with self.subTest(args), self.opened_once():
                     result, code, errors = self.run_cli(*args)
                     self.assertLocked(result, code)
