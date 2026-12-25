@@ -1,0 +1,323 @@
+diff --git a/bench/distribution.py b/bench/distribution.py
+new file mode 100644
+index 00000000..427d6108
+--- /dev/null
++++ b/bench/distribution.py
+@@ -0,0 +1,250 @@
++"""Linux distribution experiment. Run python3 -B bench/distribution.py [rounds].
++
++Use --updates instead of rounds for five offline upgrade/rollback cycles.
++Only temporary synthetic installs. No production installer or release format changes.
++"""
++import ctypes
++import hashlib
++import json
++import mmap
++import os
++from pathlib import Path
++import py_compile
++import random
++import shlex
++import statistics
++import subprocess
++import sys
++import tempfile
++import time
++from types import SimpleNamespace
++import zipfile
++
++from hook_speed import Bench, generate
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'tests'))
++from v3_package_helpers import changed_runtime_release, install, isolated_env, run_python, without_hook_clock
++sys.path.pop(0)
++
++START = """import sys
++import beyin_v3_hook_main as hook
++sys.modules['beyin_v3_hook'] = hook
++hook.__file__ = sys.path[0]  # workers launch this exact archive
++hook.run_installed()
++"""
++LAUNCH = """import os, sys
++root = os.path.dirname(__file__)
++with open(os.path.join(root, 'current'), encoding='ascii') as f:
++    archive = os.path.join(root, f.read())
++sys.path.insert(0, archive)
++""" + START
++
++
++def sources(core=None):
++    folder = ROOT / 'template/.claude/scripts'
++    files = {p.name: p.read_bytes() for p in sorted(folder.glob('beyin_v3*.py'))}
++    if core is not None:
++        files['beyin_v3.py'] = core
++    files['beyin_v3_cli.py'] = (ROOT / 'scripts/beyin_v3.py').read_bytes()
++    files['__main__.py'] = START.encode()
++
++    # zipimport's __file__ is a member, not a filesystem path. Adapt only the
++    # benchmark copy. The whole immutable archive now invalidates stat signatures.
++    def adapt(name, old, new):
++        if files[name].count(old) != 1:
++            raise ValueError(f'revisit archive adapter for {name}: {old!r}')
++        files[name] = files[name].replace(old, new)
++
++    adapt('beyin_v3.py', b'Path(__file__).read_bytes()', b'__loader__.get_data(__loader__.archive + os.sep + "beyin_v3.py")')
++    adapt('beyin_v3.py', b'st = os.stat(module)', b'st = os.stat(__loader__.archive)')
++    adapt('beyin_v3_passage_store.py', b'os.path.exists(__file__)', b'os.path.exists(__loader__.archive)')
++    return files
++
++
++def build(folder, files, cached):
++    """Build locally with the target interpreter. Retain source for tracebacks."""
++    with tempfile.TemporaryDirectory(dir=folder) as tmp:
++        stage = Path(tmp) / 'stage.pyz'
++        with zipfile.ZipFile(stage, 'w') as out:
++            for name, data in files.items():
++                out.writestr(name, data)
++                if cached:
++                    src = Path(tmp) / name
++                    src.write_bytes(data)
++                    code = py_compile.compile(str(src), dfile=name, doraise=True,
++                                              invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
++                    out.write(code, name + 'c')
++        archive = folder / ('beyin_v3-' + hashlib.sha256(stage.read_bytes()).hexdigest() + '.pyz')
++        stage.replace(archive)
++        return archive
++
++
++def select(archive):
++    with tempfile.NamedTemporaryFile(dir=archive.parent, delete=False) as stream:
++        stream.write(archive.name.encode('ascii'))
++        stream.flush()
++        os.fsync(stream.fileno())
++    os.replace(stream.name, archive.parent / 'current')
++
++
++def evict(paths):
++    """Evict only this synthetic runtime's file data. Fail if any page stayed resident."""
++    mincore = ctypes.CDLL(None).mincore
++    for path in paths:
++        with path.open('rb') as f:
++            os.fsync(f.fileno())
++            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
++            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as view:
++                pages = (len(view) + mmap.PAGESIZE - 1) // mmap.PAGESIZE
++                vec = ctypes.create_string_buffer(pages)
++                addr = ctypes.addressof(ctypes.c_char.from_buffer(view))
++                if mincore(ctypes.c_void_p(addr), ctypes.c_size_t(len(view)), vec) or any(v & 1 for v in vec.raw):
++                    raise RuntimeError(f'could not evict {path}')
++
++
++def timed(call, *args):
++    start = time.perf_counter_ns()
++    value = call(*args)
++    return (time.perf_counter_ns() - start) / 1e6, value
++
++
++def setup(root, variant):
++    b = Bench(SimpleNamespace(notes=300, work=root / variant, python=sys.executable))
++    b.vault.mkdir(parents=True)
++    b.install(ROOT)
++    scripts = b.vault / '.claude/scripts'
++    entry = scripts / 'beyin_v3_hook.py'
++    installed = [p for p in b.vault.rglob('*') if p.is_file()]
++    modules = sorted(scripts.glob('beyin_v3*.py'))
++    print('install', len(installed), 'files, runtime', len(modules), sum(p.stat().st_size for p in modules), 'bytes')
++    generate(b.vault, b.count)
++    (b.vault / 'notes/atlas.md').write_text('# Zümrütatlas\nZümrütatlas kararı: mor bisiklet.', encoding='utf-8')
++    (b.vault / 'notes/hidden.md').write_text('---\nvisibility: private\n---\n# Zümrütatlas\ngizli999', encoding='utf-8')
++    b.cli('sync').check_returncode()
++    if variant != 'tree':
++        folder = b.home / 'runtime'
++        folder.mkdir()
++        elapsed, archive = timed(build, folder, sources(), variant == 'local')
++        print(variant, archive.stat().st_size, 'bytes, build ms', round(elapsed, 2))
++        select(archive)
++        launcher = folder / 'beyin_v3_start.py'
++        launcher.write_text(LAUNCH, encoding='utf-8')
++        for path in modules:
++            path.unlink()
++        entry = launcher
++        b.runtime = lambda: list(folder.iterdir())
++    else:
++        cache = b.state.parent.parent / 'beyin-v3-modules'
++        b.runtime = lambda: modules + list(cache.glob('*.bin'))
++    b.entry = entry
++    args = ['--vault', str(b.vault), '--state', str(b.state), '--harness', 'claude']
++    subprocess.run([b.python, str(entry), *args, '--worker', '--warm-passages', '--maintenance'],
++                   cwd=b.vault, env=b.env, check=True, capture_output=True)
++    if not (b.state / 'passages.sqlite3').is_file():
++        raise RuntimeError('passage index missing')
++    return b
++
++
++def sample(b, event, number):
++    fields = (dict(prompt='Zümrütatlas hakkında ne karar verdik?') if event == 'UserPromptSubmit'
++              else dict(tool_name='Edit', tool_input=dict(file_path=str(b.vault / 'notes/atlas.md'))))
++    data = json.dumps(b.payload(event, session=f's{number}', **fields)).encode()
++    command = b.command(event).replace(shlex.quote(str(b.vault / '.claude/scripts/beyin_v3_hook.py')),
++                                       shlex.quote(str(b.entry)))
++    start = time.perf_counter_ns()
++    done = subprocess.run(['/bin/sh', '-c', command], input=data, env=b.env, cwd=b.vault,
++                          capture_output=True, check=True, timeout=15)
++    elapsed = (time.perf_counter_ns() - start) / 1e6
++    b.drain()
++    answer = json.loads(done.stdout)
++    if done.stderr or (b.state / 'hook-error.json').exists() or 'gizli999' in str(answer):
++        raise RuntimeError((done.stderr, answer))
++    if event == 'UserPromptSubmit':
++        output = answer['hookSpecificOutput']
++        if 'mor bisiklet' not in output['additionalContext']:
++            raise RuntimeError(answer)
++        output['additionalContext'] = without_hook_clock(output['additionalContext'])
++    return elapsed, json.dumps(answer, ensure_ascii=False).replace(str(b.vault), 'VAULT')
++
++
++def run(root, rounds):
++    variants = ['tree', 'source', 'local']
++    installs = {v: setup(root, v) for v in variants}
++    rng = random.Random(17)
++    for event in ['PostToolUse', 'UserPromptSubmit']:
++        for b in installs.values():
++            sample(b, event, -1)
++        cache_files = [p for p in installs['tree'].runtime() if p.suffix == '.bin']
++        print('tree cache', len(cache_files), sum(p.stat().st_size for p in cache_files), 'bytes')
++        samples = {(v, cache): [] for v in variants for cache in ('warm', 'cold')}
++        for i in range(rounds):
++            order = list(samples)
++            rng.shuffle(order)
++            expected = {}
++            for v, cache in order:
++                paths = installs[v].runtime()
++                if cache == 'cold':
++                    evict(paths)
++                else:
++                    for path in paths:
++                        path.read_bytes()
++                elapsed, answer = sample(installs[v], event, f'{cache}{i}')
++                if answer != expected.setdefault(cache, answer):
++                    raise ValueError((answer, expected[cache]))
++                samples[v, cache].append(elapsed)
++        for key, values in samples.items():
++            print(event, *key, 'median/p95 ms', round(statistics.median(values), 2),
++                  round(sorted(values)[(95 * rounds - 1) // 100], 2))
++
++
++def updates(root, rounds):
++    """One changed module, from the same offline fixture as v3_update_test."""
++    vault, state = root / 'vault', root / 'state'
++    vault.mkdir()
++    env = isolated_env(root / 'home')
++    install(vault, state, env).check_returncode()
++    note = vault / 'note.md'
++    note.write_bytes(b'# Synthetic note\n')
++    package = root / 'release.zip'
++    package.write_bytes(changed_runtime_release())
++    core = vault / '.claude/scripts/beyin_v3.py'
++    original = core.read_bytes()
++    with zipfile.ZipFile(package) as release:
++        new = release.read('template/.claude/scripts/beyin_v3.py')
++
++    def cli(*args):
++        result = run_python(vault / 'beyin.py', ['--json', *args], vault, env)
++        if result.returncode:
++            raise RuntimeError(result.stderr + result.stdout)
++        return json.loads(result.stdout)
++
++    plan = cli('update', '--plan', '--package', package)['files']
++    print('ZIP bytes', package.stat().st_size, 'planned', len(plan),
++          'changes', [k for k, v in plan.items() if v != 'unchanged'])
++    times = {name: [] for name in ('update', 'rollback', 'build', 'activate', 'revert')}
++    old = build(root, sources(), True)
++    select(old)
++    files = sources(new)
++    for _ in range(rounds):
++        times['update'].append(timed(cli, 'update', '--package', package)[0])
++        if core.read_bytes() != new:
++            raise ValueError('update failed')
++        times['rollback'].append(timed(cli, 'rollback')[0])
++        if core.read_bytes() != original or note.read_bytes() != b'# Synthetic note\n':
++            raise ValueError('rollback failed')
++        elapsed, archive = timed(build, root, files, True)
++        times['build'].append(elapsed)
++        times['activate'].append(timed(select, archive)[0])
++        times['revert'].append(timed(select, old)[0])
++        archive.unlink()
++    for name, values in times.items():
++        print(name, 'median ms', round(statistics.median(values), 3))
++
++
++if __name__ == '__main__':
++    with tempfile.TemporaryDirectory() as tmp:
++        if sys.argv[1:2] == ['--updates']:
++            updates(Path(tmp), 5)
++        else:
++            run(Path(tmp), int(sys.argv[1]) if len(sys.argv) > 1 else 20)
+diff --git a/tests/v3_distribution_test.py b/tests/v3_distribution_test.py
+new file mode 100644
+index 00000000..68962390
+--- /dev/null
++++ b/tests/v3_distribution_test.py
+@@ -0,0 +1,61 @@
++"""Offline checks for the experimental archive. No performance thresholds."""
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++import zipfile
++
++with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'bench'), *sys.path]):
++    import distribution as dist
++
++
++class DistributionTest(unittest.TestCase):
++    def test_switch_pins_worker_and_rollback_preserves_old_code(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp) / 'Ölçüm deneyi'
++            root.mkdir()
++            launcher = root / 'beyin_v3_start.py'
++            launcher.write_text(dist.LAUNCH, encoding='utf-8')
++
++            def release(label, cached):
++                body = f"""def run_installed():
++    print({label!r}, __file__, __loader__.get_filename(__name__).endswith('.pyc'))
++"""
++                return dist.build(root, {'__main__.py': dist.START.encode(),
++                                         'beyin_v3_hook_main.py': body.encode()}, cached)
++
++            def launch(path):
++                return subprocess.check_output([sys.executable, '-X', 'utf8', str(path)],
++                                               cwd=root, encoding='utf-8').strip()
++
++            old = release('old', False)
++            new = release('new', True)
++            dist.select(old)
++            first = launch(launcher)
++            self.assertEqual(first, f'old {old} False')
++            with patch.object(dist.os, 'replace', side_effect=PermissionError('busy')):
++                with self.assertRaises(PermissionError):
++                    dist.select(new)
++            self.assertEqual(launch(launcher), first)
++            dist.select(new)
++            self.assertEqual(launch(launcher), f'new {new} True')
++            self.assertEqual(launch(old), first)  # delayed worker
++            dist.select(old)
++            self.assertEqual(launch(launcher), first)
++
++    def test_real_runtime_can_identify_index_code_inside_archive(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            archive = dist.build(root, dist.sources(), True)
++            with zipfile.ZipFile(archive) as z:
++                self.assertIn('beyin_v3_hook_main.py', z.namelist())
++                self.assertIn('beyin_v3_hook_main.pyc', z.namelist())
++            subprocess.run([sys.executable, '-I', '-c', """
++import sys
++sys.path.insert(0, sys.argv[1])
++import beyin_v3, beyin_v3_sync
++assert beyin_v3._counts_version()
++assert beyin_v3_sync._signature_epoch()
++""", str(archive)], cwd=root, check=True)

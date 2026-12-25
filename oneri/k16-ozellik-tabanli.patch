@@ -1,0 +1,303 @@
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd47492..5ce6455a 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -1569,7 +1569,8 @@ def _fold(text):
+     text = str(text)
+     if text.isascii():
+         return text.lower()
+-    text = unicodedata.normalize("NFKD", text.casefold())
++    # Compatibility decomposition can introduce capitals (𝐏𝐋𝐀𝐍, ㎒).
++    text = unicodedata.normalize("NFKD", text).casefold()
+     if text.isascii():
+         return text
+     # A long body usually repeats a handful of combining marks. Remove
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b..1009101d 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -862,7 +862,7 @@ def _passages(record):
+ # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
+ # The rules for -ki and what follows it need kutudakini.
+ _PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
+-          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42")
++          " çalışıyor devri claude-mem məktəb 𝐏𝐋𝐀𝐍 GÖREV-42 2026-12-01-ADR-42")
+ _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
+ 
+ 
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc72..ade8a0a1 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -543,8 +543,14 @@ def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None,
+     return blocked
+ 
+ 
++def header_json(value, *, indent=None):
++    """Escape the extra line breaks splitlines() sees so a string cannot end the header."""
++    text = json.dumps(value, ensure_ascii=False, indent=indent)
++    return text.replace('\x85', '\\u0085').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
++
++
+ def render(metadata, body):
+-    return '---\n' + json.dumps(metadata, ensure_ascii=False, indent=2) + '\n---\n' + body
++    return '---\n' + header_json(metadata, indent=2) + '\n---\n' + body
+ 
+ 
+ def _receipt_harness(event):
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48..91c7d5c8 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -32,7 +32,7 @@ from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir,
+ from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
+                             prune as prune_excluded, root_applied_keys, root_keys)
+ from beyin_v3_hygiene import FRONT_LIMIT, _nfc, note_text, read_head, sensitive_excluded, sensitive_source, untitled
+-from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, render, render_receipt, review_health,
++from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, header_json, render, render_receipt, review_health,
+                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
+                                   is_informational_sync_warning,
+                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
+@@ -840,7 +840,7 @@ def _with_value(line, value):
+     if not quoted and text.lstrip()[:1] not in tuple('"\'[{') and (found := re.search(r'\s#', text)):
+         comment = len(text[:found.start()].rstrip())
+     kept = text[comment:] if comment is not None else ''
+-    return name + colon + ' ' + json.dumps(value, ensure_ascii=False) + kept + old[len(text):]
++    return name + colon + ' ' + header_json(value) + kept + old[len(text):]
+ 
+ 
+ def _header_comments(text):
+@@ -870,20 +870,57 @@ def _header_comments(text):
+     return found
+ 
+ 
++def _rewrite_object(source, current, wanted, newline, warnings):
++    """Splice top-level members of an already parsed JSON header. Keep even repeated
++    unknown fields, number spellings and escapes that a dict round trip would lose."""
++    start, end = source.index('{') + 1, source.rindex('}')
++    unchanged = {key for key in wanted if key in current and _json(current[key]) == _json(wanted[key])}
++    if warnings:
++        # A normalized gate may compare equal while its spelling still opens the note on an older client.
++        unchanged.difference_update(GATE_KEYS, ('sensitivity',))
++    at, members, seen = start, [], set()
++    colon = re.compile(r'\s*:\s*')
++    while (key_at := source.find('"', at, end)) >= 0:
++        key, after = _JSON_VALUE.raw_decode(source, key_at)
++        value_at = colon.match(source, after).end()
++        _, stop = _JSON_VALUE.raw_decode(source, value_at)
++        comma = source.find(',', stop, end)
++        if key in unchanged:
++            members.append(source[at:comma if comma >= 0 else stop])
++        elif key in wanted and key not in seen:
++            members.append(source[at:value_at] + header_json(wanted[key]))
++        seen.add(key)
++        if comma < 0:
++            at = stop
++            break
++        at = comma + 1
++    pad = newline + '  ' if newline in source else ' '
++    members.extend(pad + header_json(key) + ': ' + header_json(value)
++                   for key, value in wanted.items() if key not in seen)
++    return source[:start] + ','.join(members) + source[at:]
++
++
+ def rewrite_header(text, body, wanted):
+     """The front matter of `text` holding the fields `wanted`; `body` is what parse() returned for it.
+ 
+     In a YAML header only the lines of changed and new fields move, so the person's comments, quotes
+     and order stay. It is used only if sync reads it exactly as the whole JSON header, with no warning
+-    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written. A change that
++    or conflict the note did not have; otherwise the whole JSON is written. A change that
+     would delete a comment, also the one of a field that goes, is refused."""
+     lines = text[:len(text) - len(body)].splitlines(keepends=True)
+     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
+     newline = '\r\n' if '\r\n' in (lines[0] if end else text) else '\n'
+     whole = ('\ufeff' if text.startswith('\ufeff') else '') + render(wanted, '').replace('\n', newline)
+-    if not end or ''.join(lines[1:end]).lstrip().startswith('{'):
++    if not end:
+         return whole
+     current, _, warnings, conflict = _parse_frontmatter(text)
++    source = ''.join(lines[1:end])
++    if source.lstrip().startswith('{'):
++        candidate = _rewrite_object(source, current, wanted, newline, warnings)
++        header = lines[0] + candidate + lines[end]
++        if _parse_frontmatter(header) == _parse_frontmatter(whole):
++            return header
++        return whole
+     comments = Counter(_header_comments(text))
+     for key, value in wanted.items():
+         if key in current and _json(current[key]) == _json(value):
+@@ -891,7 +928,7 @@ def rewrite_header(text, body, wanted):
+         end = next(i for i, line in enumerate(lines) if i and line.strip() == '---')
+         at = next((i for i in range(1, end) if lines[i].startswith(key + ':')), None)
+         if at is None:
+-            lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
++            lines.insert(end, key + ': ' + header_json(value) + newline)
+             continue
+         # A list may stand without indentation: `tags:`, then `- a`.
+         stop = next(i for i in range(at + 1, end + 1) if i == end or not re.match(r'[ \t]|-(?:\s|$)', lines[i]))
+@@ -902,7 +939,7 @@ def rewrite_header(text, body, wanted):
+             lines[at + 1:stop] = [
+                 line if name in old and _json(old[name]) == _json(value[name]) else _with_value(line, value[name])
+                 for name, line in zip(names, block) if name in value
+-            ] + [indent + name + ': ' + json.dumps(value[name], ensure_ascii=False) + newline
++            ] + [indent + name + ': ' + header_json(value[name]) + newline
+                  for name in value if name not in names]
+         else:
+             kept = [] if _BLOCK_START.fullmatch(lines[at].partition(':')[2].strip()) else [  # a text block holds no comment
+diff --git a/tests/v3_generated_laws_test.py b/tests/v3_generated_laws_test.py
+new file mode 100644
+index 00000000..4f8bb2fb
+--- /dev/null
++++ b/tests/v3_generated_laws_test.py
+@@ -0,0 +1,150 @@
++"""Seeded synthetic laws. BEYIN_LAW_SCALE=50 runs one million examples."""
++from collections import Counter
++import json
++import os, random, sys, tempfile
++from pathlib import Path
++import unicodedata
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3 as core
++import beyin_v3_notes as notes
++import beyin_v3_passage as passage
++import beyin_v3_projections as projections
++import beyin_v3_secrets as secrets
++import beyin_v3_sync as sync
++
++def run(law, seed, zeros=()):
++    """Replay choices, shrinking failures towards the first (simplest) option."""
++    rng, choices = random.Random(seed), []
++
++    def pick(*options):
++        value = rng.choice(options)
++        choices.append(options[0] if len(choices) in zeros else value)
++        return choices[-1]
++
++    try:
++        law(pick)
++    except Exception as error:
++        return (type(error).__name__, str(error)), choices
++    return None, choices
++
++def check(law, count):
++    failures, examples = Counter(), {}
++    for seed in range(count * int(os.getenv('BEYIN_LAW_SCALE', '1'))):
++        error, choices = run(law, seed)
++        if error:
++            failures[error] += 1
++            if error not in examples:
++                small = set()
++                for i in reversed(range(len(choices))):
++                    if run(law, seed, small | {i})[0] == error:
++                        small.add(i)
++                examples[error] = seed, run(law, seed, small)[1]
++    if failures:
++        raise AssertionError(f'{law.__name__}: {failures}; first seeds and reduced choices {examples}')
++
++def word(p):
++    return ''.join(p(*'aöşıİüğZ19') for _ in range(6))
++
++def header(p):
++    nl, bom = p('\n', '\r\n'), p('', '\ufeff')
++    body = word(p) + p('', nl) + '  '
++    value = word(p) + p('', ' # iş', '"\\', '\n---\n', '\u2028---\u2029', '\x85---\x85')
++    assert sync.parse(sync.render({'title': value}, body)) == ({'title': value}, body), 'round trip'
++    extra = p('x:  "a # b"', "x: 'kedi'  # iş", 'x:\n  - bir\n  - iki')
++    if p(False, True):
++        extra = p('"x" : [1.00, {"y":"},:"}]', r'"x":1, "x":2', r'"x" : "\u00fc"')
++        fields = '{' + extra + p(', ', ',\n  ', ', "visibility":"Private", ') + '"title":"eski"}'
++    else:
++        fields = extra + '\ntitle: eski\nfacts:\n  a: 1'
++    text = bom + ('---\n' + fields + '\n---\n').replace('\n', nl) + body
++    meta, rest = sync.parse(text)
++    wanted = dict(meta, title=value, owner=value, facts=dict(a=1, b=value))
++    out = sync.rewrite_header(text, rest, wanted) + rest
++    assert sync.parse(out) == (wanted, body), 'rewrite'
++    assert out.startswith(bom + '---' + nl) and '\n' not in out[:-len(body)].replace(nl, ''), 'format'
++    assert sync.rewrite_header(out, body, wanted) + body == out, 'unstable'
++    assert extra.replace('\n', nl) in out, 'unknown'
++
++def private(p):
++    def spell(s):
++        return ''.join(p(c, c.upper(), 'İ', 'ı', 'I\u0307') if c == 'i' else p(c, c.upper()) for c in s)
++    key, value = p(('visibility', 'private'), ('private', 'yes'), ('gizli', 'evet'), ('özel', '1'),
++                   ('tags', '#gizli/ev'), ('tag', 'private'), ('ozel', 'true'))
++    key, value = spell(key), spell(value)
++    field = p(json.dumps({key: value}), f'{key}: "{value}"', f"{key}: '{value}'")
++    text = p('', '\ufeff') + p('\n', '\r\n').join(('---', field, '---', word(p)))
++    try:
++        meta, body = sync.parse(text)
++    except ValueError:
++        assert sync.header_hides(text), 'refused'
++        return
++    assert core.effective_visibility(meta) == 'private' and sync.raw_header_hides(text.encode()), 'private'
++    assert sync.header_hides(sync.rewrite_header(text, body, dict(meta, title='a')) + body), 'opened'
++
++def edit(p):
++    nl, left, right = p('\n', '\r\n'), p('', '\ufeff') + word(p) + p('\n', '\r\n'), word(p)
++    old, new = '@' + word(p) + nl + '!', word(p) + '\n' + word(p)
++    text = left + old + right
++    crlf = '\r\n' in text
++    spans = notes._anchor_matches(text, old.replace('\r\n', '\n'), crlf)
++    assert spans == [(len(left), len(left + old))]
++    assert notes._replace_anchor(text, *spans[0], new, crlf) == left + new.replace('\n', '\r\n' if crlf else '\n') + right
++
++def cut(p):
++    nl, name = p('\n', '\r\n'), word(p)
++    intro = p('', '\ufeff') + '# ' + name + nl
++    text = intro + (word(p) + p('', ' ', '. ', nl)) * p(1, 4, 20, 80)
++    size = p(16, 31, 64)
++    seen = set()
++    for head, a, b in passage.split_blocks(text, size, 5):
++        assert head == name and len(intro) <= a < b <= len(text) and b - a <= size + 5
++        seen.update(range(a, b))
++    assert all(i in seen for i in range(len(intro), len(text)) if not text[i].isspace())
++
++def fold(p):
++    root, plural = p(('kitap', 'lar'), ('örnek', 'ler'), ('şehir', 'ler'), ('çocuk', 'lar'))
++    text = word(p) + p('', '𝐀', '㎒', 'ℂ', '𝐏𝐋𝐀𝐍') + root
++    folded = core._fold(text)
++    assert folded == core._fold(folded) == core._fold(unicodedata.normalize('NFD', text)), 'fold'
++    assert core._stem(core._fold(root + plural + p('', 'da' if plural == 'lar' else 'de'))) == core._fold(root)
++
++
++class GeneratedLaws(unittest.TestCase):
++    def mask(self, p):
++        value = 'Z9' + word(p) + 'Fx37'
++        text = p('password', 'token', 'şifre', 'api_key') + p('=', ': ', ' = ') + value + p('', '.', '\nnot: a', ' # iş')
++        masked, count = secrets.redact(text, self.engine.state)
++        assert count and value not in masked, 'visible'
++        assert secrets.redact(masked, self.engine.state) == (masked, 0), 'twice'
++
++    def merge(self, p):
++        event = dict(event_id='a', summary=word(p) + '\n' + word(p), refs=['a.md'], harness='manual')
++        change = p('', ' ', '!', 'ref')
++        other = dict(event, refs=['b.md']) if change == 'ref' else dict(event, summary=event['summary'] + change)
++        source = projections.render_receipt(other).replace('\n', p('\n', '\r\n'))
++        (self.engine.root / 'receipts' / (sync._hash('a') + '.md')).write_bytes(source.encode())
++        self.db.execute('INSERT OR REPLACE INTO receipts VALUES (?,?)', ('a', json.dumps(event)))
++        for _ in range(2):
++            warnings, conflicts = self.engine._scan_receipts(self.db, full=True)
++            assert not warnings and bool(conflicts) == bool(change)
++            assert json.loads(self.db.execute('SELECT payload FROM receipts').fetchone()[0]) == event
++
++    def test_cache_probe_includes_styled_capitals(self):
++        self.assertIn('plan', passage._passage_tokens(passage._PROBE))
++
++    def test_laws(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp) / 'vault'
++            (root / 'receipts').mkdir(parents=True)
++            self.engine = sync.SyncEngine(root, Path(tmp) / 'state')
++            with self.engine.store._connect() as self.db:
++                for law, count in ((header, 3000), (private, 2000), (edit, 5000), (cut, 4000),
++                                   (fold, 5000), (self.mask, 800), (self.merge, 200)):
++                    with self.subTest(law=law.__name__):
++                        check(law, count)
++
++
++if __name__ == '__main__':
++    unittest.main()

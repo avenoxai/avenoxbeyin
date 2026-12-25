@@ -1,0 +1,485 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..edca33b06
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,88 @@
++# Verdict
++
++Saat Değişti lets a workshop organizer try a time change, see which promise would break and preview messages for the driver, team and parents.
++With five links predefined, it needed one time instead of six to reproduce the reference schedule and all three drafts for each of 170 synthetic requests.
++Merge the [offline demo](bench/saat_degisti/README.md) now and keep it out of automatic prompts until a trial includes the work of setting up those links.
++
++## Try it
++
++From the repository root, run `python3 bench/saat_degisti/dene.py` (Windows users can substitute `py -3`).
++Press Enter twice. A 16.00 start puts key return 50 minutes past closing. The closest fit, 15.10, leaves no margin.
++Now type `servis 16.30`. Working back from pickup gives a 14.45 start and 25 minutes to spare.
++The clay delivery stays at 14.00. A prior agent's claim to have contacted the driver still needs checking. Type `q` to quit.
++
++## What I measured
++
++```sh
++python3.11 -B -S bench/saat_degisti/olc.py
++python3.11 -B -S tests/test_saat_degisti.py
++```
++
++The baseline gets a perfectly filled six-time form for free. The prototype gets just the start or pickup time.
++Both receive the same choice of field and use the same renderer and templates. Inputs on both sides are generated.
++I compared 85 possible changed starts, each requested in both directions. The unchanged plan is tested separately.
++
++| For 170 previews | Filled form | Linked times |
++| --- | ---: | ---: |
++| Clock values supplied | 1,020 | 170 |
++| Calls that produce three drafts | 170 | 170 |
++| UTF-8 output bytes | 124,760 | 124,760 |
++| Median batch time | 1.197 ms | 1.288 ms |
++
++All outputs matched exactly. Timings are 11 paired batches in alternating order on macOS, Python 3.11.14, excluding startup, fixture creation and printing.
++The linked calculation added 0.091 ms per batch in this run. The gain is five fewer input fields per change. Human effort and V3 latency remain unmeasured.
++An independent test enumerates the 86 legal starts and checks the closest answer for all 2,880 minute and field combinations.
++All 2,708 blocked requests offered the correct alternative without drafts. Ten tests passed on Python 3.11, 3.12, 3.13 and 3.14.
++
++## Three reasons to come back next week
++
++The [three Turkish day-in-the-life stories](bench/saat_degisti/README.md) are fictional. These are proposed one-day experiments.
++
++### 1. Rehearse a change — Deniz
++
++Save a relationship once, such as pickup 15 minutes after the end. When plans change, show the consequences before anyone acts.
++In Beyin, offer a link when an agent saves a decision. Record only a confirmed relation and its source in project Markdown.
++On an explicit request, resolve links against currently visible, same-project records from `prompt_context`. If evidence is missing, leave the result unknown.
++Use a receipt to suggest what to verify. Use approved outward-facing wording for drafts. Never automatically send or alter a booking.
++
++The **biggest risk** is that confirming relationships costs more than people save. I chose this idea because a wrong answer is easy to check before a message goes out.
++**One day** — Six organizers each replan two matched fictional events in random order. For one event they get a flat agenda. For the other they also get five proposed links to confirm or correct.
++Change each event twice, once from pickup. Count setup plus replanning time, missed commitments and fixed items moved.
++Proceed if median total time falls by at least 25%, misses do not increase and no fixed item moves.
++
++### 2. Teach a correction once — Pınar
++
++Turn a corrected shipping promise into an example scoped to shipped items. Give the user a choice between this draft alone and future drafts.
++With approval, put the corrected wording, scope and a counterexample in the project's rule note. Use the hook's existing project rule selection in the next client.
++The **biggest risk** is teaching the wrong boundary. A pickup order from the same shop should stay untouched.
++**One day** — Six sellers each correct one fictional listing. In a second client generate drafts with and without the example for two shipments and one pickup per seller. Hide the condition when sellers edit them.
++Continue if the example reduces edits for at least 9 of 12 shipped items and changes none of six pickup promises.
++
++### 3. Rehearse a decision from memory — Ozan
++
++Before a meeting, ask the person to recall one reason. Reveal the original sentence and source only after they answer or skip.
++Reuse an opted-in selftest question and expected sentence, check current source visibility on reveal and let the person self-grade. Keep guesses ephemeral.
++The **biggest risk** is that a quiz feels like homework. **One day** — Eight people review six synthetic decisions each, half by reading and half by recall, with equal time and randomized order.
++That afternoon, score unaided explanations. Continue if recall wins by 20 percentage points and at least four people voluntarily request another question.
++
++## Implementation and review
++
++- `bench/saat_degisti/dene.py` is a Turkish terminal rehearsal with one in-memory agenda. Five fixed minute offsets, two room bounds and three draft templates cover this one Saturday.
++- `bench/saat_degisti/olc.py` generates the independent filled forms. `tests/test_saat_degisti.py` checks the calculation, recipient boundaries, CLI, exact limits, day crossings and a room too short to fit.
++- Review the assumption that every linked time can move by the same amount. The room is the only availability check. Even a feasible suggestion requires human confirmation. No vault files, SQLite, hook changes, outbound calls or writes are involved.
++
++## Next steps in order
++
++1. **S — Measure setup cost.** Find out if the 25% time-saving target survives first use. Print two comparable agendas and five editable relationship cards for the six-person trial.
++2. **M — Connect one approved relation.** Avoid retyping the five links on repeat occasions. Start with pickup relative to finish in an explicitly selected project. Test a hidden, withdrawn or changed source before allowing any draft.
++3. **M — Test transfer beyond schedules.** Learn whether this can prevent incorrect prices in quotes. Start with a synthetic change to pack size, a fixed delivery charge and two buyer drafts. Count stale amounts.
++
++## Tried and rejected
++
++- Replacing 14.00 with 15.10 in the agenda also moved the fixed clay delivery and left all five dependent rows unchanged.
++- The first preview put parents first and hid the zero-minute margin. The current one shows the margin and asks about the driver first, even if the time stays unchanged.
++
++## Unchecked
++
++I read only the two requested READMEs and the main hook for product context. I did not run the full suite, live clients, a vault, Windows or Linux.
++No participants, model calls or free-text extraction were tested. The benchmark cannot establish adoption, answer quality in a live client or actual time saved.
+diff --git a/bench/saat_degisti/README.md b/bench/saat_degisti/README.md
+new file mode 100644
+index 000000000..e60c6aa52
+--- /dev/null
++++ b/bench/saat_degisti/README.md
+@@ -0,0 +1,47 @@
++# Saati değiştirsem kime haber vermem gerekir?
++
++Cumartesi çocuklar için seramik atölyesi var. Bir veli aradı. “Saat ikiye yetişemiyoruz, dörde alsak?”
++
++Depoyu açtığın klasörde çalıştır. Windows'ta `python3` yerine `py -3` yaz.
++
++```sh
++python3 bench/saat_degisti/dene.py
++```
++
++1. **Enter** tuşuna bas. Atölye 16.00'da başlarsa anahtarı zamanında teslim edebilir misin?
++2. Tekrar **Enter** tuşuna bas. Önerilen 15.10 için üç mesaj hazır. Kapanışa hiç pay kalmadığına dikkat et.
++3. Şoförün “Ben çocukları ancak dört buçukta alırım” dediğini düşün. **`servis 16.30`** yaz. Atölye kaçta başlamalı? Kil teslimi de değişti mi?
++4. Başka bir saat dene ya da **q** ile çık. Her deneme ilk programdan başlar.
++
++Tek seferde görmek için `python3 bench/saat_degisti/dene.py servis 16:30` da çalışır.
++
++Bu bir prova. Notlar ve dünkü iş kaydı kurmaca. Beş zaman ilişkisi ile üç mesaj kalıbı örnekte hazır.
++Program kasanı açmaz, kayıt tutmaz, mesaj göndermez. Yalnız salon saatlerini denetler. Şoförün ve ailelerin uygunluğunu sen sorarsın.
++
++## Bir haftanın sonunda neyi özlerdim?
++
++Aşağıdaki üç kısa öykü hayalî. Yalnız ilki bu klasörde çalışıyor. [Nasıl sınanacaklar?](../../RAPOR.md)
++
++### 1. Değiştirirsem ne olur?
++
++**Deniz, gönüllü atölye sorumlusu**
++
++“Cuma sabahı o veli arayınca az kalsın ‘Dört olur’ diyordum. Codex'te saati denedim. Salon beşte kapanıyor, bizse ancak altıya on kala çıkabiliyoruz. Üçü on geçe başlarsak yetişiyoruz, o da ucu ucuna.
++
++Öğlen Claude'un dünkü iş kaydına baktım. ‘Servise yazdım’ demiş. Şoförden cevap gelmemiş. Aradım, dört buçuğa söz verdi. Bu kez servis saatinden geriye gittim. **Üçe çeyrek kala** başlarsak anahtarı kapanıştan 25 dakika önce teslim edebiliyoruz. Akşam velilere buluşma saatini yazdım. Kili zaten güvenlik alacak, teslim saati yine iki.”
++
++### 2. Bunu bir kere düzelteyim
++
++**Pınar, küçük bir dükkânın sahibi**
++
++“Sabah Claude yeni kupalar için ‘İki günde elinizde’ diye yazdı. Kuryenin yerine söz veremem. ‘İki iş günü içinde kargoya veriyoruz’ diye düzelttim. Beyin ‘Kargoyla giden ürünlerde hep böyle mi yazalım?’ diye sordu. Evet dedim.
++
++Öğleden sonra Codex'te altı yeni ürünün açıklamasını hazırlattım. Altısında da kargo cümlesini olduğu gibi bıraktım. Akşam dükkândan teslim alınacak siparişin mesajına baktım. Orada kargodan söz etmiyordu.”
++
++### 3. Önce bana sor
++
++**Ozan, ilk müşteri sunumuna hazırlanan tasarımcı**
++
++“Sabah kahvemi içerken ‘Toplantıdan önce beni bir yokla’ dedim. Beyin ‘Demoyu neden bilgisayardan çalıştıracağız?’ diye sordu. ‘Daha hızlı olsun diye’ dedim. Karar notunu açınca gördüm. Müşterinin toplantı salonunda misafir ağı yokmuş.
++
++Öğlen interneti kapatıp denedim. İlk ekrandaki yazı tipleri gelmedi. Ajanla onları da bilgisayara aldık. Akşam sunumda biri ‘Niye bağlantı göndermedin?’ deyince notları açmadan anlatabildim.”
+diff --git a/bench/saat_degisti/dene.py b/bench/saat_degisti/dene.py
+new file mode 100644
+index 000000000..4bd624c5e
+--- /dev/null
++++ b/bench/saat_degisti/dene.py
+@@ -0,0 +1,136 @@
++"""Saat değişti • A single synthetic Saturday. No vault, clock, files or network."""
++import re
++import sys
++
++
++START = "Başlangıç"
++ROOM = (13 * 60, 17 * 60)
++# Five approved links. Each row is (event, reference, minutes, source).
++LINKS = (
++    ("Hazırlık", START, -45, "Ekip"),
++    ("Buluşma", START, -15, "Veliler"),
++    ("Bitiş", START, 90, "Program"),
++    ("Servis", "Bitiş", 15, "Servis"),
++    ("Anahtar", "Bitiş", 20, "Salon"),
++)
++OFFSETS = {START: 0}
++for event, reference, minutes, source in LINKS:
++    OFFSETS[event] = OFFSETS[reference] + minutes
++
++
++def plan_at(start):
++    return {name: start + delta for name, delta in OFFSETS.items()}
++
++
++ORIGINAL = plan_at(14 * 60)
++
++
++def nearest(anchor, minute, room=ROOM):
++    """Shift the room boundaries back to the first and last possible start minutes."""
++    earliest = room[0] - OFFSETS["Hazırlık"]
++    latest = room[1] - OFFSETS["Anahtar"]
++    if earliest > latest:
++        return None
++    return min(latest, max(earliest, minute - OFFSETS[anchor]))
++
++
++def clock(minute):
++    day, within = divmod(minute, 1440)
++    prefix = {-1: "önceki gün ", 0: "", 1: "ertesi gün "}[day]
++    return f"{prefix}{within // 60:02}.{within % 60:02}"
++
++
++def drafts(plan):
++    t = {name: clock(value) for name, value in plan.items()}
++    return {
++        "Servis": ("Merhaba, cumartesi atölye dönüşü için "
++                   f"{clock(ORIGINAL['Servis'])} yerine {t['Servis']} uygun olur mu?"),
++        "Ekip": (f"Merhaba, cumartesi hazırlık için {t['Hazırlık']} uygun mu? "
++                 f"Anahtar teslimi için önerim en geç {t['Anahtar']}."),
++        "Veliler": (f"Merhaba, cumartesi seramik atölyesini {t[START]}–{t['Bitiş']} "
++                    f"arasına alabilir miyiz? Buluşma için önerimiz {t['Buluşma']}."),
++    }
++
++
++def render(anchor, plan, room=ROOM):
++    rows = [f"{anchor} saati {clock(plan[anchor])} olabilir. "
++            f"Kapanışa kalan pay {room[1] - plan['Anahtar']} dk.",
++            "Önce → Sonra"]
++    for name in sorted(plan, key=plan.get):
++        rows.append(f"  {clock(ORIGINAL[name])} → {clock(plan[name])}   {name}")
++    rows += ["Kil teslimi 14.00 olarak kalıyor. Güvenlik alacak.",
++             "\nÖnce servisin yanıtını kontrol et. İş kaydı onay anlamına gelmiyor.",
++             "Üç taslak • Henüz kimseye gönderilmedi."]
++    for recipient, text in drafts(plan).items():
++        rows.append(f"\n{recipient}\n{text}")
++    return "\n".join(rows)
++
++
++def preview(anchor, minute, room=ROOM):
++    """A blocked request returns an editable suggestion, never drafts for an unchosen plan."""
++    start = nearest(anchor, minute, room)
++    if start is None:
++        return "Hazırlık, atölye ve temizlik salon saatlerine sığmıyor.", None
++    requested = minute - OFFSETS[anchor]
++    if start != requested:
++        early = requested < start
++        event, limit, boundary = (("Hazırlık", room[0], "açılış") if early else
++                                  ("Anahtar teslimi", room[1], "kapanış"))
++        actual = limit + requested - start
++        hours, minutes = divmod(abs(start - requested), 60)
++        gap = (f"{hours} sa " if hours else "") + f"{minutes} dk"
++        direction = "erken" if early else "geç"
++        best = clock(start + OFFSETS[anchor])
++        suggestion = ("servis " if anchor == "Servis" else "") + best
++        return (f"{anchor} için {clock(minute)} uygun değil. Salonun {boundary} saati {clock(limit)}.\n"
++                f"{event} {clock(actual)} olur, {gap} {direction}.\n"
++                f"En yakın uygun {anchor.lower()} saati {best}.", suggestion)
++    plan = plan_at(start)
++    if plan == ORIGINAL:
++        return "Plan değişmedi. Yeni duyuru gerekmiyor. Servisten yanıt geldi mi, kontrol et.", None
++    return render(anchor, plan, room), None
++
++
++def agenda():
++    rows = ["Cumartesi • Seramik atölyesi • Kurmaca prova",
++            "Kasa açılmaz, hiçbir şey kaydedilmez.",
++            f"\nProgram   {clock(ORIGINAL[START])}  Başlangıç"]
++    for name, ref, delta, source in LINKS:
++        rows.append(f"{source:<9} {clock(ORIGINAL[name])}  {name} ({ref.lower()} {delta:+} dk)")
++    rows.append(f"Salon     {clock(ROOM[0])}–{clock(ROOM[1])}  Sabit. Kil teslimi 14.00, güvenlik alacak.")
++    rows.append(f"İş kaydı  Ajan dün “Servise {clock(ORIGINAL['Servis'])} için yazdım” dedi.")
++    return "\n".join(rows)
++
++
++def main(args):
++    print(agenda())
++    default = "16.00"
++    if not args:
++        print("\nBaşlangıcı değiştir veya dönüşten geriye hesapla (ör. servis 16.30).")
++        print("Öneriyi denemek için Enter, çıkmak için q.")
++    while True:
++        try:
++            prompt = f"Yeni saat [{default}]" if default else "Başka bir saat [Enter ile bitir]"
++            raw = " ".join(args) if args else input(f"\n{prompt} > ")
++        except (EOFError, KeyboardInterrupt):
++            return 0
++        entry = raw.strip() or default
++        if not entry or entry.lower() == "q":
++            return 0
++        match = re.fullmatch(r"(servis\s+)?([01]?[0-9]|2[0-3])[:.]([0-5][0-9])", entry, re.I)
++        if not match:
++            print("Geçerli bir saat yaz. Örneğin 15.00 veya servis 16:30.")
++            if args:
++                return 2
++            continue
++        anchor = "Servis" if match[1] else START
++        result, suggestion = preview(anchor, int(match[2]) * 60 + int(match[3]))
++        print("\n" + result)
++        if args:
++            return 0
++        default = suggestion
++
++
++if __name__ == "__main__":
++    sys.stdout.reconfigure(encoding="utf-8")
++    raise SystemExit(main(sys.argv[1:]))
+diff --git a/bench/saat_degisti/olc.py b/bench/saat_degisti/olc.py
+new file mode 100644
+index 000000000..c5a718c8b
+--- /dev/null
++++ b/bench/saat_degisti/olc.py
+@@ -0,0 +1,50 @@
++"""Compare two input forms for the same previews. No timing of humans or Beyin."""
++from statistics import median
++from time import perf_counter_ns
++
++import dene
++
++
++def cases():
++    # Hand-transcribed agenda in minutes. 13.45 through 15.10 fit, 14.00 is unchanged.
++    paper = {"Hazırlık": 795, "Buluşma": 825, "Başlangıç": 840,
++             "Bitiş": 930, "Servis": 945, "Anahtar": 950}
++    full = []
++    for shift in range(-15, 71):
++        if shift:
++            answers = {name: old + shift for name, old in paper.items()}
++            for anchor in ("Başlangıç", "Servis"):
++                full.append((anchor, answers))
++    return full, [(anchor, fields[anchor]) for anchor, fields in full]
++
++
++def before(full):
++    return [dene.render(anchor, fields) for anchor, fields in full]
++
++
++def after(linked):
++    return [dene.preview(anchor, minute)[0] for anchor, minute in linked]
++
++
++def main():
++    full, linked = cases()
++    expected = before(full)
++    if expected != after(linked):
++        raise AssertionError("The previews differ")
++    size = sum(len(text.encode("utf-8")) for text in expected)
++    print(f"{len(full)} identical previews, {size} UTF-8 bytes per batch on each side")
++    print(f"Supplied times: {sum(len(fields) for _, fields in full)} -> {len(linked)}")
++    runs = [(before, full), (after, linked)]
++    samples = {fn: [] for fn, _ in runs}
++    for _ in range(11):
++        for fn, inputs in runs:
++            start = perf_counter_ns()
++            fn(inputs)
++            samples[fn].append((perf_counter_ns() - start) / 1_000_000)
++        runs.reverse()
++    for fn in (before, after):
++        print(f"{fn.__name__} median of 11 batches: {median(samples[fn]):.3f} ms")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_saat_degisti.py b/tests/test_saat_degisti.py
+new file mode 100644
+index 000000000..932acfd2a
+--- /dev/null
++++ b/tests/test_saat_degisti.py
+@@ -0,0 +1,134 @@
++"""Synthetic workshop only. Run with python3 -B tests/test_saat_degisti.py."""
++import io
++import sys
++import unittest
++from contextlib import redirect_stdout
++from pathlib import Path
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "saat_degisti"))
++import dene
++import olc
++sys.path.pop(0)
++
++
++class SaatDegisti(unittest.TestCase):
++    def test_late_request_needs_a_choice_before_any_draft(self):
++        text, suggestion = dene.preview("Başlangıç", 16 * 60)
++        for part in ("17.50", "17.00", "50 dk", "Salon", "15.10"):
++            self.assertIn(part, text)
++        self.assertEqual(suggestion, "15.10")
++        self.assertNotIn("Merhaba", text)
++
++    def test_assistant_can_rehearse_but_never_moves_fixed_delivery(self):
++        text, suggestion = dene.preview("Başlangıç", 15 * 60 + 10)
++        self.assertIsNone(suggestion)
++        for change in ("13.15 → 14.25", "13.45 → 14.55", "14.00 → 15.10",
++                       "15.30 → 16.40", "15.45 → 16.55", "15.50 → 17.00"):
++            self.assertIn(change, text)
++        self.assertIn("Kil teslimi 14.00", text)
++        self.assertIn("Kapanışa kalan pay 0 dk", text)
++        self.assertIn("gönderilmedi", text)
++        self.assertIn("onay", text)
++        self.assertLess(text.index("Servis\nMerhaba"), text.index("Veliler\nMerhaba"))
++        self.assertIn("15.45 yerine 16.55", text)
++        self.assertEqual(text.count("Merhaba"), 3)
++
++    def test_message_scope_and_reverse_planning(self):
++        start = dene.nearest("Servis", 16 * 60 + 30)
++        self.assertEqual(start, 14 * 60 + 45)
++        drafts = dene.drafts(dene.plan_at(start))
++        self.assertEqual(set(drafts), {"Veliler", "Ekip", "Servis"})
++        self.assertIn("14.30", drafts["Veliler"])
++        self.assertIn("14.45", drafts["Veliler"])
++        self.assertIn("16.15", drafts["Veliler"])
++        self.assertNotIn("16.30", drafts["Veliler"])
++        self.assertNotIn("14.00", drafts["Veliler"])
++        self.assertIn("16.30", drafts["Servis"])
++        self.assertNotIn("16.15", drafts["Servis"])
++        self.assertIn("14.00", drafts["Ekip"])
++        self.assertIn("16.35", drafts["Ekip"])
++        self.assertIn("en geç 16.35", drafts["Ekip"])
++        self.assertIn("Kapanışa kalan pay 25 dk", dene.preview("Servis", 990)[0])
++
++    def test_every_request_against_independently_enumerated_legal_plans(self):
++        # Hand-solved room limits, 13.45 to 15.10 inclusive. Bus follows by 105 min.
++        starts = range(825, 911)
++        for anchor, offset in (("Başlangıç", 0), ("Servis", 105)):
++            for minute in range(1440):
++                expected = min(starts, key=lambda s: abs(s + offset - minute))
++                self.assertEqual(dene.nearest(anchor, minute), expected, (anchor, minute))
++                if expected + offset != minute:
++                    text, suggestion = dene.preview(anchor, minute)
++                    h, m = divmod(expected + offset, 60)
++                    prefix = "servis " if offset else ""
++                    self.assertEqual(suggestion, f"{prefix}{h:02}.{m:02}")
++                    self.assertNotIn("Merhaba", text)
++
++    def test_benchmark_compares_the_same_output_and_counts_supplied_values(self):
++        full, linked = olc.cases()
++        self.assertEqual(len(full), 170)
++        self.assertEqual(sum(len(row) for _, row in full), 1020)
++        self.assertEqual(len(linked), 170)
++        self.assertEqual(olc.before(full), olc.after(linked))
++        self.assertTrue(all(isinstance(value, int) for _, value in linked))
++
++    def test_boundary_and_no_solution_when_the_room_is_too_small(self):
++        self.assertEqual(dene.nearest("Başlangıç", 840, (780, 935)), 825)
++        self.assertIsNone(dene.nearest("Başlangıç", 840, (780, 934)))
++        text, suggestion = dene.preview("Servis", 1, (780, 934))
++        self.assertIsNone(suggestion)
++        self.assertIn("sığmıyor", text)
++        self.assertNotIn("Merhaba", text)
++
++    def test_early_bus_keeps_its_anchor_and_rolls_back_to_the_previous_day(self):
++        text, suggestion = dene.preview("Servis", 15)
++        self.assertEqual(suggestion, "servis 15.30")
++        self.assertIn("önceki gün 21.45", text)
++        self.assertIn("15 sa 15 dk erken", text)
++        self.assertIn("13.00", text)
++        self.assertNotIn("Merhaba", text)
++
++    def test_to_the_next_day_and_back_unchanged(self):
++        text, _ = dene.preview("Başlangıç", 23 * 60 + 59)
++        self.assertIn("ertesi gün 01.49", text)
++        for anchor, minute in (("Başlangıç", 840), ("Servis", 945)):
++            text, suggestion = dene.preview(anchor, minute)
++            self.assertIn("değişmedi", text)
++            self.assertIn("Servisten yanıt", text)
++            self.assertIsNone(suggestion)
++            self.assertNotIn("Merhaba", text)
++
++    def run_cli(self, args, answers=()):
++        output = io.StringIO()
++        with redirect_stdout(output), patch("builtins.input", side_effect=answers):
++            code = dene.main(args)
++        return code, output.getvalue()
++
++    def test_interactive_accept_or_counterpropose(self):
++        status, output = self.run_cli([], ["", "", "q"])
++        self.assertEqual(status, 0)
++        self.assertLess(output.index("50 dk"), output.index("Merhaba"))
++        self.assertIn("14.00 → 15.10", output)
++        status, output = self.run_cli([], ["24:00", "16.00", "servis 16:30", "q"])
++        self.assertEqual(status, 0)
++        self.assertIn("Geçerli", output)
++        self.assertIn("14.00 → 14.45", output)
++        self.assertNotIn("14.00 → 15.10", output)
++
++    def test_noninteractive_input_and_exit(self):
++        for bus in ("servis", "SERVİS", "SERVIS"):
++            output = self.run_cli([bus, "16:30"])[1]
++            self.assertIn("14.00 → 14.45", output)
++            self.assertIn("İş kaydı", output)
++            self.assertIn("15.45", output)
++        for args in (["13.60"], ["dün"], ["servis"], ["20.00", "21.00"]):
++            code, output = self.run_cli(args)
++            self.assertEqual(code, 2)
++            self.assertNotIn("Merhaba", output)
++        self.assertEqual(self.run_cli([], [EOFError])[0], 0)
++        self.assertEqual(self.run_cli([], ["15.10", ""])[0], 0)
++
++
++if __name__ == "__main__":
++    unittest.main()

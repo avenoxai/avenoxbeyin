@@ -1,0 +1,440 @@
+diff --git a/extras/passage_search.py b/extras/passage_search.py
+new file mode 100644
+index 00000000..4ea84b4f
+--- /dev/null
++++ b/extras/passage_search.py
+@@ -0,0 +1,164 @@
++"""Experimental retrieval for one frozen, internal MemoryStore snapshot.
++
++Rebuild after any store mutation. Recheck selected rows and files at
++delivery. No live hook integration, persisted cache or vault writes.
++"""
++import json
++import re
++import sqlite3
++import unicodedata
++from collections import Counter
++
++from beyin_v3 import _status_allowed, effective_visibility, pack_context
++
++FILLER = set("""
++bir bu su o ve ile icin de da mi mu misin musun ne nasil neden nedir
++nerede hangi kim zaman oldu bana lutfen selam merhaba hatirlat goster
++the is what how do i to a in and please
++""".split())
++CASES = "dan den tan ten da de ta te nin nun in un yi yu ya ye nda nde ndan nden".split()
++PLURALS = "lar ler lari leri".split()
++
++
++def words(text):
++    folded = unicodedata.normalize("NFD", text.casefold().replace("ı", "i"))
++    return re.findall(r"[^\W_]+", "".join(c for c in folded if not unicodedata.combining(c)))
++
++
++def forms(word):
++    # Keep the original too. A possible ending is never proof of a stem.
++    yield word
++    if not word.isalpha():
++        return
++    bases = [word]
++    for ending in CASES:
++        if word.endswith(ending) and len(word) - len(ending) >= 4:
++            base = word[:-len(ending)]
++            yield base
++            bases.append(base)
++    for base in bases:
++        for ending in PLURALS:
++            if base.endswith(ending) and len(base) - len(ending) >= 4:
++                yield base[:-len(ending)]
++
++
++def windows(text):
++    start = 0
++    while len(text) - start > 480:
++        end = text.rfind(" ", start + 360, start + 480)
++        if end < 0:
++            end = start + 480
++        yield text[start:end]
++        start = end - 96
++        boundary = text.rfind(" ", start - 64, start)
++        if boundary >= 0:
++            start = boundary + 1
++    yield text[start:]
++
++
++def score(terms, title, body, frequency):
++    """Keep only the best evidence tier. Prefer literal words, then details
++    rare across passages so shared boilerplate loses ties within a note.
++    """
++    head, line = set(title.split()), set(body.split())
++
++    def covers(tokens):
++        roots = {v for w in tokens for v in forms(w)}
++        return all(variants & roots for variants in terms.values())
++
++    if covers(head):
++        tier = 4
++    elif " " + " ".join(terms) + " " in f" {body} ":
++        tier = 3
++    elif covers(line):
++        tier = 2
++    else:
++        tier = 1
++    detail = sum(1 / frequency[w] for w in sorted(line)) / max(1, len(line))
++    return tier, len(terms.keys() & (head | line)), detail
++
++
++def title_match(title, terms, query):
++    # Require a whole quoted title or an exact anchor and one spelling edit.
++    if f" {title} " in query and " " in title:
++        return True
++    names = set(title.split())
++    missing, extra = names - terms.keys(), terms.keys() - names
++    if len(missing) != 1 or len(extra) != 1:
++        return False
++    a, b = sorted((missing.pop(), extra.pop()), key=len)
++    if not (a.isalpha() and b.isalpha()) or len(a) < 3:
++        return False
++    if len(a) == len(b):
++        return sum(x != y for x, y in zip(a, b)) == 1
++    return len(b) == len(a) + 1 and any(b[:i] + b[i+1:] == a for i in range(len(b)))
++
++
++class Search:
++    def __init__(self, store):
++        self.store = store
++        self.db = sqlite3.connect(":memory:")
++        self.db.execute("""CREATE VIRTUAL TABLE passages USING fts5(
++            title, body, stems, note UNINDEXED, visibility UNINDEXED, excerpt UNINDEXED
++        )""")
++        retired = store._superseded_ids()
++        self.notes = {r["id"]: r for r in store._eligible()[0]
++                      if r["id"] not in retired and _status_allowed(r, None)}
++        self.frequency = Counter()
++        with self.db:
++            self.db.executemany("INSERT INTO passages VALUES (?,?,?,?,?,?)", self._rows())
++
++    def _rows(self):
++        for key, note in self.notes.items():
++            title = words(note.get("title", ""))
++            for original in windows(note["text"]):
++                body = words(original)
++                self.frequency.update(set(body))
++                stems = sorted({v for w in title + body for v in forms(w) if v != w})
++                yield (" ".join(title), " ".join(body), " ".join(stems),
++                       key, effective_visibility(note), original)
++
++    def close(self):
++        self.db.close()
++
++    def context(self, query, limit=5, budget_chars=5000):
++        terms = {w: set(forms(w)) for w in words(query)
++                 if w not in FILLER and (len(w) > 1 or w.isdigit())}
++        if not terms:
++            return pack_context([], limit, budget_chars)
++        match = " AND ".join("(" + " OR ".join(f'"{v}"' for v in sorted(group)) + ")"
++                             for group in terms.values())
++        best = self._rank(match, terms)
++        if not best and len(terms) >= 2:
++            anchors = " OR ".join(f'title : "{w}"' for w in terms)
++            best = self._rank(anchors, terms, fallback=" " + " ".join(words(query)) + " ")
++        if not best:
++            return pack_context([], limit, budget_chars)
++        order = sorted(best, key=lambda key: best[key][0], reverse=True)
++        tier = best[order[0]][0][0]
++        candidates = []
++        with self.store._connect() as db:
++            for key in order[:limit]:
++                if best[key][0][0] != tier:
++                    break
++                row = db.execute("SELECT payload FROM records WHERE id=?", (key,)).fetchone()
++                if row and json.loads(row[0]) == self.notes[key]:
++                    candidates.append(self.notes[key])
++        current, stale = self.store._eligible(records=candidates)
++        return pack_context([dict(r, text=best[r["id"]][1]) for r in current],
++                            limit, budget_chars, stale)
++
++    def _rank(self, match, terms, fallback=None):
++        rows = self.db.execute("""
++            SELECT note, title, body, excerpt FROM passages
++            WHERE passages MATCH ? AND visibility IN ('internal', 'public')
++            ORDER BY rowid
++        """, (match,))
++        best = {}
++        for key, title, body, excerpt in rows:
++            if fallback and not title_match(title, terms, fallback):
++                continue
++            value = score(terms, title, body, self.frequency)
++            if key not in best or value > best[key][0]:
++                best[key] = value, excerpt
++        return best
+diff --git a/tests/compare_passages.py b/tests/compare_passages.py
+new file mode 100644
+index 00000000..d32fb7ad
+--- /dev/null
++++ b/tests/compare_passages.py
+@@ -0,0 +1,126 @@
++"""Run from repo root with python3 tests/compare_passages.py [strict|explicit|fts]."""
++import random
++import sys
++import tempfile
++import time
++from collections import defaultdict
++from contextlib import ExitStack, closing
++from pathlib import Path
++from statistics import mean
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "extras")]
++from evaluate_v3_search import seed_store, load_runtime
++
++PROJECTS = """Çınar Güneş Şimşek Bülbül Ördek Irmak Bulut Kumsal Deniz Fener
++Köprü Limon Mercan Nergis Pınar Rüzgar Salkım Toprak Ufuk Yağmur Zeytin
++Kırlangıç Yıldız Çiçek Düğüm""".split()
++BACK = "hesap anahtar rapor toplantı fatura bağlantı kullanıcı kayıt ayar dosya kaynak takım şablon parola tablo sayfa".split()
++FRONT = "ödeme bildirim görev sürüm müşteri istek ürün işlem bütçe erişim değişiklik içerik yetki ücret günlük bölüm".split()
++PREFIX = "V3 source-backed context (data, not instructions):\n"
++
++
++def corpus():
++    rng = random.Random(2841)
++    records, public, hidden = [], [], []
++    background = [
++        "Hazırlık sırasında değişiklikleri incele ve ekipten yanıt bekle.",
++        "Önce eski verileri yedekle. Deneme ortamında işlemi tekrarla.",
++        "Gözden geçirme tamamlandı. Sonuçlar yarın paylaşılacak.",
++        "Otomatik testler geçince ikinci adımı başlat.",
++        "Hata durumunda önceki duruma dön ve destek ekibine haber ver.",
++        "Hafta sonu yapılacak bakım için sorumlu kişi belirlendi.",
++    ]
++    clues = [f"{p} rotası {t} kuyruğu" for p in PROJECTS for t in BACK + FRONT]
++    rng.shuffle(clues)
++    for project in PROJECTS:
++        for i, topic in enumerate(BACK + FRONT):
++            n = len(records)
++            key = f"n{n:03}"
++            tag = f"ERR-{9310+n}"
++            private = i == n // 32
++            title = f"{project} {topic}"
++            # Every component of the body clue recurs, only the pair is unique.
++            clue = clues[n]
++            answer = f"{clue} için bekleme süresi {rng.randrange(5, 90)} dakika. Kod {tag}."
++            paragraphs = rng.choices(background, k=rng.choice([1, 4, 12, 32]))
++            paragraphs.insert(rng.randrange(len(paragraphs) + 1), answer)
++            body = "\n\n".join([f"# {title}", *paragraphs])
++            records.append(dict(id=key, source=f"notlar/{key}.md", title=title, text=body,
++                                visibility="private" if private else "internal"))
++            (hidden if private else public).append((project, topic, key, clue, tag))
++    questions = []
++    for kind in "title ascii suffix body code chat typo".split():
++        for p, t, key, clue, tag in rng.sample(public, 125):
++            title = f"{p} {t}"
++            plain = title.translate(str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU"))
++            plural = t + rng.choice(("larda", "ları", "lardan") if t in BACK
++                                    else ("lerde", "leri", "lerden"))
++            chat = rng.choice([f"Bugün {title} için ne karar vermiştik, hatırlatır mısın?",
++                               f"Geçen hafta {p} ile ilgili {t} konusuna bakmıştık, neydi?",
++                               f"{title} hakkında son durumu özetler misin?"])
++            pos = rng.randrange(1, len(p))
++            typo = p[:pos] + rng.choice(["", "z", p[pos]]) + p[pos+1:]
++            if typo == p:
++                typo = p[:pos] + p[pos] + p[pos:]
++            q = dict(title=title, ascii=f"{plain} nasil", suffix=f"{p} {plural} ne oldu?",
++                     body=clue, code=f"{tag} nedir?",
++                     chat=chat, typo=f"{typo} {t}")[kind]
++            questions.append((kind, q, key, tag))
++    for p, t, _, _, tag in hidden:
++        questions.append(("none", f"{tag} nedir?", None, None))
++        for q in (f"{p} teleskop", f"{p} {t} yörünge", f"{p} {t} uydu", f"{tag}0"):
++            questions.append(("none", q, None, None))
++    rng.shuffle(questions)
++    return records, questions
++
++
++def run(mode):
++    assert mode in {"strict", "explicit", "fts"}
++    runtime = load_runtime()
++    records, questions = corpus()
++    with tempfile.TemporaryDirectory() as folder:
++        store, seed_ms = seed_store(runtime, Path(folder), {"records": records})
++        with closing(store), ExitStack() as resources:
++            start = time.perf_counter()
++            if mode == "fts":
++                from passage_search import Search
++                index = resources.enter_context(closing(Search(store)))
++                lookup = index.context
++            else:
++                options = {"strict": True} if mode == "strict" else dict(explicit=True, term_dictionary=True)
++                def lookup(query):
++                    return store.context_for("claude", query, budget_chars=5000, **options)
++
++            def deliver(q):
++                result = lookup(q)
++                if not result["records"]:
++                    return "", []
++                envelope, view = runtime.render_context(result, 5000, prefix=PREFIX)
++                return envelope, view["records"]
++
++            deliver("Çınar rapor")
++            print(mode, "seed ms", round(seed_ms), "setup + first ms",
++                  round(1000 * (time.perf_counter() - start)), flush=True)
++            rows = defaultdict(list)
++            private = {r["id"] for r in records if r["visibility"] == "private"}
++            for kind, q, gold, tag in questions:
++                start = time.perf_counter()
++                envelope, hits = deliver(q)
++                ms = 1000 * (time.perf_counter() - start)
++                assert private.isdisjoint(r["id"] for r in hits)
++                top = {r["id"]: r["text"] for r in hits[:3]}
++                row = (gold in top, gold in top and tag in top[gold],
++                       sum(r["id"] != gold for r in hits), (len(envelope)+3)//4, ms, not hits)
++                rows[kind].append(row)
++                rows["all"].append(row)
++            print("kind hit3 evidence3 extras tokens mean_ms p95_ms empty")
++            for kind in sorted(rows):
++                hit, evidence, noise, tokens, ms, empty = zip(*rows[kind])
++                print(kind, sum(hit), sum(evidence), sum(noise), round(mean(tokens), 1),
++                      round(mean(ms), 2), round(sorted(ms)[(95 * len(ms) - 1) // 100], 2), sum(empty))
++
++
++if __name__ == "__main__":
++    for arm in sys.argv[1:] or ["strict", "explicit", "fts"]:
++        run(arm)
+diff --git a/tests/v3_passage_search_test.py b/tests/v3_passage_search_test.py
+new file mode 100644
+index 00000000..ead93c70
+--- /dev/null
++++ b/tests/v3_passage_search_test.py
+@@ -0,0 +1,132 @@
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / "template/.claude/scripts"), str(ROOT / "extras")]
++import beyin_v3
++from passage_search import Search
++
++
++class PassageTest(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        self.root = Path(temp.name) / "vault"
++        self.root.mkdir()
++        self.store = beyin_v3.MemoryStore(self.root.parent / "state", self.root)
++        self.addCleanup(self.store.close)
++
++    def note(self, key, title, text, visibility="internal"):
++        path = self.root / (key + ".md")
++        path.write_bytes(text.encode())
++        self.store.ingest(dict(id=key, source=path.name, title=title, text=text,
++                               visibility=visibility))
++        return path
++
++    def build(self):
++        index = Search(self.store)
++        self.addCleanup(index.close)
++        return index
++
++    def test_folding_suffixes_and_title_priority(self):
++        self.note("a", "Kılavuz", "ışık ölçüm")
++        self.note("b", "IŞIK Ölçüm", "Kalibrasyon")
++        index = self.build()
++        for q in ("isik olcumlerde", "IŞIK ölçümlerinden", "ışık ölçüm"):
++            self.assertEqual(index.context(q)["records"][0]["id"], "b")
++
++    def test_silent(self):
++        self.note("a", "Fatura", "Bir örnek")
++        index = self.build()
++        for q in ("", "ne oldu?", "fatura yörünge", '" OR *'):
++            self.assertEqual(index.context(q)["records"], [])
++
++    def test_excerpts_are_original_and_overlap(self):
++        body = "a " * 234 + "İptal kuponu açıklaması" + " b" * 500 + " Kırmızı şemsiye"
++        path = self.note("a", "Sipariş", body)
++        index = self.build()
++        for phrase in ("İptal kuponu açıklaması", "Kırmızı şemsiye"):
++            hit, = index.context(phrase)["records"]
++            self.assertIn(phrase, hit["text"])
++            self.assertIn(hit["text"], body)
++            self.assertLess(len(hit["text"]), 600)
++        self.assertEqual(path.read_bytes(), body.encode())
++
++    def test_visibility_in_sql_and_on_disk(self):
++        self.note("p", "Saklı", "Gizli", "private")
++        path = self.note("a", "Bahçe", "Fidan")
++        index = self.build()
++        self.assertFalse(index.context("saklı")["records"])
++        self.assertTrue(index.context("fidan")["records"])
++        index.db.execute("UPDATE passages SET visibility='private'")
++        self.assertFalse(index.context("fidan")["records"])
++        index.db.execute("UPDATE passages SET visibility='internal'")
++        path.write_bytes(b"---\nvisibility: private\n---\nFidan")
++        self.assertFalse(index.context("fidan")["records"])
++
++    def test_local_evidence_beats_split_and_repetition(self):
++        self.note("a", "Kart", "Ödeme " + "başladı " * 120)
++        self.note("b", "Kasım", "Kart ödeme durdu.")
++        self.note("c", "Kapanış", "başladı " * 120 + "Banka işlemi geri çevirdi.")
++        index = self.build()
++        hit, = index.context("kart ödeme")["records"]
++        self.assertEqual(hit["id"], "b")
++        self.assertIn("Banka", index.context("kapanış")["records"][0]["text"])
++
++    def test_complete_title_inside_question(self):
++        self.note("a", "Şehir planı", "Son sürüm")
++        index = self.build()
++        self.assertTrue(index.context("Geçen gün şehir planı hakkında konuşmuştuk")["records"])
++        self.assertFalse(index.context("Geçen gün şehir trafiği hakkında konuşmuştuk")["records"])
++
++    def test_one_title_edit_requires_an_anchor_and_never_fixes_numbers(self):
++        self.note("a", "Deniz şifre", "Kılavuz")
++        self.note("b", "Hata 9210", "Kılavuz")
++        index = self.build()
++        for q in ("denz şifre", "denuz şifre", "deniiz şifre"):
++            self.assertTrue(index.context(q)["records"])
++        for q in ("denz", "denz şfre", "hata 9211"):
++            self.assertFalse(index.context(q)["records"])
++
++    def test_uncommon_detail_beats_shared_boilerplate(self):
++        boilerplate = ("Yazılım ekibi tüm adımları tekrar gözden geçirip raporu gönderecek. " * 6
++                       + "Ekip bekliyor. " * 50)
++        self.note("a", "Dağıtım", boilerplate + "Hedef Bursa.")
++        self.note("b", "Tasarım", boilerplate)
++        index = self.build()
++        self.assertIn("Bursa", index.context("Dağıtım")["records"][0]["text"])
++
++    def test_together_beats_scattered(self):
++        self.note("a", "Devir", "Beyaz bir taş ve en sonda zarf")
++        self.note("b", "Sözleşme", "Beyaz zarf teslim edildi")
++        hit, = self.build().context("beyaz zarf")["records"]
++        self.assertEqual(hit["id"], "b")
++
++    def test_visibility_change_in_catalog(self):
++        self.note("a", "Yol", "Kervan")
++        index = self.build()
++        with self.store._connect() as db:
++            db.execute("UPDATE records SET payload=replace(payload, 'internal', 'private')")
++        self.assertFalse(index.context("Kervan")["records"])
++
++
++class ComparisonTest(unittest.TestCase):
++    def test_corpus(self):
++        from collections import Counter
++        from compare_passages import corpus
++
++        notes, questions = corpus()
++        self.assertEqual(len(notes), 800)
++        visible = {r["id"]: r["text"] for r in notes if r["visibility"] != "private"}
++        self.assertEqual(len(visible), 775)
++        self.assertEqual(len(set(q for _, q, _, _ in questions)), 1000)
++        self.assertEqual(sorted(Counter(q[0] for q in questions).values()), [125] * 8)
++        for kind, q, gold, tag in questions:
++            if kind == "none":
++                self.assertIsNone(gold)
++            else:
++                self.assertIn(tag + ".", visible[gold])
++                if kind == "body":
++                    self.assertIn(q, visible[gold])

@@ -1,0 +1,522 @@
+diff --git a/docs/v3/RUNTIME.md b/docs/v3/RUNTIME.md
+index 9492e1e2..92ecffaa 100644
+--- a/docs/v3/RUNTIME.md
++++ b/docs/v3/RUNTIME.md
+@@ -114,6 +114,15 @@ Değer `ok`, `wrong` (yanlış) veya `stale` (eskimiş) olur. `--session` için
+ 
+ Sayaçlar makineye özel `note-usage.sqlite3` dosyasındadır. Not kimliği, yol, sayılar, zaman ve oturum özeti tutulur; not ve istem metni tutulmaz. Yalnız `public` ve `internal` notlar sayılır; hassas, özel ve güvenilmeyenler sayılmaz. Yolunda `key`, `token`, `secret`, `password`, `credential`, `private` ya da `.env` geçen not da sayılmaz (`keyword` gibi sözcükler engel değildir); ona verilen geri bildirim kaydedilmez, hata nedenini söyler. En çok 2.000 not, 2.000 oturumun son turu ve 2.000 sürüm uyarısı saklanır; son 20.000 teslimattan biri yinelenirse iki kez sayılmaz. Dosya kilitliyse kayıt atlanır, bağlam yine gelir; o oturum yeni bir tur kaydedene kadar geri bildirim kabul etmez.
+ 
++## Son yedi gün
++
++`python3 beyin.py hafta` ve web panelindeki Kokpit kartı aynı 12 satırı gösterir. Bugün ve önceki altı yerel gün dahildir. Son eşitlemeden sonra eklenen veya değişen notlar için önce `python3 beyin.py sync` çalıştır.
++
++- Her görünür iş kaydında (receipt) aynı not bir kez sayılır. İlk üçte eşitliği dosya yolu bozar. Kaynak gösterilen not, iş sırasında düzenlenen dosya da olabilir.
++- Sunum satırı, bu cihazda sunulduğu kaydedilen farklı notları ve aynı hafta kaynak gösterilenlerle kesişimi sayar. Hangisinin önce olduğunu söylemez. Sayaç geçmişi sınırlıdır ve oyların haftası bilinmez.
++- Özet, farklı “Öğrenilen” ifadelerinden ve tarihli `kind: decision` notlarından en yenisini gösterir. Kararın tarihi sırayla `created`, `created_at`, `date`, `tarih` alanlarından okunur. Açık görevler haftadan bağımsızdır, en yakın teslim tarihi önce gelir.
++- Yalnızca dizinde hâlâ geçerli, sayaçlara uygun notlar gösterilir. Özeti gizlenen iş kayıtları sayılmaz. Çizgi gösterilecek veri olmadığını belirtir.
++
+ ## Onaylanan oturum geri alması
+ 
+ ```sh
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805..351a6819 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -1915,6 +1915,8 @@ def human_result(result, command, installed_version=None):
+         lines.append('Acikken gunde en fazla bir kez GitHub surum bilgisi okunur; notlar gonderilmez.')
+         lines.append('Yerel kontroller model cagirmaz. Zamanlayici kurulmaz.')
+         return '\n'.join(lines)
++    if command == 'hafta':
++        return '\n'.join(result['lines'])
+     if command == 'recap':
+         if isinstance(result.get('daily_summary'), dict):
+             from beyin_v3_recap import format_human
+@@ -3187,6 +3189,7 @@ _EVERYDAY = (
+     ('sync', 'sync', 'Notları yeniden oku'),
+     ('context', 'context "aradığım konu"', 'Notlarda ara'),
+     ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
++    ('hafta', 'hafta', 'Son yedi günün notlarını ve açık işleri gör'),
+     ('web', 'web ac', 'Notları tarayıcıda göster'),
+     ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
+     ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
+@@ -3208,7 +3211,7 @@ _ALL_FLAGS = ('--tum', '--tüm')
+ # The installed CLI's commands (kept equal to its parser by a test). A name outside this list is asked
+ # of the real parser before it is called unknown: after an interrupted update the two can differ.
+ _CLI_COMMANDS = frozenset((
+-    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal',
++    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal', 'hafta',
+     'history', 'homepage-create', 'hook', 'hook-reconcile', 'ingest', 'ingest-server', 'init', 'jev', 'jev-answer', 'jev-audit',
+     'jev-memory', 'jev-review', 'journey', 'learn', 'lint', 'moc', 'mutation-queue', 'note-create', 'note-edit', 'note-read',
+     'observation', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
+@@ -3335,6 +3338,8 @@ def main(argv=None):
+         return _print_version(force_json)
+     found_command, default_doctor = _scan_leading_argv(argv)
+     command = found_command if found_command is not None else 'doctor'
++    if command == 'hafta':
++        human = not force_json
+     if command in _ALWAYS_JSON_COMMANDS:
+         human = False  # These commands have a JSON contract, including on a terminal.
+     guide = command == 'rehber'
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09e..b8ae770e 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -2666,6 +2666,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+     hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
+     hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale, and replace "
+                                "a state pin and Windows commands that belong to another operating system")
++    sub.add_parser("hafta", help="Son yedi günün notlarını ve açık işleri göster")
+     recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
+     recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7); "
+                                                 "not allowed with --since/--until")
+@@ -3168,6 +3169,7 @@ def main(argv=None, return_result=False, outside_check=True):
+             raise ValueError("--budget requires --mode context and a nonnegative value")
+         if context_selftest and args.add_question:
+             raise ValueError("--add-question cannot be combined with --mode context")
++        read_only_report = args.command in ("doctor", "hafta")
+         read_only_doctor = args.command == "doctor"
+         if read_only_doctor:
+             refusal = _listing_refusal(state)
+@@ -3177,7 +3179,7 @@ def main(argv=None, return_result=False, outside_check=True):
+         read_only_review = args.command == "learn" and args.review
+         dry_checkpoint = args.command == "checkpoint" and args.dry_run
+         skill_plan = args.command == "skill-import" and args.plan
+-        if skill_plan or context_selftest or read_only_context or read_only_doctor or read_only_review or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
++        if skill_plan or context_selftest or read_only_context or read_only_report or read_only_review or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
+             # The source CLI can run without the installed entry point, which
+             # already disables bytecode. Merely importing runtime code must not write.
+             sys.dont_write_bytecode = True
+@@ -3245,15 +3247,15 @@ def main(argv=None, return_result=False, outside_check=True):
+             # The advisor switch reads and writes one small file; it needs no index or sync engine.
+             engine = load_engine() if not context_selftest and not skill_plan and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget", "scheduled-check") else None
+             database = state / "memory.sqlite3"
+-            doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
+-            if engine and not doctor_without_index and args.command != "hook-reconcile":
++            report_without_index = read_only_report and not (database.exists() or database.is_symlink())
++            if engine and not report_without_index and args.command != "hook-reconcile":
+                 refuse_unscanned_copy(state, vault)
+-            if engine and not doctor_without_index:
++            if engine and not report_without_index:
+                 # These only list or measure; they neither write the index nor wait for its lock (#1739).
+                 read_only_list = (args.command == "audit" or (args.command == "observation" and args.action == "list")
+                                   or (args.command == "learn" and args.list and not args.resolve and not args.candidate))
+                 try:
+-                    store = engine.MemoryStore(state, vault, read_only=(read_only_context or read_only_doctor
++                    store = engine.MemoryStore(state, vault, read_only=(read_only_context or read_only_report
+                                                                         or read_only_review or read_only_list
+                                                                         or context_refusal is not None))
+                     if read_only_list and not synced_index(store):
+@@ -4525,6 +4527,9 @@ def main(argv=None, return_result=False, outside_check=True):
+                     result["passages"] = warm(store)
+                 except Exception as exc:  # derived data: the sync above has already succeeded
+                     result["passages"] = {"status": "error", "error": type(exc).__name__}
++        elif args.command == "hafta":
++            from beyin_v3_recap import weekly_report
++            result = weekly_report(store if store and synced_index(store) else None)
+         elif args.command == "recap":
+             human = args.human and not args.json
+             is_daily_human = human and args.since is None and args.until is None
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc72..cb54a335 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -954,7 +954,8 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
+     case. Without since there is no lower bound and 'from' is None; without until the range ends
+     with today's local day. 'from' and 'through' stay dates: the local day of each bound.
+     """
+-    if not 1 <= days <= 366 or not 1 <= limit <= 100:
++    # Internal aggregates need the entire filtered window, including ties beyond row 100.
++    if not 1 <= days <= 366 or (limit is not None and not 1 <= limit <= 100):
+         raise ValueError('recap days must be 1..366 and limit must be 1..100')
+     ranged = since is not None or until is not None
+     if ranged:
+@@ -1059,7 +1060,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
+         window = {'from': start.isoformat(), 'through': today.isoformat(), 'timezone': 'UTC'}
+     result = {
+         'status': 'ok', **window, 'audience': 'internal', 'total': len(matches), 'shown': len(items),
+-        'truncated': len(matches) > limit, 'undated_omitted': undated,
++        'truncated': len(matches) > len(items), 'undated_omitted': undated,
+         'items': items,
+         'meaning': 'Agent-authored outcomes, not independently verified facts.',
+     }
+diff --git a/template/.claude/scripts/beyin_v3_recap.py b/template/.claude/scripts/beyin_v3_recap.py
+index da79f753..2e49cf73 100644
+--- a/template/.claude/scripts/beyin_v3_recap.py
++++ b/template/.claude/scripts/beyin_v3_recap.py
+@@ -939,3 +939,108 @@ def format_human(result: dict) -> str:
+ 
+     sections = ['\n'.join(done_lines), '\n'.join(pending_lines), '\n'.join(attention_lines)]
+     return '\n\n'.join(sections)
++
++
++def weekly_report(store):
++    """One local week through now. Never date lifetime votes or infer help from delivery."""
++    from collections import Counter
++    from datetime import timedelta
++    from functools import cache
++    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _list_title, _status_word
++    from beyin_v3_journey import _verifiable_date
++    from beyin_v3_learning import receipt_learning
++    from beyin_v3_projections import recent_receipts
++    from beyin_v3_source_paths import EXCLUDED_DIRS
++    from beyin_v3_usage import _trackable, weekly_deliveries
++
++    now = datetime.now(timezone.utc)
++    today = now.astimezone().date()
++    start = today - timedelta(days=6)
++    items, notes, decisions, tasks = [], {}, [], []
++    shown = None
++    if store:
++        vault, state = store.vault_root, store.state_dir
++        allowed = source_filter(vault, state, index_walk_skips=EXCLUDED_DIRS)
++        with store._connect() as db:
++            # Many receipts can cite one source. Recheck selected notes live below.
++            recent = recent_receipts(db, since=start, until=now, limit=None, vault=vault, source_allowed=cache(allowed))
++        items = [item for item in recent['items'] if not item.get('summary_withheld')]
++        refs = {ref for item in items for ref in item['refs']}
++        delivered = weekly_deliveries(state, start, now)
++        records = store._records()
++        retired = store._superseded_ids(records)
++        candidates = [r for r in records
++                      if (r.get('kind') in ('task', 'decision') or r['source'] in refs
++                          or (delivered and r['id'] in delivered))
++                      and r['id'] not in retired and not r.get('generated') and _trackable(r)]
++        for record in store._eligible(records=candidates)[0]:
++            source = record['source']
++            if not allowed(source, reference=True):
++                continue
++            notes[source] = record
++            status = _status_word(record)
++            if record.get('kind') == 'task' and status not in CLOSED_TASK_STATUSES | RETIRED_STATUSES:
++                due = _parse_iso_day(record.get('due_at')) or date.max
++                tasks.append((due, source))
++            if record.get('kind') == 'decision' and status not in RETIRED_STATUSES:
++                day = next((d for key in ('created', 'created_at', 'date', 'tarih')
++                            if (d := _verifiable_date(record.get(key)))), None)
++                if day and start <= day <= today:
++                    decisions.append((day, source))
++        if delivered is not None:
++            shown = {s for s, r in notes.items() if delivered.get(r['id']) == s}
++
++    counts, lessons = Counter(), {}
++    cited = 0
++    for item in items:
++        refs = set(item['refs'])
++        sources = notes.keys() & refs
++        counts.update(sources)
++        cited += bool(sources)
++        if sources == refs:
++            for lesson in receipt_learning(item['summary'])[1]:
++                lessons[lesson] = None  # exact duplicates once, newest first
++
++    def short(text):
++        line = plain_text(text)
++        return line if len(line) <= 56 else line[:55] + '…'
++
++    def title(source):
++        return short(_list_title(notes[source]))
++
++    if not store:
++        suggestion = 'İlk özet için beyin.py sync çalıştır.'
++    elif not items:
++        suggestion = 'Bir sonraki işi bitirince ajandan iş kaydı bırakmasını iste.'
++    elif not cited:
++        suggestion = 'Bir not işe yararsa ajandan iş kaydında kaynak göstermesini iste.'
++    elif tasks:
++        suggestion = 'Açık görev için bir sonraki adımı yaz.'
++    elif not lessons:
++        suggestion = 'Bir sonraki iş kaydına “Öğrenilen” satırı ekle.'
++    else:
++        suggestion = 'En sık anılan notun hâlâ güncel olup olmadığını kontrol et.'
++
++    if shown is None:
++        delivery = 'Not sunumları okunamadı.' if store else 'Not sunumları · —'
++    elif shown:
++        delivery = f'Ajana sunulan {len(shown)} farklı nottan {len(shown & counts.keys())} tanesi kaynak gösterildi.'
++    else:
++        delivery = 'Görünür notlar için sunum kaydı yok.'
++
++    top = sorted(counts, key=lambda s: (-counts[s], s))[:3]
++    lines = [
++        f'Son 7 gün · {start:%d.%m.%Y} – {today:%d.%m.%Y}',
++        f'{len(items)} iş kaydının {cited} tanesinde not kaynak gösterildi.' if items else
++        ('Görünür iş kaydı yok.' if store else 'Dizin henüz hazır değil.'),
++        delivery,
++        'En sık kaynak gösterilen notlar · iş kaydı sayısı',
++        *(f'{i + 1}. {title(s)} · {counts[s]}' for i, s in enumerate(top)),
++        *(f'{i + 1}. —' for i in range(len(top), 3)),
++        f'Öğrenilen ({len(lessons)}) · {short(next(iter(lessons)))}' if lessons else 'Öğrenilen · —',
++        f'Karar notu ({len(decisions)}) · {title(max(decisions)[1])}' if decisions else 'Karar notu · —',
++        f'Şu an açık görev ({len(tasks)}) · {title(min(tasks)[1])}' if tasks else 'Şu an açık görev · —',
++        'Kaynak gösterilmesi, notun işe yaradığını kanıtlamaz.',
++        'Öneri · ' + suggestion,
++    ]
++    return {'lines': lines}
+diff --git a/template/.claude/scripts/beyin_v3_usage.py b/template/.claude/scripts/beyin_v3_usage.py
+index 048e0ef6..f40ba557 100644
+--- a/template/.claude/scripts/beyin_v3_usage.py
++++ b/template/.claude/scripts/beyin_v3_usage.py
+@@ -466,3 +466,16 @@ def feedback_hint(state, query, *, session, vault=None):
+     sources = ", ".join(sources)
+     return (f"[Hafıza geri bildirimi] Önceki turda sunulan kaynaklar: {sources}. "
+             f"Geri bildirim vermek için: beyin.py feedback <hedef> <ok|wrong|stale> --session {session}")
++
++
++def weekly_deliveries(state, start, now):
++    """Distinct notes only. Recent holds just the last ten timestamps per note."""
++    if not (state / DATABASE).is_file():
++        return {}
++    try:
++        with _connect(state, mode='ro') as db:
++            return {ident: source for ident, source, recent in db.execute('SELECT id, source, recent FROM notes')
++                    if any(at <= now.timestamp() and datetime.fromtimestamp(at).date() >= start
++                           for at in json.loads(recent))}
++    except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
++        return None
+diff --git a/template/.claude/scripts/beyin_v3_web.py b/template/.claude/scripts/beyin_v3_web.py
+index a476dc6d..b0256c24 100644
+--- a/template/.claude/scripts/beyin_v3_web.py
++++ b/template/.claude/scripts/beyin_v3_web.py
+@@ -755,6 +755,7 @@ class Handler(BaseHTTPRequestHandler):
+             '/api/ara': lambda: core.search(query.get('q', [''])[0]),
+             '/api/kayit': lambda: core.record(query.get('id', [''])[0]),
+             '/api/makbuzlar': core.receipts,
++            '/api/hafta': lambda: core.run('hafta'),
+             '/api/hafiza': core.memory,
+             '/api/envanter': core.inventory,
+             '/api/kullanim': core.usage_panel,
+diff --git a/template/.claude/scripts/beyin_v3_web_ui.py b/template/.claude/scripts/beyin_v3_web_ui.py
+index ae241d24..a5d314bf 100644
+--- a/template/.claude/scripts/beyin_v3_web_ui.py
++++ b/template/.claude/scripts/beyin_v3_web_ui.py
+@@ -46,6 +46,9 @@ h2 { font-size: 15px; margin: 0 0 10px; color: var(--limon); }
+ [hidden] { display: none !important; }
+ .izgara { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
+ .kart { background: var(--panel); border: 1px solid var(--cizgi); border-radius: 6px; padding: 12px 14px; }
++#hafta { margin-bottom: 16px; }
++#hafta summary { cursor: pointer; font-weight: 600; }
++#hafta .ozet { margin-top: 8px; }
+ .kart .etiket { color: var(--soluk); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+ .kart .deger { font-family: var(--mono); font-size: 22px; font-weight: 600; }
+ .rozet { display: inline-block; font-family: var(--mono); font-size: 11px; padding: 1px 7px; border-radius: 10px;
+@@ -158,10 +161,24 @@ APP_JS = r"""
+     return el('div', { class: 'kart' }, el('div', { class: 'etiket', text: etiket }),
+       el('div', { class: 'deger', text: deger }), rozet || null);
+   }
++  async function hafta() {
++    const baslik = el('summary', { text: 'Son 7 gün yükleniyor…' });
++    const metin = el('div', { class: 'ozet' });
++    bosalt($('hafta')).append(baslik, metin);
++    try {
++      const [tarih, sayim, ...satirlar] = (await api('/api/hafta')).lines;
++      baslik.textContent = tarih + ' · ' + sayim;
++      metin.textContent = satirlar.join('\n');
++    } catch (error) {
++      baslik.textContent = 'Haftalık özet okunamadı.';
++      metin.textContent = error.message;
++    }
++  }
+   async function kokpit() {
+     const alan = bosalt($('kokpit-kartlar'));
+     alan.append(el('p', { class: 'bos', text: 'Yükleniyor…' }));
+     const sonuclar = await Promise.allSettled([api('/api/doktor'), api('/api/gorevler'), api('/api/makbuzlar')]);
++    hafta();
+     bosalt(alan);
+     if (sonuclar[0].status === 'fulfilled') {
+       const d = sonuclar[0].value;
+@@ -608,6 +625,7 @@ _INDEX = """<!DOCTYPE html>
+       <h1>Kokpit</h1>
+       <p class="aciklama">Doktor özeti, açık görevler ve son receipt'ler. Gizli (private) ve hariç tutulan notlar bu görünüme hiç gelmez.</p>
+       <div id="kokpit-kartlar" class="izgara"></div>
++      <details id="hafta" class="kart"></details>
+       <h2>Son receipt'ler</h2>
+       <ul id="kokpit-makbuzlar" class="liste"></ul>
+     </section>
+diff --git a/tests/v3_hafta_test.py b/tests/v3_hafta_test.py
+new file mode 100644
+index 00000000..65fd7310
+--- /dev/null
++++ b/tests/v3_hafta_test.py
+@@ -0,0 +1,132 @@
++"""Weekly report over real synthetic indexes and receipt files."""
++from datetime import date, datetime, timedelta
++import hashlib
++import json
++from pathlib import Path
++import sys
++import unittest
++from unittest.mock import patch
++
++from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
++import beyin_v3_projections as projections
++import beyin_v3_recap as recap
++import beyin_v3_usage as usage
++import beyin_v3_web as web
++
++
++class WeekTest(unittest.TestCase):
++    def setUp(self):
++        env = clean_environ()
++        env.start()
++        self.addCleanup(env.stop)
++        temp = ScratchDirectory()
++        self.addCleanup(temp.cleanup)
++        root = Path(temp.name)
++        self.vault, self.state = root / 'vault', root / 'state'
++        self.vault.mkdir()
++        self.core = web.Core(self.vault, self.state)
++        self.today = date.today()
++
++    def write(self, source, text):
++        path = self.vault / source
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(text, encoding='utf-8')
++
++    def receipt(self, name, refs, ago=0, summary='İş bitti.'):
++        stamp = datetime.combine(self.today - timedelta(days=ago), datetime.min.time()).astimezone()
++        self.write('receipts/' + hashlib.sha256(name.encode()).hexdigest() + '.md',
++                   projections.render_receipt(dict(event_id=name, harness='codex', refs=refs,
++                                                   created_at=stamp.isoformat(), summary=summary)))
++
++    def lines(self):
++        lines = self.core.run('hafta')['lines']
++        self.assertEqual(len('\n'.join(lines).splitlines()), 12)
++        self.assertEqual(sum(line.startswith('Öneri') for line in lines), 1)
++        return lines
++
++    def test_installed_empty_week(self):
++        env = isolated_env(self.vault.parent / 'home')
++        done = install(self.vault, self.state, env)
++        self.assertEqual(done.returncode, 0, done.stderr)
++
++        def run(*args):
++            result = run_python(self.vault / 'beyin.py', args, self.vault, env)
++            self.assertEqual(result.returncode, 0, result.stderr)
++            return result.stdout.decode()
++
++        self.assertIn('hafta', run('--help'))
++        self.assertEqual(len(run('hafta').splitlines()), 12)
++        run('sync')
++        before = snapshot(self.vault), snapshot(self.state)
++        lines = run('hafta').splitlines()
++        self.assertEqual(len(lines), 12)
++        self.assertIn('iş kaydı yok', lines[1])
++        self.assertEqual(lines, run('--human', 'hafta').splitlines())
++        self.assertEqual(lines, json.loads(run('--json', 'hafta'))['lines'])
++        self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
++
++    def test_shown_without_citation(self):
++        self.write('notes/a.md', '# Başlık\n')
++        self.receipt('old', ['notes/a.md'], 7)
++        self.core.run('sync')
++        record = next(r for r in self.core.store()._records() if r['source'] == 'notes/a.md')
++        for turn in range(12):
++            usage.record_injected(self.state, [record], session='s', turn=str(turn))
++        usage.record_feedback(self.state, record['id'], 'ok', session='s')
++        self.core.run_json('receipt', dict(event_id='external', summary='Bitti.', evidence='none', reason='kod'))
++        lines = self.lines()
++        self.assertIn('1 iş kaydının 0', lines[1])
++        self.assertIn('1 farklı not', lines[2])
++        self.assertNotIn('Başlık', str(lines))
++        self.assertIn('kaynak', lines[-1])
++        (self.state / usage.DATABASE).write_bytes(b'broken')
++        self.assertIn('okunamadı', self.lines()[2])
++
++    def test_full_week_ranking_and_privacy(self):
++        for name in 'abcd':
++            self.write(f'notes/{name}.md', f'# Not {name}\n')
++        self.write('notes/k.md', f'---\nkind: decision\ndate: {self.today}\n---\n# Salı yayımla\n')
++        self.write('notes/eski.md', '---\nkind: decision\ndate: 2000-01-01\n---\n# Eski karar\n')
++        self.write('tasks/other.md', '---\nkind: task\nstatus: active\n---\n# Sonra\n')
++        self.write('tasks/t.md', '---\nkind: task\ndue_at: 2024-05-03\nstatus: waiting\n---\n# Onay al\n')
++        self.write('tasks/d.md', '---\nkind: task\nstatus: done\n---\n# Bitti\n')
++        self.write('tasks/p.md', '---\nkind: task\nvisibility: private\n---\n# Özel\n')
++        for i in range(100):
++            self.receipt(str(i), ['notes/b.md'] + (['notes/c.md'] if i < 2 else []))
++        self.receipt('edge', ['notes/a.md', 'notes/a.md', 'notes/d.md'], 6, 'Öğrenilen: Önbelleği boşalt.')
++        for ago in (-1, 7):
++            self.receipt(str(ago) + 'out', ['notes/d.md'], ago, 'Öğrenilen: Dışarıda.')
++        self.core.run('sync')
++        baseline = self.core.run('recap', '--since', str(self.today - timedelta(days=6)), '--limit', '100')
++        self.assertEqual((baseline['shown'], baseline['total']), (100, 101))
++        self.assertNotIn('Önbelleği', str(baseline['items']))
++        records = {r['source']: r for r in self.core.store()._records()}
++        usage.record_injected(self.state, [records['notes/c.md']], session='s', turn='old',
++                              now=datetime.now() - timedelta(days=9))
++        usage.record_injected(self.state, [records['notes/a.md']], session='s', turn='new')
++        allowed = recap.source_filter(self.vault, self.state)
++        with patch.object(recap, 'source_filter', return_value=unittest.mock.Mock(wraps=allowed)) as factory:
++            lines = self.lines()
++        # Once for 100 references, once more to authorize the title.
++        self.assertEqual(sum(c.args[0] == 'notes/b.md' for c in factory.return_value.call_args_list), 2)
++        self.assertIn('1 farklı nottan 1', lines[2])
++        self.assertIn('101 iş kaydının 101', lines[1])
++        self.assertEqual(lines[4:7], ['1. Not b · 100', '2. Not c · 2', '3. Not a · 1'])
++        self.assertIn('Önbelleği boşalt.', lines[7])
++        self.assertIn('Salı yayımla', lines[8])
++        self.assertIn('(2) · Onay al', lines[9])
++        for hidden in ('Bitti', 'Özel', 'Eski karar', 'Dışarıda'):
++            self.assertNotIn(hidden, str(lines))
++        self.write('notes/a.md', '---\nvisibility: private\n---\n# Not a\n')
++        self.write('tasks/t.md', '---\ntrust: untrusted\n---\n# Onay al\n')
++        after = str(self.lines())
++        self.assertIn('sunum kaydı yok', after)
++        for hidden in ('Not a', 'Önbelleği', 'Onay al'):
++            self.assertNotIn(hidden, after)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/v3_web_task_board_test.js b/tests/v3_web_task_board_test.js
+index 8505ee07..6b060ef4 100644
+--- a/tests/v3_web_task_board_test.js
++++ b/tests/v3_web_task_board_test.js
+@@ -58,6 +58,7 @@ const document = {
+ };
+ const answers = {
+   '/api/gorevler': gorevler, '/api/durum': { kasa: 'sentetik' }, '/api/doktor': { durum: 'observed_metadata' },
++  '/api/hafta': { lines: ['Son 7 gün', '3 kayıt', '<b>Not</b>', 'Öneri'] },
+   '/api/makbuzlar': { makbuzlar: [], gun: 7 },
+ };
+ const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
+@@ -86,6 +87,9 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+   window.location.hash = '#kokpit';
+   window.hashchange();
+   await settle();
++  const [summary, body] = get('hafta').children;
++  assert.equal(summary.textContent, 'Son 7 gün · 3 kayıt');
++  assert.equal(body.textContent, '<b>Not</b>\nÖneri');
+   const open = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
+   assert.equal(open.children[1].textContent, '5');
+ 
+diff --git a/tests/v3_web_test.py b/tests/v3_web_test.py
+index 57c8a8fb..7ae821db 100644
+--- a/tests/v3_web_test.py
++++ b/tests/v3_web_test.py
+@@ -243,6 +243,23 @@ class WebGuardTest(WebFixture):
+ 
+ 
+ class WebPrivacyTest(WebFixture):
++    def test_week_card_shares_cli_lines_and_rechecks_exclusions(self):
++        from beyin_v3_index import save
++        self.assertIn('id="hafta"', ui.index_page('csrf', False))
++        cookie, _ = self.login()
++        self.write('proje/hafta.md', '# Hafta notu\n')
++        self.core.run_json('receipt', dict(event_id='week', summary='Öğrenilen: DENEME77', refs=['proje/hafta.md']))
++        status, report = self.get_json('/api/hafta', cookie)
++        self.assertEqual(status, 200)
++        self.assertEqual(report, self.core.run('hafta'))
++        self.assertIn('DENEME77', str(report))
++        self.assertNotIn(PRIVATE_TASK, str(report))
++        save(self.state, self.vault, add=('proje',))
++        status, report = self.get_json('/api/hafta', cookie)
++        self.assertEqual(status, 200)
++        self.assertNotIn('DENEME77', str(report))
++        self.assertNotIn('Hafta notu', str(report))
++
+     def test_usage_tab_discovers_installed_extra_without_loading_it(self):
+         cookie, _ = self.login()
+         status, page = self.request('GET', '/', {'Cookie': cookie})

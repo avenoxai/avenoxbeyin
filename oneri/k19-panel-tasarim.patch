@@ -1,0 +1,635 @@
+diff --git a/docs/v3/WEB.md b/docs/v3/WEB.md
+index d3888d79..4958149e 100644
+--- a/docs/v3/WEB.md
++++ b/docs/v3/WEB.md
+@@ -24,6 +24,36 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden
+   Firefox ve Chromium) ve WSL içinden açılan Windows tarayıcısı için gerekir, çünkü açılış dosyasını
+   okuyamazlar.
+ 
++## Bugün
++
++Açılışta önce bugün bitmesi gereken işler, sonra son tarihe göre diğer açık işler görünür
++(en çok beş). Sağda veya telefonda altta son üç çalışmayı görürsün. **Araçlar** eski
++kokpiti ve tüm yazma işlemlerini açar. **← Bugün** ile geri dön.
++
++- `/` ile aramaya geç. İki harften sonra yazarken sonuçları görürsün. Ok tuşlarıyla
++  gez, Enter ile aç, Esc ile önizlemeyi kapat veya aramayı temizle.
++- **Kararlar** ilk açılışta “karar” sözcüğünü arar. Bir konu yazarak değiştir.
++  İlk 20 eşleşmeden yalnızca `kind: decision` kayıtları görünür. Bu liste eksik olabilir.
++- **Kaynaklar** ajanın yaptığı işi ve bildirdiği dosyaları gösterir. Bir notu
++  açıp hangi makbuzlarda dosya yolunun aynen geçtiğine de bakabilirsin. Tarama son 14
++  günün en yeni 30 makbuzu ve makbuz başına ilk 20 görünür kaynakla sınırlı.
++  Makbuz, bir notun isteme eklendiğini veya neden seçildiğini kanıtlamaz.
++
++### İnternetsiz örnek
++
++Kaynak depoda `python3 template/.claude/scripts/beyin_v3_panel.py` çalıştır, oluşan
++`panel.html` dosyasını aç. Dosya yalnızca kurmaca veriler içerir, kasana bağlanmaz.
++Var olan dosyanın üzerine yazılmaz. Canlı görünüm aynı HTML gövdesi, CSS ve JavaScript'i
++yerel sunucunun güvenlik ilkesi gereği ayrı sunar.
++
++| Canlı defterin GET istekleri | Kullanımı |
++| --- | --- |
++| `/api/durum` | Kasa adı |
++| `/api/gorevler` | Açık işler ve son tarihler |
++| `/api/makbuzlar` | Çalışmalar ve kaynakları |
++| `/api/ara?q=…` | Arama ve kararlar |
++| `/api/kayit?id=…` | Seçilen kaydın güncel önizlemesi |
++
+ ## Ne gösterir, ne yazar
+ 
+ | Bölüm | Kaynak | Yazma |
+diff --git a/template/.claude/scripts/beyin_v3_panel.py b/template/.claude/scripts/beyin_v3_panel.py
+new file mode 100644
+index 00000000..b545de7c
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_panel.py
+@@ -0,0 +1,394 @@
++"""One notebook view. Run this file to export a standalone synthetic panel.html."""
++
++STYLE = """
++#defter {
++  --paper: #faf8f2; --sheet: #fffefa; --ink: #302f28; --dim: #706c60; --rule: #dedbcf;
++  --rust: #a43f21; --leaf: #466750; --sun: #ed8958; --hill: #909978;
++  --book: Georgia, 'Times New Roman', serif;
++  min-height: 100vh; background: var(--paper); color: var(--ink); color-scheme: light;
++  font: 16px/1.5 system-ui, sans-serif; overflow-wrap: anywhere;
++}
++#defter.gece {
++  --paper: #20231f; --sheet: #292d28; --ink: #f6f0de; --dim: #bcb9a9; --rule: #44483f;
++  --rust: #ffab84; --leaf: #aec9a1; --sun: #ed9064; --hill: #879478; color-scheme: dark;
++}
++#defter * { box-sizing: border-box }
++#defter [hidden] { display: none !important }
++#defter main { width: min(92%, 980px); margin: auto; padding: 0 0 5rem }
++#defter header, #defter nav, #defter label, #defter .bas { display: flex; align-items: center; gap: 14px }
++#defter header { padding: 22px 0; border-bottom: 1px solid var(--rule); font-size: 14px }
++#defter .imza { display: flex; align-items: center; gap: 9px; font: bold 27px var(--book); letter-spacing: -.04em }
++#defter .imza svg { color: var(--rust) }
++#defter small, #defter p, #defter time { display: block; color: var(--dim); font-size: 14px; margin: 0 }
++#defter #defter-kasa { margin-right: auto }
++#defter header a { flex: none }
++#defter button, #defter a, #defter summary {
++  background: transparent; color: inherit; border: 0; border-radius: 0; padding: 0;
++  cursor: pointer; font: inherit; text-align: left; text-decoration: none; min-height: 42px;
++}
++#defter a { display: inline-flex; align-items: center }
++#defter :is(a,button,summary):hover { color: var(--rust); text-decoration: underline; text-underline-offset: 4px }
++#defter :focus-visible, #defter label:focus-within { outline: 2px solid var(--rust); outline-offset: 3px }
++#defter #tema { display: grid; place-items: center; width: 42px; flex: none }
++#defter .manset { position: relative; padding: 52px 0 26px }
++#defter .manzara { position: absolute; right: 0; bottom: 0; width: 38%; max-height: 96%; color: var(--leaf) }
++#defter time { color: var(--rust); font-weight: 600 }
++#defter h1 { font: normal clamp(36px,5vw,58px)/1.14 var(--book); letter-spacing: -.045em; margin: 8px 0 0 }
++#defter label { background: var(--sheet); border: 1px solid var(--rule); border-radius: 14px;
++  padding: 0 20px; color: var(--dim); box-shadow: 0 4px 12px #33260909 }
++#defter input { flex: 1; min-width: 0; padding: 19px 0; font: inherit; font-size: 18px; color: var(--ink);
++  background: transparent; border: none; outline: none }
++#defter input::placeholder { color: var(--dim) }
++#defter kbd { padding: 2px 9px; border: 1px solid var(--rule); border-radius: 5px }
++#defter nav { gap: 28px; margin: 22px 0 30px; border-bottom: 1px solid var(--rule); font-size: 15px }
++#defter nav button { padding: 12px 0; color: var(--dim); font-weight: 600 }
++#defter nav [aria-pressed=true] { color: var(--rust); box-shadow: 0 2px var(--rust) }
++#defter .sutunlar { display: grid; grid-template-columns: 1fr 1fr; gap: 7% }
++#defter h2 { font: normal 27px/1.25 var(--book); letter-spacing: -.025em; color: var(--ink); margin: 0 0 10px }
++#defter .satir, #defter details { display: block; width: 100%; padding: 16px 0; border-bottom: 1px solid var(--rule) }
++#defter .is { display: grid; grid-template-columns: 12px 1fr; gap: 0 12px }
++#defter .is::before { content: ''; border: 2px solid var(--leaf); width: 9px; height: 9px;
++  border-radius: 50%; margin-top: 6px; grid-row: span 2 }
++#defter .is.late::before { border-color: var(--rust) }
++#defter .late small { color: var(--rust) }
++#defter .satir small, #defter summary small { margin-top: 5px }
++#defter summary { list-style: none }
++#defter summary::-webkit-details-marker { display: none }
++#defter summary small, #defter .bas button { color: var(--leaf) }
++#defter details p { white-space: pre-wrap; margin-top: 10px }
++#defter .bas { justify-content: space-between; margin: 24px 0 10px }
++#defter .bas h2 { margin: 0 }
++#defter dialog { width: min(92%,680px); max-height: 85vh; padding: 0 24px 24px; background: var(--sheet);
++  color: var(--ink); border: 1px solid var(--rule); border-radius: 12px }
++#defter dialog::backdrop { background: #14180f88 }
++#defter dialog .bas { position: sticky; top: 0; background: var(--sheet); margin-top: 0; padding: 12px 0 }
++#defter #icerik button { color: var(--leaf); text-decoration: underline }
++#defter pre { white-space: pre-wrap; font: 18px/1.65 var(--book) }
++@media (max-width: 720px) {
++  #defter .sutunlar { grid-template-columns: 100%; gap: 32px }
++  #defter .manset { padding: 32px 0 18px }
++  #defter .manzara { width: 25% }
++  #defter h1 { font-size: clamp(26px,7vw,40px) }
++  #defter header, #defter label { gap: 8px; padding: 10px 0 }
++  #defter label { padding: 0 12px }
++  #defter input { font-size: 16px; padding: 14px 0 }
++  #defter kbd { display: none }
++  #defter nav { margin: 12px 0 22px; gap: 18px }
++  #defter #defter-kasa { font-size: 12px }
++}
++"""
++
++BODY = """
++<div id="defter">
++<main>
++  <header>
++    <div class="imza">
++      <svg width="32" height="32" viewBox="-16 -16 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
++        <ellipse rx="6" ry="15"/><ellipse rx="6" ry="15" transform="rotate(60)"/>
++        <ellipse rx="6" ry="15" transform="rotate(120)"/>
++      </svg>Beyin
++    </div>
++    <small id="defter-kasa"></small>
++    <button id="tema" aria-label="Koyu tema" aria-pressed="false">
++      <svg width="21" height="21" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.7" aria-hidden="true">
++        <circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/>
++      </svg>
++    </button>
++    <a href="#kokpit">Araçlar</a>
++  </header>
++  <div class="manset">
++    <svg class="manzara" viewBox="0 0 360 140" aria-hidden="true">
++      <circle cx="228" cy="64" r="35" fill="var(--sun)"/>
++      <path fill="var(--paper)" d="M0 140Q90 72 148 87T360 52V140Z"/>
++      <path fill="var(--hill)" opacity=".45" d="M0 140Q88 64 158 85T360 52V140Z"/>
++      <path fill="var(--hill)" d="M62 140Q208 108 266 80T360 74V140Z"/>
++      <path fill="currentColor" d="M0 140Q101 85 196 115T360 112V140Z"/>
++      <g fill="none" stroke="var(--paper)" stroke-width="1.5">
++        <path d="M88 140Q145 111 208 119M124 140Q163 117 223 123M164 140Q201 120 247 129"/>
++        <path d="M245 99Q316 73 360 85M273 100Q332 82 360 94M298 102Q341 93 360 103"/>
++      </g>
++      <path fill="currentColor" d="M61 118Q46 110 62 42Q78 101 64 118ZM84 113Q72 105 86 64Q95 104 87 113Z"/>
++      <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
++        d="M137 46q7 -1 10 5q3 -8 10 -9M110 32q5 0 7 4q3 -6 8 -6M165 22q5 0 7 4q2 -5 7 -6"/>
++    </svg>
++    <time id="tarih"></time>
++    <h1>Nerede kalmıştık?</h1>
++  </div>
++  <label>
++    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
++      <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
++    </svg>
++    <input type="search" id="sor" aria-label="Kasada ara" autocomplete="off" spellcheck="false"
++      maxlength="200" placeholder="Not, karar veya görev ara…" aria-keyshortcuts="/">
++    <kbd>/</kbd>
++  </label>
++  <nav aria-label="Defter">
++    <button>Bugün</button><button>Kararlar</button><button>Kaynaklar</button>
++  </nav>
++  <div id="sayfa" aria-live="polite"></div>
++  <dialog aria-labelledby="not-baslik">
++    <div class="bas"><h2 id="not-baslik"></h2><button autofocus>Kapat ×</button></div>
++    <small></small><div id="icerik"></div>
++  </dialog>
++</main>
++</div>
++"""
++
++SCRIPT = r"""
++function defter(root, oku, ornek = false) {
++  const bul = s => root.querySelector(s);
++  const alan = bul('#sayfa'), kutu = bul('#sor'), pencere = bul('dialog');
++  const bolumler = [...root.querySelectorAll('nav button')];
++  const tema = bul('#tema');
++  let sekme = 0, bekle;
++  function yaz(tip, metin, sinif = '') {
++    const eleman = document.createElement(tip);
++    eleman.textContent = metin;
++    eleman.className = sinif;
++    return eleman;
++  }
++  function renk(koyu) {
++    root.classList.toggle('gece', koyu);
++    tema.setAttribute('aria-pressed', koyu);
++    tema.title = koyu ? 'Açık temaya geç' : 'Koyu temaya geç';
++  }
++  renk(matchMedia('(prefers-color-scheme: dark)').matches);
++  tema.onclick = () => renk(!root.classList.contains('gece'));
++  bul('header a').hidden = ornek;
++  function gun(d) {
++    return d.toLocaleDateString('sv-SE');
++  }
++  function tarih(v) {
++    if (/^\d{4}-\d\d-\d\d$/.test(v)) return v;
++    return gun(new Date(v));
++  }
++  function kisa(v) {
++    const d = new Date(v + 'T12:00');
++    return isNaN(d) ? v : d.toLocaleDateString('tr', {day:'numeric', month:'short', year:'numeric'});
++  }
++
++  // Each new query replaces its target. Even a late error can only update detached content.
++  async function getir(kap, yol, ciz) {
++    const yer = yaz('div', 'Yükleniyor…');
++    kap.replaceChildren(yer);
++    try {
++      const veri = await oku(yol);
++      yer.replaceChildren();
++      ciz(yer, veri);
++    } catch (e) {
++      yer.replaceChildren(yaz('p', 'Okunamadı. ' + e.message));
++    }
++  }
++  function ac(kayit) {
++    bul('#not-baslik').textContent = 'Önizleme';
++    bul('dialog small').textContent = '';
++    getir(bul('#icerik'), '/api/kayit?id=' + encodeURIComponent(kayit.id), (yer, veri) => {
++      if (!yer.isConnected) return;
++      bul('#not-baslik').textContent = veri.baslik;
++      bul('dialog small').textContent = veri.kaynak;
++      yer.append(yaz('pre', veri.metin + (veri.kisaltildi ? '\n\n[Önizleme kısaltıldı]' : '')));
++      if (!veri.kaynak) return;
++      const bak = yaz('button', 'Bu dosya hangi işlerde kaynak gösterildi?');
++      const baglar = yaz('div', '');
++      baglar.append(bak);
++      yer.append(baglar);
++      bak.onclick = () => getir(baglar, '/api/makbuzlar', (hedef, veriSeti) => {
++        const ilgili = veriSeti.makbuzlar.filter(m => m.kaynaklar.includes(veri.kaynak));
++        hedef.append(yaz('p', 'Son ' + veriSeti.gun + ' günde incelenen ' + veriSeti.makbuzlar.length +
++          ' makbuzdan ' + ilgili.length + ' tanesi bu dosyayı kaynak gösteriyor.'));
++        ilgili.forEach(m => hedef.append(makbuz(m, true)));
++      });
++    });
++    pencere.showModal();
++    pencere.scrollTop = 0;
++  }
++  bul('dialog button').onclick = () => pencere.close();
++  pencere.onclose = () => bul('#icerik').replaceChildren();
++  function satir(k, bilgi, sinif = '') {
++    const b = yaz('button', k.baslik, ('satir ' + sinif).trim());
++    b.append(yaz('small', bilgi));
++    b.onclick = () => ac(k);
++    return b;
++  }
++  function isler(yer, veri) {
++    const bugun = gun(new Date());
++    const acik = veri.gorevler.filter(g => g.acik);
++    const son = g => g.bitis ? tarih(g.bitis) : '9999';
++    const sira = g => son(g) === bugun ? '' : son(g);
++    acik.sort((a,b) => sira(a).localeCompare(sira(b)));
++    const durum = {active:'Aktif', waiting:'Bekliyor', blocked:'Engellendi', inbox:'Gelen'};
++    for (const g of acik.slice(0, 5)) {
++      const gec = son(g) < bugun;
++      const bitis = !g.bitis ? '' : son(g) === bugun ? 'Bugün' : (gec ? 'Gecikti · ' : '') + kisa(son(g));
++      const bilgi = [bitis, g.proje, durum[g.durum] || g.durum].filter(Boolean).join(' · ');
++      yer.append(satir(g, bilgi, gec ? 'is late' : 'is'));
++    }
++    if (veri.kisaltildi) yer.append(yaz('p', 'Sıralama ilk ' + veri.gorevler.length + ' görevle sınırlı.'));
++    if (!acik.length) yer.append(yaz('p', 'Açık görev yok.'));
++    if (!ornek) {
++      const a = yaz('a', 'Görevlere git (' + veri.acik_sayilari.toplam + ' açık) →');
++      a.href = '#gorevler';
++      yer.append(a);
++    }
++  }
++  function izler(yer, veri) {
++    const tam = sekme === 2;
++    if (tam) yer.append(yaz('p', 'Son ' + veri.gun + ' günde ' + veri.toplam + ' makbuz. En yeni ' +
++      veri.makbuzlar.length + ' kayıt aşağıda. Kaynakları ajan bildirir. Beyin’in isteme hangi notu neden eklediği burada kayıtlı değil.'));
++    if (!veri.makbuzlar.length) yer.append(yaz('p', 'Henüz makbuz yok.'));
++    const liste = tam ? veri.makbuzlar : veri.makbuzlar.slice(0, 3);
++    liste.forEach(m => yer.append(makbuz(m, tam)));
++  }
++  function makbuz(m, tam) {
++    const d = document.createElement('details');
++    const giz = m.gizlenen || {};
++    const ozet = m.ozet_gizli ? 'Kaynağa bağlı özet gösterilmiyor.' : m.ozet || 'Özet yok';
++    const bas = yaz('summary', ozet);
++    const saat = new Date(m.zaman).toLocaleString('tr', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
++    const bilgi = yaz('small', '');
++    const etiket = () => {
++      bilgi.textContent = saat + ' · ' + m.kaynaklar.length + ' görünür kaynak ' + (d.open ? '−' : '+');
++    };
++    bas.append(bilgi);
++    d.append(bas);
++    d.open = tam;
++    etiket();
++    d.ontoggle = etiket;
++    if (ornek && !m.ozet_gizli && m.neden) d.append(yaz('p', m.neden));
++    for (const yol of m.kaynaklar) d.append(yaz('p', yol));
++    if (giz.private) d.append(yaz('p', giz.private + ' gizli kaynak gösterilmiyor.'));
++    if (giz.missing) d.append(yaz('p', giz.missing + ' kaynak dosyası bulunamıyor.'));
++    if (!m.kaynaklar.length && !giz.private && !giz.missing) d.append(yaz('p', 'Kaynak belirtilmemiş.'));
++    return d;
++  }
++  function ara(q) {
++    if (root.hidden) return;
++    const karar = sekme === 1;
++    const sorgu = q || 'karar';
++    const tur = {decision:'Karar', task:'Görev', note:'Not', preference:'Tercih', inference:'Çıkarım'};
++    const liste = yaz('div', '');
++    alan.replaceChildren(yaz('h2', karar ? 'Kararlar' : 'Arama sonuçları'));
++    if (karar && !ornek) alan.append(yaz('p', '“' + sorgu +
++      '” aramasının ilk 20 sonucundaki kararlar. Başka bir konu için yukarıya yaz.'));
++    alan.append(liste);
++    getir(liste, '/api/ara?q=' + encodeURIComponent(sorgu), (yer, veri) => {
++      const sonuc = veri.sonuclar.filter(k => !karar || k.tur === 'decision');
++      if (!sonuc.length) yer.append(yaz('p', 'Eşleşme yok. Daha kısa bir sözcük dene.'));
++      for (const k of sonuc) {
++        const b = satir(k, [tur[k.tur] || k.tur, k.kaynak].filter(Boolean).join(' · '));
++        b.append(yaz('p', k.ozet));
++        yer.append(b);
++      }
++    });
++  }
++  function goster() {
++    clearTimeout(bekle);
++    const q = kutu.value.trim();
++    if (q) {
++      alan.textContent = q.length < 2 ? 'En az iki harf yaz.' : 'Aranıyor…';
++      if (q.length >= 2) bekle = setTimeout(() => ara(q), 160);
++    } else if (sekme === 1) ara('');
++    else if (sekme === 2) getir(alan, '/api/makbuzlar', izler);
++    else {
++      const iki = yaz('div', '', 'sutunlar');
++      alan.replaceChildren(iki);
++      for (const [ad, yol, ciz] of [['Sıradaki işler','gorevler',isler], ['Son çalışmalar','makbuzlar',izler]]) {
++        const sutun = yaz('section', ''), liste = yaz('div', '');
++        sutun.append(yaz('h2', ad), liste);
++        iki.append(sutun);
++        getir(liste, '/api/' + yol, ciz);
++      }
++    }
++  }
++  function isaretle(i) {
++    sekme = i;
++    bolumler.forEach((b,n) => b.setAttribute('aria-pressed', n === i));
++    kutu.placeholder = i === 1 ? 'Kararlarda ara…' : 'Not, karar veya görev ara…';
++  }
++  function sec(i) {
++    isaretle(i);
++    kutu.value = '';
++    goster();
++  }
++  bolumler.forEach((b,i) => b.onclick = () => sec(i));
++  kutu.oninput = () => {
++    if (sekme === 2) isaretle(0);
++    goster();
++  };
++  document.addEventListener('keydown', e => {
++    if (root.hidden || pencere.open || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
++    if (!['/', 'Escape', 'ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
++    const satirlar = [...alan.querySelectorAll('button.satir')];
++    const i = satirlar.indexOf(e.target);
++    if (e.key === '/' && e.target !== kutu) kutu.focus();
++    else if (e.key === 'Escape' && kutu.value) { sec(sekme); kutu.focus(); }
++    else if (e.key === 'ArrowDown' && (e.target === kutu || i >= 0)) satirlar[i+1]?.focus();
++    else if (e.key === 'ArrowUp' && i >= 0) (satirlar[i-1] || kutu).focus();
++    else if (e.key === 'Enter' && e.target === kutu && kutu.value.trim()) satirlar[0]?.click();
++    else return;
++    e.preventDefault();
++  });
++  return () => {
++    if (pencere.open) pencere.close();
++    if (root.hidden) { clearTimeout(bekle); return; }
++    bul('#tarih').textContent = new Date().toLocaleDateString('tr', {dateStyle:'full'});
++    sec(0);
++  };
++}
++"""
++
++EXAMPLE = r"""
++const simdi = new Date();
++function zaman(fark, saat) {
++  const d = new Date(simdi);
++  d.setDate(d.getDate() + fark);
++  d.setHours(saat, 15, 0, 0);
++  return d.toISOString();
++}
++const gorevler = [
++  ['kapak', 'Bültenin kapak görselini seç', 'Kıyı Bülteni', 0, 'active', 'İskele ve vapur fotoğraflarını telefonda karşılaştır.'],
++  ['prova', 'Matbaadan renk provası iste', 'Kent Atlası', 0, 'waiting', 'Haritadaki yeşilin tonu baskıda koyulaşıyor.'],
++  ['rota', 'Yürüyüş rotasını dene', 'Kent Atlası', 2, 'active', 'Kadıköy iskelesinden Moda’ya kadar süreyi ölç.']
++].map(([id, baslik, proje, gun, durum, metin]) =>
++  ({id, baslik, proje, bitis:zaman(gun, 18), durum, metin, acik:true, tur:'task', kaynak:'tasks/'+id+'.md'}));
++const kayitlar = [
++  ['yayin', 'Bülteni salı sabahı gönder', 'decision', 'Kıyı Bülteni her salı 10.00’da çıkacak. Pazartesi son düzeltmeler için boş kalacak.'],
++  ['renk', 'Haritada iki renk kullan', 'decision', 'Kent Atlası için lacivert ve adaçayı yeşili seçtik. İki renk baskı maliyetini düşürüyor.'],
++  ['iskele', 'İskelede sabah', 'note', 'İlk vapur kalkarken iskeledeki gölgeler uzuyor. Bülten kapağı için yatay kareyi ayırdım.']
++].map(([id,baslik,tur,metin]) => ({id,baslik,tur,metin,kaynak:'notes/'+id+'.md'})).concat(gorevler);
++const makbuzlar = [
++  {zaman:zaman(-1,16), ozet:'Kıyı Bülteni’nin gönderimini salı 10.00’a aldım.',
++   kaynaklar:['notes/yayin.md'], neden:'Yayın kararındaki gün ve saati takvime aktardım.'},
++  {zaman:zaman(-1,11), ozet:'Kent Atlası’nın baskı dosyasını iki renge indirdim.',
++   kaynaklar:['notes/renk.md','tasks/prova.md'], neden:'Renk kararını uyguladım. Prova notundaki uyarıya göre yeşili açtım.'},
++  {zaman:zaman(-2,14), ozet:'Kapak için iki fotoğraf ayırdım.', kaynaklar:['notes/iskele.md','tasks/kapak.md'],
++   neden:'Kapak görevi için çekim notundaki yatay kareyi seçtim.'}
++];
++function katla(s) {
++  return s.toLocaleLowerCase('tr').normalize('NFD').replace(/\p{M}/gu,'').replaceAll('ı','i');
++}
++function ornekOku(yol) {
++  const [ad, soru] = yol.split('?');
++  const p = new URLSearchParams(soru);
++  if (ad === '/api/gorevler') return {gorevler};
++  if (ad === '/api/makbuzlar') return {makbuzlar, toplam:makbuzlar.length, gun:14};
++  if (ad === '/api/kayit') return kayitlar.find(k => k.id === p.get('id'));
++  const q = katla(p.get('q'));
++  return {sonuclar:kayitlar.filter(k => katla([k.baslik,k.metin,k.tur === 'decision' ? 'karar' : '',k.proje].join(' ')).includes(q))
++    .map(k => ({...k, ozet:k.metin}))};
++}
++document.querySelector('#defter-kasa').textContent = 'Örnek kasa';
++defter(document.querySelector('#defter'), ornekOku, true)();
++"""
++
++
++def example_page():
++    return ('<!doctype html>\n<html lang="tr"><meta charset="utf-8">\n'
++            '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
++            '<title>Beyin · Örnek kasa</title>\n<style>body{margin:0}' + STYLE +
++            '</style>\n<body>' + BODY + '<script>' + SCRIPT + EXAMPLE + '</script></body></html>\n')
++
++
++if __name__ == '__main__':
++    with open('panel.html', 'x', encoding='utf-8') as output:
++        output.write(example_page())
+diff --git a/template/.claude/scripts/beyin_v3_web_ui.py b/template/.claude/scripts/beyin_v3_web_ui.py
+index ae241d24..706ced20 100644
+--- a/template/.claude/scripts/beyin_v3_web_ui.py
++++ b/template/.claude/scripts/beyin_v3_web_ui.py
+@@ -8,7 +8,9 @@ in beyin_v3_web.py allows only these same-origin files. The palette follows the
+ """
+ import html
+ 
+-APP_CSS = r"""
++import beyin_v3_panel as panel
++
++APP_CSS = panel.STYLE + r"""
+ :root {
+   --zemin: #0a0e14; --panel: #161b22; --panel-2: #1c2026; --cizgi: #30363d;
+   --metin: #dfe2eb; --soluk: #8b949e; --limon: #f9d71c; --limon-koyu: #f5c518;
+@@ -512,14 +514,20 @@ APP_JS = r"""
+   }
+ 
+   // --- gezinme ------------------------------------------------------------
++  let bugun;
+   const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter, kullanim: kullanim };
+   function goster() {
+     let ad = window.location.hash.replace('#', '');
+-    if (!(ad in YUKLE)) { ad = 'kokpit'; }
++    const ana = !Object.hasOwn(YUKLE, ad);
++    $('defter').hidden = !ana;
++    $('araclar').hidden = ana;
+     if (ad !== 'gozden-gecir') {
+       sonGozdenYukleme += 1;
+       sonGozdenOnizleme += 1;
+     }
++    if (ana && !bugun) bugun = defter($('defter'), api);
++    if (bugun) bugun();
++    if (ana) return;
+     document.querySelectorAll('.gorunum').forEach(function (g) { g.hidden = g.id !== 'gorunum-' + ad; });
+     document.querySelectorAll('.yan nav a').forEach(function (a) { a.classList.toggle('secili', a.dataset.gorunum === ad); });
+     if (YUKLE[ad]) { YUKLE[ad]().catch(function (error) { bildir(error.message, true); }); }
+@@ -562,11 +570,13 @@ APP_JS = r"""
+     ['keydown', 'pointerdown', 'wheel'].forEach(function (name) { window.addEventListener(name, etkinlik, { passive: true }); });
+     window.addEventListener('hashchange', goster);
+     api('/api/durum').then(function (d) {
++      $('defter-kasa').textContent = d.kasa + (SALT_OKUNUR ? ' · Salt okunur' : '');
+       $('kasa-adi').textContent = d.kasa + (d.surum ? ' · v' + d.surum : '');
+       $('bosta-notu').textContent = d.bosta_kapanma_dk + ' dakika kullanılmazsa kapanır.';
+     }).catch(function () {});
+     goster();
+   });
++""" + panel.SCRIPT + """
+ })();
+ """
+ 
+@@ -583,10 +593,12 @@ _INDEX = """<!DOCTYPE html>
+ <script src="/app.js" defer></script>
+ </head>
+ <body>
+-<div class="kabuk">
++""" + panel.BODY + """
++<div class="kabuk" id="araclar" hidden>
+   <aside class="yan">
+     <div class="marka"><span class="limon" aria-hidden="true">🍋</span><div><strong>Beyin Web</strong><small id="kasa-adi"></small></div></div>
+     <nav aria-label="Bölümler">
++      <a href="#bugun">← Bugün</a>
+       <a href="#kokpit" data-gorunum="kokpit">Kokpit</a>
+       <a href="#gorevler" data-gorunum="gorevler">Görevler</a>
+       <a href="#gozden-gecir" data-gorunum="gozden-gecir">Gözden geçir</a>
+diff --git a/tests/v3_web_panel_test.js b/tests/v3_web_panel_test.js
+new file mode 100644
+index 00000000..22ffebce
+--- /dev/null
++++ b/tests/v3_web_panel_test.js
+@@ -0,0 +1,92 @@
++'use strict';
++const assert = require('node:assert/strict');
++const vm = require('node:vm');
++const html = require('node:fs').readFileSync(0, 'utf8');
++
++class Element {
++  constructor() {
++    this.children = [];
++    this.classList = {toggle() {}};
++    this.isConnected = true;
++  }
++  set textContent(v) { this.valueText = v; this.children = []; }
++  get textContent() { return [this.valueText, ...this.children.map(c => c.textContent)].join(' '); }
++  append(...nodes) { this.children.push(...nodes); }
++  replaceChildren(...nodes) { this.textContent = ''; this.append(...nodes); }
++  setAttribute() {}
++  showModal() { this.open = true; }
++  close() { this.open = false; }
++  click() { this.onclick(); }
++  find(test) {
++    if (test(this)) return this;
++    for (const c of this.children) {
++      const found = c.find(test);
++      if (found) return found;
++    }
++  }
++}
++const tabs = [new Element(), new Element(), new Element()];
++const nodes = new Map();
++const get = s => {
++  if (!nodes.has(s)) nodes.set(s, new Element());
++  return nodes.get(s);
++};
++const root = get('#defter');
++root.querySelector = get;
++root.querySelectorAll = () => tabs;
++const document = {querySelector:get, createElement:() => new Element(), addEventListener() {}};
++const context = {document, URLSearchParams, matchMedia:() => ({matches:false}),
++  clearTimeout() {}, setTimeout:fn => fn()};
++vm.runInNewContext(html.split('<script>')[1].split('</script>')[0], context);
++const flush = () => new Promise(resolve => setImmediate(resolve));
++const page = get('#sayfa');
++function search(value) {
++  get('#sor').value = value;
++  get('#sor').oninput();
++}
++
++async function test() {
++  await flush();
++  assert.match(page.textContent, /Matbaadan/);
++  search('BULTEN');
++  await flush();
++  assert.match(page.textContent, /Pazartesi/);
++  tabs[1].click();
++  await flush();
++  assert.match(page.textContent, /Haritada/);
++  assert.doesNotMatch(page.textContent, /Matbaadan/);
++  page.find(e => e.className?.trim() === 'satir').click();
++  await flush();
++  const content = get('#icerik');
++  content.find(e => e.onclick).click();
++  await flush();
++  assert.match(content.textContent, /Yayın kararındaki/);
++  assert.doesNotMatch(content.textContent, /prova/i);
++
++  const calls = [];
++  const read = path => new Promise(resolve => calls.push({path, resolve}));
++  context.defter(root, read)();
++  assert.deepEqual(calls.map(c => c.path), ['/api/gorevler', '/api/makbuzlar']);
++  calls[0].resolve({gorevler:[
++    {acik:true, baslik:'Eski', bitis:'2001-01-01'},
++    {acik:false, baslik:'Kapalı'},
++    {acik:true, baslik:'Acil', bitis:new Date().toISOString()},
++  ], acik_sayilari:{toplam:2}});
++  calls[1].resolve({makbuzlar:[{ozet_gizli:true, ozet:'HIDDEN', kaynaklar:[], gizlenen:{missing:1}}]});
++  await flush();
++  assert.match(page.textContent, /Acil.*Bugün.*Eski/);
++  assert.doesNotMatch(page.textContent, /Kapalı/);
++  assert.match(page.textContent, /bulunamıyor/);
++  assert.doesNotMatch(page.textContent, /HIDDEN/);
++  search('a');
++  search('a&b');
++  search('yeni');
++  assert.equal(calls[2].path, '/api/ara?q=a%26b');
++  calls[3].resolve({sonuclar:[{baslik:'Son cevap'}]});
++  await flush();
++  calls[2].resolve({sonuclar:[{baslik:'Eski cevap'}]});
++  await flush();
++  assert.match(page.textContent, /Son cevap/);
++  assert.doesNotMatch(page.textContent, /Eski cevap/);
++}
++test().catch(e => { console.error(e); process.exitCode = 1; });
+diff --git a/tests/v3_web_test.py b/tests/v3_web_test.py
+index 57c8a8fb..4bcac3eb 100644
+--- a/tests/v3_web_test.py
++++ b/tests/v3_web_test.py
+@@ -904,6 +904,26 @@ class WebReadOnlyTest(WebFixture):
+ 
+ 
+ class WebAssetTest(unittest.TestCase):
++    def test_notebook_export_shares_live_assets_without_vault_or_network(self):
++        with ScratchDirectory() as folder:
++            run = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_panel.py')], cwd=folder,
++                                 capture_output=True, timeout=30)
++            self.assertEqual(run.returncode, 0, run.stderr)
++            page = (Path(folder) / 'panel.html').read_text(encoding='utf-8')
++        self.assertIn(ui.panel.STYLE, ui.APP_CSS)
++        self.assertIn(ui.panel.SCRIPT, ui.APP_JS)
++        self.assertIn(ui.panel.BODY, ui.index_page('csrf', False))
++        self.assertIn("bugun = defter($('defter'), api)", ui.APP_JS)
++        self.assertNotIn('Kıyı Bülteni', ui.APP_JS)
++        self.assertEqual(page, ui.panel.example_page())
++        self.assertNotRegex(page, r'fetch\(|https?:|<link| src=|@import|url\(|beyin-csrf')
++
++    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
++    def test_notebook_search_receipt_links_and_stale_replies(self):
++        result = subprocess.run(['node', str(Path(__file__).with_name('v3_web_panel_test.js'))],
++                                input=ui.panel.example_page(), encoding='utf-8', capture_output=True, timeout=60)
++        self.assertEqual(result.returncode, 0, result.stderr)
++
+     def test_page_script_and_style_load_nothing_from_the_network(self):
+         assets = ui.index_page('csrf', False) + ui.unlock_page(True) + ui.APP_JS + ui.APP_CSS
+         self.assertNotRegex(assets, r'(?i)https?://|//[a-z0-9.-]+\.[a-z]{2,}/|@import|url\(')

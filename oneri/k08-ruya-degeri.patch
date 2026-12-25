@@ -1,0 +1,465 @@
+diff --git a/extras/ruya/README.md b/extras/ruya/README.md
+index 3379a2b3..d173d500 100644
+--- a/extras/ruya/README.md
++++ b/extras/ruya/README.md
+@@ -2,6 +2,26 @@
+ 
+ **“Rüya’yı kur”** dediğinizde ajan bu dizindeki tek paketi kurar. Yerel inceleme, anlamsal araştırma, dönem raporları, öneriler ve Rüya Merkezi birlikte gelir. Kurulum hiçbir modeli çağırmaz, görev oluşturmaz veya konuşma paylaşmaz. Yerel inceleme için ek model gerekmez.
+ 
++## Kısa Rüya · Yerel inceleme
++
++Yalnız seçtiğiniz tek işin notlarından başlayın. Paketin içinde, macOS ve Linux terminalinde ya da Windows cmd'de şu komutu çalıştırın. Windows'ta gerekirse `python` yerine `py -3` yazın.
++
++~~~text
++python -I -B -X utf8 kisa.py --enable --notes < secim.md
++~~~
++
++`secim.md` yerine kendi seçtiğiniz UTF-8 Markdown dosyasını verin. Dosya yüklenmez, kasa taranmaz. Aynı işin boş ve işaretli kutuları yan yanaysa iki satırı da gösterir. Aynı `anahtar = değer` satırında farklı değerler varsa kapsamı sorar. Ayrı ortamların ayarları farklı olabilir. Hangi kararın geçerli olduğunu siz doğrulayın.
++
++Tek bir Claude projesi için aşağıdaki P ve S yerine [elle kullanım](#elle-kullanım) bölümündeki tam yolları verin. İki kaynağı karşılaştırmak için komutun sonuna `--notes < secim.md` ekleyebilirsiniz.
++
++~~~text
++python -I -B -X utf8 kisa.py --enable --project P --state S
++~~~
++
++Haftalık önizlemedeki kullanıcı iletilerinde en az dört kelimelik birebir tekrarlara bakar. İki oturumda “Hayır,” veya “Düzeltme:” ile başlayan düzeltmeyi, üç ayrı yerel günde aynı isteği ve “Karar:” ile başlayan en az dört kelimelik tek kararı sorar. Seçilen notta aynı satır zaten varsa ileti atlanır. Çıktı yalnız soruları, satır numaralarını ve UTC ileti zamanlarını verir. Bu zamanları yerel önizlemede bulabilirsiniz. Özel içerik veya otomatik rapor paketleri vermeyin.
++
++Ayar, uzak çağrı, zamanlayıcı ve yazma yok. İz ilerlemez. Aynı sorular geri gelebilir. Anlamca benzer ifadeleri, işin gerçekten bittiğini ya da farklı projelerin ortak nedenini bu komut belirlemez.
++
+ ## Ajanla kurulum
+ 
+ > Rüya’yı kurmak için bu kaynak kopyasındaki extras/ruya/README.md üzerinden kur. Önce kurulu Beyin’i ve varsa Rüya geçmişini denetle. Tam kurulum için yerel E5, Codex, Jev, sürekli 48 saatlik araştırma, haftalık ve aylık raporlar, merkez ve sohbet bağlantısını planla. Veri paylaşımı, indirme, maliyet ve zamanlayıcılar için seçimlerimi al. Seçtiklerimi kur ve doğrula. Açık kalanları söyle.
+diff --git a/extras/ruya/auto/test_kisa.py b/extras/ruya/auto/test_kisa.py
+new file mode 100644
+index 00000000..19b963aa
+--- /dev/null
++++ b/extras/ruya/auto/test_kisa.py
+@@ -0,0 +1,259 @@
++"""Three synthetic vaults. Run from the repository root with -I -B -X utf8."""
++from datetime import datetime, timezone, timedelta
++from statistics import median
++from timeit import repeat
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++if __name__ == "__main__":
++    os.environ["RUYA_CONFIG"] = str(ROOT / "absent.json")
++    sys.path.extend(map(str, [ROOT / "auto", ROOT, ROOT / "research"]))
++
++import test_notes_auto
++import notes_auto
++import weekly_auto
++import monthly_auto
++import strategy
++import engine
++import research
++from test_research import ScriptedSession, _candidate, _verdict, _revision, _skill
++import kisa
++
++NOW = datetime(2026, 12, 31, 18, tzinfo=timezone.utc)
++FIXTURES = {
++    "release": [
++        ("App", 1, "Hedef: sürümü mağazaya gönder."),
++        ("App", 26, "Yayın kararı değişti.\nkanal = kararlı"),
++        ("App", 27, "Sıradaki sürüm planı.\nkanal = beta"),
++        ("App", 28, "- [ ] İmza tarihini doğrula"),
++        ("App", 29, "Mağaza gönderimi ertelendi."),
++    ],
++    "clocks": [
++        ("Web", 18, "Hedef: tarayıcı saatini düzelt."),
++        ("Job", 18, "Hedef: kuyruk saatini düzelt."),
++        ("Web", 27, "Saat farkı tarayıcıda çift kayıt üretti."),
++        ("Job", 28, "Saat farkı kuyrukta çift işlem üretti."),
++        ("Web", 29, "UTC ile tarayıcı testi geçti."),
++        ("Job", 30, "UTC ile kuyruk testi geçti."),
++        ("Job", 31, "Ders: Zamanı UTC olarak sakla."),
++    ],
++    "archive": [
++        ("Old", 20, "Hedef: eski kataloğu taşı."),
++        ("Old", 26, "- [ ] Eski kataloğu taşı"),
++        ("Old", 28, "- [x] Eski kataloğu taşı"),
++        ("Old", 29, "Açık mavi kapak seçildi."),
++    ],
++}
++CORRECTION = "Hayır, imzadan önce paketi doğrula."
++REQUEST = "Deneme sürümünün boyutunu karşılaştır."
++CHAT = {
++    "release": [CORRECTION, CORRECTION, REQUEST, REQUEST, REQUEST,
++                "Karar: sürüm notlarını Türkçe yaz.", "kanal = kararlı"],
++    "clocks": [],
++    "archive": ["Devam et"] * 3,
++}
++
++
++def turn(field, *rows):
++    return dict(decision="finalize", summary="Kurgu", tool_requests=[], **{field: list(rows)})
++
++
++def peers(case, seed, prompts):
++    cards, verdicts, revisions = [], [], []
++    if case == "release":
++        cards.append(_candidate("plan", "finding", ["n1","n2"], target_id="n2", counter_ids=["n2"],
++                                target="Yayın kanalı", reason="Plan karara ters.", action="Kanalı doğrula."))
++        verdicts.append(_verdict("researcher_a:plan","plan_conflict","Karar farklı.",
++                                 supporting_ids=["n1"], counter_ids=["n2"]))
++        revisions.append(_revision("researcher_a:plan","keep","Çelişki sürüyor."))
++    if case == "clocks":
++        for kind in ("link","finding","skill"):
++            skill = kind == "skill"
++            ids = ["n4","n5"] if skill else ["n2","n3"]
++            cards.append(_candidate(kind, kind, ids, target_id=ids[0], scope="Saat", target="Çift işlem",
++                                    reason="İki farklı sistemde saat farkı.", action="UTC denetimini paylaş.",
++                                    success_ids=ids if skill else [],
++                                    skill=_skill("Saat dönüşümü", ["UTC ile sakla"], "Yerel gösterim", "Tekrarı say")
++                                    if skill else None))
++            verdicts.append(_verdict("researcher_a:"+kind,"approve","İki sistemde doğrulandı."))
++    a = [turn("candidates", *cards)]
++    b = [turn("candidates")]
++    if cards:
++        b.append(turn("verdicts", *verdicts))
++    if revisions:
++        a.append(turn("revisions", *revisions))
++    sessions = {role: ScriptedSession(role, {}, replies) for role, replies in zip(research.RESEARCHERS, (a,b))}
++    result = research.run(seed, unexpected_tool, {}, lambda *a, **kw: None,
++                          session_factory=lambda role, work: sessions[role])
++    for session in sessions.values():
++        prompts.extend(session.prompts)
++    ready, _ = engine.eligible(result, {row["id"]:row for row in seed})
++    return [card["kind"] for _, card in ready]
++
++
++def unexpected_tool(*args):
++    raise AssertionError("No tools scripted")
++
++
++def week(case, view, notes, prompts):
++    def answer(prompt, schema):
++        prompts.append(prompt)
++        refs = {row["text"]:row["id"] for row in notes}
++        ids = [refs[text] for _,_,text in FIXTURES[case] if text in refs]
++        messages = [m["id"] for m in view["messages"]]
++        candidates, audit = [], []
++
++        def offer(kind, topic, sources):
++            candidates.append(dict(topic=topic, kind=kind, reason="Seçilen kayıtlar.", action=topic,
++                                   confidence="high", source_ids=sources))
++
++        if case == "release":
++            offer("rule","İmzadan önce paketi doğrula",messages[:2])
++            offer("skill","Boyut karşılaştırmasını taslak yap",messages[2:5])
++            offer("learning","Türkçe sürüm notu kararını yaz",messages[5:6])
++            offer("stale","Beta planını güncelle",[refs[FIXTURES[case][2][2]],messages[6]])
++        elif case == "clocks":
++            offer("link","Ortak saat denetimi ekle",ids[2:4])
++            offer("merge","Tarayıcı ve kuyruk kayıtlarını birleştir",ids[2:4])
++            offer("finding","Saat farkını incele",ids[2:4])
++        else:
++            offer("skill","Devam komutunu taslak yap",messages)
++        for item in json.loads(prompt.splitlines()[-1])["inventory"]:
++            source = item["source"]
++            title = ""
++            state = "uncertain"
++            if any(text.startswith("- [ ]") and key == source for text,key in refs.items()):
++                title = "İmza tarihini sor" if case=="release" else "Kataloğu yeniden taşı"
++                offer("open",title,[source])
++                state = "missing"
++            audit.append(dict(id=item["id"], source_ids=[source], topic=title, disposition=state))
++        return dict(candidates=candidates,audit=audit)
++
++    _, result = weekly_auto.build(view, notes, answer)
++    return [row["kind"] for group in ("proposals","open") for row in result[group]]
++
++
++def month(case, notes, prompts):
++    def answer(prompt, schema):
++        prompts.append(prompt)
++        rows = json.loads(prompt.splitlines()[-1])
++        ids = {row["text"]:row["id"] for row in rows}
++        goals, events, patterns = [], [], []
++        for project, _, text in FIXTURES[case]:
++            if text.startswith("Hedef"):
++                goals.append(dict(id=project,note=ids[text],target=text))
++            elif text.startswith(("Saat","UTC","Mağaza","- [x]","Ders:")):
++                kind = {"Saat":"error","UTC":"success","Mağaza":"defer","Ders:":"lesson","-":"done"}[text.split()[0]]
++                events.append(dict(goal=project,note=ids[text],kind=kind,fact=text.removeprefix("- [x] "),
++                                   pattern="clock" if kind=="error" else ""))
++        if case == "clocks":
++            patterns.append(dict(id="clock",relation="Saat farkı iki projede tekrar üretiyor."))
++        return dict(goals=goals, events=events, patterns=patterns)
++
++    day = NOW.date().isoformat()
++    data = monthly_auto.build(notes, day, answer)
++    result = strategy.build_report(data, as_of=day, enabled=True)
++    return [len(result[key]) for key in ("trajectory","stalled","patterns","lessons","uncertain")]
++
++
++class Comparison(unittest.TestCase):
++    def test_vaults(self):
++        for case, expected in {
++            "release": (["rule","skill","learning","stale","open"], [1,1,0,0,0], ["conflict"],
++                        ["conflict","rule","skill","learning","open"]),
++            "clocks": (["link","merge","finding"], [2,0,1,0,1], ["link","finding","skill"], []),
++            "archive": (["skill","open"], [1,0,0,0,0], [], ["check"]),
++        }.items():
++            with self.subTest(case=case):
++                self.compare(case, expected)
++
++    def compare(self, case, expected):
++        fixture = test_notes_auto.NoteBoundary()
++        self.addCleanup(fixture.doCleanups)
++        fixture.setUp()
++        fixture.add("300-Projects/App/Private.md", "- [ ] kurgugizlisatir", remote_allowed=False)
++        for i,(project, day, text) in enumerate(FIXTURES[case]):
++            fixture.add(f"300-Projects/{project}/Page{i}.md", text, modified=f"2026-12-{day:02}")
++        project = fixture.base/"chat"
++        project.mkdir()
++        for i,text in enumerate(CHAT[case]+["[nosave] kurgugizlisatir"]):
++            row = dict(type="user", timestamp=NOW.replace(day=25+i%7,hour=10+i).isoformat(),
++                       message=dict(content=text))
++            (project/f"{i}.jsonl").write_text(json.dumps(row),encoding="utf8")
++        view = kisa.weekly.preview(project, fixture.base/"history", enabled=True, now=NOW)
++        local = view["messages"]
++        view["messages"] = notes_auto.filter_messages(*fixture.args, local)
++        for i,m in enumerate(view["messages"]):
++            m["id"] = f"msg{i+1}"
++        w, _, _ = notes_auto.collect(*fixture.args,"2026-12-31","weekly")
++        m, mapping, _ = notes_auto.collect(*fixture.args,"2026-12-31","monthly")
++        selected = {row["text"]:mapping[row["id"]] for row in m}
++        seed = [dict(id=f"n{i}",doc_id=f"d{i}",text=text,start=1,end=len(text.splitlines()),
++                     path=selected[text]["path"]) for i,(_,_,text) in enumerate(FIXTURES[case])]
++        wp, mp, rp = [], [], []
++        before = week(case,view,w,wp), month(case,m,mp), peers(case,seed,rp)
++        notes = "\n".join(row["text"] for row in seed)
++        after = list(kisa.shortlist(notes,local))
++        self.assertNotIn("kurgugizlisatir", str(wp+mp+rp+after))
++        self.assertEqual((*before,[kind for kind,_ in after]),expected)
++        self.assertEqual([len(wp),len(mp),len(rp)], [1,1,{"release":4,"clocks":3,"archive":2}[case]])
++        if __name__ == "__main__":
++            def elapsed(fn):
++                return round(1000 * median(repeat(fn, number=1, repeat=11)), 3)
++            old = elapsed(lambda: (week(case,view,w,[]), month(case,m,[]), peers(case,seed,[])))
++            new = elapsed(lambda: list(kisa.shortlist(notes,local)))
++            print(case, [(len(p),sum(map(len,p))) for p in (wp,mp,rp)], old, new, "ms", after)
++
++    def test_chat_cli(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            base = Path(tmp).resolve()
++            project = base/"proje"
++            project.mkdir()
++            now = datetime.now(timezone.utc) - timedelta(minutes=10)
++            for i in range(2):
++                rows = [dict(type=role, timestamp=(now+timedelta(minutes=i)).isoformat(),
++                             message=dict(content=text)) for role,text in (
++                                 ("user",CORRECTION), ("user","[nosave] "+CORRECTION),
++                                 ("assistant",CORRECTION), ("user","kanal = beta"))]
++                (project/f"{i}.jsonl").write_text("\n".join(map(json.dumps,rows)),encoding="utf8")
++            args = [sys.executable,"-I","-B",str(ROOT/"kisa.py"),"--enable","--notes",
++                    "--project",str(project),"--state",str(base/"history")]
++            result = subprocess.run(args,input="kanal = kararlı".encode(),capture_output=True,cwd=tmp)
++            self.assertEqual(result.returncode,0,result.stderr)
++            out = result.stdout.decode()
++            self.assertIn("İleti 4, gizlilik nedeniyle atlanan 4",out)
++            self.assertIn(kisa.QUESTIONS["conflict"]+" satır 1 · "+now.isoformat(),out)
++            self.assertIn(kisa.QUESTIONS["rule"],out)
++            self.assertNotIn(CORRECTION,out)
++            self.assertNotIn("kanal",out)
++            self.assertFalse((base/"history").exists())
++
++    def test_recorded_and_single_session(self):
++        msg = dict(role="user",session="one",at=NOW.isoformat(),text=CORRECTION)
++        rows = [msg,msg,dict(msg,role="assistant",session="two")]
++        self.assertEqual(list(kisa.shortlist("",rows)),[])
++        self.assertEqual(list(kisa.shortlist(CORRECTION,rows+[dict(msg,session="two")])),[])
++        self.assertEqual(list(kisa.shortlist("dil = C++\ndil = C",[])),
++                         [("conflict",["satır 1","satır 2"])])
++
++    def test_local_cli(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            project = Path(tmp).resolve()
++            args = [sys.executable,"-I","-B",str(ROOT/"kisa.py"),"--notes"]
++            text = "- [ ] Örnek\n- [x] O\u0308rnek\n~~~\n- [ ] Kod\n~~~\n- [ ] İş"
++            run = subprocess.run(args+["--enable"], input=text.encode(), capture_output=True, cwd=tmp)
++            self.assertEqual(run.returncode,0,run.stderr)
++            self.assertEqual(run.stdout.decode().splitlines()[1:],
++                             [kisa.QUESTIONS["check"]+" satır 1 · satır 2", kisa.QUESTIONS["open"]+" satır 6"])
++            self.assertFalse(list(project.iterdir()))
++            self.assertNotEqual(subprocess.run(args,input=b"",capture_output=True).returncode,0)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/extras/ruya/kisa.py b/extras/ruya/kisa.py
+new file mode 100644
+index 00000000..14866dcc
+--- /dev/null
++++ b/extras/ruya/kisa.py
+@@ -0,0 +1,104 @@
++"""Kısa Rüya. Only references leave this process. No settings, model, index or writes."""
++import argparse
++from collections import defaultdict
++from pathlib import Path
++import re
++import sys
++import unicodedata
++
++if __name__ == "__main__":
++    sys.dont_write_bytecode = True
++    sys.path.append(str(Path(__file__).resolve().parent))
++
++import task_audit
++import weekly
++
++BOX = re.compile(r"(?:(?:[-*+]|\d+[.)])\s*)?\[([ xX])\]\s+(.+)")
++SETTING = re.compile(r"(?:[-*+]\s+)?([\w.-]+)\s*=\s*([^=].*)")
++QUESTIONS = {
++    "conflict": "Aynı ayarın farklı değerleri var. Kapsamları aynı mı, hangisi geçerli?",
++    "rule": "İki oturumda aynı düzeltme var. Projeye kural olarak ekleyelim mi?",
++    "skill": "Aynı istek üç ayrı günde yazıldı. Ortak adımları taslak yapalım mı?",
++    "learning": "Bu kararı proje notuna aldık mı?",
++    "open": "Bu iş hâlâ açık mı, nerede izleniyor?",
++    "check": "Aynı işin boş ve işaretli kutuları var. Durumu doğrulayalım mı?",
++}
++
++
++def shortlist(markdown, messages):
++    """One selected scope. Keep punctuation in comparisons (e.g. C++ vs C)."""
++    boxes, settings, requests = defaultdict(list), defaultdict(dict), defaultdict(list)
++    recorded = set()
++
++    def setting(line, ref):
++        match = SETTING.fullmatch(line)
++        if match:
++            settings[match[1]].setdefault(match[2], ref)
++        return match
++
++    for n, line in task_audit.prose(unicodedata.normalize("NFC", markdown)):
++        ref = f"satır {n}"
++        box = BOX.fullmatch(line)
++        if box:
++            boxes[box[2]].append((ref, box[1] == " "))
++        else:
++            setting(line, ref)
++            recorded.add(line)
++
++    for m in messages:
++        if m["role"] != "user":
++            continue
++        text = m["text"].strip()
++        if text in recorded or setting(text, m["at"]):
++            continue
++        if len(text.split()) >= 4:
++            requests[text].append(m)
++
++    for values in settings.values():
++        if len(values) > 1:
++            yield "conflict", list(values.values())
++    for text, rows in requests.items():
++        if text.startswith(("Düzeltme:", "Hayır,", "Correction:")) and len({r["session"] for r in rows}) >= 2:
++            kind = "rule"
++        elif weekly.asked_again(rows):
++            kind = "skill"
++        elif text.startswith(("Karar:", "Decision:")):
++            kind = "learning"
++        else:
++            continue
++        yield kind, [r["at"] for r in rows]
++    for rows in boxes.values():
++        if any(empty for _, empty in rows):
++            yield "open" if all(empty for _, empty in rows) else "check", [ref for ref, _ in rows]
++
++
++def main():
++    parser = argparse.ArgumentParser(description="Tek proje için yerel inceleme soruları.", allow_abbrev=False)
++    parser.add_argument("--notes", action="store_true", help="Seçtiğiniz Markdown metnini standart girdiden oku.")
++    parser.add_argument("--project", type=Path, help="Seçtiğiniz Claude projesinin tam yolu.")
++    parser.add_argument("--state", type=Path, help="Özel haftalık iz klasörünün tam yolu.")
++    parser.add_argument("--enable", action="store_true", required=True)
++    args = parser.parse_args()
++    if bool(args.project) != bool(args.state) or not (args.notes or args.project):
++        parser.error("--notes veya birlikte --project ve --state gerekli.")
++    messages = []
++    if args.project:
++        if not weekly.ozet.tam_suzgec():
++            raise SystemExit("Beyin sır filtresi hazır değil. Kurulumu denetleyin.")
++        view = weekly.preview(args.project, args.state, enabled=args.enable)
++        messages = view["messages"]
++        print(f"İleti {len(messages)}, gizlilik nedeniyle atlanan {view['skipped_private']}, "
++              f"atlanan bağlantı {view['skipped_links']}.")
++    notes = sys.stdin.buffer.read().decode("utf-8-sig") if args.notes else ""
++    items = list(shortlist(notes, messages))
++    print(f"Yalnız seçili kaynaklarda {len(items)} soru. Hiçbir kayıt değişmedi.")
++    for kind, refs in items:
++        print(QUESTIONS[kind], " · ".join(refs))
++
++
++if __name__ == "__main__":
++    weekly.ozet.komut_cikisi()
++    try:
++        main()
++    except (OSError, ValueError, weekly.ozet.Hata):
++        sys.exit("İnceleme yapılamadı. UTF-8 metni, proje yolunu ve haftalık önizlemeyi kontrol edin.")
+diff --git a/extras/ruya/task_audit.py b/extras/ruya/task_audit.py
+index 7ff3cf09..338cf09e 100644
+--- a/extras/ruya/task_audit.py
++++ b/extras/ruya/task_audit.py
+@@ -11,23 +11,28 @@ FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)
+ STATES = ("tracked", "closed", "parked", "missing", "uncertain")
+ 
+ 
++def prose(text):
++    fence, column = "", 0
++    for n, raw in enumerate(text.splitlines(),1):
++        line = raw.strip()
++        if fence:
++            wide = raw.expandtabs(4)
++            if line.startswith(fence) and not line.strip(fence[0]):
++                fence = ""
++                continue
++            if not line or len(wide) - len(wide.lstrip()) >= column:
++                continue
++            fence = ""
++        mark = FENCE.match(raw)
++        if mark:
++            fence, column = mark[2], len(mark[1].expandtabs(4)) if mark[1].strip() else 0
++        yield n, line
++
++
+ def inventory(notes):
+     items = []
+     for key, text in sorted(notes.items()):
+-        fence, column = "", 0
+-        for n, raw in enumerate(text.splitlines(),1):
+-            line = raw.strip()
+-            if fence:
+-                wide = raw.expandtabs(4)
+-                if line.startswith(fence) and not line.strip(fence[0]):
+-                    fence = ""
+-                    continue
+-                if not line or len(wide) - len(wide.lstrip()) >= column:
+-                    continue
+-                fence = ""
+-            mark = FENCE.match(raw)
+-            if mark:
+-                fence, column = mark[2], len(mark[1].expandtabs(4)) if mark[1].strip() else 0
++        for n, line in prose(text):
+             if not MARK.search(unicodedata.normalize("NFC", line)) or DONE.match(line):
+                 continue
+             tag = hashlib.sha256(f"{key}\0{n}\0{line}".encode()).hexdigest()[:16]
+diff --git a/extras/ruya/upgrade.py b/extras/ruya/upgrade.py
+index 9721a225..d6d7a7f6 100644
+--- a/extras/ruya/upgrade.py
++++ b/extras/ruya/upgrade.py
+@@ -57,6 +57,7 @@ PUBLISHED = {
+     "3.34.0": "dae4b4ef0ad689b8164849bd674dc5739bad48e0163c5a2ceadb7299d83aa868",
+     "3.35.0": "bde45dacd23ef549e14edf051a360a35cb77e46831dae44d2db7f8d799f15ffb",
+     "3.36.0": "09462530853522b2df5093aa96064fdcd1c5adfda1dde1818731b22688f268fa",
++    "3.37.0": "4be1b36e41bf35c5059d91107efa6daacea9bffdfe2dd718804405c21d943383",
+ }
+ SOURCE = Path(__file__).resolve().parent
+ 

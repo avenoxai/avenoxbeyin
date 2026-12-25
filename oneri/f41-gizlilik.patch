@@ -1,0 +1,548 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..12b72ce99
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,109 @@
++# Verdict
++
++After `sync`, Turkish users can keep notes out of ordinary search and agent context with `etiketler: [özel]` or `tags: "#ev #gizli"`. Beyin recognized all 4,096 synthetic private cases, up from 1,280, and kept all 4,096 public controls visible. I recommend merging the tag fix now, though diagnostics still show aggregate counts and I did not perform an adversarial audit.
++
++## Measurements
++
++On Python 3.11, compared with `b29a5981a`, 2,816 more indexed rows received the intended private classification.
++The synthetic Markdown corpus was 890,622 UTF-8 bytes. Each note had separate title, body and subtag canaries.
++Eight field spellings × eight roots × two BOM choices × two line endings × two separators × eight YAML/JSON layouts
++gave 4,096 pairs. In each public control the privacy word was below an ordinary tag root. Every row started public.
++
++| 8,192 calls to effective_visibility | Before | After |
++| --- | ---: | ---: |
++| Private cases recognized | 1,280 | 4,096 |
++| Public controls retained | 4,096 | 4,096 |
++| Tag corpus, calls to the spelling cache | 22,528 | 15,360 |
++| Tag corpus, median ms | 6.269 | 6.174 |
++| Ordinary rows, calls to the spelling cache | 14,748 | 3,278 |
++| Ordinary rows, median ms | 3.530 | 1.773 |
++
++One process, warmed caches, 11 alternating rounds, no file or SQL reads in the timed section.
++One in five ordinary rows had two tags. The small tag-corpus time difference is within machine noise.
++These figures measure the visibility function alone. The separate sync test verified zero source rereads on a cache hit.
++
++Run from the worktree root. Each test command runs one module. The benchmark needs the baseline commit locally.
++
++```sh
++d=$(mktemp -d /tmp/beyin-tags.XXXXXXXX)
++export HOME="$d" TMPDIR="$d" USERPROFILE="$d" XDG_STATE_HOME="$d" PYTHONDONTWRITEBYTECODE=1
++export BEYIN_V3_NO_SPAWN=1 BEYIN_UPDATES_OFF=1
++python3.11 -I -B tests/v3_privacy_tags_test.py
++python3.11 -B tests/v3_privacy_frontmatter_test.py
++python3.11 -I -B - <<'PY'
++from pathlib import Path
++from statistics import median
++from time import perf_counter_ns
++import importlib.util, sys, subprocess, tempfile
++sys.path.insert(0, 'tests')
++from v3_privacy_tags_test import examples, core
++cases = list(examples())
++print('Markdown bytes', sum(len(text.encode()) for text, *_ in cases))
++with tempfile.TemporaryDirectory() as tmp:
++    path = Path(tmp) / 'before.py'
++    path.write_bytes(subprocess.check_output(['git','show','b29a5981a22f2de6767c211796bf9a8ff88cdf76:template/.claude/scripts/beyin_v3.py']))
++    spec = importlib.util.spec_from_file_location('before', path)
++    old = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(old)
++rows = [r for _,r,_,_ in cases]
++plain = [dict(id=i, source=f'{i}.md', title='Toplantı', text='Not', visibility='internal',
++              **({'tags':['ev','iş']} if i%5==0 else {})) for i in range(len(rows))]
++def run(m, batch):
++    return [m.effective_visibility(r) for r in batch]
++for batch in (rows,plain):
++    times = {old:[],core:[]}
++    for m in times:
++        got = run(m, batch)
++        if batch is rows:
++            print('private recognized', got[1::2].count('private'), 'public retained', got[::2].count('public'))
++        else:
++            assert got.count('internal') == len(plain)
++        first = m._folded_token.cache_info()
++        run(m,batch)
++        last = m._folded_token.cache_info()
++        print(m.__name__, 'fold calls', last.hits+last.misses-first.hits-first.misses)
++    for i in range(11):
++        for m in ((old, core) if i%2==0 else (core, old)):
++            start = perf_counter_ns()
++            run(m,batch)
++            times[m].append(perf_counter_ns()-start)
++    print('median ms', [round(median(t)/1e6,3) for t in times.values()])
++PY
++```
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3.py` shares one tag matcher between new metadata and stored rows.
++  It caches original and folded field names, reads values afresh and folds just the tag root. No schema change.
++- `template/.claude/scripts/beyin_v3_sync.py` recognizes explicit privacy hashtags before YAML drops a comment.
++  Review the deliberate policy change from warning to private for top-level `etiket`, `etiketler` and grouped hashtags.
++  This wins even over `visibility: public`. A topic tagged `özel` may disappear from search until retagged.
++- `docs/v3/MARKDOWN.md` describes the change. Run `sync` after upgrading to recover information absent from old rows.
++  Keep using `visibility: private` across devices. Older clients may interpret a Turkish tag as ordinary metadata.
++- All five tests in `tests/v3_privacy_tags_test.py` failed by assertion with the two baseline modules and passed
++  on Python 3.11–3.14 with the change. They cover the corpus, bridge and Jev gates,
++  old SQLite rows, recap, the in-process web board, edits, rename and move, history, cached sync, opening snapshot,
++  Claude/Codex/Hermes shared context, journey totals, triage and receipt references. Source bytes and comments survived.
++- All 49 tests in `tests/v3_privacy_frontmatter_test.py` passed, including the expanded CLI, doctor and Yakala
++  derived-page fixtures. Also passed 12 spaced-property tests, three trust-marker cases and two cached-rule cases.
++
++## Next steps by value
++
++1. **S** Reduce mixed-version surprises. Add the two new tag examples and the canonical line to the upgrade notice.
++2. **M** Minimize note counts in automatic outputs. Separate the owner's diagnostic summary from the agent-facing
++   summary in `agent_sync_warnings` and agree on which consumers still need an aggregate before changing that contract.
++3. **M** Keep derived views consistent across releases. Reuse the paired cases as fixtures for a packaged offline
++   upgrade test that opens a prebuilt synthetic index, runs sync and checks each view against the expected public IDs.
++
++## Rejected
++
++Splitting every Turkish label into words hid `özel gün #ev` in the first draft. A regression now preserves the label.
++Treating every nested field as a note policy would hide ordinary repository metadata such as `github.private`.
++No source rewrite or background migration is needed for this change.
++
++## Not checked
++
++No adversarial testing, timing-channel analysis, live clients, network listener, external services, other operating systems
++or full suite. The generated grid covered parsing and row decisions. A smaller set exercised complete local views.
++Owner sync warnings still name files, agent diagnostics still report aggregate counts and private history is retained.
++This change does not promise that note existence is hidden everywhere or erase earlier copies from logs or backups.
+diff --git a/docs/v3/MARKDOWN.md b/docs/v3/MARKDOWN.md
+index 035607c59..d3c6ac489 100644
+--- a/docs/v3/MARKDOWN.md
++++ b/docs/v3/MARKDOWN.md
+@@ -74,14 +74,20 @@ ve kasaya erişen bir ajanın dosyayı açmasını engellemez. `note-read` de ö
+ 
+ | Yazdığın | Sonuç |
+ | --- | --- |
+-| `Visibility: Private`; `private`, `gizli` veya `özel` alanında `true` ya da `evet`; etiketlerde (`tags`) `private`, `gizli` veya `özel` | Not özel sayılır, `sync` doğru yazımı önerir. |
++| `Visibility: Private` veya `private`, `gizli`, `özel` alanında `true` ya da `evet` | Not özel sayılır, `sync` doğru yazımı önerir. |
++| En üstteki `tags`, `tag`, `etiketler` veya `etiket` alanında `private`, `gizli` ya da `özel` etiketi. Örneğin `etiketler: [ev, özel]` veya `tags: "#ev #gizli/aile"` | `visibility: public` yazsa bile not özel sayılır. `özel gün` ve `ev/gizli` gibi etiketler notu gizlemez. |
+ | `visibility: gizli`, boş `visibility:` | Not indekse hiç girmez, `sync` uyarır. |
+ | `is private: true`, `erişim: [[gizli]]` gibi, alışılmadık yazılmış ama gizlilikten söz eden satır | Not indekse girmez. `sync` satırı söyler; gizlemek için `visibility: private`, hafızada tutmak için `visibility: internal` yaz. `internal` yetmezse alanın adını değiştir. |
+-| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, `etiketler: [özel]`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
++| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
+ | `metadata:` altında `private: true` | **Not gizlenmez ve `sync` uyarmaz.** Yalnız `visibility: private` yaz. |
+ | `metadata:` altında `visibility: private` | Not indekse girmez, `sync` alanı üste taşımanı ister. |
+ | `trusted: false`, `trust: no`, `kind: untrusted`, `status: untrusted` | Not güvenilmeyen sayılır. |
+ 
++Türkçe etiket alanında `#` ile başlayan değeri tırnağa al (`etiket: "#ev"`) veya liste kullan (`etiketler: [ev]`).
++Eski sürümler Türkçe etiket alanlarını ve tırnak içinde yan yana yazılmış etiketleri gizlilik işareti olarak
++tanımayabilir. Güncellemeden sonra `sync` çalıştır. Kasayı başka cihazlarda da kullanıyorsan gizli notlara
++`visibility: private` satırını ekle.
++
+ ### Emekli durumlar
+ 
+ `status` alanının ilk kelimesi şunlardan biriyse not varsayılan bağlama girmez: `superseded`, `retired`, `archived`,
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..e54e9cf75 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -68,13 +68,12 @@ PRIVACY_ALIAS_KEYS = ("private", "gizli", "özel", "ozel")
+ # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
+ # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
+ PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
+-PRIVACY_TAG_KEYS = ("tags", "tag")
++PRIVACY_TAG_KEYS = ("tags", "tag", "etiketler", "etiket")
+ _PRIVACY_GATE_KEYS = frozenset(("visibility", *PRIVACY_ALIAS_KEYS, *PRIVACY_TAG_KEYS))
+ _TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "untrusted"))
+ # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
+ _PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential", "secret", "sensitive", "hassas", "mahrem",
+                                  "kişisel", "kisisel"))
+-_PRIVACY_WISH_TAG_KEYS = {"etiket": "tag", "etiketler": "tags"}
+ _PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
+ _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
+ 
+@@ -119,21 +118,39 @@ def _is_privacy_truthy(value):
+     return True
+ 
+ 
++def _private_tag(value):
++    """The matching tag alone, including in a quoted '#ev #özel' or an old index row.
++
++    Spaces can belong to a label ('private equity', 'özel gün'). Only an explicit
++    hashtag stands on its own inside a label. Leave the original field untouched.
++    """
++    if isinstance(value, str):
++        items = value.split(",") if "," in value else (value,)
++    elif isinstance(value, list):
++        items = value
++    else:
++        return None
++    for item in items:
++        if not isinstance(item, str):
++            continue
++        item = item.strip()
++        plain = item.lstrip("#")
++        root = plain.partition("/")[0]
++        # Fold only tag roots, never a whole group or the topic after a slash.
++        if "#" not in root and _fold_privacy_token(root) in PRIVACY_ALIAS_KEYS:
++            return item
++        if "#" in plain:
++            for word in item.replace(",", " ").split():
++                if word.startswith("#") and _fold_privacy_token(word.lstrip("#").partition("/")[0]) in PRIVACY_ALIAS_KEYS:
++                    return word
++    return None
++
++
+ def _privacy_tag_match(entries):
+     items_iter = entries.items() if isinstance(entries, dict) else entries
+     for key, value in items_iter:
+-        if _fold_privacy_token(key) not in PRIVACY_TAG_KEYS:
+-            continue
+-        if isinstance(value, str):
+-            items = [part.strip() for part in value.split(",")] if "," in value else [value.strip()]
+-        elif isinstance(value, list):
+-            items = [item.strip() for item in value if isinstance(item, str)]
+-        else:
+-            continue
+-        for item in items:
+-            token = _fold_privacy_token(item.lstrip("#"))
+-            if token.partition("/")[0] in PRIVACY_ALIAS_KEYS:
+-                return key, item
++        if _fold_privacy_token(key) in PRIVACY_TAG_KEYS and (item := _private_tag(value)):
++            return key, item
+     return None
+ 
+ 
+@@ -162,9 +179,8 @@ def _unread_privacy_wish(metadata):
+         if (name in _PRIVACY_WISH_FLAGS and _is_privacy_truthy(value)
+                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
+                 or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
+-                or name in PRIVACY_TAG_KEYS and isinstance(value, str)
+-                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())
+-                or name in _PRIVACY_WISH_TAG_KEYS and _privacy_tag_match({_PRIVACY_WISH_TAG_KEYS[name]: value})):
++                or name in PRIVACY_TAG_KEYS and (isinstance(value, str) and "gizli" in _fold_privacy_token(value).split()
++                                                 or name != _fold_privacy_token(key) and _private_tag(value))):
+             return key
+     return None
+ 
+@@ -401,8 +417,8 @@ def normalize_trust_metadata(metadata, *, pairs=None):
+ 
+ @functools.lru_cache(maxsize=1024)
+ def _gate_keys(keys, names):
+-    """The keys whose folded spelling is one of names, in their order. Most notes share few key sets."""
+-    return tuple(key for key in keys if _fold_privacy_token(key) in names)
++    """Remember original and folded field names for each layout. Values still come from the current row."""
++    return tuple((key, folded) for key in keys if (folded := _fold_privacy_token(key)) in names)
+ 
+ 
+ def effective_visibility(record):
+@@ -419,18 +435,17 @@ def effective_visibility(record):
+         return vis
+     if vis == "private":
+         return "private"
+-    entries = [(key, record[key]) for key in _gate_keys(tuple(record), _PRIVACY_GATE_KEYS)]
+-    for key, value in entries:
++    for key, folded in _gate_keys(tuple(record), _PRIVACY_GATE_KEYS):
+         if key == "visibility":
+             continue
+-        folded = _fold_privacy_token(key)
++        value = record[key]
+         if folded == "visibility":
+             if not isinstance(value, str) or _fold_privacy_token(value) != vis:
+                 return "private"
+         elif folded in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
+             return "private"
+-    if _privacy_tag_match(entries) is not None:
+-        return "private"
++        elif folded in PRIVACY_TAG_KEYS and _private_tag(value):
++            return "private"
+     return vis
+ 
+ 
+@@ -726,7 +741,7 @@ def _untrusted(record):
+     """Untrusted in any spelling; also fails closed on rows indexed before the trust normalizer."""
+     if _untrusted_canonical(record):
+         return True
+-    if _trust_variant([(key, record[key]) for key in _gate_keys(tuple(record), _TRUST_GATE_KEYS)]) is not None:
++    if _trust_variant([(key, record[key]) for key, _ in _gate_keys(tuple(record), _TRUST_GATE_KEYS)]) is not None:
+         return True
+     return _web_clipper_card(record)
+ 
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48c..e9520c088 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -25,7 +25,7 @@ if _MODULE_DIR not in sys.path:
+ 
+ from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+                       _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
+-                      _near_visibility, _status_word, _untrusted, unread_due_date,
++                      _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS, _privacy_tag_match,
+                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
+                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
+ from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
+@@ -307,10 +307,14 @@ def _header_value(key, value):
+     if re.fullmatch(r'\[\[[^\[\],"\']+\]\]', text):
+         # Also `[[2024]]`, which JSON would read as a number in two lists.
+         return text, not text[2:-2].strip().isdigit()
+-    if _fold_privacy_token(key) in ('tags', 'tag') and text[0] not in '"\'[':
++    name = _fold_privacy_token(key)
++    if name in PRIVACY_TAG_KEYS and text[0] not in '"\'[':
+         words = _tag_words(text)
+         if words is not None:
+-            return words if len(words) > 1 else words[0], text[0] == '#'
++            # Turkish fields keep their YAML meaning unless an explicit hashtag hides the note.
++            # Splitting 'özel gün #ev' into words would turn an ordinary label into a private tag.
++            if name in ('tags', 'tag') or _privacy_tag_match({key: [w for w in words if w.startswith('#')]}):
++                return words if len(words) > 1 else words[0], text[0] == '#'
+     try:
+         return _parse_yaml_value(value), False
+     except UnsupportedYaml:
+diff --git a/tests/v3_privacy_frontmatter_test.py b/tests/v3_privacy_frontmatter_test.py
+index 5e30cf77c..b5927b094 100644
+--- a/tests/v3_privacy_frontmatter_test.py
++++ b/tests/v3_privacy_frontmatter_test.py
+@@ -124,10 +124,10 @@ class PrivacyFrontmatterTest(unittest.TestCase):
+         hinted = {
+             'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',
+             'privacy.md': 'privacy: private', 'access.md': 'access: private', 'is.md': 'is_private: true',
+-            'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet', 'tags.md': 'tags: "#ev #gizli"',
++            'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet',
+             'json.md': '{"is_private": true}', 'json-level.md': '{"title": "Not", "Gizlilik": "gizli"}',
+             'hassas.md': 'hassas: evet', 'kisisel.md': 'Kişisel: true', 'secret.md': 'secret: true',
+-            'sensitive.md': 'sensitive: yes', 'etiket.md': 'etiketler: [ev, özel]', 'etiket-tek.md': 'Etiket: "#gizli/aile"',
++            'sensitive.md': 'sensitive: yes',
+             # Another warning about the same header does not replace it.
+             'remote.md': 'remote-allowed: true\nis_private: true', 'trust.md': 'Trusted: no\ngizlilik: gizli',
+             'json-remote.md': '{"Remote_Allowed": false, "is_private": true}',
+@@ -139,7 +139,8 @@ class PrivacyFrontmatterTest(unittest.TestCase):
+             'etiket-ev.md': 'etiketler: [ev, özel gün]', 'secret-no.md': 'secret: false',
+         }
+         # Kept private by an alias: saying that it is not would be wrong.
+-        hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}'}
++        hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}',
++                  'tags.md': 'tags: "#ev #gizli"', 'etiket.md': 'etiketler: [ev, özel]', 'etiket-tek.md': 'Etiket: "#gizli/aile"'}
+         for name, line in {**hinted, **silent, **hidden}.items():
+             self.write_note('notes/' + name, f'---\n{line}\n---\nZirkon kaydı {name}.\n')
+         result = self.engine.sync()
+@@ -882,10 +883,11 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
+         create(engine, {'source': 'notes/Sayfam.md', 'expected_sha256': None, 'title': 'Sayfam', 'project': None,
+                         'selections': [{'source': 'notes/seans.md', 'fields': [
+                             {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
+-        self.write('notes/seans.md', '---\n' + front % '"visibility": "private", ' + '\n---\nZirkon\n')
+         self.write('notes/acik.md', 'Zirkon açık\n')
+-        found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
+-        self.assertEqual([m['path'] for m in found['matches']], ['notes/acik.md'])
++        for marker in ('"visibility": "private", ', '"etiketler": "#ev #özel", '):
++            self.write('notes/seans.md', '---\n' + front % marker + '\n---\nZirkon\n')
++            found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
++            self.assertEqual([m['path'] for m in found['matches']], ['notes/acik.md'], marker)
+ 
+     def test_yakala_background_job_does_not_read_alias_private_notes(self):
+         import beyin_v3_yakala as yakala
+@@ -1011,7 +1013,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
+     """Only `sync` names a note kept private by a non-standard spelling; every output an agent reads
+     carries the count, as it never names a `visibility: private` note (#963)."""
+ 
+-    TITLES = ('Saglik Raporu', 'Terapi Seansi', 'Banka Sifresi')
++    TITLES = ('Saglik Raporu', 'Terapi Seansi', 'Banka Sifresi', 'Etiketcanary')
+ 
+     def setUp(self):
+         self.tmp = tempfile.TemporaryDirectory(prefix='beyin-privacy-alias-output-')
+@@ -1022,6 +1024,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
+             'notes/Saglik Raporu.md': '---\nprivate: true\n---\nZirkon kan degerleri.\n',
+             'notes/Terapi Seansi.md': '---\ntags: [gizli]\n---\nZirkon seans.\n',
+             'notes/Banka Sifresi.md': '---\nVisibility: private\n---\nZirkon banka.\n',
++            'notes/Etiketcanary.md': '---\netiketler: "#ev #özel/Konucanary"\n---\nZirkon Metincanary.\n',
+             # An unknown visibility value is still refused and named, so every sync is degraded.
+             'notes/broken.md': '---\nvisibility: secret\n---\nZirkon kirik.\n',
+             'notes/open.md': 'Zirkon acik not.\n',
+@@ -1043,9 +1046,9 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
+         return str(path)
+ 
+     def assert_count_only(self, label, proc, source_sync):
+-        for title in self.TITLES:
++        for title in (*self.TITLES, 'Konucanary', 'Metincanary'):
+             self.assertNotIn(title, proc.stdout + proc.stderr, label)
+-        self.assertEqual(source_sync.get('privacy_frontmatter_count'), 3, (label, source_sync))
++        self.assertEqual(source_sync.get('privacy_frontmatter_count'), len(self.TITLES), (label, source_sync))
+         # The refused unknown visibility value stays counted and actionable, without its path:
+         # the user probably meant to hide that note, and its path is its title.
+         self.assertEqual([(w.get('source'), w.get('kind')) for w in source_sync['warnings']],
+@@ -1143,7 +1146,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
+         synced = json.loads(self.cli('sync').stdout)
+         self.assertEqual(synced['status'], 'degraded')
+         self.assertEqual(sorted(w['source'] for w in synced['warnings'] if w.get('kind') == 'privacy_frontmatter'),
+-                         ['notes/Banka Sifresi.md', 'notes/Saglik Raporu.md', 'notes/Terapi Seansi.md'])
++                         sorted(f'notes/{name}.md' for name in self.TITLES))
+ 
+         proc = self.cli('note-create', '--file', self.request('nc.json', {'source': 'notes/new.md', 'text': 'Zirkon yeni.'}))
+         created = json.loads(proc.stdout)
+diff --git a/tests/v3_privacy_tags_test.py b/tests/v3_privacy_tags_test.py
+new file mode 100644
+index 000000000..628fadfe0
+--- /dev/null
++++ b/tests/v3_privacy_tags_test.py
+@@ -0,0 +1,164 @@
++"""Privacy tags in the local editor, the index, and the views that use it."""
++from datetime import date
++from itertools import product
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
++
++import beyin_v3 as core
++import beyin_v3_bridge as bridge
++import beyin_v3_jev as jev
++import beyin_v3_journey as journey
++import beyin_v3_projections as projections
++import beyin_v3_recap as recap
++import beyin_v3_sync as sync
++import beyin_v3_triage as triage
++import beyin_v3_web as web
++
++
++def examples():
++    """4,096 private notes and as many public controls. Labels come from the fixture, never the reader."""
++    keys = ('tags', 'Tag', 'TAGS', 'TAG', 'etiket', 'Etiketler', 'ETİKET', 'ETİKETLER')
++    roots = ('private', 'PRİVATE', 'gizli', 'GİZLİ', 'gızlı', 'özel', 'ÖZEL', 'o\u0308zel')
++    grid = product(keys, roots, ('', '\ufeff'), ('\n', '\r\n'), (' ', '\t'), range(8), (False, True))
++    for i, (key, root, bom, nl, space, form, private) in enumerate(grid):
++        tag = (root if private else 'ev/' + root) + f'/Konucanary{i}'
++        group = '#ev' + space + '#' + tag
++        title, body = f'Adcanary{i}', f'Metincanary{i}{nl}'
++        value = (tag, ['ev', tag], ['ev', '#' + tag], 'ev, ' + tag, group, [group], group, ['ev', tag])[form]
++        row = {'title': title, 'visibility': 'public', key: value}
++        if form >= 6:
++            header = json.dumps(row, ensure_ascii=False, separators=(',', ':' + space))
++        else:
++            field = (tag, f'[ev, {tag}]', f'\n  - ev\n  - "#{tag}"', 'ev, ' + tag,
++                     json.dumps(group, ensure_ascii=False), f"['{group}']")[form]
++            header = f'title: {title}\nvisibility: public\n{key}:{space}{field}'.replace('\n', nl)
++        yield f'{bom}---{nl}{header}{nl}---{nl}{body}', row, body, private
++
++
++class TagPrivacyTest(unittest.TestCase):
++    def test_shared_index_layout_reuses_key_spelling_and_reads_each_tag(self):
++        row = {'visibility': 'internal', 'ETİKETLER': ['ev']}
++        self.assertEqual(core.effective_visibility(row), 'internal')
++        with patch.object(core, '_fold_privacy_token', wraps=core._fold_privacy_token) as fold:
++            row['ETİKETLER'] = ['özel/konucanary']
++            self.assertEqual(core.effective_visibility(row), 'private')
++            row['ETİKETLER'] = ['iş']
++            self.assertEqual(core.effective_visibility(row), 'internal')
++        self.assertEqual([call.args[0] for call in fold.call_args_list], ['özel', 'iş'])
++
++    def test_note_and_older_index_row_obey_the_same_rule(self):
++        counts = [0, 0]
++        for i, (text, row, body, private) in enumerate(examples()):
++            metadata, parsed, warnings, _ = sync._parse_frontmatter(text)
++            self.assertEqual((metadata['title'], parsed), (row['title'], body), i)
++            self.assertEqual(metadata['visibility'], 'private' if private else 'public', i)
++            self.assertEqual(bool(warnings), private, i)
++            self.assertNotIn('canary', ''.join(warnings), i)
++            # Older rows can still have the original tags alongside an explicit public visibility.
++            self.assertEqual(bridge._visible(row), not private, i)
++            self.assertEqual(jev.remote_allowed(row), not private, i)
++            counts[private] += 1
++        self.assertEqual(counts, [4096, 4096])
++
++    def test_unquoted_tags_and_literal_text(self):
++        for field in ('etiketler: ev #özel', 'Etiket: #ev #GİZLİ', 'ETİKETLER: #private/ev',
++                      'etiketler: [ev, #özel]', 'tags: "iş, #özel/ev #başka"',
++                      'etiket: "iş #gizli/ev"', 'etiketler:\n  - ev\n  - Özel'):
++            metadata, _ = sync.parse(f'---\n{field}\n---\n')
++            self.assertEqual(metadata.get('visibility'), 'private', field)
++        for field in ('etiketler: [ev, özel gün]', 'tags: "private equity"', 'etiket: gizli-not',
++                      'etiketler: ev # açıklama #özel', 'tags: "iş#private"', 'repo:\n  etiket: özel',
++                      'github:\n  private: true', 'title: "#gizli"', 'etiket: ev/gizli'):
++            metadata, _ = sync.parse(f'---\n{field}\n---\n#gizli')
++            self.assertEqual(core.effective_visibility(metadata), 'internal', field)
++        with self.assertRaises(ValueError):  # never make a previously unreadable note public
++            sync.parse('---\netiketler: #ev\n---\n')
++        # A plain Turkish label may contain spaces. Its trailing comment is not part of the label.
++        self.assertEqual(sync.parse('---\netiketler: özel gün #ev\n---\n')[0], {'etiketler': 'özel gün'})
++
++    def test_existing_task_index_before_and_after_resync(self):
++        with tempfile.TemporaryDirectory() as folder:
++            vault, state = Path(folder).resolve() / 'vault', Path(folder).resolve() / 'state'
++            vault.mkdir()
++            engine = sync.SyncEngine(vault, state)
++            board = web.Core(vault, state)  # in process, no listener
++            for name, tag in (('acik', 'iş'), ('taskcanary', 'özel')):
++                (vault / f'{name}.md').write_text(
++                    f'---\nid: {name}\nkind: task\nrevision: 1\nstatus: active\ntitle: Başlık {name}\n'
++                    f'ETİKETLER: "ev, {tag}" # yorum\n---\nZirkon {name}.\n', encoding='utf-8')
++            # The old reader kept Turkish tags in the payload without changing its default visibility.
++            with patch.object(core, 'PRIVACY_TAG_KEYS', ('tags', 'tag')), patch.object(sync, '_signature_epoch', return_value='old'):
++                engine.sync()
++                self.assertEqual({r['id']: r['visibility'] for r in engine.store._records()},
++                                 {'acik': 'internal', 'taskcanary': 'internal'})
++            for resync in (False, True):
++                if resync:
++                    engine.sync()
++                with engine.store._connect() as db:
++                    tasks, late, incomplete = recap._collect_tasks(engine.store, db, date(2026, 12, 2), lambda _: True)
++                self.assertEqual(([t['source'] for t in tasks], late, incomplete), (['acik.md'], [], False))
++                self.assertEqual([r['id'] for r in board.search('Zirkon')['sonuclar']], ['acik'])
++                self.assertEqual(board.tasks()['acik_sayilari']['toplam'], 1)
++                self.assertIsNone(board.visible_task('taskcanary'))
++                self.assertIsNotNone(board.visible_task('acik'))
++            engine.update_task('taskcanary', 1, {'status': 'waiting'})
++            saved = (vault / 'taskcanary.md').read_text(encoding='utf-8')
++            self.assertIn('ETİKETLER: "ev, özel" # yorum', saved)
++            self.assertEqual(sync.parse(saved)[0]['visibility'], 'private')
++
++    def test_changed_note_and_its_history_leave_views_on_sync(self):
++        with tempfile.TemporaryDirectory() as folder:
++            vault, state = Path(folder).resolve() / 'vault', Path(folder).resolve() / 'state'
++            vault.mkdir()
++            engine = sync.SyncEngine(vault, state)
++            store = engine.store
++            self.addCleanup(store.close)
++            public, old = vault / 'acik.md', vault / 'eskicanary.md'
++            content = '---\nid: {0}\nupdated_at: 2026-12-01\nvisibility: public\n{1}---\nZirkon {0}\n'
++            public.write_text(content.format('acik', ''), encoding='utf-8')
++            old.write_text(content.format('izcanary', ''), encoding='utf-8')
++            engine.sync()
++            self.assertEqual(len(store.retrieve('Zirkon')['records']), 2)
++            self.assertTrue(store.history('izcanary'))
++            moved = vault / 'notlar' / 'adcanary.md'
++            moved.parent.mkdir()
++            old.rename(moved)
++            raw = content.format('izcanary', 'etiketler: "#ev #gizli/konucanary"\n').encode()
++            moved.write_bytes(raw)
++            for cached in (False, True):
++                if cached:
++                    # Settle the source signatures without sleeping. Verify that the last sync was a hit.
++                    with patch.object(sync.time, 'time_ns', return_value=sync.time.time_ns() + 5_000_000_000):
++                        engine.sync()
++                        with patch.object(engine, '_read_source', wraps=engine._read_source) as read:
++                            result = engine.sync()
++                        self.assertEqual(read.call_count, 0)
++                else:
++                    result = engine.sync()
++                self.assertEqual(result['status'], 'succeeded')
++                self.assertEqual(core.agent_sync_warnings(result['warnings']), ([], 1))
++                self.assertEqual(store.history('izcanary'), [])
++                self.assertTrue(store.history('izcanary', audience='private'))
++                for answer in (store.snapshot_context(), store.context_for('claude', 'Zirkon'),
++                               store.context_for('codex', 'Zirkon'), store.context_for('hermes', 'Zirkon')):
++                    self.assertEqual([r['id'] for r in answer['records']], ['acik'])
++                    self.assertNotIn('canary', json.dumps(answer))
++                with store._connect() as db:
++                    report = journey.collect_journey(vault, state, store, db, today=date(2026, 12, 2))
++                    self.assertEqual(report['totals']['notes'], 1)
++                    hidden = projections._hidden_ref_sources(db, ['acik.md', 'notlar/adcanary.md'])
++                    self.assertEqual(hidden, {'notlar/adcanary.md'})
++                self.assertFalse(triage._scan_allowed(moved, vault, frozenset()))
++                self.assertTrue(triage._scan_allowed(public, vault, frozenset()))
++                self.assertEqual(moved.read_bytes(), raw)
++
++
++if __name__ == '__main__':
++    unittest.main()
