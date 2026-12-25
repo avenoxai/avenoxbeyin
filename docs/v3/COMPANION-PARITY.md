@@ -473,7 +473,8 @@ tutan kasada `Soul.md`. `Core.md` yanındaki `Soul.md` üslup notu olarak kalır
 işaret sabitlemez. Kural ve konu sayısı arttığında kimlik açılışta kısa bir baş ya da
 yalnız okuma işareti olarak gelebilir; işaretli kimlik maddeleri ise kurallardan sonra,
 en yeni devir kartı ve konu özetinden önce korunan çekirdeğe girer. Açılışta önce
-işaretli maddeler, ardından sığdığı kadar dosyanın başı gelir. Sabitlenen kimlik
+işaretli maddeler, ardından sığdığı kadar dosyanın başı gelir. Kimlik payına yalnızca
+işaretli maddeler ve `[truncated: read source]` uyarısı sığıyorsa uyarı da gösterilir. Sabitlenen kimlik
 maddeleri bütçenin en fazla %10'unu kullanır (dosyadaki sırayla, sığanlar). Kurallar
 kimlik sabitlemesi yüzünden kırpılmaz. Sığmayan işaretli maddeleri `doctor`
 `companion_opening.files[<kimlik>].pinned_omitted` alanında sayar. İşaret yoksa açılış
