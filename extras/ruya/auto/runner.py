@@ -325,6 +325,7 @@ def execute(mode,action,now,*,local_compare=False):
 
 
 def main():
+    ozet.komut_cikisi()
     parser=argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("action",choices=["status","probe","run","view"])
     parser.add_argument("mode",nargs="?",choices=["weekly","monthly"])
