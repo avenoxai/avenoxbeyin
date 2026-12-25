@@ -47,6 +47,7 @@ class ScheduleReadme(unittest.TestCase):
         readme = (PACKAGE/"README.md").read_text(encoding="utf-8")
         allow = re.search(r"`(Set-ExecutionPolicy -Scope Process [^`]+)`", readme)
         self.assertGreater(allow.start(), readme.index(".\\schedule.ps1 -Apply\n~~~"))
+        self.assertIn("`Unblock-File .\\schedule.ps1`", readme)  # RemoteSigned refuses a script from a downloaded ZIP
         self.assertIn(" -Force", allow[1])  # without it PowerShell asks a question first
 
 
