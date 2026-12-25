@@ -134,6 +134,13 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(triage_module.scan_stale_threads(self.vault, self.now, stale_days=16, state=self.state)['stale_count'], 0)
 
+    def test_thread_dates_written_out_or_dotted_count(self):
+        self.thread_source('# Threads\n## Active Threads\n### A\n- 1 Eylül 2026: başladı\n- 02.09.2026: arandı\n'
+                           '### B\n- 11.10.2026: yeni\n### C\n- 25.12: yılsız\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=14, state=self.state)
+        self.assertEqual([(row['title'], row['last_date']) for row in report['stale_threads']], [('A', '2026-09-02')])
+        self.assertEqual([row['title'] for row in report['undated_threads']], ['C'])
+
     def test_thread_parser_ignores_fences_and_closed_sections(self):
         self.thread_source('# Threads\n## Açık konular\n### Real 2026-09-01\n'
             '```md\n### Fake 2026-10-12\n## Closed Threads\n```\n'

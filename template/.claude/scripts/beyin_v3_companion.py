@@ -1210,8 +1210,13 @@ def recall_topic(query):
 def stamp(header):
     """Sortable (date, time) of a Journal header; an untimed entry sorts before timed ones."""
     date = re.search(r'\d{4}-\d{2}-\d{2}', header)
+    if not (day := date and date[0]):
+        # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`.
+        from beyin_v3_compact import DATE, _iso
+        written = DATE.search(unicodedata.normalize('NFC', header))
+        day = _iso(written) if written else None
     clock = re.search(r'(?<!\d)([01]?\d|2[0-3]):[0-5]\d(?!\d)', header)
-    return (date[0], clock[0].rjust(5, '0') if clock else '') if date else None
+    return (day, clock[0].rjust(5, '0') if clock else '') if day else None
 
 
 # Recognize named active/open sections, including custom suffixes (#758).
