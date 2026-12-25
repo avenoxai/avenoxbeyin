@@ -575,9 +575,12 @@ def _threads_source(vault, state):
 
 def _unfenced_thread_lines(lines):
     """Yield thread source lines outside fenced examples, with strict closers."""
-    from beyin_v3_compact import FENCE
-    fence = None
-    for line in lines:
+    from beyin_v3_compact import FENCE, item_code_lines
+    lines, fence = list(lines), None
+    item_code = item_code_lines(lines)
+    for index, line in enumerate(lines):
+        if index in item_code:
+            continue
         if fence:
             if re.fullmatch(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*', line):
                 fence = None

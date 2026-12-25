@@ -33,7 +33,7 @@ import unicodedata
 from urllib.parse import unquote
 
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
-                                 directory, headings, parked_sections, read_limits, thread_section, without_parked)
+                                 directory, headings, item_code_lines, parked_sections, read_limits, thread_section, without_parked)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -607,7 +607,10 @@ def _checkpoint_ranges(lines, start):
     """Pair exact, unfenced writer delimiters, without crossing the next checkpoint."""
     ranges = {}
     pending = fence = None
+    item_code = item_code_lines(lines)
     for index in range(start, len(lines)):
+        if index in item_code:
+            continue
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
@@ -636,7 +639,11 @@ def _topic_fields(lines, start):
     above it. Several fields of one kind belong to their updates; then none is singled out.
     """
     found, topic, fence, boundary = {}, None, None, True
+    item_code = item_code_lines(lines)
     for index in range(start, len(lines)):
+        if index in item_code:
+            boundary = False
+            continue
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
@@ -675,12 +682,16 @@ def blocks(lines, name):
     checkpoints = _checkpoint_ranges(lines, start) if name == 'Last-Session.md' else {}
     fields = _topic_fields(lines, start) if name == 'Threads.md' else ()
     checkpoint_end = -1
+    item_code = item_code_lines(lines)
     if start:
         begin('static', 0)
     begin('static', start)
     for index in range(start, len(lines)):
         if index <= checkpoint_end:
             continue  # All body headings are content through the matching owner close.
+        if index in item_code:
+            boundary = False
+            continue
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
@@ -735,6 +746,8 @@ def blocks(lines, name):
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
             begin('entry', index, key)
         boundary = not bare.strip()
+    if fence and name == 'Threads.md' and found[-1]['kind'] == 'entry':
+        found[-1]['field'] = True  # a block that never closes can hide current topics: the entry stays
     found[-1]['end'] = len(lines)
     return [block for block in found if block['end'] > block['start']]
 
@@ -882,7 +895,10 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
     if checkpoint_cards:
         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
             body.update(range(first + 1, last + 1))
+    item_code = item_code_lines(lines)
     for index, line in enumerate(lines):
+        if index in item_code:
+            continue
         bare = line.rstrip('\r\n')
         if fence:  # same fence rule as blocks()
             if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', bare):

@@ -199,26 +199,24 @@ class CheckpointTest(unittest.TestCase):
                     self.assertEqual(saved.count("### Fatura"), 1)
                     self.assertTrue(saved.endswith(f"- KDV'yi yatır{newline}- Dekontu sakla{newline}"), saved)
 
-    def test_a_topic_hidden_below_a_block_on_the_line_of_a_list_item_is_named_not_doubled(self):
+    def test_a_topic_below_a_block_on_the_line_of_a_list_item_takes_its_own_step(self):
         path = self.comp / "Threads.md"
         text = "# Threads\n\n### Kurulum\n- ```sh\n  npm test\n  ```\n\n### Fatura\n- KDV\n"
-
-        def step(heading, *edits):
-            return run_checkpoint(self.sync, self.vault, self.state, {
-                "threads": [*edits, {"heading": heading, "next_step": f"{heading} adımı"}]}, session="s")["steps"]["threads"]
-
-        for heading in ("Fatura", "Kurulum", "Yeni konu"):  # a double, a step below the wrong topic, a topic found no more
+        for heading in ("Fatura", "Kurulum", "Yeni konu"):  # found once, not doubled, not below the wrong topic
             with self.subTest(heading):
                 path.write_text(text, encoding="utf-8")
-                result = step(heading)
-                self.assertEqual(result["status"], "needs_attention")
-                self.assertIn("'- ```sh'", result["message"])
-                self.assertNotIn("never closed", result["message"])
-                self.assertEqual(path.read_text(encoding="utf-8"), text)
-                self.assertEqual(step(heading, {"old": "- ```sh", "new": "- Komut:\n  ```sh"}), "written")
+                result = run_checkpoint(self.sync, self.vault, self.state, {
+                    "threads": [{"heading": heading, "next_step": f"{heading} adımı"}]}, session="s")
+                self.assertEqual(result["steps"]["threads"], "written")
                 saved = path.read_text(encoding="utf-8")
                 self.assertEqual(saved.count(f"### {heading}\n"), 1)
                 self.assertIn(f"- {heading} adımı\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
+
+    def test_a_closed_block_on_the_line_of_a_list_item_gets_no_second_end_in_a_card(self):
+        path = self.comp / "Last-Session.md"
+        body = "Yapılan:\n- ```sh\n  npm i\n  ```\nSonuç iyi."
+        run_checkpoint(self.sync, self.vault, self.state, {"card": {"label": "a", "body": body}}, session="a")
+        self.assertIn(body + "\n<!-- /beyin-checkpoint:", path.read_text(encoding="utf-8"))
 
     def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
         from beyin_v3_parallel import touch

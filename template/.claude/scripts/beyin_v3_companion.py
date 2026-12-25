@@ -1531,6 +1531,8 @@ def without_reasons(text):
 RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
 FENCE = re.compile(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
+# A code block that opens on the line of its list item, as "- ```sh".
+_ITEM_CODE = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+)(`{3,}(?=[^`]*$)|~{3,})')
 # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
 # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
 # An unbracketed name is any run of Unicode word characters, hyphens and combining marks
@@ -1604,8 +1606,10 @@ def rule_starts(text):
     """Offsets of the top-level list items, the same markers REASON knows. Lines inside a
     fenced code block (an example command, a sample list) are not rules."""
     starts, fence, offset = [], None, 0
-    for line in text.split('\n'):
-        match = FENCE.match(line)
+    lines = text.split('\n')
+    item_code = item_code_lines(lines)
+    for index, line in enumerate(lines):
+        match = None if index in item_code else FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
@@ -2091,6 +2095,38 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
     return marker + text[-keep:] if tail else text[:keep] + marker
 
 
+def item_code_lines(lines):
+    """Indexes of the lines inside code blocks that open on the line of a list item, closing line included.
+
+    FENCE does not see such a block open. Its closing line, read as an opening, would turn every
+    heading below it into code. Closed or not, the block ends with its item."""
+    if not any('```' in line or '~~~' in line for line in lines):
+        return frozenset()
+    inside, fence, column = set(), '', 0
+    for index, line in enumerate(lines):
+        if not index:
+            line = line.removeprefix('\ufeff')
+        bare = line.strip()
+        if column:
+            if not bare:
+                continue
+            if len(re.match(r'[ \t]*', line)[0].expandtabs(4)) >= column:
+                inside.add(index)
+                if bare.startswith(fence) and not bare.strip(fence[0]):
+                    fence, column = '', 0
+                continue
+            fence, column = '', 0
+        mark = FENCE.match(line)
+        if fence:
+            if mark and mark[1].startswith(fence) and not line[mark.end():].strip():
+                fence = ''
+        elif mark:
+            fence = mark[1]
+        elif opened := _ITEM_CODE.match(line):
+            fence, column = opened[2], len(opened[1].expandtabs(4))
+    return inside
+
+
 def headings(text, level, *, lf_only=False):
     """Real Markdown headings, excluding examples inside fenced code blocks.
 
@@ -2098,10 +2134,14 @@ def headings(text, level, *, lf_only=False):
     points just after the BOM (#1412)."""
     found, fence, offset = [], None, 0
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    item_code = item_code_lines(lines_in)
+    for index, line in enumerate(lines_in):
         if not offset and line.startswith('\ufeff'):
             line, offset = line[1:], 1
+        if index in item_code:
+            offset += len(line)
+            continue
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
@@ -2256,9 +2296,10 @@ def thread_prose(text, *, lf_only=False):
     """Overview input without fenced examples; full topic cards keep their source text."""
     lines, fence = [], None
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
-        match = FENCE.match(line)
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    item_code = item_code_lines(lines_in)
+    for index, line in enumerate(lines_in):
+        match = None if index in item_code else FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
