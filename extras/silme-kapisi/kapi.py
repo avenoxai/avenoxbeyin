@@ -61,6 +61,9 @@ METIN_PROGRAM = {'notify-send', 'gh', 'test', '[', '[[', 'pytest', 'beyin.py', '
 METIN_SECENEK = re.compile(r'--(?:not|notes?|neden|body|title|message|msg|metin|mesaj|aciklama|description|desc|subject|konu|baslik'
                            r'|ders|kanit|text|yorum|ozet|summary|reason|comment|karar|cevap|soru|dene)$')
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
+# find . -type d -empty -delete, rmdir gibi yalnız boş klasörü siler; sıra değişirse ya da -o, !, virgül girerse eşleşmez
+BOS_KLASOR = re.compile(r'(?:(?:-depth|-print|-(?:min|max)depth \d+|-i?name \S+) )*'
+                        r'(?:-type d (?:-i?name \S+ )?-empty|-empty -type d) (?:-print )?-delete')
 YEREL_KAYNAK = re.compile(r'HEAD\b|@(?:$|[~^])')
 GIT_METIN = {'commit', 'tag', 'notes', 'log', 'grep', 'merge', 'show'}
 
@@ -572,6 +575,8 @@ def find(args, d, giris):
     while i < len(args) and not args[i].yazi.startswith('-') and args[i].yazi not in ('(', '!'):
         kokler.append(args[i].yazi)
         i += 1
+    if BOS_KLASOR.fullmatch(' '.join(a.yazi if re.match(r'-|\w+$', a.yazi) else '?' for a in args[i:])):
+        return
     gecici = all(silinebilir(k, d) for k in kokler or ['.'])
     bulunan = posixpath.join(tam_yol(kokler[0] if kokler else '.', d.taban), 'x') if gecici else '$'
     while i < len(args):
