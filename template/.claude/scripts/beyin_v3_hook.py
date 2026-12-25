@@ -1034,9 +1034,6 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
                 not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
             receipts = []
-        elif receipts and _reminded(done, since):
-            # The receipt that answered the reminder decides; one from before the late edit asks no more.
-            receipts = _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id) or receipts
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
@@ -1067,10 +1064,11 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
-            kinds = {receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts}
+            kinds = [receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts]
             reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
-                      if 'bare_none' in kinds else None)
+                      # A later 'yok (gerekçe)' answers the bare one; a declared lesson stays due.
+                      if 'bare_none' in kinds and kinds[-1] != 'none' else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
                     not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):

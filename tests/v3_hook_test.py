@@ -721,6 +721,17 @@ class HookInstallerTest(unittest.TestCase):
         self.lifecycle('PostToolUse', 'answered', 'claude')
         self.assertIn('no receipt was written', self.lifecycle('Stop', 'answered', 'claude').get('reason', ''))
 
+    def test_a_lesson_declared_when_answering_a_reminder_stays_due(self):
+        engine = self.seed()
+        session = hashlib.sha256(b'stays-due').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'stays-due', 'claude')
+        self.assertIn('no receipt was written', self.lifecycle('Stop', 'stays-due', 'claude').get('reason', ''))
+        engine.receipt('stays-1', 'Edited.\nÖğrenilen: kilidi önce al', ['notes/task.md'], 'claude', session=session)
+        self.assertEqual(self.lifecycle('Stop', 'stays-due', 'claude', stop_hook_active=True), {})
+        self.lifecycle('PostToolUse', 'stays-due', 'claude')
+        engine.receipt('stays-2', 'Edited again.\nÖğrenilen: yok (rutin)', ['notes/task.md'], 'claude', session=session)
+        self.assertIn('Learnings were reported', self.lifecycle('Stop', 'stays-due', 'claude').get('reason', ''))
+
     def test_claudes_own_memory_after_the_receipt_is_no_new_work(self):
         for path, own in (('/home/u/.claude/projects/-home-u-is/memory/MEMORY.md', True), ('/home/u/is/memory/a.md', False)):
             with self.subTest(path=path):
