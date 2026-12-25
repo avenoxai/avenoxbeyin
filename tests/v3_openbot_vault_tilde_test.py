@@ -45,6 +45,10 @@ class OpenBotVaultTildeTest(unittest.TestCase):
                 self.assertEqual(removed["status"], "uninstalled")
                 self.assertGreater(removed["removed_count"], 0)
 
+    def test_uninstall_without_a_vault_says_what_is_missing(self):
+        with self.assertRaisesRegex(ValueError, "requires a vault"):
+            openbot.uninstall_openbot_bridge(["proje-1"], vault=None)
+
 
 if __name__ == "__main__":
     unittest.main()

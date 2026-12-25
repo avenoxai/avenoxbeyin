@@ -404,8 +404,8 @@ def install_openbot_bridge(vault, state, roots, openbot_db=None, *, home=None, r
 
 
 def uninstall_openbot_bridge(roots, *, vault, home=None):
-    vault_path = Path(vault).expanduser().resolve()
-    workspaces, changes = _prepare(vault_path, roots, home, True, False)
+    vault_path = None if vault is None else Path(vault).expanduser().resolve()
+    workspaces, changes = _prepare(vault_path, roots, home, True, False)  # refuses a missing vault
     backups = _commit(workspaces, changes, vault_path, home)
     removed = [c.path for c in changes if c.original != c.desired]
     return dict(harness="openbot", status="uninstalled", backup_files=backups, project_roots=list(map(str, workspaces)),
