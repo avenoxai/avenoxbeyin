@@ -999,11 +999,22 @@ _INVISIBLE = re.compile(
 # render as the bare character. The neighbours are read before any reference is decoded,
 # so ';' (a reference's end) and '&' (its start) count as token neighbours. A backslash
 # elsewhere (C:\Users, \n, a lone \- before a list item) is left alone.
+# Named HTML5 character references that render as token punctuation, horizontal/line
+# blanks, or invisible format controls. Only exact semicolon-terminated forms are
+# decoded; &amp; is left out to avoid double-unescaping.
+_NAMED_ENTITIES = {
+    'nbsp': ' ', 'Tab': '\t', 'NewLine': ' ',
+    'ZeroWidthSpace': '', 'zwnj': '', 'zwj': '', 'shy': '', 'lrm': '', 'rlm': '',
+    'equals': '=', 'colon': ':', 'lowbar': '_', 'hyphen': '-', 'dash': '-', 'minus': '-',
+    'sol': '/', 'bsol': '\\', 'plus': '+', 'commat': '@', 'num': '#', 'period': '.',
+    'tilde': '~', 'lt': '<', 'gt': '>', 'quot': '"', 'apos': "'",
+}
 _ESCAPE_OR_ENTITY = re.compile(
     r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
     r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
     r"|\\{1,2}(?=[:=])"
-    r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
+    r"|&#(?:0{0,32}([0-9]{1,7})|[xX]0{0,32}([0-9A-Fa-f]{1,6}));"
+    r"|&([A-Za-z]{2,16});")
 
 
 # A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
@@ -1022,6 +1033,8 @@ def _is_hidden(c):
 
 def _entity_value(match):
     """The probe text for a character reference, or None to keep it as written."""
+    if match[3] is not None:
+        return _NAMED_ENTITIES.get(match[3])
     code = int(match[1]) if match[1] is not None else int(match[2], 16)
     if code >= 0x110000:
         return None
@@ -1042,14 +1055,15 @@ def _without_format(text, positions=None):
     """The probe text: what a reader sees, with a map back to the original.
 
     Format (Cf) and other default-ignorable characters are dropped; then a Markdown
-    escape of token punctuation is dropped and a numeric character reference for a
-    printable character or a blank is read as that character (a line break reference as
-    a space), and a decomposed Turkish letter is composed. positions receives the original
-    index of every probe character (a decoded reference maps to its '&', a composed letter to
-    its base letter) only when the probe differs from text. Linear in the text length.
+    escape of token punctuation is dropped and a numeric or supported named character
+    reference for a printable character or a blank is read as that character (a line
+    break reference as a space), and a decomposed Turkish letter is composed. positions
+    receives the original index of every probe character (a decoded reference maps to
+    its '&', a composed letter to its base letter) only when the probe differs from
+    text. Linear in the text length.
     """
     if text.isascii():
-        if '\\' not in text and '&#' not in text:
+        if '\\' not in text and '&' not in text:
             return text
         visible, index = text, range(len(text))
     elif _INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in text):
@@ -1057,7 +1071,7 @@ def _without_format(text, positions=None):
         visible = ''.join(text[i] for i in index)
     else:
         visible, index = text, range(len(text))
-    if '\\' in visible or '&#' in visible:
+    if '\\' in visible or '&' in visible:
         parts, mapped, end = [], [], 0
         for match in _ESCAPE_OR_ENTITY.finditer(visible):
             value = '' if match[0][0] == '\\' else _entity_value(match)
