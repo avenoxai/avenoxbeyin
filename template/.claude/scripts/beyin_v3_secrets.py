@@ -1487,26 +1487,34 @@ def redact(text, state, *, preserve_status=False, late=True):
     return result
 
 
-def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True):
-    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
-                            prepared=prepared, provider_spans=provider_spans)
-    basic_spans = []
-    def redact_basic(match):
-        nonlocal count
+def _basic_auth_spans(text, positions):
+    spans = []
+    for match in _BASIC_AUTH.finditer(text):
         try:
             decoded = base64.b64decode(match[1], validate=True)
         except (ValueError, binascii.Error):
-            return match[0]
+            continue
         if b':' not in decoded:
-            return match[0]
-        if collect is not None:
-            basic_spans.append((*match.span(), '[REDACTED]'))
-        count += 1
-        return '[REDACTED]'
+            continue
+        start, stop = match.span()
+        spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+    return spans
 
-    result = _BASIC_AUTH.sub(redact_basic, result)
+
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True):
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
+                            prepared=prepared, provider_spans=provider_spans)
+    basic_positions = []
+    if count == 0 and prepared is not None:
+        basic_probe, basic_positions = prepared
+    else:
+        basic_probe = _without_format(result, basic_positions)
+    basic_spans = _basic_auth_spans(result, range(len(result)))
+    if len(basic_probe) != len(result):
+        basic_spans.extend(_basic_auth_spans(basic_probe, basic_positions))
     if basic_spans:
-        collect(basic_spans)
+        result, matches = _restore_original(result, basic_spans, collect)
+        count += matches
     literal_probe = prepared if count == 0 else None
     for literal in literals:
         normalized = _without_format(literal)
