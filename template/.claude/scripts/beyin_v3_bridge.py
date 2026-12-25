@@ -1099,6 +1099,21 @@ def _bridge_owner(harness, state, settings, vault=None):
     return {'state': status, 'owner_state': None, 'vault': None}
 
 
+def python_gone(python):
+    """True when an installed command names a Python by full path and nothing is there any more.
+
+    Any other failure to look (no permission, an unreachable drive) is not proof that it is gone."""
+    if not isinstance(python, str) or not os.path.isabs(python):
+        return False
+    try:
+        os.stat(python)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) -> dict | None:
     """Read only global bridge paths owned by this state, without executing commands.
 
@@ -1149,7 +1164,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                     except (OSError, ValueError, RuntimeError):
                         continue
                     checked += 1
-                    for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
+                    for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+                                         ('python_missing', not python_gone(arguments[0]))):
                         entry = {'harness': harness, 'event': event, 'reason': reason}
                         if not same and entry not in stale:
                             stale.append(entry)
@@ -1175,7 +1191,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                 same_vault = Path(values['--vault']).resolve() == here
                 same_script = (Path(script).resolve() == (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
                                 and Path(script).is_file())
-                for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
+                for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+                                     ('python_missing', not python_gone(data.get('python')))):
                     entry = {'harness': 'opencode', 'event': 'global', 'reason': reason}
                     if not same and entry not in stale:
                         stale.append(entry)
@@ -1185,7 +1202,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
     if stale:
         result['stale'] = stale
         result['hint'] = ('From this vault, reinstall each affected global bridge with the original '
-                          '--project-root, --event and --context-chars choices. Global settings were not changed.')
+                          '--project-root, --event and --context-chars choices, or run `kapi kur` when Kapı '
+                          'installed it. Global settings were not changed.')
     return result
 
 def _decoded_command(command):

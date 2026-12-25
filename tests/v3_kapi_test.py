@@ -15,7 +15,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import HANG_GUARD, clean_environ, install, snapshot
+from v3_package_helpers import HANG_GUARD, clean_environ, install, run_as_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -1418,6 +1418,28 @@ class BridgeKapiTest(Base):
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         self.assertEqual(self.start_text(self.app, 'linked-only'), '')
         self.assertIn('Beyin bridge active', self.start_text(roots, 'explicit-root'))
+
+    def test_a_removed_python_is_named_and_not_called_installed(self):
+        gone = self.root / 'silinen venv/bin/python3'
+
+        def by_the_removed_python(*arguments):
+            done = run_as_python(gone, self.vault / 'beyin.py', arguments, self.app, self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        clients = ['--istemci', 'claude', '--istemci', 'opencode']
+        by_the_removed_python('kapi', 'kur', *clients)
+        shown = json.loads(self.cli('durum', '--json').stdout)['clients']
+        self.assertEqual((shown['claude'], shown['opencode']), ('python_missing', 'python_missing'))
+        text = self.cli('durum').stdout
+        self.assertIn('Köprü komutundaki Python artık yok: Claude Code, OpenCode.', text)
+        self.assertNotIn('Köprü kurulu istemciler: Claude Code', text)
+        self.assertEqual(self.cli('kapi', 'kur', *clients).returncode, 0)  # the repair the text names
+        shown = json.loads(self.cli('durum', '--json').stdout)['clients']
+        self.assertEqual((shown['claude'], shown['opencode']), ('mine', 'mine'))
+        # kur does not rewrite a bridge with project roots of its own, so it must not call it kept.
+        by_the_removed_python('bridge', '--harness', 'codex', '--project-root', self.other, '--install')
+        run = self.cli('kapi', 'kur', '--istemci', 'codex', '--json')
+        self.assertEqual((run.returncode, json.loads(run.stdout)['clients']),
+                         (1, [{'harness': 'codex', 'hooks': 'python_missing'}]))
 
     def test_two_windows_for_one_folder_cannot_overwrite_each_other(self):
         # KR2 #11

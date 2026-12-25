@@ -450,7 +450,10 @@ the file contents and raw error message are not printed.
 
 After moving a vault, `doctor` also reports stale global Claude, Codex,
 Antigravity, and OpenCode bridge paths under `global_bridge_paths` when the command is explicitly
-bound to this vault's current state directory. Bridges bound to another state,
+bound to this vault's current state directory. It also reports a bridge whose command names a
+Python that no longer exists (`python_missing`: an uninstalled version, a deleted `.venv`): no hook
+of that client can start until `beyin.py kapi kur`, or `bridge --install` for a bridge with project
+roots, runs with another Python. Bridges bound to another state,
 missing settings and invalid settings are ignored. This is an informational path
 check, not a complete global-hook health check. It does not execute hook commands
 or modify global settings. Reinstall each affected bridge from the new vault with

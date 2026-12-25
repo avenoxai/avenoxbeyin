@@ -928,7 +928,8 @@ def _client_doctor_issues(result):
         if isinstance(stale_bridges, (list, tuple)):
             for row in stale_bridges:
                 if isinstance(row, dict):
-                    add(row.get('harness'), 'genel köprü yolu eski')
+                    add(row.get('harness'), 'genel köprünün Python\'u yok' if row.get('reason') == 'python_missing'
+                        else 'genel köprü yolu eski')
 
     pointer = result.get('antigravity_pointer')
     if isinstance(pointer, dict) and pointer.get('status') in ('legacy_paths', 'manual_cleanup'):
@@ -2129,12 +2130,20 @@ def human_result(result, command, installed_version=None):
         tracked = result.get('tracked_machine_files') or {}
         bridges = result.get('global_bridge_paths') or {}
         if bridges.get('status') == 'stale':
-            harnesses = sorted({row.get('harness') for row in bridges.get('stale', [])
-                                if row.get('harness') in ('claude', 'codex', 'antigravity', 'opencode')})
-            commands = ', '.join('bridge --harness ' + harness + ' ... --install' for harness in harnesses)
-            lines.append('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): ' + commands +
-                         '. Yeni kasa içinden önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
-                         'yeniden kurun. Genel ayarlar değiştirilmedi.')
+            rows = [row for row in bridges.get('stale', [])
+                    if row.get('harness') in ('claude', 'codex', 'antigravity', 'opencode')]
+            moved = {row['harness'] for row in rows if row.get('reason') != 'python_missing'}
+            gone = {row['harness'] for row in rows} - moved  # reinstalling a moved bridge renews its Python too
+            if gone:
+                lines.append('Genel köprünün komutundaki Python artık yok (bilgi): ' + ', '.join(sorted(gone)) +
+                             '. Bu istemcilerde köprü hiçbir klasörde çalışmaz. Kapı ile kurduysanız ' + py_cmd +
+                             ' beyin.py kapi kur, proje köküyle kurduysanız önceki seçimlerle ' + py_cmd +
+                             ' beyin.py bridge --harness ... --install çalıştırın.')
+            if moved or not gone:
+                commands = ', '.join('bridge --harness ' + harness + ' ... --install' for harness in sorted(moved))
+                lines.append('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): ' + commands +
+                             '. Yeni kasa içinden önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
+                             'yeniden kurun. Genel ayarlar değiştirilmedi.')
         pointer = result.get('antigravity_pointer') or {}
         owner = pointer.get('owner')
         if pointer.get('status') == 'legacy_paths':

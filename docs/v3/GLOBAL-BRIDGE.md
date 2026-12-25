@@ -164,6 +164,13 @@ yolunu çağırmaya devam eder ([#618](https://github.com/avenoxai/avenoxbeyin/i
   `doctor` içindeki `hook_paths: ok` yalnız vault içi hook'ları denetler; genel
   köprünün doğru yere baktığı anlamına gelmez.
 
+Köprü komutu, kurulumu çalıştıran Python'un tam yolunu taşır. O Python kaldırılırsa (eski sürüm
+silindi, etkin olan `.venv` klasörü gitti) o istemcinin köprü kancaları hiçbir klasörde
+başlayamaz. `doctor` bunu `global_bridge_paths` altında `python_missing` olarak, `beyin.py durum` da
+istemcinin adıyla söyler. `hook-reconcile` yalnız vault içi hook'ları onarır; köprüyü Kapı ile
+kurduysan `beyin.py kapi kur`, proje köküyle kurduysan önceki seçimlerle `bridge --install`
+komutunu kalıcı bir Python ile yeniden çalıştır.
+
 Pi kullanıyorsan kişisel ayar veya takma addaki `-e` extension yolunu yeni vault'a
 yönelt; proje kapsamı, olay ve bütçe seçimlerini koru. Pi için hook JSON üretilmez.
 
