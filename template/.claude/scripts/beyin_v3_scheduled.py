@@ -31,7 +31,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -82,28 +81,6 @@ def _read(path):
         return None
 
 
-def _read_only(path):
-    """True when the Windows read-only attribute is set on path; False elsewhere."""
-    try:
-        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
-    except (OSError, AttributeError):
-        return False
-
-
-def _safe_replace(source, destination):
-    """os.replace, retried briefly only for a Windows sharing violation."""
-    attempts = 5 if os.name == 'nt' else 1
-    for attempt in range(attempts):
-        try:
-            os.replace(source, destination)
-            return
-        except PermissionError as exc:
-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
-                    or _read_only(destination)):
-                raise
-            time.sleep(0.015 * (2 ** attempt))
-
-
 def _write(path, value):
     path = Path(path)
     if path.is_symlink():
@@ -113,6 +90,7 @@ def _write(path, value):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(value, out, ensure_ascii=True, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
+        from beyin_v3_sync import _safe_replace
         _safe_replace(temporary, path)
     finally:
         if os.path.exists(temporary):

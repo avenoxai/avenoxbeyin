@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
 
 import beyin_v3_scheduled as scheduled
+import beyin_v3_sync as sync
 
 
 def _win_perm_error(winerror):
@@ -37,8 +38,8 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(scheduled, 'os', windows_os(flaky_replace)),
-                mock.patch.object(scheduled.time, 'sleep'),
+                mock.patch.object(sync, 'os', windows_os(flaky_replace)),
+                mock.patch.object(sync.time, 'sleep'),
             ):
                 scheduled._write(target, {'schema': 1, 'status': 'ok'})
 
@@ -55,34 +56,12 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(5)
 
             with (
-                mock.patch.object(scheduled, 'os', windows_os(denied)),
-                mock.patch.object(scheduled, '_read_only', return_value=True),
-                mock.patch.object(scheduled.time, 'sleep') as sleep,
+                mock.patch.object(sync, 'os', windows_os(denied)),
+                mock.patch.object(sync, '_read_only', return_value=True),
+                mock.patch.object(sync.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
                     scheduled._write(target, {'schema': 1, 'status': 'ok'})
-
-            self.assertEqual(len(calls), 1)
-            sleep.assert_not_called()
-
-    def test_does_not_retry_on_posix(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / 'src'
-            dst = Path(tmp) / 'dst'
-            src.write_text('x', encoding='utf-8')
-            calls = []
-
-            def denied(source, target):
-                calls.append(target)
-                raise PermissionError(13, 'Permission denied')
-
-            with (
-                mock.patch.object(scheduled.os, 'name', 'posix'),
-                mock.patch.object(scheduled.os, 'replace', side_effect=denied),
-                mock.patch.object(scheduled.time, 'sleep') as sleep,
-            ):
-                with self.assertRaises(PermissionError):
-                    scheduled._safe_replace(src, dst)
 
             self.assertEqual(len(calls), 1)
             sleep.assert_not_called()
@@ -97,9 +76,9 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(33)
 
             with (
-                mock.patch.object(scheduled, 'os', windows_os(locked)),
-                mock.patch.object(scheduled, '_read_only', return_value=False),
-                mock.patch.object(scheduled.time, 'sleep') as sleep,
+                mock.patch.object(sync, 'os', windows_os(locked)),
+                mock.patch.object(sync, '_read_only', return_value=False),
+                mock.patch.object(sync.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
                     scheduled._write(target, {'schema': 1, 'status': 'ok'})
