@@ -429,11 +429,13 @@ _EXE = r"(?:\.exe)?" + _PATH_QUOTE
 # it is then what the command looks for or handles: find -name "mysql.exe" -print, Test-Path
 # "...\sqlcmd.exe" -PathType Leaf. A quote or a backslash that goes on (-print'x9') is a password.
 _OPTION_END = r"""(?=[\s;|&<>]|\\{1,8}(?-i:[nr])|["'\x60\\)}]+(?:[\s;|&<>,:\]]|\Z)|\Z)"""
-# The same word is a password when no .exe stands before it or when a login option does: mysql -u root -perm.
+# The same word is a password when no .exe stands before it, when a login option does (mysql -u root -perm)
+# or when the tool itself is the command and no find or cmdlet names it: mysql.exe -perm -u root.
 _FIND_OPTION = re.compile(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
 _CMDLET_OPTION = re.compile(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
                             + _OPTION_END)
 _LOGIN_OPTION = re.compile(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
+_NAMES_A_FILE = re.compile(r"(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps|start|[a-z]{2,16}-[a-z]{2,32})(?:\.exe)?(?=\s))")
 # curl -u / --user and proxy credentials of one command (user:password, quoted
 # or unquoted, with optional preceding flags). The short option may end a cluster
 # of flags that take no value (-sSu) and may hold its value (-uNAME:PASS).
@@ -1277,7 +1279,8 @@ def _match_span(pattern, text, match):
         option = _FIND_OPTION if pattern is _SHORT_PASSWORD_FLAG else _CMDLET_OPTION
         if text[start - 1] in 'pP' and option.match(text, start):
             before = text[match.start():start]
-            if '.exe' in before.lower() and not _LOGIN_OPTION.search(before):
+            if ('.exe' in before.lower() and not _LOGIN_OPTION.search(before)
+                    and _NAMES_A_FILE.search(text, max(0, match.start() - 512), match.start())):
                 return None
         return None if _is_flag_text(text[start:stop], text[start - 1] in 'pP') else (start, stop)
     if pattern is _QUOTED_AUTHORIZATION:
