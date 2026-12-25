@@ -1,4 +1,22 @@
-# Real client checks, 16 September 2026
+# Real client checks
+
+## 25 December 2026, current versions
+
+Linux, temporary home folders, synthetic vaults, no login, a fake local model endpoint. "Loads" means no warning or error about a Beyin file in the client's output or log.
+
+| Client | Loads | Events seen | Context in the model request |
+|---|---|---|---|
+| Claude Code 2.1.358 | yes | all six | yes |
+| Codex CLI 0.180.0 | yes, after the hook review | all six; `SessionEnd` can come late from the background process of the interactive screen | yes |
+| OpenCode 1.19.6 and 2.6.7 | yes | all six | yes |
+| Pi 1.11.0 | yes, after trust | five; compaction only with simulated events | yes |
+| OMP 19.8.14 | yes | five; compaction not run | yes |
+| Kiro CLI 3.14.0 | yes, all four hooks active | none: a prompt needs a login | not checked |
+| Antigravity CLI | not run (download blocked) | read only: official changelog up to 1.6.4 names no change that breaks the installed format | not checked |
+
+Formats were compared with the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks) (read 25 December 2026), the `openai/codex` source at `rust-v0.180.0`, and the types and documents inside the OpenCode, Pi, OMP and Kiro packages. The IDE and desktop apps, Windows, macOS and real models were not part of this check.
+
+# Checks of 16 September 2026
 
 These checks launch the installed clients against a temporary, synthetic vault. They do not read the operator's real notes or copy account settings into the repository. Raw CLI output remains in private temporary files. [Sanitized machine evidence](evidence/live-clients.json).
 

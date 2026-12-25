@@ -26,7 +26,8 @@ Windows'ta `python3` yerine `py -3` kullan. Kurucu şunları yazar:
 Kiro IDE'de vault klasörünü aç, Agent Hooks panelinde Beyin hook'larını incele ve
 yeni bir oturum başlat. Kiro CLI V3'te vault klasöründen yeni oturum açıp `/hooks`
 ile etkin bağlantıları incele. Kiro'nun normal klasör, komut ve hook izinlerini
-inceleyerek ver; kurucu izin kaydı veya onay üretmez. Özel veri içermeyen bir
+inceleyerek ver. Klasöre güven verilmeden Kiro CLI bütün proje hook'larını kapalı tutar
+(`untrusted-workspace`). Kurucu izin kaydı veya onay üretmez. Özel veri içermeyen bir
 deneme notu oluştur, `beyin.py sync` çalıştır ve yeni oturumda bilgiyi yalnız
 otomatik hook bağlamından geri iste. Bu test başarısızsa `beyin.py doctor` ve
 `beyin.py context "konu" --harness kiro` ile kaynağı doğrudan kontrol et.
@@ -37,7 +38,9 @@ otomatik hook bağlamından geri iste. Bu test başarısızsa `beyin.py doctor` 
 `PostToolUse` Kiro'nun `write` araç kategorisinde düzenleme kontrol noktası
 oluşturur. `Stop` tur sonunu kaydeder. `SessionEnd` yalnız CLI V3'te bulunduğu
 için ortak IDE/CLI kurulumunda kullanılmaz; eşitleme `Stop` ile sürer.
-Kiro'da belgelenmiş `PreCompact` olayı yoktur. Kabuk komutlarıyla yapılan dosya
+Kiro CLI 3.14.0 ayrıca `PreCompact`, `PostCompact`, `SubagentStop` ve `PermissionRequest`
+olaylarını tanır (25 Aralık 2026'da kurulu programda görüldü); IDE'nin bunları kabul edip
+etmediği bilinmediği için kurulum kullanmaz. Kabuk komutlarıyla yapılan dosya
 değişiklikleri `PostToolUse` için `write` eşleşmesini tetiklemez; sonraki istem
 veya `beyin.py sync` kaynağı tazeler.
 
