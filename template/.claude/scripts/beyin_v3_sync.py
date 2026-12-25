@@ -512,7 +512,7 @@ def _header_comments(text):
     for line in map(str.strip, lines[1:end]):
         if line.startswith('#'):
             return True
-        value = line.partition(':')[2].strip()
+        value = line.partition(':')[2].strip(' \t')  # as the reader does: a no-break space starts plain text
         if line.startswith('- ') or value.startswith(('[', '{')):
             continue  # a comment is refused there, so a # is text
         quoted = re.match(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value)

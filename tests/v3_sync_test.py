@@ -634,7 +634,7 @@ class SourceSyncTest(unittest.TestCase):
         path = self.vault / 'tasks' / 'elle.md'
         path.parent.mkdir(exist_ok=True)
         for line, kept in (('# önce teklifi bitir', True), ('owner: ben  # Ayşe cuma arayacak', True),
-                           ("owner: 'ben'  # yarın", True), ('owner: "ben # sen"', False), ('owner: C#', False),
+                           ("owner: 'ben'  # yarın", True), ('owner: \u00a0[A # yarın]', True), ('owner: "ben # sen"', False), ('owner: C#', False),
                            ('tags: ["a # b", c]', False), ('tags:\n  - "a # b"', False)):
             with self.subTest(line=line):
                 path.write_text('---\nid: elle\nkind: task\nstatus: active\n' + line + '\n---\nGövde\n',

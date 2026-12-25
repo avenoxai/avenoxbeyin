@@ -586,7 +586,7 @@ def _eligibility(found):
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
         elif comp.get('in_progress_conflict'):
-            computers_needs.append('finish the merge or rebase that stopped (devices --sync-once says how)')
+            computers_needs.append('resolve the open git conflict first (devices --sync-once says how)')
         elif not comp.get('upstream'):
             computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
     return {
