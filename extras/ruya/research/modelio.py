@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import threading
@@ -12,6 +13,24 @@ import ruya_settings as settings
 MODEL = settings.SETTINGS.get("model", "gpt-6.3-astra")
 CLI = settings.path("cli")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_SENSITIVE_ENV_PREFIXES = (
+    "CODEX", "OPENAI", "MCP_", "TYPESAFE", "JEV_", "GH_", "GITHUB_", "ANTHROPIC_",
+)
+_BARE_TOML_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _clean_env():
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(_SENSITIVE_ENV_PREFIXES)}
+
+
+def _toml_key(name):
+    if not isinstance(name, str) or not name:
+        raise RuntimeError("Invalid Codex config key")
+    if _BARE_TOML_KEY.match(name):
+        return name
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        raise RuntimeError("Invalid Codex config key")
+    return json.dumps(name, ensure_ascii=False)
 
 
 def _limits():
@@ -21,9 +40,9 @@ def _limits():
         dict(id=2,method="account/rateLimits/read"),
     ]
     with tempfile.TemporaryDirectory(prefix="ruya_quota_") as temp:
-        with subprocess.Popen(_command(), cwd=temp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                              creationflags=FLAGS) as proc:
+        with subprocess.Popen(_command(), cwd=temp, env=_clean_env(), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                              encoding="utf-8", creationflags=FLAGS) as proc:
             timer = threading.Timer(30, proc.kill)
             timer.start()
             try:
@@ -72,8 +91,11 @@ def _command():
                  'history.persistence="none"','agents.max_depth=0']:
         args.extend(['-c',item])
     for section in ('plugins','mcp_servers'):
-        for name in cfg.get(section,{}):
-            args.extend(['-c',f'{section}.{name}.enabled=false'])
+        table = cfg.get(section, {})
+        if not isinstance(table, dict):
+            raise RuntimeError('Invalid Codex config section')
+        for name in table:
+            args.extend(['-c', f'{section}.{_toml_key(name)}.enabled=false'])
     paths=[s for root in ('.agents/skills','.codex/skills') for s in (Path.home()/root).rglob('SKILL.md')]
     paths.append(Path.home()/'.codex/skills/.system/create-statusline/SKILL.md')
     args.extend(['-c','skills.config=['+','.join('{path='+json.dumps(str(s))+',enabled=false}' for s in paths)+']'])
@@ -168,7 +190,7 @@ class Session:
         return left
     def __enter__(self):
         self._allowed()
-        env={k:v for k,v in os.environ.items() if not k.upper().startswith(('CODEX','OPENAI','MCP_','TYPESAFE','JEV_','GH_','GITHUB_','ANTHROPIC_'))}
+        env = _clean_env()
         self.tmp=tempfile.TemporaryDirectory(prefix='ruya_io_')
         try:
             self.p=subprocess.Popen(_command(),cwd=self.tmp.name,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
