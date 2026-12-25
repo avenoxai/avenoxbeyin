@@ -386,8 +386,10 @@ def _gitattributes_summary(vault):
         else:
             pattern, _, values = line.partition(' ')
         attributes = values.split(' ')
-        if pattern in union_patterns and 'merge=union' in attributes:
-            union_rules.add(union_patterns[pattern])
+        # In Git the last merge attribute counts, and `binary` also switches merging off.
+        merge = [item for item in attributes if item.lstrip('-!').partition('=')[0] in ('merge', 'binary')]
+        if pattern in union_patterns and merge:
+            (union_rules.add if merge[-1] == 'merge=union' else union_rules.discard)(union_patterns[pattern])
         if pattern == 'receipts/**':
             receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
         elif pattern == archive_pattern:

@@ -64,6 +64,12 @@ class GitattributesRulesTest(unittest.TestCase):
             ],
         )
 
+    def test_a_merge_attribute_switched_off_again_is_missing(self):
+        for later in (" -merge\n", " binary\n", "\n**/Journal.md merge=ours\n"):
+            with self.subTest(later=later):
+                summary = self._summary("**/Journal.md merge=union" + later)
+                self.assertIn("**/Journal.md merge=union", summary["missing_union_rules"])
+
 
 if __name__ == "__main__":
     unittest.main()
