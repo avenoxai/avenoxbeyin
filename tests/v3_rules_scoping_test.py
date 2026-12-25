@@ -154,6 +154,19 @@ class RulesScopingTest(unittest.TestCase):
                 self.assertNotIn('KURAL', companion.filter_scoped_rules(text, 'beta'))
                 self.assertIn('KURAL', companion.filter_scoped_rules(text, 'alpha'))
 
+        text = '- ```sh [kapsam: alpha]\n  git push\n  ```\n  KURAL\n'
+        self.assertNotIn('KURAL', companion.filter_scoped_rules(text, 'beta'))
+
+    def test_a_tag_copied_with_its_backticks_still_scopes_the_rule(self):
+        # The rules template shows `[kapsam: <proje>]` in backticks; 3.34.0 read a copy of it.
+        for rule in ('- `[kapsam: alpha]` KURAL', '1. `` [scope: alpha] `` KURAL', '  * `[kapsam: alpha]`: KURAL'):
+            with self.subTest(rule):
+                self.assertEqual(companion.rule_scopes(rule), {'alpha'})
+                self.assertNotIn('KURAL', companion.filter_scoped_rules(rule + '\n', 'beta'))
+        for rule in ('- Etiketi `[kapsam: alpha]` diye yaz', '- `kapsam: alpha` yaz', '- `[kapsam: alpha] yaz` örneği'):
+            with self.subTest(rule):
+                self.assertEqual(companion.rule_scopes(rule), set())
+
     def test_code_beside_a_scope_tag_makes_no_new_tag(self):
         self.assertEqual(companion.rule_scopes('- Etikette kapsam: `proje` yaz'), set())
         self.assertEqual(companion.rule_scopes('- `not` [kapsam: alpha] `scope: beta` kuralı'), {'alpha'})
