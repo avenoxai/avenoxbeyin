@@ -328,7 +328,7 @@ class ReleasesTest(unittest.TestCase):
             metadata = releases.release_metadata(raw)
             checksum = (hashlib.sha256(data).hexdigest() + '  ' + asset['name'] + '\n').encode()
             with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (checksum, {})]):
-                path, v = updater._download(self.root)
+                path, v, _, _ = updater._download(self.root)
                 self.assertEqual(path.read_bytes(), data); self.assertEqual(v, '3.1.0')
             with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (b'bad', {})]):
                 with self.assertRaises(ValueError): updater._download(self.root)
