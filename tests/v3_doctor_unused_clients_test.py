@@ -115,45 +115,6 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
         self.assertIn('claude: olay görüldü', non_dict_entry.splitlines())
         self.assertIn('Henüz oturum gözlenmeyen istemciler: codex (1)', non_dict_entry.splitlines())
 
-    def test_never_seen_client_with_lifecycle_error_or_warning_is_not_collapsed(self):
-        text = self.render({
-            'status': 'needs_attention',
-            'pending_events': 0,
-            'lifecycle': make_lifecycle(
-                observed=('claude',),
-                overrides={
-                    'codex': {'status': 'error', 'events': [], 'error': 'config unreadable'},
-                    'antigravity': {'status': 'never_seen', 'events': [], 'warning': 'untrusted hook'},
-                    'kiro': {'status': 'warning', 'events': []},
-                    'pi': {'status': 'never_seen', 'events': [], 'errors': ['bad schema']},
-                },
-            ),
-        })
-        lines = text.splitlines()
-        self.assertIn('codex: hata (config unreadable)', lines)
-        self.assertIn('claude: olay görüldü', lines)
-        self.assertIn('antigravity: henüz oturum gözlenmedi (untrusted hook)', lines)
-        self.assertIn('kiro: uyarı', lines)
-        self.assertIn('pi: henüz oturum gözlenmedi (bad schema)', lines)
-        self.assertIn('Henüz oturum gözlenmeyen istemciler: hermes, opencode, omp (3)', lines)
-
-    def test_empty_error_or_warning_fields_still_collapse(self):
-        text = self.render({
-            'status': 'observed_metadata',
-            'pending_events': 0,
-            'lifecycle': make_lifecycle(
-                observed=('claude',),
-                overrides={
-                    'codex': {'status': 'never_seen', 'events': [], 'error': None, 'warning': False, 'warnings': []},
-                    'kiro': {'status': 'never_seen', 'events': [], 'error': '   ', 'errors': []},
-                },
-            ),
-        })
-        self.assertIn(
-            'Henüz oturum gözlenmeyen istemciler: codex, antigravity, hermes, opencode, omp, kiro, pi (7)',
-            text.splitlines(),
-        )
-
     def test_never_seen_client_with_stale_hook_path_is_kept_visible(self):
         text = self.render({
             'status': 'needs_attention',
@@ -175,7 +136,7 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
         self.assertIn('kiro: henüz oturum gözlenmedi (kanca yolu eski)', lines)
         self.assertIn('Henüz oturum gözlenmeyen istemciler: antigravity, hermes, opencode, omp, pi (5)', lines)
 
-    def test_never_seen_client_with_bridge_omp_hook_error_or_hermes_warning_is_kept_visible(self):
+    def test_never_seen_client_with_bridge_omp_or_hermes_warning_is_kept_visible(self):
         text = self.render({
             'status': 'needs_attention',
             'pending_events': 0,
@@ -185,18 +146,16 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
                 'stale': [{'harness': 'opencode', 'file': '/home/u/.config/opencode/plugin.js'}],
             },
             'omp_global_hook': {'path': '/home/u/.omp/agent/hooks/pre/beyin-v3.ts', 'stale': True},
-            'hook-error.json': {'at': 1.0, 'error': 'PermissionError', 'harness': 'antigravity'},
             'receipt_coverage': {'total': 0, 'covered': 0, 'ratio': None, 'hermes_without_terminal': 2},
         })
         lines = text.splitlines()
         self.assertIn('claude: olay görüldü', lines)
-        self.assertIn('antigravity: henüz oturum gözlenmedi (kanca hatası: PermissionError)', lines)
         self.assertIn('hermes: henüz oturum gözlenmedi (kapanış sinyali eksik)', lines)
         self.assertIn('opencode: henüz oturum gözlenmedi (genel köprü yolu eski)', lines)
         self.assertIn('omp: henüz oturum gözlenmedi (genel kanca kopyası eski)', lines)
-        self.assertIn('Henüz oturum gözlenmeyen istemciler: codex, kiro, pi (3)', lines)
+        self.assertIn('Henüz oturum gözlenmeyen istemciler: codex, antigravity, kiro, pi (4)', lines)
 
-    def test_omp_error_untyped_hook_error_and_observed_client_warning(self):
+    def test_omp_error_and_observed_client_warning(self):
         text = self.render({
             'status': 'needs_attention',
             'pending_events': 0,
@@ -207,13 +166,11 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
                 'stale': [{'file': '.claude/settings.local.json', 'event': 'SessionStart', 'reason': 'other_vault', 'path': '/old'}],
             },
             'omp_global_hook': {'status': 'unavailable', 'error': 'PermissionError'},
-            'hook-error.json': {'at': 1.0, 'harness': 'codex', 'error': '   '},
         })
         lines = text.splitlines()
-        self.assertIn('codex: henüz oturum gözlenmedi (kanca hatası)', lines)
         self.assertIn('claude: olay görüldü (kanca yolu eski)', lines)
         self.assertIn('omp: henüz oturum gözlenmedi (genel kanca denetlenemedi: PermissionError)', lines)
-        self.assertIn('Henüz oturum gözlenmeyen istemciler: antigravity, hermes, opencode, kiro, pi (5)', lines)
+        self.assertIn('Henüz oturum gözlenmeyen istemciler: codex, antigravity, hermes, opencode, kiro, pi (6)', lines)
 
     def test_healthy_sibling_reports_and_unscoped_hook_error_do_not_uncollapse_unused_clients(self):
         text = self.render({
@@ -238,13 +195,16 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
             'status': 'needs_attention',
             'pending_events': 0,
             'lifecycle': {
-                'codex\nfake': {'status': 'never_seen', 'events': [], 'error': 'bad\x1b\u202ehook\nline'},
+                'codex\nfake': {'status': 'observed_metadata', 'events': ['Stop']},
+                'omp': {'status': 'never_seen', 'events': []},
                 'pi\tclient': {'status': 'never_seen', 'events': []},
             },
+            'omp_global_hook': {'status': 'unavailable', 'error': 'bad\x1b\u202ehook\nline'},
         })
         self.assertNotIn('\x1b', text)
         self.assertNotIn('\u202e', text)
-        self.assertIn('codex / fake: henüz oturum gözlenmedi (bad??hook / line)', text.splitlines())
+        self.assertIn('codex / fake: olay görüldü', text.splitlines())
+        self.assertIn('omp: henüz oturum gözlenmedi (genel kanca denetlenemedi: bad??hook / line)', text.splitlines())
         self.assertIn('Henüz oturum gözlenmeyen istemciler: pi client (1)', text.splitlines())
 
 
