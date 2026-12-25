@@ -16,9 +16,16 @@ from typing import Any
 MANAGED_KEY = "avenox-beyin"
 
 
+_UNSAFE_WINDOWS_CHARS = '\r\n\x00"%!&|<>^'
+
+
 def _quote(value: str, platform: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Unsupported hook path")
     if platform == "windows":
-        return '"' + value.replace('"', '\\"') + '"'
+        if any(char in value for char in _UNSAFE_WINDOWS_CHARS) or value.endswith("\\"):
+            raise ValueError("Unsupported Windows hook path")
+        return f'"{value}"'
     return shlex.quote(value)
 
 
