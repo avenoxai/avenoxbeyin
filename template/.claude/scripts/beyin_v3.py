@@ -2566,15 +2566,33 @@ class MemoryStore:
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
         if self.read_only:
-            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)
             db.execute("PRAGMA query_only=ON")
         else:
-            db = sqlite3.connect(self.database, timeout=timeout)
+            db = sqlite3.connect(self.database, timeout=0)
         try:
+            self._wait_for_index(db, timeout)
             with db:
                 yield db
         finally:
             db.close()
+
+    @staticmethod
+    def _wait_for_index(db, timeout):
+        """Wait at most `timeout` seconds by the clock while another process keeps readers out too.
+
+        SQLite's busy timeout adds up the sleeps it asked for, not the time that passed. On Windows every
+        try against such a lock also sleeps 2 x 1 ms, about 31 ms there, which SQLite does not count."""
+        until = time.monotonic() + timeout
+        while True:
+            try:
+                db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or time.monotonic() >= until:
+                    raise
+                time.sleep(0.02)
+        db.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")  # the caller's statements and the commit
 
     def _require_writable(self):
         if self.read_only:
