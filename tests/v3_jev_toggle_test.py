@@ -330,6 +330,22 @@ class ConfigFileTest(JevToggleTestCase):
         self.assertEqual(path.read_text(encoding='utf-8'), '{bozuk')
 
 
+    def test_config_and_env_file_saved_with_a_utf8_bom_are_read(self):
+        # Windows PowerShell 5.1 `Set-Content -Encoding utf8` starts a file with a BOM.
+        self.state.mkdir(parents=True)
+        env_file = self.root / 'anahtar.env'
+        env_file.write_bytes(b'\xef\xbb\xbfTYPESAFE_API_KEY=uydurma-anahtar-000000\r\n')
+        path = self.state / 'jev.json'
+        path.write_bytes(b'\xef\xbb\xbf' + json.dumps(dict(mode='shadow', env_file=str(env_file))).encode('utf-8'))
+        with patch.dict(os.environ, {}, clear=True):
+            current = client.status(self.state)
+            self.assertTrue(current['config_valid'])
+            self.assertEqual(current['saved_mode'], 'shadow')
+            self.assertTrue(current['key_present'])
+            self.assertEqual(client.set_mode(self.state, 'off')['saved_mode'], 'off')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['env_file'], str(env_file))
+
+
 class KillSwitchTest(JevToggleTestCase):
     def test_env_and_file_stop_calls_without_changing_the_saved_mode(self):
         client.set_mode(self.state, 'on')

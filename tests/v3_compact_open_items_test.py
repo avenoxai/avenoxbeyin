@@ -381,6 +381,72 @@ class OpenItemNoiseTest(unittest.TestCase):
         self.assertIn('- Açık: Yok edilen yedeği geri yükle. (kart:', threads)
         self.assertNotIn('- Açık: yok (kart:', threads)
 
+    def test_a_checked_box_is_not_open_work(self):
+        report, threads = self.carry('**Açık:**', '- [x] DONE_LOWER taslağı gönder.', '- [X] DONE_UPPER sesi denetle.',
+                                     '- [ ] OPEN_BOX kapağı seç.', '- [x](https://example.com) OPEN_LINK sayfasını oku.',
+                                     '', '- **Açık:** [x] DONE_INLINE yedeği al.', '**Açık iş:** OPEN_INLINE kurguyu bitir.')
+        self.assertEqual(report['open_items_carried'], 3)
+        self.assertNotIn('DONE_', threads)
+        for item in ('[ ] OPEN_BOX', '[x](https://example.com) OPEN_LINK', 'OPEN_INLINE'):
+            self.assertIn('- Açık: ' + item, threads)
+        archived = (self.directory / 'Arşiv' / 'Last-Session-2026-09.md').read_text(encoding='utf-8')
+        self.assertIn('- [x] DONE_LOWER taslağı gönder.', archived)
+
+    def test_an_open_box_after_a_checked_one_is_still_carried(self):
+        report, threads = self.carry('**Açık:** [x] yedeği al, [ ] MIXED_INLINE kapağı seç.', '',
+                                     '**Açık:**', '- [x] sesi denetle, [ ] MIXED_ITEM müziği seç.',
+                                     '- [x] DONE_ONLY taslağı gönder.')
+        self.assertEqual(report['open_items_carried'], 2)
+        self.assertIn('- Açık: [x] yedeği al, [ ] MIXED_INLINE kapağı seç. (kart:', threads)
+        self.assertIn('- Açık: [x] sesi denetle, [ ] MIXED_ITEM müziği seç. (kart:', threads)
+        self.assertNotIn('DONE_ONLY', threads)
+
+    def test_an_open_child_of_a_checked_item_is_still_carried(self):
+        report, threads = self.carry('**Açık:**', '- [x] videoyu yükle.',
+                                     '  - [ ] CHILD_ONE kapağı', '    seç.',
+                                     '  - [x] DONE_CHILD başlığı', '    yaz.',
+                                     '  - [ ] CHILD_TWO açıklamayı yaz.',
+                                     '- [x] DONE_PARENT sesi denetle.', '  - [x] DONE_NESTED müziği seç.',
+                                     '- [ ] OPEN_PARENT kurguyu bitir.', '  - [ ] OPEN_NESTED sahneyi kes.')
+        self.assertEqual(report['open_items_carried'], 2)
+        self.assertIn('- Açık: [x] videoyu yükle. [ ] CHILD_ONE kapağı seç. [ ] CHILD_TWO açıklamayı yaz. (kart:',
+                      threads)
+        self.assertIn('- Açık: [ ] OPEN_PARENT kurguyu bitir. (kart:', threads)
+        for left_in_archive in ('DONE_', 'OPEN_NESTED'):
+            self.assertNotIn(left_in_archive, threads)
+
+    def test_a_list_indented_with_tabs_is_read_like_one_with_spaces(self):
+        report, threads = self.carry('**Açık:**', '- [x] fatura kesildi.', '\t- [ ] CHILD ödemeyi takip et.',
+                                     '- [ ] FIRST taslağı gönder.', '\t- NESTED ayrıntı', '- [ ] SECOND kapağı seç.')
+        self.assertEqual(report['open_items_carried'], 3)
+        self.assertIn('- Açık: [x] fatura kesildi. [ ] CHILD ödemeyi takip et. (kart:', threads)
+        self.assertIn('- Açık: [ ] FIRST taslağı gönder. (kart:', threads)
+        self.assertIn('- Açık: [ ] SECOND kapağı seç. (kart:', threads)
+        self.assertNotIn('NESTED', threads)
+
+    def test_open_boxes_below_a_finished_value_are_still_carried(self):
+        report, threads = self.carry('**Açık:** [x] fatura kesildi.', '- [ ] BELOW ödemeyi takip et.',
+                                     '- [x] DONE makbuzu yaz.', '- PLAIN not')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: [ ] BELOW ödemeyi takip et. (kart:', threads)
+        for left_in_archive in ('DONE', 'PLAIN', 'fatura'):
+            self.assertNotIn(left_in_archive, threads)
+
+    def test_open_boxes_below_a_finished_value_that_wraps_are_still_carried(self):
+        report, threads = self.carry('**Açık:** [x] fatura kesildi,', '  dekontu da geldi.', '- [ ] BELOW ödemeyi takip et.')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: [ ] BELOW ödemeyi takip et. (kart:', threads)
+
+    def test_a_copy_in_threads_is_found_with_tabs_and_below_a_finished_item(self):
+        for lines in (('- [ ] taslağı ara', '', '\tve gönder.'), ('- [x] fatura kesildi.', '\t- [ ] ödemeyi takip et.'),
+                      ('- [x] fatura kesildi.', '  - [ ] ödemeyi takip et.')):
+            with self.subTest(lines=lines):
+                self.write(self.last, '# Son oturum\n\n' + card(24, 18, 'a0000001') + card(23, 10, 'b0000002', '**Açık:**', *lines))
+                self.write(self.threads, THREADS.replace('**Durum:** sürüyor.\n', '**Durum:** sürüyor.\n\n' + '\n'.join(lines) + '\n'))
+                before = self.threads.read_bytes()
+                self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+                self.assertEqual(self.threads.read_bytes(), before)
+
     def test_card_fields_after_a_blank_line_are_not_open_work(self):
         report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
                                      '* * *', '- Sonraki kartın maddesi.')
@@ -501,6 +567,18 @@ class OpenItemNoiseTest(unittest.TestCase):
                 ledger = self.directory / 'Kararlar.md'
                 self.assertTrue(ledger.read_text(encoding='utf-8').endswith(expected))
                 ledger.unlink()
+
+    def test_a_listed_decision_keeps_the_line_it_wraps_onto(self):
+        text = card(23, 10, 'b0000002', '**Karar:**', '- Postgres,', 've Redis.', '- Yedek pazar günü.', 'Sonra çıktık.')
+        lines = compact_module.LINE.findall(text)
+        found = compact_module.decisions(text, range(len(lines)), checkpoint_cards=True)
+        self.assertEqual([decision for _, decision in found],
+                         ['**Karar:**\n- Postgres,\nve Redis.\n- Yedek pazar günü.'])
+
+    def test_a_dated_update_after_a_comma_is_no_part_of_the_decision(self):
+        text = '# Threads\n\n### Konu\n**Karar:**\n- Postgres,\n2026-12-11: sunucu taşındı.\n'
+        found = compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))
+        self.assertEqual([decision for _, decision in found], ['**Karar:**\n- Postgres,'])
 
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):

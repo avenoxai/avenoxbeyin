@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(prefix="beyin-v3-smoke-") as temporary:
 `python3 beyin.py audit --human` compares eligible notes for overlap and possible
 status contradictions without editing them. `audit knowledge/note.md` limits the
 comparison to one note. Findings are advice, not independently verified facts.
+The list stops at `--limit` (default 20). When it cuts findings, `findings_total`
+and the `--human` header say how many there were.
 The vault-wide scan skips archive and template folders, including numbered or decorated
 names such as `📦 900-Archive` and `📋 Templates`.
 
@@ -314,7 +316,9 @@ python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURU
 python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURUM_KIMLIGI --json
 ```
 
-`--file -` JSON'u standart girdiden okur. Her adım isteğe bağlıdır.
+`--file -` JSON'u standart girdiden okur. Her adım isteğe bağlıdır. İstekte,
+`card` içinde ya da bir `threads` maddesinde tanınmayan bir alan adı varsa (ör.
+`body` yerine `text`) komut hiçbir şey yazmadan hata verir.
 Varsa gerçek oturum kimliğini kullan. Oturum kimliği komut satırında verilmezse
 CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olmadan
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
@@ -541,7 +545,8 @@ and reports the import error on stderr.
 The additive `threads` section reports stale and undated `###` topics in the
 configured/discovered companion `Threads.md`, alongside the existing task report.
 Topics under active sections (Active/Open/Aktif/Açık) or the top-level title are
-considered open; closed/other sections and fenced code examples are ignored.
+considered open; closed/other sections, fenced code examples and
+Obsidian `%% comments %%` are ignored.
 
 The Companion summary also ignores fenced examples when counting active threads,
 including legacy headingless `Status`/`Durum` entries. Existing counting behavior
@@ -549,7 +554,7 @@ outside fences is unchanged.
 
 When there are no active `###` topics, the stale-thread report also accepts
 top-level list topics (`-`, `*`, `+`, `1.` or `1)`) and open `[ ]` checkboxes.
-Completed `[x]`/`[X]` items are excluded; indented details belong to the preceding
+Completed `[x]`/`[X]` and cancelled `[-]` items are excluded; indented details belong to the preceding
 open topic, not separate topics. Dates do not carry across section boundaries or
 from completed top-level items. Bullet topics use the same active-section rules
 in both counters. The Companion summary preserves its existing precedence:

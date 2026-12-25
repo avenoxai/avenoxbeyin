@@ -235,8 +235,10 @@ bugünkü gibi çalışır. Dosya rollback'te silinmez; yeniden güncelleyince k
 
 ### `.beyin-parts.json`
 
-Kasanın kökünde, kasayla birlikte eşitlenen, kullanıcının elle yazdığı dosya. Beyin bu sürümde
-onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
+Kasanın kökünde, kasayla birlikte eşitlenen, kullanıcının elle yazdığı dosya. `beyin.py parts` ve
+`doctor` yalnız okur. Beyin onu tek durumda yazar: gizli dosyaları silinmiş bir kasa kurucuyla
+onarılırken dosya da yoksa, kurulum kaydının kapalı gösterdiği istemci kancaları (`hooks/claude`,
+`hooks/codex`) yeniden açılmasın diye. Öbür parçaların kararı kayıtta durmaz, onları yeniden yazman gerekir.
 
 ```json
 {"version": 1, "parts": {"seed/person-template": "off", "seed/companion": "off", "jobs/skill-mirror": "off"}}
@@ -469,7 +471,7 @@ Standart girdiye tek bir UTF-8 JSON nesnesi yazıp akışı kapatın (en çok 1 
 ### Pasaj önbelleğini ve indeksi güncel tutmak
 
 Kancalar ürünün elindeyken istem kancası pasaj önbelleğini (durum klasöründe
-`passages.json`) turdan tura kendisi kurar. Kancalar `replaced` ya da `off` iken bunu
+`passages.sqlite3`) turdan tura kendisi kurar. Kancalar `replaced` ya da `off` iken bunu
 yapan kimse yoktur (arka plandaki ısıtma da kancanın işçisindendir) ve iş önbelleğe yazmaz. Önbellek eksikken büyük bir kasada iş süreye
 sığmaz ve her çağrıda boş döner; kendiliğinden ısınmaz. Dağıtıcınız bu yüzden istem yolunun
 dışında, arka planda şu komutu çalıştırmalıdır:
@@ -485,14 +487,13 @@ python3 beyin.py sync --passages
 - **Düz `sync` önbelleğe dokunmaz** ve eskisi kadar hızlı kalır. Değişen notların pasajları
   bir sonraki `--passages` çalışmasına kadar her istemde yeniden hesaplanır. Birkaç not için
   bu yalnız yavaşlatır; çok sayıda değişiklikte iş yine boş dönebilir.
-- **Maliyet.** `--passages` her kaynağı bir kez daha okur ve önbellek değiştiyse onu yeniden
-  yazar. Önbellek büyük kasada 100 MB'ı geçebilir (sınır 128 MiB). Değişmemiş kasada
-  önbellek yeniden yazılmaz. Gerçek bir kasanın kopyasında ölçülen süreler aşağıda.
+- **Maliyet.** `--passages` her kaynağı bir kez daha okur ve yalnız değişen notların
+  satırlarını yazar. Boyut sınırı yoktur. Değişmemiş kasada önbellek yeniden yazılmaz. Gerçek bir kasanın kopyasında ölçülen süreler aşağıda.
 - **Durdurulursa.** Çalışma beş saniyelik adımlarla ilerler ve her adımda ilerlemeyi kaydeder.
   Kesilen bir ısıtma sonraki çalışmada kaldığı yerden sürer.
 - **Sonuç.** JSON çıktısında `passages.status`: `complete` önbellek hazır demektir.
-  `pending`, önbelleğin yazılamadığını (durum klasörü yazılamıyor ya da 128 MiB sınırı
-  aşıldı) bildirir; aynı komutu tekrarlamak bunu düzeltmez. `error` beklenmeyen bir hatadır;
+  `pending`, önbelleğin yazılamadığını (durum klasörü yazılamıyor, disk dolu ya da dosya o sırada
+  başka bir süreçte açık) bildirir. `error` beklenmeyen bir hatadır;
   indeks yine güncellenmiştir.
 - **Kapsam.** Önbellek, `project` vermeyen istemlerin havuzu için tamamlanır. `project`
   veren istemler aynı pasajları kullanır, yalnız kelime sıklıklarını her çağrıda yeniden sayar.

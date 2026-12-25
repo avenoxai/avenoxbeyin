@@ -118,6 +118,27 @@ class FetchDeadlineTest(unittest.TestCase):
         self.serve(b'HTTP/1.1 200 OK\r\n', b'X-Yavas: ' + b'a' * 60000)
         self.isle_returns_within_budget()
 
+    def test_a_body_cut_short_of_its_length_is_not_stored_as_the_page(self):
+        body = b'<html><body><p>' + b'Uzun makale metni. ' * 40 + b'</p></body></html>'
+        for name, length, expected in (('cut', len(body) + 500, 'hata'), ('whole', len(body), 'cikarildi')):
+            with self.subTest(name):
+                head = b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n' % length
+
+                def answer(listener=self.listener, reply=head + body):
+                    client, _ = listener.accept()
+                    with client:
+                        client.recv(65536)
+                        client.sendall(reply)
+                server = threading.Thread(target=answer, daemon=True)
+                server.start()
+                dns, dial = self.network()
+                with dns, dial, patch.object(urllib.request, 'getproxies', return_value={}), \
+                        patch.object(yakala, 'tools', return_value=NO_TOOLS):
+                    card = yakala.capture(self.vault, url='http://yavas.example/' + name, state=self.state)
+                    entry, = yakala.process(self.vault, card_ids=[card['id']], state=self.state)['kartlar']
+                server.join(WAIT)
+                self.assertEqual(entry['durum'], expected, entry)
+
     def test_fallback_still_keeps_the_first_5_mb_of_a_larger_page(self):
         page = ('<html><head><title>Buyuk sayfa</title></head><body><p>' + 'Uzun makale metni. ' * 20 +
                 '</p><p>' + 'x' * 5_100_000 + '</p></body></html>').encode()

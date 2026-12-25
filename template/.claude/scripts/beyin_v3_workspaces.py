@@ -164,7 +164,11 @@ def _save_registry(vault_root, registry):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        try:
+            from beyin_v3_preferences import replace_file
+        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+            replace_file = os.replace
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             try:
@@ -181,7 +185,7 @@ def _read_scopes(vault_root):
     try:
         data = load_json(read_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError) as exc:
-        raise ValueError("invalid project scopes file; expected JSON") from exc
+        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
     if (not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}
             or not isinstance(data.get("folders", {}), dict)
             or not isinstance(data.get("shared_unscoped", False), bool)):

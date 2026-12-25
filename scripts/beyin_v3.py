@@ -195,7 +195,9 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
                 if has_knowledge:
                     marker['knowledge'] = True
                 if marker != previous:
+                    last = edited.stat().st_mtime if previous is not None else now
                     put(edited, marker)
+                    os.utime(edited, (last, last))  # the file's time is the last edit; the evidence alone is none
             except Exception:
                 pass  # one unreadable sibling marker cannot drop another present client's reminder
     except Exception:
@@ -840,6 +842,10 @@ RECOVERY_REQUIRED = {"status": "recovery_required", "command": "beyin.py recover
 RECOVERY_REQUIRED_HINT = (
     "Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. "
     "Kurtarmak icin: beyin.py recover")
+# Kept equal to beyin_entry._MISSING_FILES_HINT, which covers what fails before this module runs.
+MISSING_FILES_HINT = (
+    "Kasadaki .claude/scripts klasorunde Beyin dosyalari eksik. Geri getirmek icin resmi paketin kurucusunu "
+    "(scripts/install_v3.py) ayni --vault ve --state ile calistirin; notlariniza dokunmaz.")
 # The way out for each settings or state file doctor can find damaged. Never a key of the file itself.
 DAMAGED_REPAIRS = {
     '.beyin-preferences.json': ('Dosyayi duzeltin ya da yerine bir profil yazin: beyin.py preferences --profile normal '
@@ -1897,6 +1903,18 @@ def read_json(filename: str):
                              + "; nothing was written, send standard UTF-8 (lone surrogates and CESU-8 are rejected)") from exc
 
 
+def read_text_input(path, option, limit=-1, newline=None):
+    """One caller-named text file, without a PowerShell BOM. A decode error names the option and the file."""
+    try:
+        with Path(path).open(encoding="utf-8-sig", newline=newline) as stream:
+            return stream.read(limit)
+    except UnicodeDecodeError as exc:
+        _ensure_scripts_path()
+        from beyin_v3_notes import Utf8InputError, utf8_problem
+        raise Utf8InputError(f"{option} {path} is not valid UTF-8: {utf8_problem(exc.object, exc.start)}; "
+                             "nothing was written, save the file as standard UTF-8 and run the command again") from exc
+
+
 class OutsideSecretRefused(ValueError):
     pass
 
@@ -1933,12 +1951,10 @@ def _read_input(args, option, kind):
         return read_json(args.file if args.file is not None else "-")
     if kind == "text":
         # Same as receipt flag mode: utf-8-sig drops a PowerShell BOM, line endings are kept.
-        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
-            return stream.read()
+        return read_text_input(args.summary_file, "--summary-file", newline="")
     if args.file == "-":
         return sys.stdin.read(4097)
-    with Path(args.file).open(encoding="utf-8") as handle:
-        return handle.read(4097)
+    return read_text_input(args.file, "--file", 4097)
 
 
 def state_inside_vault(state, vault):
@@ -2344,7 +2360,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
         epilog=_preferences_env_epilog(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty string clears it")
+    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty value (--note-language=) clears it")
     settings.add_argument("--profile", choices=("normal", "economical", "manual"))
     settings.add_argument("--auto-sync", choices=("on", "off"))
     settings.add_argument("--interval-minutes", type=int)
@@ -2388,7 +2404,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     settings.add_argument("--inbox-max-days", type=int, help="Inbox report threshold in days (1..3650, default 7)")
     settings.add_argument("--inbox-folder", action="append",
                           help="Top-level inbox folder name for the report (repeat for several; replaces the "
-                               "generic name detection; an empty value returns to it)")
+                               "generic name detection; an empty value, --inbox-folder=, returns to it)")
     settings.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
                           help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
     settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
@@ -2642,13 +2658,13 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     observation.add_argument("--all", action="store_true", help="list: also observations that have a decision")
     learn = sub.add_parser("learn", help="Stage or inspect learning candidates before distillation (RFC #368)")
     learn.add_argument("--candidate", help="Candidate learning content text")
-    learn.add_argument("--source", default="", help="Source file or note path linking to this learning")
+    learn.add_argument("--source", default=None, help="Source file or note path linking to this learning")
     learn.add_argument("--scope", default=None, help="Scope of the learning: global or project name")
     learn.add_argument("--session", default="", help="Session ID associated with candidate")
     learn.add_argument("--list", action="store_true", help="List active candidates; --session limits the list to that session")
     learn.add_argument("--review", action="store_true", help="Read recent, source-checked receipt learning gaps without changing the vault or ledger")
     learn.add_argument("--resolve", choices=("distilled", "discarded"), default=None,
-                       help="Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope")
+                       help="Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope and --source")
     learn.add_argument("--all", action="store_true", help="When resolving or listing, apply across all sessions")
     ws = sub.add_parser("workspace", help="Unified workspace registry management (RFC #368 P0-C)")
     ws.add_argument("action", choices=["list", "create", "inspect", "connect", "disconnect", "archive", "unarchive", "plan", "provision"],
@@ -2912,6 +2928,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 events = [e for e in events if e in bridge_mod.ANTIGRAVITY.values()]
                 if not events:
                     argument_parser.error("Antigravity offers only SessionStart and Stop")
+            if not return_result:  # an embedded call leaves the caller's streams as they are
+                bridge_mod.utf8_result()
             if args.uninstall:
                 if args.harness == "openbot":
                     if not args.project_root:
@@ -3981,8 +3999,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     return inputs.pop('--file')
                 if args.file == '-':
                     return sys.stdin.read(4097)  # main() already reads stdin as utf-8-sig
-                with Path(args.file).open(encoding='utf-8-sig') as handle:
-                    return handle.read(4097)
+                return read_text_input(args.file, '--file', 4097)
 
             backfill_only = (args.show or args.skip or args.page is not None
                              or args.projects_dir is not None or args.limit is not None)
@@ -4033,8 +4050,7 @@ def main(argv=None, return_result=False, outside_check=True):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
             if getattr(args, "passages", False):
-                # Only on request: on a large vault this reads every source again and may
-                # rewrite a cache of up to 128 MiB. Plain sync stays as fast as before.
+                # Only on request: on a large vault this reads every source again. Plain sync stays as fast as before.
                 _ensure_scripts_path()
                 from beyin_v3_passage import warm
                 try:
@@ -4536,7 +4552,8 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.file == "-":
                 raw = sys.stdin.read(max_chars + 1)
             else:
-                with Path(args.file).open(encoding="utf-8") as handle:
+                # utf-8-sig, as every other --file reader: Windows PowerShell 5.1 writes a BOM.
+                with Path(args.file).open(encoding="utf-8-sig") as handle:
                     raw = handle.read(max_chars + 1)
             if len(raw) > max_chars:
                 raise ValueError("proposal_too_large")
@@ -4567,8 +4584,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     if "--summary-file" in inputs:
                         summary = inputs.pop("--summary-file")
                     else:
-                        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
-                            summary = stream.read()
+                        summary = read_text_input(args.summary_file, "--summary-file", newline="")
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
                 if args.evidence:
                     payload.update(evidence=args.evidence, reason=args.reason)
@@ -4666,11 +4682,15 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 target_sess = sess
             if args.resolve:
+                if args.source is not None and not args.source.strip():
+                    # An empty shell variable must not close every candidate; nothing reopens them.
+                    raise ValueError("learning source cannot be empty")
                 count = resolve_candidates(state, session=target_sess, target_status=args.resolve, strict=True,
+                                           sources=None if args.source is None else [args.source],
                                            scope=args.scope, vault=vault)
                 result = {"status": "succeeded", "resolved_count": count, "session": target_sess, "target_status": args.resolve}
             elif args.candidate:
-                result = stage_candidate(state, sess, args.candidate, source=args.source, scope=args.scope or "global",
+                result = stage_candidate(state, sess, args.candidate, source=args.source or "", scope=args.scope or "global",
                                          vault=vault)
             elif args.list:
                 list_sess = None if getattr(args, "all", False) else (args.session or None)
@@ -4790,6 +4810,10 @@ def main(argv=None, return_result=False, outside_check=True):
             for key, value in RECOVERY_REQUIRED.items():
                 error.setdefault(key, value)  # a note command keeps its status: error contract
             error["hint"] = RECOVERY_REQUIRED_HINT
+        elif (isinstance(exc, ModuleNotFoundError) and str(exc.name).startswith("beyin_v3") or
+              isinstance(exc, FileNotFoundError) and
+              re.search(r"[\\/]\.claude[\\/]scripts[\\/]beyin_v3\w*\.py$", str(exc.filename))):
+            error["hint"] = MISSING_FILES_HINT
         if return_result:
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)

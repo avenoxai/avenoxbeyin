@@ -1050,6 +1050,17 @@ class GrafKontrolTest(unittest.TestCase):
         self.assertEqual(orphans, [])
         self.assertEqual(total, 3)  # 900-Archive hic taranmaz
 
+    def test_links_into_the_archive_are_not_broken(self) -> None:
+        self.write("📦 900-Archive/eski-proje.md", "[[arsivde-yok]]")
+        self.write("📦 900-Archive/ekler/Plan.PDF", "pdf")
+        self.write(
+            "hub.md",
+            "[[eski-proje]] [[📦 900-Archive/eski-proje|eski]] ![[plan.pdf]] [[hic-yok]]",
+        )
+        total, broken, orphans = GRAF.tara(self.vault)
+        self.assertEqual([target for _, target in broken], ["hic-yok"])
+        self.assertEqual((total, orphans), (1, [Path("hub.md")]))
+
     def test_folder_and_external_targets_are_ignored(self) -> None:
         self.write("hub.md", "[[🏰 300-Projects/]] [[https://ornek.com]]")
         _, broken, _ = GRAF.tara(self.vault)

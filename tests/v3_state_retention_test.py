@@ -265,6 +265,7 @@ class StateRetentionTest(unittest.TestCase):
                    self.stale(self.state / ('hook-error.json.' + HEX32 + '.tmp')),
                    self.stale(self.state / '.index-ab_9xy12'),
                    self.stale(self.state / '.passages-abcdefgh.tmp'),
+                   self.stale(self.state / 'passages.json'),  # 3.34.0's search cache in a vault whose prompts are off
                    self.stale(self.state / 'hook-queue' / (HEX64 + '.json.' + HEX32 + '.tmp')),
                    self.stale(self.state / 'receipt-reminders' / (HEX64 + '.edited.' + HEX32 + '.tmp'))]
         kept = [self.stale(self.state / ('hook-health.json.' + 'c' * 32 + '.tmp'), age=60),

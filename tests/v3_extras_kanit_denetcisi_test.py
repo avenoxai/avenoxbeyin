@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -45,6 +46,11 @@ class KanitDenetcisiTest(unittest.TestCase):
                  'kanit': 'posta-kontrol', 'mod': mod}
         kural.update(ek)
         self.kurallar.write_text(json.dumps({'kurallar': [kural]}, ensure_ascii=False), encoding='utf-8')
+
+    def test_a_rule_file_saved_with_a_bom_is_read(self):
+        beklenen = kanit.kurallari_oku(self.kurallar)
+        self.kurallar.write_bytes(b'\xef\xbb\xbf' + self.kurallar.read_bytes())
+        self.assertEqual(kanit.kurallari_oku(self.kurallar), beklenen)
 
     def dokum(self, istek=GIZLI_ISTEK, yanit='Gmail boş.', ek=()):
         yol = self.root / 'oturum.jsonl'
@@ -121,6 +127,38 @@ class KanitDenetcisiTest(unittest.TestCase):
         olay = dict(self.dokum(), stop_hook_active=True)
         self.assertEqual(self.calistir(olay), {})
 
+    def test_istemcinin_ondeki_blogu_istegi_gizlemez(self):
+        self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
+        ek = '<ide_opened_file>Kullanıcı a.md dosyasını açtı.</ide_opened_file>'
+        secim = '<ide_selection>seçili\nsatır</ide_selection>'
+        ses = ('<system-reminder>The first line of text after this note that is not a system reminder came from '
+               'a voice call that the user started from this session.</system-reminder>\n')
+        durum = '<system-reminder>Linked sessions now: deneme idle</system-reminder>\n'
+        for istek in ([{'type': 'text', 'text': ek}, {'type': 'text', 'text': 'fatura geldi mi'}],
+                      ek + secim + '\nfatura geldi mi', ek + 'fatura geldi mi ' + secim, ses + durum + 'fatura geldi mi'):
+            with self.subTest(istek=istek):
+                self.assertEqual(self.calistir(self.dokum(istek=istek)).get('decision'), 'block')
+
+    def test_istemci_blogunun_metni_istek_sayilmaz(self):
+        self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
+        for istek in ('<ide_selection>fatura geldi mi</ide_selection>',
+                      '<ide_selection>fatura geldi mi</ide_selection> bunu çevir',
+                      '<system-reminder>not</system-reminder> fatura geldi mi',
+                      '<ide_selection>a</ide_selection> fatura geldi mi</ide_selection>\nbunu çevir',
+                      '<system-reminder>That line came from a voice call earlier.</system-reminder> fatura geldi mi'):
+            with self.subTest(istek=istek):
+                self.assertEqual(self.calistir(self.dokum(istek=istek)), {})
+
+    def test_kapanis_etiketli_secim_eski_istege_dondurmez(self):
+        kayit = lambda yazi: {'type': 'user', 'message': {'content': yazi}}
+        istek = kanit.son_istek([kayit('fatura geldi mi'),
+                                 kayit('<ide_selection>a</ide_selection> b</ide_selection>\nbunu çevir')])[0]
+        self.assertEqual(istek, 'bunu çevir')
+        basla = time.perf_counter()
+        kanit.yazilan('a' + ' ' * 60000 + 'b')
+        kanit.yazilan('x' + '<ide_selection>' * 10000)
+        self.assertLess(time.perf_counter() - basla, 2)
+
     def test_istekten_sonraki_kanit_gecer(self):
         self.yaz_kurallar('engelle')
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
@@ -191,6 +229,29 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.calistir(self.dokum())
         self.assertEqual(kanit.rapor(self.durum)['posta'],
                          {'istek': 2, 'tamam': 1, 'eksik': 1, 'bildirilmedi': 0})
+
+    def test_tilde_ile_verilen_klasor_ev_klasorunde_aranir(self):
+        # Windows PowerShell 5.1 `--durum ~/...` yazımındaki `~` işaretini açmaz.
+        ev = self.root / 'ev ığ'
+        calisma = self.root / 'calisma'
+        calisma.mkdir()
+        env = inherited_env(HOME=str(ev), USERPROFILE=str(ev))
+
+        def kos(*args):
+            return subprocess.run([sys.executable, str(KANIT), *args], cwd=calisma, env=env,
+                                  capture_output=True, encoding='utf-8', timeout=30, check=True).stdout
+
+        kos('kaydet', '--durum', '~/kanit', '--ad', 'posta-kontrol')
+        self.assertTrue((ev / 'kanit' / kanit.KANIT_DOSYASI).is_file())
+        self.assertFalse((calisma / '~').exists())
+        kanit.ekle(ev / 'kanit', kanit.OLAY_DOSYASI, {'kural': 'posta', 'sonuc': 'eksik'})
+        self.assertEqual(json.loads(kos('rapor', '--durum', '~/kanit'))['posta']['eksik'], 1)
+
+    def test_acilamayan_tilde_kancayi_cokertmez(self):
+        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', '~boyle-kullanici-yok/kanit',
+                                '--kurallar', str(self.kurallar)], input='{}', cwd=self.root,
+                               capture_output=True, text=True, env=inherited_env(), timeout=30)
+        self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}), sonuc.stderr)
 
     def test_kaydet_dogrular_ve_yazar(self):
         kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam', 'Outlook=hata'])
@@ -267,6 +328,20 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?'))['decision'], 'block')
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=1), {'İş': 'hata'})
         self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?', yanit='iş kutusuna ulaşılamadı.')), {})
+
+    def test_readme_kanca_komutu_bosluklu_yolda_calisir(self):
+        metin = KANIT.with_name('README.md').read_text(encoding='utf-8')
+        kanca = json.loads(metin.split('```json\n')[1].split('```')[0])['hooks']['Stop'][0]['hooks'][0]
+        taban = self.root / 'Ali Veli Şahin'
+        hedef = taban / 'extras/kanit-denetcisi/kanit.py'
+        hedef.parent.mkdir(parents=True)
+        hedef.write_bytes(KANIT.read_bytes())
+        (taban / 'kurallar.json').write_bytes(self.kurallar.read_bytes())
+        komut = (kanca['command'].replace('python3', f'"{sys.executable}"', 1)
+                 .replace('/tam/yol', taban.as_posix()).replace('/home/kullanici', taban.as_posix()))
+        sonuc = subprocess.run(komut, shell=True, input=b'{}', capture_output=True, env=inherited_env(), timeout=30)
+        # Stop kancasında çıkış 2 turu geri çevirir: dosya bulunamazsa her tur takılırdı.
+        self.assertEqual((sonuc.returncode, sonuc.stderr), (0, b''))
 
     def test_ornek_kurallar_gecerli(self):
         kurallar = kanit.kurallari_oku(ROOT / 'extras/kanit-denetcisi/ornek-kurallar.json')

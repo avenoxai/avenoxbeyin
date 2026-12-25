@@ -149,6 +149,124 @@ class ArchivePrivacyTest(Base):
         self.assertFalse((self.directory / 'Arşiv' / 'Last-Session-2026-10.md').exists())
 
 
+class HeldFileTest(Base):
+    """A file another program holds (Windows editor, scanner, sync client) is one line of the report."""
+
+    THREADS_LONG = THREADS + ''.join(f'### Kapalı {n}\n' + FILLER * 4 + '\n\n' for n in range(20))
+
+    def setUp(self):
+        super().setUp()
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000, 'Threads.md': 1000})
+        self.write(self.last, cards(PRIVATE))
+        self.write(self.threads, PRIVATE + self.THREADS_LONG)
+
+    def test_a_refused_live_write_keeps_the_report_of_the_other_file(self):
+        real = compact_module._write
+
+        def held(path, text):
+            if path == self.last:
+                raise PermissionError(13, 'Access is denied', '.beyin-note-x.tmp')
+            return real(path, text)
+
+        before = self.last.read_bytes()
+        with mock.patch.object(compact_module, '_write', held):
+            result = self.compact()
+        report = result['files']['Last-Session.md']
+        self.assertEqual((result['status'], report['status']), ('needs_attention', 'needs_attention'))
+        self.assertIn('Access is denied', report['reason'])
+        self.assertNotIn('.tmp', report['reason'])
+        self.assertEqual(self.last.read_bytes(), before, 'the cards stay live')
+        self.assertEqual(result['files']['Threads.md']['status'], 'compacted')
+        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+        archived = self.archive.read_text(encoding='utf-8')
+        self.assertEqual(archived.count('<!-- beyin-compact-v1: {"kind": "move"'), 1, 'the retry reuses the copy')
+
+    def test_an_unreadable_file_or_archive_keeps_the_report_of_the_other_file(self):
+        self.write(self.archive, PRIVATE + '# Arşiv\n')
+        real = Path.read_bytes
+        for held in (self.last, self.archive):
+            with self.subTest(held=held.name):
+                self.write(self.threads, PRIVATE + self.THREADS_LONG)
+                before = self.last.read_bytes()
+
+                def read_bytes(path):
+                    if path == held:
+                        raise PermissionError(13, 'Permission denied', str(path))
+                    return real(path)
+
+                with mock.patch.object(Path, 'read_bytes', read_bytes):
+                    result = self.compact()
+                self.assertEqual(result['files']['Last-Session.md']['status'], 'needs_attention')
+                self.assertIn('Permission denied', result['files']['Last-Session.md']['reason'])
+                self.assertEqual(self.last.read_bytes(), before)
+                self.assertEqual(result['files']['Threads.md']['status'], 'compacted')
+
+
+    def test_a_file_held_after_planning_keeps_the_report_of_the_other_file(self):
+        real = Path.read_bytes
+        for refused in (2, 3, 4):  # before the archive write, right after it, before the live write
+            with self.subTest(refused=refused):
+                self.archive.unlink(missing_ok=True)
+                self.write(self.last, cards(PRIVATE))
+                self.write(self.threads, PRIVATE + self.THREADS_LONG)
+                before, reads = self.last.read_bytes(), []
+
+                def read_bytes(path):
+                    if path == self.last:
+                        reads.append(path)
+                        if len(reads) == refused:
+                            raise PermissionError(13, 'Permission denied', str(path))
+                    return real(path)
+
+                with mock.patch.object(Path, 'read_bytes', read_bytes):
+                    result = self.compact()
+                self.assertGreaterEqual(len(reads), refused)
+                self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
+                self.assertEqual(self.last.read_bytes(), before)
+                self.assertFalse(self.archive.exists(), 'the undone move leaves no archive behind')
+                self.assertEqual(result['files']['Threads.md']['status'], 'compacted')
+
+    def test_an_archive_that_appears_and_is_held_is_never_replaced(self):
+        # A sync client brings the other computer's archive while this one is planning, and still holds it.
+        self.write(self.last, cards(PRIVATE))
+        self.write(self.threads, PRIVATE + THREADS)
+        before, other = self.last.read_bytes(), PRIVATE + 'BASKA_BILGISAYAR\n'
+        history, real, held = compact_module._archive_history, Path.read_bytes, []
+
+        def arrives(*args, **kwargs):
+            result = history(*args, **kwargs)
+            self.write(self.archive, other)
+            return result
+
+        def read_bytes(path):
+            if path == self.archive and path.exists() and not held:
+                held.append(path)
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real(path)
+
+        with mock.patch.object(compact_module, '_archive_history', arrives), \
+                mock.patch.object(Path, 'read_bytes', read_bytes):
+            result = self.compact()
+        self.assertEqual(len(held), 1)
+        self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
+        self.assertEqual(self.archive.read_bytes(), other.encode('utf-8'))
+        self.assertEqual(self.last.read_bytes(), before)
+
+    def test_a_refused_backup_is_not_reported_as_written(self):
+        self.write(self.last, PRIVATE + '# Son oturum\n\nTek uzun metin.\n' + FILLER * 40 + '\n')
+        real = compact_module._write
+
+        def held(path, text):
+            if path == self.archive:
+                raise PermissionError(13, 'Access is denied')
+            return real(path, text)
+
+        with mock.patch.object(compact_module, '_write', held):
+            report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertFalse({'backup', 'backup_format', 'backup_archive'} & set(report), report)
+
+
 class ArchiveScanTest(Base):
     """One archive line full of record prefixes is scanned once, not once per prefix.
 

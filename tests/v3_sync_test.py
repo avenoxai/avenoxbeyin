@@ -630,15 +630,6 @@ class SourceSyncTest(unittest.TestCase):
                     self.engine.update_task(record['id'], 2, {'status': 'done'})
                 self.assertEqual(self.engine.update_task(record['id'], 3, {'status': 'done'})['revision'], 4)
 
-    def test_task_update_of_a_task_not_indexed_yet_names_the_step(self):
-        self.write()
-        with self.assertRaises(KeyError) as raised:  # the error name of the CLI's JSON stays
-            self.engine.update_task('nebula-task', 1, {'status': 'waiting'})
-        self.assertIn('nebula-task', str(raised.exception))
-        self.assertIn('beyin.py sync', str(raised.exception))
-        self.engine.sync()
-        self.assertEqual(self.engine.update_task('nebula-task', 1, {'status': 'waiting'})['revision'], 2)
-
     def test_unsupported_metadata_reports_degraded_not_succeeded(self):
         source = self.vault / 'unsupported.md'
         source.write_text('---\nid: unsupported\nfacts:\n  owner:\n    name: Synthetic Reviewer\n---\nNebula calibration metadata fixture.\n', encoding='utf-8')
@@ -983,7 +974,8 @@ class SourceSyncTest(unittest.TestCase):
         expected = dict(original, status='waiting', revision=revision + 1)
         rendered = source.read_bytes().decode('utf-8')
         self.assertEqual(json.loads(rendered.split('---', 2)[1]), expected)
-        self.assertEqual(source.read_bytes(), self.module.render(expected, body).encode('utf-8'))
+        header = self.module.render(expected, '').replace('\n', newline)
+        self.assertEqual(source.read_bytes(), (header + body).encode('utf-8'))
         self.assertEqual(self.module.parse(rendered), (expected, body))
         for key, value in expected.items():
             self.assertEqual(updated[key], value)

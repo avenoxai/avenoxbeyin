@@ -762,6 +762,12 @@ def slug(text, limit=48):
     return (text[:limit].rstrip('-') or 'not')
 
 
+# Click trackers added by newsletters, ads and share buttons; they never choose the page.
+# Named one by one: `utm_zone` is a map coordinate. A `;` may hold a second parameter, so that part stays.
+_TRACKING = re.compile(r'(?:utm_(?:source|medium|campaign|term|content|id|source_platform|creative_format|'
+                       r'marketing_tactic)|fbclid|gclid)(?:=[^;]*)?', re.I)
+
+
 def kind_of(url=None, files=(), app=None):
     if files:
         return 'dosya'
@@ -782,6 +788,12 @@ def kind_of(url=None, files=(), app=None):
     return 'makale'
 
 
+def _encoded(part):
+    """One spelling of a URL part: a browser copies İstanbul as %C4%B0stanbul, a reader may not."""
+    part = re.sub(r'[^\x00-\x7f]+', lambda match: quote(match.group(), errors='surrogatepass'), part)
+    return re.sub(r'%[0-9A-Fa-f]{2}', lambda match: match.group().upper(), part)
+
+
 def canonical(url):
     """Same video or page captured twice must land on one card; different pages never share one.
 
@@ -799,6 +811,7 @@ def canonical(url):
         parts = urlparse(url.strip())
     except ValueError:
         return 'gecersiz:' + url.strip()
+    parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
     host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
     try:
         port = parts.port
@@ -819,9 +832,16 @@ def canonical(url):
         match = re.search(r'/status/(\d+)', parts.path)
         if match:
             return 'x:' + match.group(1)
+    if default and host == 'mail.google.com':
+        # Gmail names the open thread only in the fragment (#inbox/<id>, #search/words/<id>): without it
+        # every message of the account would share one card, and its text would be filed under another mail.
+        thread = re.search(r'/([A-Za-z0-9]{16,})(?:\?|$)', parts.fragment)
+        if thread:
+            return host + parts.path.rstrip('/') + '#' + thread.group(1)
     shown = '[' + host + ']' if ':' in host else host  # an IPv6 literal keeps its brackets next to a port
     key = shown + (':' + str(port) if not default else '') + parts.path.rstrip('/')
-    key += '?' + parts.query if parts.query else ''
+    query = '&'.join(part for part in parts.query.split('&') if not _TRACKING.fullmatch(part))
+    key += '?' + query if query else ''
     return key + ('#' + parts.fragment if parts.fragment[:1] in ('/', '!') else '')
 
 
@@ -1002,6 +1022,20 @@ def _kept_header(meta, original):
     return lines
 
 
+def _replace(source, destination):
+    """os.replace; a target another program holds open for a moment on Windows gets the core's short retries."""
+    try:
+        os.replace(source, destination)
+    except PermissionError as exc:
+        if getattr(exc, 'winerror', None) not in (5, 32, 33):
+            raise
+        try:
+            from beyin_v3_sync import _safe_replace  # loaded only when needed: the capture window starts without it
+        except ImportError:  # the hotkey copy that `yakala kur` makes has no vault modules beside it (#501)
+            raise exc from None
+        _safe_replace(source, destination)
+
+
 def _atomic_text(path, text, prefix='.yakala-'):
     """Replace in the same directory; no plaintext staging file survives a failed write/replace."""
     path = Path(path)
@@ -1011,7 +1045,7 @@ def _atomic_text(path, text, prefix='.yakala-'):
         stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
         with stream:
             stream.write(text)
-        os.replace(temporary, path)
+        _replace(temporary, path)
     finally:
         if stream is None:
             os.close(fd)
@@ -1315,7 +1349,8 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     stamp = now()
     if url:
         key = canonical(url)
-        for card in cards(vault, folder=folder):
+        # Earlier releases may have left one card per spelling: the card with this very address comes first.
+        for card in sorted(cards(vault, folder=folder), key=lambda card: card['meta'].get('url') != url):
             if card['meta'].get('url') and canonical(card['meta']['url']) == key:
                 body = card['body'].rstrip()
                 addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + (why or '_(not yok)_')
@@ -1506,7 +1541,8 @@ def url_slug(url):
         return slug('x-' + parts.path.strip('/').split('/')[0] + '-' + key[2:])
     host = (parts.hostname or 'link').lower().removeprefix('www.').split('.')[0]
     tail = next((seg for seg in reversed(parts.path.split('/')) if seg), '')
-    return slug(host + '-' + re.sub(r'\.[a-z0-9]{2,5}$', '', tail))
+    # Browsers copy non-ASCII paths percent-encoded: %C4%B0stanbul is İstanbul, not c4-b0stanbul.
+    return slug(host + '-' + re.sub(r'\.[a-z0-9]{2,5}$', '', unquote(tail)))
 
 
 def _first_line(text, limit=80):
@@ -2361,6 +2397,8 @@ def _fetch_html(url, complete=False, budget=None):
                     return None
                 part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
                 if not part:
+                    if getattr(response, 'length', None):
+                        return None  # closed before the announced Content-Length: a cut page
                     break
                 parts.append(part)
                 size += len(part)
@@ -2543,6 +2581,9 @@ def _completeness_check(html, markdown):
 
 
 _ROW, _CELL = '\x1e', '\x1f'  # marks an HTML reader leaves at a table row and between its cells
+_EDGE = '\x03'  # the start or end of a block: a line break only where two words would touch
+_BLOCKS = frozenset(('address', 'article', 'blockquote', 'dd', 'details', 'div', 'dl', 'dt', 'figcaption', 'figure', 'h1',
+                     'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'main', 'ol', 'p', 'pre', 'section', 'summary', 'ul'))
 
 
 def _table_text(parts):
@@ -2555,23 +2596,45 @@ def _table_text(parts):
     return '\n'.join(lines)
 
 
+# Spaces and tabs inside <pre> stand aside while the page's runs of blanks are folded.
+_KEEP = str.maketrans(' \t', '\x01\x02')
+_KEPT = str.maketrans('\x01\x02', ' \t')
+
+
+def _code_kept(fetch):
+    """Give the blanks of <pre> back once the fetched page's text is folded."""
+    def read(url):
+        text = fetch(url)
+        return text and text.translate(_KEPT)
+    return read
+
+
+@_code_kept
 def via_stdlib(url):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text."""
     from html.parser import HTMLParser
 
     class Text(HTMLParser):
         skip = {'script', 'style', 'nav', 'footer', 'header', 'noscript', 'svg', 'form', 'aside'}
+        svg = 0
 
         def __init__(self):
             super().__init__()
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
             self.row_open = False
+            self.pre = 0
 
         def handle_starttag(self, tag, attrs):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip:
                 self.depth += 1
-            if tag == 'title':
+            if tag == 'svg':
+                self.svg += 1
+            if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
+            if tag == 'pre':
+                self.pre += 1
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
             if tag == 'tr':
@@ -2583,26 +2646,43 @@ def via_stdlib(url):
                 self.row_open = True
 
         def handle_endtag(self, tag):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip and self.depth:
                 self.depth -= 1
             if tag == 'table':
                 self.parts.append(_ROW)
+            if tag == 'svg' and self.svg:
+                self.svg -= 1
             if tag == 'title':
                 self.in_title = False
+            if tag == 'pre' and self.pre:
+                self.pre -= 1
 
         def handle_data(self, data):
             if self.in_title:
-                self.title += data
+                if self.title or not data.isspace():  # a blank <title> names nothing
+                    self.title += data
             elif not self.depth:
-                self.parts.append(data)
+                self.parts.append(data.translate(_KEEP) if self.pre else data)
 
     html = _fetch_html(url, budget=FETCH_BUDGET)
     if html is None:
         return None
     parser = Text()
     parser.feed(html)
+    # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
+    # of its own (code, paragraphs) keeps them apart as elsewhere.
+    def gap(row):
+        cells = [cell.strip('\x03 \t\r\n') for cell in row.split(_CELL)]
+        return ' ' if len(cells) > 1 and not any('\n' in cell for cell in cells) else '\n'
+
+    read = _ROW.join(re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', gap(row), row)
+                     for row in ''.join(parser.parts).split(_ROW))
+    parser.parts = [read.replace(_EDGE, '')]
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
-    return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
+    title = ' '.join(parser.title.split())  # a heading is one line
+    return (('# ' + title + '\n\n') if title else '') + text if len(re.sub(r'[\s\x01\x02]+', ' ', text)) > 200 else None
 
 
 def _section(body, name):
@@ -2823,9 +2903,16 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         _safe_network_url(url)
         return via_youtube(url, found, allow_audio, info, state)
     if kind == 'mail':
-        selected = _section(body, 'Secim')
+        # A later capture of the same thread quotes its selection under its own heading.
+        later = [quoted.strip() for note in re.findall(r'^## Yeniden yakalandi \(.*?$(.*?)(?=^## |\Z)', body, re.M | re.S)
+                 for quoted in re.findall(r'(?:^>.*(?:\n|\Z))+', note, re.M)]
+        selected = '\n\n'.join(dict.fromkeys(filter(None, [_section(body, 'Secim'), *later])))
         if selected:
-            return selected, 'secim', 'Mailin tamami icin ajan, varsa Gmail/Outlook baglantisiyla thread\'i okusun.'
+            note = 'Mailin tamami icin ajan, varsa Gmail/Outlook baglantisiyla thread\'i okusun.'
+            if later and canonical(url).startswith('mail.google.com/'):
+                # Until 3.35.0 every Gmail message of an account was added to one card.
+                note += ' Sonradan eklenen secim baska bir maile ait olabilir; ayni mail oldugunu dogrula.'
+            return selected, 'secim', note
         return None, None, 'Mail icerigi giris gerektiriyor; Web Clipper ile mail acikken yakala ya da metni secip yakala.'
     if kind == 'metin':
         return _section(body, 'Secim') or body, 'metin', None
@@ -10744,7 +10831,7 @@ def _agent_json(path, value):
             stream.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
         if os.name != 'nt':
             directory = os.open(path.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
             try:
@@ -10954,7 +11041,7 @@ def agent_settings(vault, state):
     if path.exists():
         if path.stat().st_size > 16384:
             raise ValueError('Ajan ayar dosyasi gecersiz.')
-        loaded = json.loads(path.read_text(encoding='utf-8'))
+        loaded = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(loaded, dict):
             raise ValueError('Ajan ayari JSON nesnesi olmali.')
         config.update(loaded)
@@ -11004,7 +11091,7 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
         path = Path(config_file)
         if path.stat().st_size > 16384:
             raise ValueError('Ajan ayar dosyasi cok buyuk.')
-        updates = json.loads(path.read_text(encoding='utf-8'))
+        updates = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(updates, dict):
             raise ValueError('Ajan ayari bir JSON nesnesi olmali.')
         config.update(updates)
@@ -11955,7 +12042,7 @@ def _atomic_bytes(path, data):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     except BaseException:
         try:
             os.unlink(temporary)
@@ -13613,7 +13700,7 @@ def _agent_fetch_source(url):
         def handle_starttag(self, tag, attrs):
             if tag in ('script', 'style', 'noscript', 'svg', 'math'):
                 self.skip += 1
-            if tag == 'title':
+            if tag == 'title' and not self.skip and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
             if self.skip:
                 return
@@ -13648,7 +13735,8 @@ def _agent_fetch_source(url):
 
         def handle_data(self, data):
             if self.in_title:
-                self.title.append(data)
+                if self.title or not data.isspace():  # a blank <title> names nothing
+                    self.title.append(data)
             elif not self.skip:
                 self.parts.append(data)
 

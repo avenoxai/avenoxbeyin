@@ -1730,17 +1730,28 @@ def komut_durum(a):
         okundu_degistir(kovan, lambda durum: durum.update(uyari=[u for u in durum["uyari"] if u not in basilan]))
 
 
-def bekle(kovan, ben, konu, sure, aralik):
-    """Başkasından yeni mesaj gelene kadar bekler; süre dolarsa 2 ile çıkar."""
+def bekle(kovan, ben, konu, sure, aralik, baslik=None):
+    """Başkasından yeni mesaj gelene kadar bekler; süre dolarsa 2 ile çıkar. `baslik` verilirse yalnız o
+    başlığı taşıyan mesaj beklemeyi bitirir: başka başlıktaki okunmamış mesaj okunmamış kalır."""
     sure, aralik = max(0, min(sure, 3600)), max(1, min(aralik, 300))
     bitis = time.monotonic() + sure
     while True:
         oturum_izi(kovan)
         g = Gorunum(kovan, ben, konu)
-        if any(m[2] != ben and not g.alindi_mi(*m[:3]) for m in g.yeni):
+        gelen = [m for m in g.yeni if m[2] != ben]
+        hepsi = gelen
+        if baslik and gelen:
+            hat = g.konu(HAT, {(m[1], m[2]) for m in gelen})
+            gelen = [m for m in gelen if hat.mesajlar[(m[1], m[2])]["baslik"] == baslik]
+        if any(not g.alindi_mi(*m[:3]) for m in gelen):
             return
         if time.monotonic() + aralik > bitis:
-            yaz_satir("Süre doldu, yeni mesaj yok.")
+            baska = sum(not g.alindi_mi(*m[:3]) for m in hepsi)
+            if baska:  # yalnız --baslik verilince olur; başlıksız ya da anahtarsız mesaj sessizce beklemesin
+                yaz_satir("Süre doldu, '%s' başlığında yeni mesaj yok. Bu başlık dışında ya da başlığı okunamayan "
+                          "%d okunmamış mesaj var; görmek için --baslik vermeden oku." % (baslik, baska))
+            else:
+                yaz_satir("Süre doldu, yeni mesaj yok.")
             raise SystemExit(2)
         time.sleep(aralik)
 
@@ -1756,7 +1767,7 @@ def komut_oku(a):
         konu = konu or HAT
     oturum_izi(kovan)  # nöbetçi, ajan okurken araya girmesin
     if a.bekle is not None:
-        bekle(kovan, ben, konu, a.bekle, a.aralik)
+        bekle(kovan, ben, konu, a.bekle, a.aralik, baslik)
     g = Gorunum(kovan, ben, konu)
     kimlik = secrets.token_hex(8)
     if a.hepsi:

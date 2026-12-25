@@ -341,8 +341,7 @@ WARM_LOG = "passage-warm.json"
 WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker finish first
 WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down) or whose cache is gone
 WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
-WARM_OVERSIZED_SECONDS = 86400  # after one whose cache is over its size limit
-WARM_CLEAN_SECONDS = 86400  # prompts leave old versions and deleted notes in the cache; a run a day takes them out
+WARM_CLEAN_SECONDS = 86400  # prompts take a deleted note out of the index; a run a day does it where none could
 WARM_SMALL = 100  # a prompt indexes this many notes within a third of its own step and needs no process for it
 WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
 
@@ -354,30 +353,31 @@ def _indexed_notes(state):
 
 
 def _cache_bytes(state):
-    from beyin_v3_passage import CACHE_NAME
+    from beyin_v3_passage import index_store
     try:
-        return (Path(state) / CACHE_NAME).stat().st_size
+        return (Path(state) / index_store.NAME).stat().st_size
     except OSError:
         return 0
 
 
 def _note_warm(state, wait, indexed, saved=False):
-    from beyin_v3_passage import CACHE_VERSION, _PARAMS
+    from beyin_v3_passage import _FORMAT
     atomic(Path(state) / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
                                     "bytes": _cache_bytes(state) if saved else 0,
-                                    "format": [CACHE_VERSION, _PARAMS]})
+                                    "format": _FORMAT})
 
 
 def passage_warm_due(state):
     """Whether prompts lack a usable passage cache: none in this version's format (first install, new
-    computer, update), a prompt ran out of time since the last warm-up, or that was a day ago. Reads a
-    few small files, and notes the time when it first meets a cache that prompts built themselves."""
-    from beyin_v3_passage import CACHE_VERSION, _PARAMS, cache_current
+    computer, update), a prompt ran out of time since the last warm-up, that one did not finish, many notes
+    came since, or it was a day ago. Reads a few small files, and notes the time when it first meets an index
+    that prompts built themselves."""
+    from beyin_v3_passage import _FORMAT, cache_current
     try:
         last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
         ended, wait, indexed, saved = float(last["at"]), float(last["wait"]), int(last["indexed"]), last["saved"]
         size = int(last.get("bytes", 0))
-        if last["format"] != [CACHE_VERSION, _PARAMS]:
+        if last["format"] != _FORMAT:
             raise ValueError  # another version's outcome says nothing about this one
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
         ended, wait, indexed, saved, size = 0.0, 0.0, 0, False, 0
@@ -386,24 +386,25 @@ def passage_warm_due(state):
     late = any(at > ended for at in recent_timeouts(state, now))
     if not (current or ended or late) and 0 < _indexed_notes(state) <= WARM_SMALL:
         return False  # a new small vault: the prompt that waits for this worker builds the cache itself
+    grown = _indexed_notes(state) - indexed > WARM_GROWTH
     if current and not late:
         if not ended:
             # No run yet and nothing missing: the day until the first cleaning begins now. Without this every
             # new vault started a process with nothing to do.
-            _note_warm(state, 0, _indexed_notes(state))
+            _note_warm(state, 0, _indexed_notes(state), saved=True)
             return False
-        if 0 <= now - ended < WARM_CLEAN_SECONDS:
+        if saved is True and not grown and 0 <= now - ended < WARM_CLEAN_SECONDS:
             return False
-    if not 0 <= now - ended < min(wait, WARM_OVERSIZED_SECONDS):
+    if not 0 <= now - ended < min(wait, WARM_RETRY_SECONDS):
         return True
     # Still waiting. A large import cannot wait. A cache that was saved and is gone waits as long as
     # an interrupted run: something that takes it away after every save must not start one per turn.
     return (saved is True and not current and now - ended >= WARM_CUT_SECONDS
-            or wait <= WARM_RETRY_SECONDS and _indexed_notes(state) - indexed > WARM_GROWTH)
+            or grown)
 
 
 def warm_passages(vault, state, delay=0):
-    """One background warm-up of passages.json: never two at a time, never again without a new reason."""
+    """One background warm-up of the passage index: never two at a time, never again without a new reason."""
     from beyin_v3 import MemoryStore
     from beyin_v3_learning import _ledger_lock
     from beyin_v3_passage import warm
@@ -418,8 +419,7 @@ def warm_passages(vault, state, delay=0):
         indexed = _indexed_notes(state)
         _note_warm(state, WARM_CUT_SECONDS, indexed)  # first, so a state folder that refuses this cannot loop
         result = warm(store)
-        _note_warm(state, WARM_OVERSIZED_SECONDS if result.get("oversized") else WARM_RETRY_SECONDS, indexed,
-                   saved=result["status"] == "complete")
+        _note_warm(state, WARM_RETRY_SECONDS, indexed, saved=result["status"] == "complete")
 
 
 def _background_options():
@@ -755,6 +755,26 @@ def _edits_knowledge(vault, payload):
     return False
 
 
+def _edits_only_session_notes(vault, payload):
+    """True when every path is the agent's own closing note: its companion folder, distilled knowledge
+    or Claude's memory folder (the global bridge counts edits outside the vault too).
+
+    Written after the receipt, the session card or the lesson of that same receipt is no new work to record.
+    """
+    from beyin_v3_companion import directory
+    from beyin_v3_hygiene import edited_paths
+    from beyin_v3_projections import DISTILLATION_ROOTS
+    try:
+        root, companion = Path(vault).resolve(), directory(vault)
+        paths = [path.resolve() for path in edited_paths(payload, limit=None, include_deleted=True)]
+        return bool(paths) and all(
+            re.search(r"/\.claude/projects/[^/]+/memory/", path.as_posix()) or
+            companion is not None and path.is_relative_to(companion.resolve()) or
+            path.relative_to(root).as_posix().startswith(DISTILLATION_ROOTS) for path in paths)
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
 def _edits_only_outside_vault(vault, payload):
     """Only suppress when every identified editor path is known to be outside.
 
@@ -977,12 +997,17 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if event == "PostToolUse":
             if bridge_cli is None and _edits_only_outside_vault(vault, payload):
                 return None
+            last = time.time()
             if not edited.exists():
-                atomic(edited, {"at": time.time()})
+                atomic(edited, {"at": last})
+            elif vault is not None and _edits_only_session_notes(vault, payload):
+                last = edited.stat().st_mtime
             if vault is not None and _edits_knowledge(vault, payload):
                 marker = json.loads(edited.read_text(encoding="utf-8"))
                 if marker.get("knowledge") is not True:
                     atomic(edited, dict(marker, knowledge=True))
+            # The file's own time is the last edit: parallel edits need no read and rewrite for it.
+            os.utime(edited, (last, last))
             return None
         # A continued Stop gives no reminder, but it still closes a window that has its receipt.
         continued = payload.get("stop_hook_active") is True
@@ -996,12 +1021,19 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if shell is None:
                 return None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
+            os.utime(edited, (shell["at"], shell["at"]))
             _queue_observed_edit(vault, state, payload, harness, "shell", grant_origin=grant_origin)
         marker = json.loads(edited.read_text(encoding="utf-8"))
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
         receipts = _get_session_receipts(db_path, harness, session, since, session_id)
+        # An edit after the last receipt is work no receipt names. A continued Stop, the note a learning
+        # reminder asked for or a window already reminded closes as before: one left open would keep
+        # the next window's reminder from coming.
+        if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
+                not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
+            receipts = []
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
@@ -1032,10 +1064,11 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
-            kinds = {receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts}
+            kinds = [receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts]
             reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
-                      if 'bare_none' in kinds else None)
+                      # A later 'yok (gerekçe)' answers the bare one; a declared lesson stays due.
+                      if 'bare_none' in kinds and kinds[-1] != 'none' else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
                     not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):
@@ -2841,13 +2874,14 @@ def main(*, grant_origin=None, gate=None):
                     warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled)
                 if dedupe_enabled and (delivered.get("records") or receipt_only):
                     try:
-                        from beyin_v3_dedupe import record_delivered
+                        from beyin_v3_dedupe import passages_of, record_delivered
                         # Only a note or a receipt the client is shown in full counts as delivered.
                         shown = fit_client(args.harness, (notice + text)[:limit])
                         record_delivered(state, args.harness, topic_session,
                                          [r for r in delivered["records"]
                                           if json.dumps(r.get("text"), ensure_ascii=False) in shown],
-                                         receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None)
+                                         receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None,
+                                         passages=passages_of(context))
                     except Exception:
                         pass
                 usage_records = delivered.get("records", [])

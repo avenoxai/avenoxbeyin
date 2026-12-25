@@ -424,7 +424,7 @@ def _supplied(vault):
     path = Path(vault) / 'jev.json'
     if not path.exists(): return {}
     if path.is_symlink() or path.stat().st_size > 16000: raise ValueError('config_invalid')
-    try: supplied = json.loads(path.read_text(encoding='utf-8'))
+    try: supplied = json.loads(path.read_text(encoding='utf-8-sig'))
     except (json.JSONDecodeError, UnicodeDecodeError): raise ValueError('config_invalid') from None
     if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'vercel'} - {p.name for p in PROVIDER_SPECS.values() if p.default_model or p.custom_base}:
         raise ValueError('config_invalid')
@@ -831,7 +831,7 @@ def _variables(config, names):
         path = Path(config['env_file'])
         if not path.is_absolute() or not path.is_file():
             raise ValueError('env_file_invalid')
-        for line in path.read_text(encoding='utf-8').splitlines():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
             match = re.fullmatch(r'\s*(?:export\s+)?(' + '|'.join(names) + r')\s*=\s*(.*?)\s*',line)
             if match:
                 value = match[2]
@@ -1222,8 +1222,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         # A saved provider never falls back to another one's key.
         key=(env.get('LAYA_API_KEY') or '') if laya else env.get(key_variable(account))
         if not key and not laya: raise ValueError('credentials_missing')
-        remaining=config['timeout']-(time.monotonic()-started)
-        if remaining<=0: raise ValueError('deadline_exceeded')
+        deadline=started+config['timeout']
+        if time.monotonic()>=deadline: raise ValueError('deadline_exceeded')
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         if source_guard is not None and not source_guard(): raise ValueError('source_or_dependency_changed')
         def still_set():
@@ -1247,7 +1247,13 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             # the source checks take time, and `off` or another provider must stop this request.
             if source_guard is not None and not source_guard(): raise _NotSent('source_or_dependency_changed')
             if not still_set(): raise _NotSent('configuration_changed')
-            return unguarded_sender(endpoint, body, key, timeout)
+            # One deadline for both threads: what the checks above took is gone for the worker too, so it
+            # cannot send (or, over several requests, keep sending) after the caller has given up.
+            left = deadline - time.monotonic()
+            if left <= 0: raise _NotSent('deadline_exceeded')
+            return unguarded_sender(endpoint, body, key, left)
+        remaining=deadline-time.monotonic()
+        if remaining<=0: raise _NotSent('deadline_exceeded')
         raw=_bounded_transport(sender,endpoint,wire,key,remaining)
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         if time.monotonic()-started>config['timeout']: raise ValueError('deadline_exceeded')

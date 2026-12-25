@@ -167,6 +167,16 @@ class RuyaJevGuardsTest(unittest.TestCase):
         self.assertEqual(report["gizli_atlanan"], 2)
         self.assertEqual(len(stub.hits), len(rows) - 2)
 
+    def test_send_reads_a_preview_saved_again_with_a_bom_and_crlf(self):
+        info = self.summary()
+        preview = self.preview(info)
+        first = preview.read_text(encoding="utf-8").splitlines()[0]
+        preview.write_bytes(b"\xef\xbb\xbf" + first.encode("utf-8") + b"\r\n")
+        stub = Stub(self)
+        result = self.send(info, stub.url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(stub.hits), 1)
+
     def test_previous_reply_window_never_starts_inside_a_mask(self):
         # The previous reply is cut to its tail after masking; the cut can drop the mask marker and keep
         # the value the core redactor left after it. The decision is made on the whole reply.

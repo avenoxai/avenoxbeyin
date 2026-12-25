@@ -101,6 +101,22 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(finding['severity'], 'warning')
         self.assertIn('Ayri not acmak yerine', finding['recommendation'])
 
+    def test_updated_key_dates_the_chronology(self):
+        """`updated` (the official template's key) orders two notes like updated_at does."""
+        body = 'Veritabani baglantisi port 5432 socket sunucu yedek sorgu havuz ayar kayit raporu.\n'
+        for key in ('updated', 'last_modified', 'date_modified'):
+            with self.subTest(key=key):
+                for name, created, changed, status in (
+                        ('guncel', '2026-01-05', '2026-12-20', 'calismiyor'),
+                        ('eski', '2026-06-01', '2026-06-02', 'calisiyor')):
+                    (self.knowledge / f'{name}.md').write_text(
+                        f'---\ntitle: Baglanti\ncreated: {created}\n{key}: {changed}\n'
+                        f'status: {status}\n---\n{body}', encoding='utf-8')
+                finding = audit_module.audit_memory(self.vault, state=self.state)['findings'][0]
+                self.assertEqual((finding['older_note'], finding['newer_note']),
+                                 ('knowledge/eski.md', 'knowledge/guncel.md'))
+                self.assertEqual(finding['conflict']['direction'], 'positive_to_negative')
+
     def test_status_contradiction_detection(self):
         """Detect temporal conflict when older note states unverified/failed and newer note states verified/active."""
         note_old = self.knowledge / 'postgres-baglanti-v1.md'
@@ -631,6 +647,23 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(report['findings'], [])
         self.assertGreater(report['pairs_compared'], 0)
 
+    def test_report_says_when_the_limit_cut_findings(self):
+        self._public_twin()
+        for name in ('ikiz-a', 'ikiz-b', 'ikiz-c'):
+            (self.vault / 'knowledge' / (name + '.md')).write_text(self.SHARED, encoding='utf-8')
+        full = audit_module.audit_memory(self.vault, state=self.state, limit=1000)
+        total = len(full['findings'])
+        self.assertGreater(total, 2)
+        self.assertNotIn('findings_total', full)
+        self.assertNotIn('--limit', audit_module.format_audit_human(full))
+        for limit in (2, 0):
+            with self.subTest(limit=limit):
+                cut = audit_module.audit_memory(self.vault, state=self.state, limit=limit)
+                self.assertEqual(cut['findings_total'], total)
+                human = audit_module.format_audit_human(cut)
+                self.assertIn(f'Bulgu: {limit} / {total} (kalanlar icin --limit {total})', human)
+                self.assertNotIn('hafiza durumu dengeli', human)
+
     def test_full_scan_scores_only_pairs_that_pass_the_overlap_gate(self):
         shared = 'elma armut kiraz vişne ceviz'
         notes = {
@@ -898,6 +931,39 @@ class MemoryAuditorTest(unittest.TestCase):
             threshold=0.60, min_shared=5,
         )
         self.assertEqual((target['findings'], target['template_pairs_skipped']), ([], 1))
+
+    def test_yakala_cards_of_different_addresses_are_two_records(self):
+        """Empty or shortly processed cards share all but the address; dozens of them hid real duplicates."""
+        def card(name, url, extra='', kind='yakala'):
+            self._write_card(f'inbox/{name}.md', (
+                f'---\ntur: "{kind}"\ndurum: "islendi"\nbaslik: "{url}"\nurl: "{url}"\n---\n\n# {url}\n\n'
+                f'## Neden\n\n_(not yok)_\n\n## Kaynak\n\n{url}\n\n## Islendi\n\n{extra}_(bilgi notu yok)_\n'))
+        address = 'https://www.video.example/reel/'
+        card('bir', address + 'Abc123', 'Nota programı, bize katkısı yok.\n\n')
+        card('iki', address + 'Def456')
+        report = audit_module.audit_memory(self.vault, state=self.state)
+        self.assertEqual((report['findings'], report['template_pairs_skipped']), ([], 1))
+        # One address captured twice is one record, and another kind of note keeps the ordinary rule.
+        card('uc', address + 'Def456')
+        card('dort', address + 'Ghi789', kind='alinti')
+        found = {frozenset((f['older_note'], f['newer_note']))
+                 for f in audit_module.audit_memory(self.vault, state=self.state)['findings']}
+        self.assertIn(frozenset(('inbox/iki.md', 'inbox/uc.md')), found)
+        self.assertIn(frozenset(('inbox/iki.md', 'inbox/dort.md')), found)
+        self.assertNotIn(frozenset(('inbox/bir.md', 'inbox/iki.md')), found)
+
+    def test_yakala_cards_of_one_page_in_two_spellings_are_still_flagged(self):
+        for label, first, second in (('www', 'https://www.video.example/reel/Abc123/', 'http://video.example/reel/Abc123'),
+                                     ('paylasim', 'https://www.video.example/reel/Xyz/?igsh=aaa', 'https://www.video.example/reel/Xyz/?igsh=bbb'),
+                                     ('youtube', 'https://youtu.be/Abc12345678', 'https://www.youtube.com/watch?v=Abc12345678')):
+            with self.subTest(label):
+                for name, url in ((label + '-1', first), (label + '-2', second)):
+                    self._write_card(f'inbox/{name}.md', (
+                        f'---\ntur: "yakala"\ndurum: "islendi"\nbaslik: "Ekmek tarifi"\nurl: "{url}"\n---\n\n# Ekmek tarifi\n\n'
+                        f'## Neden\n\n_(not yok)_\n\n## Kaynak\n\n{url}\n\n## Islendi\n\nMayalı ekmek için uzun bekletme.\n'))
+                pairs = [{f['older_note'], f['newer_note']}
+                         for f in audit_module.audit_memory(self.vault, state=self.state)['findings']]
+                self.assertIn({f'inbox/{label}-1.md', f'inbox/{label}-2.md'}, pairs)
 
     def test_template_cards_with_duplicate_values_are_still_flagged(self):
         """Genuine duplicate customer cards sharing both template AND actual values still flag near_duplicate."""

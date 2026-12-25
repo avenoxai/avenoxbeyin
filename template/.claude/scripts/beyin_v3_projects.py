@@ -162,13 +162,13 @@ def read_project_scopes(vault_root):
     try:
         data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError, RecursionError) as exc:  # RecursionError: nested too deeply
-        raise ValueError("invalid project scopes file; expected JSON") from exc
+        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
-        raise ValueError("project scopes accept only folders and shared_unscoped")
+        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
     folders = data.get("folders", {})
     shared = data.get("shared_unscoped", False)
     if not isinstance(folders, dict) or not isinstance(shared, bool):
-        raise ValueError("folders must be an object and shared_unscoped a boolean")
+        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
     entries = _classify_scope_entries(vault_root, folders, warn=True)
     skipped = bool(entries["invalid_entries"] or entries["duplicate_folders"])
     if skipped and shared:
@@ -302,11 +302,15 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         raise ValueError('project scopes must be a regular vault-local file')
     if path.exists():
         # Never replace malformed user configuration with an empty object.
-        data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
+        try:
+            data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(f'invalid project scopes file; expected JSON in {PROJECT_SCOPES_FILE} '
+                             f'({exc}); preserve and repair it first') from None
         if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
                 not isinstance(data.get('folders', {}), dict) or
                 not isinstance(data.get('shared_unscoped', False), bool)):
-            raise ValueError('invalid project scopes configuration; preserve and repair it first')
+            raise ValueError(f'invalid project scopes configuration in {PROJECT_SCOPES_FILE}; preserve and repair it first')
         # prune is the repair: it removes the entries these checks refuse (#419).
         for configured_folder, configured_project in (data.get('folders', {}).items() if action != "prune" else ()):
             try:
@@ -338,8 +342,9 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         if not isinstance(folders, dict):
             folders = {}
         # An explicit add reassigns this folder's existing normalized spelling.
+        # Normalize the stored entry too: "a/" and "a" are one folder to the reader.
         for existing in list(folders):
-            if _scope_key(existing) == _scope_key(folder_norm):
+            if _scope_key(_scope_path(existing)) == _scope_key(folder_norm):
                 del folders[existing]
         folders[folder_norm] = project.strip()
         data["folders"] = folders
@@ -366,10 +371,12 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
 
         target_key = _scope_key(folder_norm)
-        matched_folder = next((f for f in folders if _scope_key(f) == target_key), None)
-        if not matched_folder:
+        matched = [f for f in folders if _scope_key(_scope_path(f)) == target_key]
+        if not matched:
             raise ValueError(f"folder not found in project scopes: {folder_norm}")
-        del folders[matched_folder]
+        matched_folder = matched[0]
+        for stored in matched:
+            del folders[stored]
         data["folders"] = folders
         _save_project_scopes(vault_root, data)
         return {"status": "saved", "action": "remove", "folder": matched_folder,

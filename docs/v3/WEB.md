@@ -28,7 +28,7 @@ reddeder ve kapanır; yeni sürümle `beyin.py web ac` ile yeniden açılır.
 | Görevler | `tasks/` altındaki görev kayıtları (`kind: task`) | yeni görev `task-create`, durum değişikliği `task-update` |
 | Arama | ajanların bağlam için kullandığı dizin | yok |
 | Gözden geçir | Gelen Kutusu klasör sayıları, bayat ve tarihsiz konular/görevler, taslaklar | yok |
-| Receipt'ler | son 14 günün receipt'leri | yok |
+| Receipt'ler | son 14 günün receipt'leri (en yeni 30'u listelenir, toplam sayı ayrıca yazılır) | yok |
 | Hafıza | `companion-compact --dry-run` planı | `companion-compact` (eski girdileri arşive aynen taşır, silmez) |
 
 Görevler panosu, standart sütunlara uymayan durumları **Diğer** sütununda gösterir.
@@ -120,7 +120,7 @@ gösterilir. Bir tanım dosyasının varlığı görevin etkin olduğunu kanıtl
 Hafıza katmanlarında açılış zamanı ve yapılandırılmış dosya sınırı yer alır. Kırık
 bağlantı denetimi düğmesine basıldığında kasa için mevcut lint taraması çalışır.
 Özel olarak işaretlenmiş, bağlantılı, okunamayan veya 64 KiB üzerindeki Markdown
-dosyaları kategorilerde listelenmez. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
+dosyaları kategorilerde listelenmez. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır; 2000 karakteri aşan metin `[Kısaltıldı]` ile biter. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
 Token ve gecikme ölçümü için bağımsız `extras/kullanim-paneli` kullanılır.
 
 Envanter bölümünün kaynak ve kategori tasarımı @fahriburakaydin'in #1029 önerisinden gelir.

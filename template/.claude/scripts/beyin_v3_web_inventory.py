@@ -70,6 +70,20 @@ def client_root():
     return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').absolute()
 
 
+def nested_entries(root, folder):
+    """Claude Code also reads commands, agents and rules from subfolders (`commands/git/commit.md`)."""
+    for item in sorted(folder.iterdir()):
+        if not safe_entry(root, item, directory=True):
+            yield item
+            continue
+        if item.name.startswith('.') or item.name == 'node_modules':
+            continue  # a cloned collection's .git, .github and packages are no commands or agents
+        try:
+            yield from nested_entries(root, item)
+        except OSError:
+            continue  # one unreadable subfolder does not empty the whole view
+
+
 def markdown_paths(vault, state):
     client = client_root()
     comp = companion.directory(vault)
@@ -96,10 +110,10 @@ def markdown_paths(vault, state):
         for category, folder, skills in groups:
             if not safe_entry(root, folder, directory=True):
                 continue
-            for item in sorted(folder.iterdir()):
+            for item in (sorted(folder.iterdir()) if skills else nested_entries(root, folder)):
                 path = item / 'SKILL.md' if skills else item
                 if path.suffix.lower() == '.md' and safe_entry(root, path):
-                    yield root, category, label, item.name, path, None
+                    yield root, category, label, item.relative_to(folder).as_posix(), path, None
 
 
 def markdown_items(vault, state, selected=None):
@@ -199,5 +213,6 @@ def preview(vault, state, selected):
     if not selected:
         return None
     for body, *_ in markdown_items(vault, state, selected):
-        return redact(body, state)[0][:2000]
+        text = redact(body, state)[0]
+        return text if len(text) <= 2000 else text[:2000] + '\n\n[Kısaltıldı]'
     return None

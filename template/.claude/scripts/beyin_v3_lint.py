@@ -37,6 +37,8 @@ HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
 # An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
 CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
+# Obsidian leaves these out of the heading link it writes: "## Karar: fiyat" is [[note#Karar fiyat]].
+HEADING_LINK_STRIPPED_PATTERN = re.compile(r"[:#|^\\]|%%|\[\[|\]\]")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
@@ -116,6 +118,43 @@ def _lines_outside_code(text, *, blank_inline_code=True):
         yield line_idx, line
 
 
+def _blank_comments(lines):
+    """Lines outside fences with each Obsidian %% comment %% replaced by a space.
+
+    Only a %% at the start of its line opens a comment over several lines. Once it is unclear which %% belong
+    together (one stands alone inside a line, as in "50%%"), later comments count only within one line.
+    """
+    lines, opened, several = list(lines), None, True
+    for i, line in enumerate(lines):
+        if "%%" not in line:
+            continue
+        marks = [found.start() for found in re.finditer("%%", _blank_inline_code(line))]
+        parts, kept = [], 0
+        if opened is not None and marks:
+            if len(marks) % 2:
+                lines[opened:i] = [" "] + [""] * (i - opened - 1)
+                parts, kept = [" "], marks.pop(0) + 2
+            else:
+                several = False
+            opened = None
+        if len(marks) % 2:
+            if several and len(marks) == 1 and re.fullmatch(" {0,3}", line[:marks[0]]):
+                opened = i
+            else:
+                several = False
+        for start, stop in zip(marks[::2], marks[1::2]):
+            parts += [line[kept:start], " "]
+            kept = stop + 2
+        lines[i] = "".join(parts) + line[kept:]
+    return lines
+
+
+def _lines_outside_comments(text):
+    """Code-free (line number, line) pairs with Obsidian %% comments blanked: a link there is no link."""
+    numbered = list(_lines_outside_code(text))
+    return zip([number for number, _ in numbered], _blank_comments(line for _, line in numbered))
+
+
 def _headings(text):
     headings = set()
     for _, line in _lines_outside_code(text, blank_inline_code=False):
@@ -124,6 +163,9 @@ def _headings(text):
         if match:
             title = _blank_inline_code(line)[match.start(1):]
             headings.add(_norm_key(title.strip().rstrip("#").strip()))
+            # Clean the raw heading, then blank its code, as the link's own code is blanked.
+            linked = " ".join(HEADING_LINK_STRIPPED_PATTERN.sub(" ", match.group(1)).split())
+            headings.add(_norm_key(_blank_inline_code(linked)))
     return headings
 
 
@@ -170,7 +212,7 @@ def extract_wikilinks(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_comments(text):
         for match in WIKILINK_PATTERN.finditer(line):
             raw_inside = match.group(1).strip()
             is_embed = match.group(0).startswith("!")
@@ -224,7 +266,7 @@ def extract_markdown_links(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_comments(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()
@@ -352,6 +394,12 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
         except _NoteTooLarge:
             # Present, so a link to it is not broken, but its body is never checked.
             return _WITHHELD_SENTINEL if include_withheld else None
+        except FileNotFoundError:
+            return None
+        except (UnicodeDecodeError, OSError):
+            # Not UTF-8, held by another program or a cloud file that is not on this computer:
+            # the note exists, so it is not a broken target.
+            return _UNPARSEABLE_FRONTMATTER if include_withheld else None
         if text is None:
             return None
         try:

@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.34.0** Tireyle yazılmış `remote-allowed: false` artık geçerli, Rüya'nın özeti `[kaydetme]` işaretine uyuyor. Eski kartlar arşive taşınırken konunun sonraki adımı yerinde kalıyor, açık işler yarım kesilmiyor. İleride kullanmak istediğin fikirleri ajan topluyor ve uygun bir işe başlarken arıyor. `GÖREV-42` gibi Türkçe harfli kodlar aramada bütün okunuyor, sır süzgeci daha çok alanı maskeliyor. Yanlışlıkla silinen Beyin dosyalarını kurucu geri koyuyor. [Sürüm notu](docs/v3/releases/3.34.0.md) · [Önceki sürüm](docs/v3/releases/3.33.0.md).
+> **V3.35.0** "Depodaki anahtar nerede" ya da "depo adresi neydi" gibi sorular notunu buluyor. Açılışta en çok geciken görev önce, adı ve son tarihiyle geliyor. Eski kartlar arşive taşınırken karar listeleri ve açık işler tam kalıyor, biten iş geri açılmıyor. Makbuzdan sonra değişen not da hatırlatılıyor. Büyük kasada not değiştirdikten sonraki mesaj daha az bekliyor. [Sürüm notu](docs/v3/releases/3.35.0.md) · [Önceki sürüm](docs/v3/releases/3.34.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

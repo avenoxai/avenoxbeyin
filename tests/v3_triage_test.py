@@ -134,6 +134,13 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(triage_module.scan_stale_threads(self.vault, self.now, stale_days=16, state=self.state)['stale_count'], 0)
 
+    def test_thread_dates_written_out_or_dotted_count(self):
+        self.thread_source('# Threads\n## Active Threads\n### A\n- 1 Eylül 2026: başladı\n- 02.09.2026: arandı\n'
+                           '### B\n- 11.10.2026: yeni\n### C\n- 25.12: yılsız\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=14, state=self.state)
+        self.assertEqual([(row['title'], row['last_date']) for row in report['stale_threads']], [('A', '2026-09-02')])
+        self.assertEqual([row['title'] for row in report['undated_threads']], ['C'])
+
     def test_thread_parser_ignores_fences_and_closed_sections(self):
         self.thread_source('# Threads\n## Açık konular\n### Real 2026-09-01\n'
             '```md\n### Fake 2026-10-12\n## Closed Threads\n```\n'
@@ -220,6 +227,15 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(report['stale_threads'][0]['last_date'], '2026-09-03')
         self.assertEqual(triage_module.scan_companion(
             self.vault, state=self.state, now=self.now)['active_threads'], 2)
+
+    def test_cancelled_box_is_not_an_open_topic(self):
+        # Obsidian shows any mark in the box as closed; the Tasks plugin writes [-] for cancelled.
+        text = ('## Active\n- [ ] Open 2026-09-01\n- [-] Cancelled 2026-10-20\n  detail 2026-10-21\n'
+                '1. [-] Numbered cancelled\n- [/] In progress\n- [-](https://example.com) A link\n- [ - ] Plain\n')
+        titles = [title for title, _body in triage_module._thread_topics(text)]
+        self.assertEqual(titles, ['Open 2026-09-01', '[/] In progress', '[-](https://example.com) A link',
+                                  '[ - ] Plain'])
+        self.assertNotIn('2026-10-2', ''.join(body for _title, body in triage_module._thread_topics(text)))
 
     def test_nested_completed_bullet_remains_part_of_its_open_topic(self):
         self.thread_source(

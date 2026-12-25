@@ -64,7 +64,7 @@ def _markdown_text(value):
 def _binding(text):
     """Decode JSON taken from a note body; nesting too deep is malformed, not a crash."""
     try:
-        return json.loads(text)
+        return json.loads(re.sub(r'(?<!\\)\\u002d', '-', text))  # _cell writes it for the minus of a number too
     except RecursionError:
         raise ValueError('homepage binding nested too deeply') from None
 
@@ -665,13 +665,26 @@ def reconcile(engine, *, on_write=None):
                 base = binding['base']
                 _display(base)
                 displayed = html.unescape(original[2])
-                proposed = displayed if isinstance(base, str) else _binding(displayed)
-                _display(proposed)
-                if type(proposed) is not type(base):
-                    raise ValueError('keep the selected fact scalar type')
+                allowed = selected.get((source, binding['record_id'], field))
+                try:
+                    proposed = displayed if isinstance(base, str) else _binding(displayed)
+                    _display(proposed)
+                    if type(proposed) is not type(base) and not {type(proposed), type(base)} <= {int, float}:
+                        raise ValueError('keep the selected fact scalar type')
+                    grouped = re.compile(r'-?[1-9][0-9]{0,2}\.[0-9]{3}')
+                    if type(base) in (int, float) and grouped.fullmatch(displayed.strip()) and not grouped.fullmatch(_display(base)):
+                        raise ValueError('18.500 is eighteen thousand in Turkish, not 18.5')
+                except ValueError:
+                    # One mistyped value ("4,5") must not hold back the page's other facts.
+                    if allowed is None:
+                        unselected = True
+                    else:
+                        result['conflicts'].append(dict(homepage=page, source=source, field=field,
+                            reason='invalid_value' if allowed and binding.get('editable') is True else 'read_only_field',
+                            source_value=value, homepage_value=displayed))
+                    continue
                 local_changed = not _same(proposed, base)
                 remote_changed = not _same(value, base)
-                allowed = selected.get((source, binding['record_id'], field))
                 if local_changed and allowed is None and not _same(proposed, value):
                     # A read-only projection: the page's own markers are not the user's selection.
                     unselected = True

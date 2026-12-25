@@ -243,6 +243,41 @@ class TestCorpus(unittest.TestCase):
         derivative = self.key("privatecanaryderived")
         self.assertEqual(tools.call("read", {"doc_id": derivative.doc_id}), {"error": "unavailable"})
 
+    def test_a_phone_number_with_the_country_code_stays_local(self):
+        for i, number in enumerate(("+90 532 123 45 67", "+905321234567", "+90 (532) 123-45-67", "0532 123 45 67")):
+            self.note(f"knowledge/Usta{i}.md", f"Bahçe ustasına {number} üzerinden ulaşılır.\n\nVana kapalı kalır.")
+        self.note("knowledge/Derece.md", "Sera sıcaklığı +90 dakika sonra 1234 adımda ölçülür.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertNotIn("532", sent)
+        self.assertIn("Vana kapalı kalır.", sent)
+        self.assertIn("+90 dakika", sent)
+
+    def test_a_phone_number_pasted_from_a_page_or_dialled_with_zeros_stays_local(self):
+        for i, number in enumerate(("0090 532 123 45 67", "00905321234567", "+90\u00a0532\u00a0123\u00a045\u00a067",
+                                    "0532\u00a0123\u00a045\u00a067")):
+            self.note(f"knowledge/Usta{i}.md", f"Bahçe ustasına {number} üzerinden ulaşılır.\n\nVana kapalı kalır.")
+        self.note("knowledge/Olcum.md", "Depo kodu 0090 olan rafta 12 kutu ve 2026 etiketi var.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertNotIn("532", sent)
+        self.assertIn("Vana kapalı kalır.", sent)
+        self.assertIn("Depo kodu 0090", sent)
+
+    def test_an_index_from_before_the_phone_fix_drops_the_number_without_touching_the_note(self):
+        from unittest.mock import patch
+        import corpus
+        before = corpus.re.compile(corpus.PERSONAL.pattern.replace(r"(?:(?:\+|\b00)90|\b0)", r"\b(?:\+90|0)"))
+        self.assertNotEqual(before.pattern, corpus.PERSONAL.pattern)
+        self.note("knowledge/Usta.md", "Bahçe ustasına +90 532 123 45 67 üzerinden ulaşılır.\n\nVana kapalı kalır.")
+        stored = lambda: " ".join(row["body"] for row in self.corpus.db.execute("SELECT body FROM remote_terms"))
+        with patch.object(corpus, "PERSONAL", before), patch.object(corpus, "INDEX_POLICY", 12):
+            self.corpus.refresh()
+        self.assertIn("532", stored())
+        self.corpus.refresh()
+        self.assertNotIn("532", stored())
+        self.assertIn("vana", stored())
+
     def test_access_and_finance_not_in_labels_terms_or_remote_body(self):
         self.note("tasks/Mixed.md", "# Maaşım 45200 lira oldu.\n\nGüvenilir komşu metni.\n\n"
                   "Bu ay maaşım 45200 lira oldu.\n\n## Erişim kodum 594823\n\n"
@@ -371,6 +406,19 @@ class TestCorpus(unittest.TestCase):
             self.assertNotIn(word, sent)
         for word in ("kadife", "sardunya", "nane"):  # Not private: another paragraph, a public source, own text.
             self.assertIn(word, sent)
+
+    def test_a_link_to_a_name_with_turkish_capitals_is_resolved(self):
+        for name in ("Şehir Planı", "Ölçüm", "knowledge/İş Akışı"):
+            self.note(f"{name}.md", "# Taşınma adımları\nKoliler salı günü gelir.\n")
+        self.note("knowledge/Ana.md", "Ayrıntı [[Şehir Planı]] notunda.\n\nTartım [[ölçüm]] notunda.\n\n"
+                  "Sıra [[İş Akışı]] notunda.\n\nEksik [[Çatı Planı]] notunda.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        for word in ("Ayrıntı", "Tartım", "Sıra"):
+            self.assertIn(word, sent)
+        self.assertNotIn("Eksik", sent)
+        with self.corpus.read_only() as current:
+            self.assertIn("Ayrıntı", " ".join(chunk.text for chunk in current.chunks(remote=True)))
 
     def test_trash_does_not_compete_with_a_live_source_by_name_or_title(self):
         self.note("knowledge/reference/Source.md", "# Defter\n\nSulama planı açık.")
@@ -503,6 +551,48 @@ class TestCorpus(unittest.TestCase):
                 self.assertNotIn("depokanarya", self.packets())
                 file.unlink()
         self.assertIn("depokanarya", self.packets())
+
+    def test_a_link_to_a_name_with_a_dot_is_resolved(self):
+        self.note("26.12 toplantısı.md", "# Gündem\nKoliler salı günü gelir.")
+        self.note("knowledge/v3.2 planı.md", "# Sürüm\nEşik haftalık ölçülür.")
+        self.note("knowledge/Ana.md", "Karar [[26.12 toplantısı]] notunda.\n\n"
+                  "Ayrıntı [[knowledge/v3.2 planı]] notunda.\n\nEksik [[27.12 toplantısı]] notunda.")
+        self.note("knowledge/Kaynakli.md", "Sulama eşiği kaynağından alınır.", sources=["[[knowledge/v3.2 planı]]"])
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        for word in ("Karar", "Ayrıntı", "Sulama"):
+            self.assertIn(word, sent)
+        self.assertNotIn("Eksik", sent)
+
+    def test_a_dot_in_a_link_never_leads_to_a_note_titled_with_its_first_half(self):
+        self.note("knowledge/Yirmi.md", "# 27\nKoliler salı günü gelir.")
+        self.note("knowledge/Gun.md", "# 28.12 toplantısı\nEşik haftalık ölçülür.")
+        self.note("knowledge/Ana.md", "Eksik [[27.12 toplantısı]] notunda.\n\nKarar [[28.12 toplantısı]] notunda.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertNotIn("Eksik", sent)
+        self.assertIn("Karar", sent)
+
+    def test_a_file_beside_the_note_of_the_same_name_does_not_withhold_the_line(self):
+        self.note("knowledge/Rapor.md", "# Rapor\nKoliler salı günü gelir.")
+        self.note("knowledge/Ana.md", "Karar ![[Rapor.pdf]] dosyasında.\n\nEksik [[Rapor.12 taslağı]] notunda.")
+        self.note("knowledge/Kaynakli.md", '---\nsources: ["Rapor.pdf"]\n---\nVana kapalı kalır.')
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertIn("Karar", sent)
+        self.assertIn("Vana kapalı kalır.", sent)
+        self.assertNotIn("Eksik", sent)
+
+    def test_a_link_meets_a_file_name_written_with_split_letters(self):
+        from unicodedata import normalize
+        self.note(normalize("NFD", "projects/Gümüş Şehir.md"), "# Gündem\nKoliler salı günü gelir.")
+        self.note("knowledge/Ana.md", "Karar [[Gümüş Şehir]] notunda.\n\n"
+                  "Ayrıntı [[projects/Gümüş Şehir]] notunda.\n\nEksik [[Gümüş Çatı]] notunda.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        for word in ("Karar", "Ayrıntı"):
+            self.assertIn(word, sent)
+        self.assertNotIn("Eksik", sent)
 
     def test_a_stored_title_follows_its_note(self):
         from corpus import Permissions

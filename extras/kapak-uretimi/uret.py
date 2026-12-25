@@ -512,8 +512,9 @@ def build_jobs(args, yol):
                                                   if seen[key] != safe else ''))
         seen[key] = safe
         job['id'] = safe
-        if not job['prompt'].strip():
-            die(f'{safe}: istek boş')
+        if not job['prompt'][len(common):].strip():  # --ortak tek başına iş değildir: boş istek parayla üretilmesin
+            die(f'{safe}: istek boş' + (' (--ortak tek başına istek sayılmaz: bu işin kendi metnini "prompt" alanına '
+                                        'ya da istek dosyasına yaz)' if common else ''))
         if len(job['refs']) > MAX_REFS:
             die(f'{safe}: en çok {MAX_REFS} referans')
         for ref in job['refs']:

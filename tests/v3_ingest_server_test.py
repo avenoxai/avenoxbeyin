@@ -1,4 +1,5 @@
 """Unit tests for mobile / external ingest server (Issue #288 Item 4)."""
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 import os
@@ -42,6 +43,15 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn("untrusted: true", content)
         self.assertIn('url: "https://example.com/sqlite-locks"', content)
         self.assertIn("Windows üzerinde dosya kilitleme", content)
+
+    def test_capture_file_name_carries_the_local_day_across_new_year(self):
+        class Istanbul(datetime):  # UTC+3 whatever zone the test machine is in
+            def astimezone(self, tz=None):
+                return super().astimezone(tz or timezone(timedelta(hours=3)))
+
+        target, _ = ingest_server.save_capture(self.vault, "Yeni yil notu", Istanbul(2026, 12, 31, 22, tzinfo=timezone.utc))
+        self.assertEqual(target.name, "20270101-010000-yeni-yil-notu.md")
+        self.assertIn("created_at: 2026-12-31T22:00:00+00:00", target.read_text(encoding="utf-8"))
 
     def test_save_capture_resolves_existing_custom_inbox(self):
         custom_inbox = (self.vault / "📥 000-Inbox").resolve()
@@ -184,6 +194,29 @@ class IngestServerTest(unittest.TestCase):
         handler.wfile.write.side_effect = OSError('unrelated I/O failure')
         with self.assertRaisesRegex(OSError, 'unrelated I/O failure'):
             handler._send_json(200, {'status': 'ok'})
+
+    def test_utf8_bom_is_not_part_of_the_capture(self):
+        server = ingest_server.create_server(self.vault, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/ingest'
+        note = '{"title":"Liste","text":"süt al"}'
+        for media_type, sent, heading in (('application/json', note, '# Liste'),
+                                          ('text/plain', note, '# Liste'),
+                                          ('text/plain', '# Toplantı notu\r\nsüt al', '# Toplantı notu'),
+                                          ('text/plain', 'süt \ufeff al', '# süt \ufeff al')):
+            with self.subTest(media_type=media_type, sent=sent):
+                request = urllib.request.Request(url, data=('\ufeff' + sent).encode('utf-8'),
+                                                 headers={'Content-Type': media_type})
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    saved = (self.vault / json.load(response)['file']).read_text(encoding='utf-8')
+                body = saved.split('---\n', 2)[2].strip()
+                self.assertEqual(body.splitlines()[0], heading)
+                self.assertIn('süt', body)
+                # Only the leading mark goes; one inside the text stays (title line and body).
+                self.assertEqual(body.count('\ufeff'), 2 * sent.count('\ufeff'))
 
     def test_symlink_default_inbox_cannot_create_external_file(self):
         outside = Path(self.tmp.name) / 'outside'

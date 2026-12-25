@@ -64,6 +64,34 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.count(text), expected)
 
+    def test_obsidian_comments_hold_no_topics(self):
+        cases = [
+            ('## Active\n- Real\n%%\n- Hidden\n## Closed\n%%\n- Second\n', 2),
+            ('## Active\n- Real\n%% - Hidden %%\n', 1),
+            ('## Active\n### Real\n%%\n### Hidden\n**Status:** active\n%%\n', 1),
+            # An item or heading that is only a comment has no title and is no topic.
+            ('## Active\n- Real\n- %% Hidden %%\n  detail\n- [ ] %% Hidden %%\n', 1),
+            ('## Active\n### Real\n### %% Hidden %%\ndetail\n', 1),
+            # Two stray markers hide nothing between them, and do not pair with a real comment.
+            ('## Active\n- Up 50%% now\n- Second\n- Down 20%% now\n', 3),
+            # When it is unclear which markers belong together, nothing over several lines is hidden.
+            ('## Active\n- Offer %% note\n  more\n%%\n- Second\n- Third %% x %%\n- Fourth\n%%\n- Fifth\n%%\n', 5),
+            ('## Active\n%%\n- Forgotten end\n- Second %% x %%\n- Third\n', 3),
+            # A comment that touches the parked section.
+            ('## Active\n- One\n%%\n## Beklemede\n- P\n%%\n## Aktif\n- Two\n%% n %%\n- Three\n', 3),
+            # An unpaired marker, or one quoted as code, hides nothing.
+            ('## Active\n- Real %% half\n- Second\n', 2),
+            ('## Active\n- `%%` marker\n- Second\n- `%%` again\n', 3),
+            ('## Active\n```\n%%\n```\n- Real\n%% note %%\n- Second\n', 2),
+        ]
+        for text, expected in cases:
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    self.assertEqual(self.count(text.replace('\n', newline)), expected)
+                    topics = list(triage._thread_topics(text.replace('\n', newline)))
+                    self.assertEqual(len(topics), expected)
+                    self.assertNotIn('detail', str(topics))
+
     def test_non_fenced_legacy_and_section_semantics_are_preserved(self):
         cases = [
             ('**Status:** 🟢 Active: first\n**Durum:** aktif: second\n', 2),
@@ -77,6 +105,29 @@ class CompanionFenceSummaryTest(unittest.TestCase):
         for text, expected in cases:
             with self.subTest(text=text):
                 self.assertEqual(self.count(text), expected)
+
+    def test_rules_count_skips_frontmatter_lists_and_fenced_examples(self):
+        rules = self.folder / 'Kurallar.md'
+        body = ('# Kurallar\n\n- bir\n  - alt madde\n\n```md\n- ornek\n1. ornek\n```\n1. iki\n')
+        front = '---\ntags:\n- companion\n- kurallar\naliases:\n- kural\n---\n'
+        for prefix, newline in (('', '\n'), (front, '\n'), ('\ufeff' + front, '\r\n')):
+            with self.subTest(prefix=prefix, newline=newline):
+                rules.write_bytes((prefix + body).replace('\n', newline).encode('utf-8'))
+                self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 3)
+        # A leading rule line without a closing fence is a horizontal rule, not frontmatter.
+        rules.write_text('---\n- bir\n- iki\n', encoding='utf-8')
+        self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 2)
+
+    def test_an_example_inside_a_rule_does_not_hide_the_rules_below_it(self):
+        rules = self.folder / 'Kurallar.md'
+        for example in ('- ```sh\n  - ornek\n  ```', '- komut\n  ```\n  - ornek\n  ```', '- komut\n  ```\n  ls',
+                        '10. komut\n    ~~~\n    - ornek\n    ~~~', '- komut\n\t```\n\t- ornek\n\t```'):
+            with self.subTest(example=example):
+                rules.write_text('# Kurallar\n\n- bir\n' + example + '\n- iki\n- uc\n', encoding='utf-8')
+                self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 4)
+        # Rules that are all indented, with an example never closed; and a bullet with no text.
+        rules.write_text('  - bir\n    ```\n    ls\n  - iki\n  - uc\n- \n', encoding='utf-8')
+        self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 3)
 
     def test_closed_section_headings_match_the_opening(self):
         # The same titles close the active section in the opening (companion.thread_section).

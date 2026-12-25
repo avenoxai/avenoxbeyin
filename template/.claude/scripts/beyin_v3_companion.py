@@ -185,7 +185,7 @@ def read_limits(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_limits(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_limits(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return dict(LIMITS), False
 
@@ -231,7 +231,7 @@ def read_context(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_context(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_context(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return {'context_chars': 0}, False
 
@@ -1219,8 +1219,17 @@ def recall_topic(query):
 def stamp(header):
     """Sortable (date, time) of a Journal header; an untimed entry sorts before timed ones."""
     date = re.search(r'\d{4}-\d{2}-\d{2}', header)
+    if not (day := date and date[0]):
+        # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`. They date the entry they
+        # open; a plan for a coming day is not the newest one (a day ahead may be another time zone's today).
+        from datetime import date as calendar, timedelta
+        from beyin_v3_compact import LEADING, _iso
+        written = LEADING.match(unicodedata.normalize('NFC', header).lstrip('# \t'))
+        day = _iso(written) if written else None
+        if day and day > (calendar.today() + timedelta(days=1)).isoformat():
+            day = None
     clock = re.search(r'(?<!\d)([01]?\d|2[0-3]):[0-5]\d(?!\d)', header)
-    return (date[0], clock[0].rjust(5, '0') if clock else '') if date else None
+    return (day, clock[0].rjust(5, '0') if clock else '') if day else None
 
 
 # Recognize named active/open sections, including custom suffixes (#758).
@@ -1582,14 +1591,23 @@ def scope_key(value):
     return fold(str(value).strip())
 
 
+# The rules template shows the tag in backticks, and people copied it so: right at the start it is the tag.
+# A checkbox, a pin and the marks of bold text may stand before it.
+OPENING_TAG = re.compile(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
+
+
+def _masked_item(item):
+    return _masked_code(OPENING_TAG.sub(r'\1\3', item))
+
+
 def rule_scopes(rule_text):
-    """Set of lower-cased scope names for a rule, or empty set for global."""
+    """Set of lower-cased scope names for a rule, or empty set for global. A tag in code is an example."""
     scopes = set()
-    for match in SCOPE_TAG.finditer(rule_text):
+    for match in SCOPE_TAG.finditer(_masked_item(rule_text)):
         raw = match.group(1) or match.group(2)
         if raw:
             for item in raw.split(','):
-                cleaned = scope_key(item)
+                cleaned = scope_key(item.replace(INLINE, ''))
                 if cleaned and cleaned not in ('global', 'genel', 'all', 'herkes'):
                     scopes.add(cleaned)
     return scopes
@@ -1606,16 +1624,17 @@ def filter_scoped_rules(text, active_project=None):
     lines = text.split('\n')
     filtered_lines = []
     current_rule = []
-    current_scopes = set()
     is_rule = False
 
     def flush():
-        nonlocal current_rule, current_scopes, is_rule
+        nonlocal current_rule, is_rule
         if current_rule:
-            if not current_scopes or active in current_scopes:
+            # Masked as one item, so a fence is seen whole; a tag still ends with its line.
+            masked = _masked_item('\n'.join(current_rule)).split('\n')
+            scopes = set().union(*map(rule_scopes, masked))
+            if not scopes or active in scopes:
                 filtered_lines.extend(current_rule)
             current_rule = []
-            current_scopes = set()
             is_rule = False
 
     for line in lines:
@@ -1623,14 +1642,12 @@ def filter_scoped_rules(text, active_project=None):
             flush()
             is_rule = True
             current_rule.append(line)
-            current_scopes.update(rule_scopes(line))
         elif is_rule:
             if line.strip() == '' or line.startswith('#'):
                 flush()
                 filtered_lines.append(line)
             else:
                 current_rule.append(line)
-                current_scopes.update(rule_scopes(line))
         else:
             filtered_lines.append(line)
     flush()
@@ -1657,13 +1674,13 @@ def rule_starts(text):
 
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
 PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
-ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+ITEM_FENCE = re.compile(r'^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$')
 INLINE_RUN = re.compile(r'`+')
 
 
 def _inline_spans(line):
     """(start, end) of each Markdown inline code span (`...`, ``...``) on one line. A backtick
-    run with no run of the same length after it is a literal.
+    run with no run of the same length after it is a literal, and so is one after a backslash.
 
     Each run's next run of the same length is found once, from the right, so a line of runs
     that never close (lengths k, k-1, ..., 1) is not rescanned to its end for every opener."""
@@ -1675,8 +1692,8 @@ def _inline_spans(line):
         nearest[size] = index
     spans, index = [], 0
     while index < len(runs):
-        close = following[index]
-        if close is None:
+        close, start = following[index], runs[index][0]
+        if close is None or (start - len(line[:start].rstrip('\\'))) % 2:
             index += 1
         else:
             spans.append((runs[index][0], runs[close][1]))
@@ -1711,7 +1728,7 @@ def _item_lines(item):
         match = ITEM_FENCE.match(line)
         if match and not (match[1][0] == '`' and '`' in match[2]):
             fence = match[1]
-            yield raw_line, True
+            yield raw_line, line.lstrip()[0] in '`~'  # beside a list marker the line is read as before
             continue
         yield raw_line, False
 
@@ -1957,18 +1974,12 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 
 
 CLIP_MARKER = '\n[truncated: read source]\n'
-# Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7
-# seconds of CPU at 105 MB of passages.json (2 to 3 with its own word counts at hand), the passage
-# search every prompt uses 1.5; above RELATED_WHOLE_NOTES bytes that one goes first.
-RELATED_WHOLE_NOTES = 16 * 1024 * 1024
+# Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7 seconds
+# of CPU at 90 million characters of indexed words (indexed_characters), the passage search every prompt
+# uses far less; above RELATED_WHOLE_NOTES characters that one goes first. Counted in what the notes hold,
+# not in what a file takes: 3.34.0 drew the line at 16 MiB of passages.json, here 13.0 to 14.3 million.
+RELATED_WHOLE_NOTES = 13_400_000
 RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
-
-
-def _passage_cache_size(store):
-    try:
-        return (Path(store.state_dir) / 'passages.json').stat().st_size
-    except OSError:
-        return 0
 
 
 def _related_in_large_vault(store, harness, query, project, room, deadline):
@@ -2087,6 +2098,40 @@ def inert_retrieved(record, sources=()):
 def one_line(text):
     """A value printed inside a one-line label (a source path, a person fact), never a new line."""
     return text.translate(_ONE_LINE)
+
+
+def _task_line(record, store=None):
+    """A task's title, due date and next step on one line; its body alone does not say that it is due."""
+    from beyin_v3 import _is_closed_task, _is_task
+    if not _is_task(record) or _is_closed_task(record):  # a finished task would read as an overdue one
+        return ''
+
+    redact = None
+    if store is not None:  # hand-written fields are not screened in the index, as in the explicit search
+        try:
+            from beyin_v3_preferences import read
+            if read(store.vault_root)['secret_filter']:
+                from beyin_v3_secrets import redact
+                redact('', store.state_dir)  # a damaged secret-patterns.txt raises here, not in the opening
+        except (ImportError, OSError, ValueError):
+            redact, record = None, {'due_at': record.get('due_at')}
+
+    def field(name, limit):
+        value = record.get(name)
+        if not isinstance(value, str):
+            return ''
+        if redact:
+            value = redact(value, store.state_dir, preserve_status=True)[0]
+        value = ' '.join(one_line(value).split())
+        return value if len(value) <= limit else value[:limit - 1] + '…'
+
+    title, action = field('title', 160), field('next_action', 200)
+    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].lstrip('# \t').rstrip():
+        title = ''  # the body opens with it
+    due = re.match(r'\d{4}-\d{2}-\d{2}', str(record.get('due_at')))
+    parts = (title, due and 'due ' + due[0], action and 'next: ' + action)
+    line = ' · '.join(filter(None, parts))
+    return f'Task: {line}\n' if line else ''
 
 
 def _omitted_section(total_chars, budget):
@@ -3112,9 +3157,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # The handoff above answers a "where were we" question; related notes are an extra. Past the
         # client's own limit the hook is killed and the handoff is lost with them. So the search stops in time.
         from beyin_v3 import ContextDeadlineExceeded
+        from beyin_v3_passage import indexed_characters
         ranked, room = {'records': []}, max(0, retrieval_budget - 100)
         try:
-            if _passage_cache_size(store) > RELATED_WHOLE_NOTES:
+            if indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
                 ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
             else:
                 ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
@@ -3166,7 +3212,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
-            addition = label + clip(inert_retrieved(record, uncut), room)
+            task = _task_line(record, store)
+            addition = label + clip(task + inert_retrieved(record, uncut), room)
             extra += addition
             related_records.append(record)
             retrieval_used += len(addition)

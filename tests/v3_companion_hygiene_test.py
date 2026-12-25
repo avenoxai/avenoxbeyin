@@ -659,6 +659,33 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(found, [('## 2026-09-24 · A', '**Karar:** same'),
                                  ('## 2026-09-25 · B', '**Karar:** same')])
 
+    def test_a_decision_is_copied_with_the_list_or_wrapped_lines_that_belong_to_it(self):
+        def found(text):
+            text = '## 2026-09-24 · A\n' + text
+            return [block for _, block in compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))]
+
+        for block in ('**Karar:**\n- Fiyat sabit\n- Teslim cuma', '**Karar:**\n\n- Fiyat sabit\n  iki yıl',
+                      '- **Karar:**\n  - Fiyat sabit', '**Karar:** Arşivi ayrı tut,\nyedeği haftalık al.',
+                      '- **Karar:** Arşivi ayrı tut\n  ve yedeği haftalık al.'):
+            # Text on the label's own line is written on one line, as an open item is; a list stays a list.
+            copied = block if block.split('\n')[0].endswith(':**') else ' '.join(map(str.strip, block.split('\n')))
+            for tail in ('', '\n', '\n**Dosyalar:** a.py', '\n## Sonuç\nbitti', '\n```\nkod\n```'):
+                with self.subTest(block=block, tail=tail):
+                    self.assertEqual(found(block + tail), [copied])
+        for line, after in (('**Karar:** Yerel kal.', 'Yapılan iş ayrı cümledir.'), ('**Karar:** Yerel kal.', '- Ayrı madde'),
+                            ('- **Karar:** Yerel kal.', '- **Açık:** iş'), ('- **Karar:**', '- Ayrı madde'),
+                            ('**Karar:**', '- **Dosyalar:** a.py'), ('**Karar:**', 'Düz paragraf')):
+            with self.subTest(line=line, after=after):
+                self.assertEqual(found(line + '\n' + after), [line])
+
+    def test_a_dated_update_below_a_decision_list_is_not_part_of_the_decision(self):
+        decision = '**Karar:**\n- Fiyat 12 Ekim 2026 gününe kadar sabit'  # a date inside the text stays
+        text = '### Teklif\n' + decision + '\n- 2026-09-03: Ayşe hastalandı\n'
+        moved = range(len(compact_module.LINE.findall(text)))
+        self.assertEqual(compact_module.decisions(text, moved), [('### Teklif', decision)])
+        # A Last-Session card has no dated updates in its body: there the date is part of the decision.
+        self.assertIn('Ayşe', compact_module.decisions(text, moved, checkpoint_cards=True)[0][1])
+
     def checkpoint_decision_cards(self, newline='\n'):
         """Newest-first checkpoint cards whose equal decision sits under an equal level-2 body heading."""
         headings = [f'## 2026-09-{day:02d} 10:00 · proje {day} · {day:08x} '
@@ -1028,6 +1055,39 @@ class CompactionPlanTest(unittest.TestCase):
         self.assertEqual(compact_module.stamp(unicodedata.normalize('NFD', '## 12 Şubat 2026: x'), heading=True), ('2026-02-12', ''))
         for undated in ('## 2026-02-31: x', '## 31 Şubat 2026: x', '**Durum:** 12 Ekim 2026', '## Kasım planı 2026', '## 12 Ekimde 2026'):
             self.assertIsNone(compact_module.stamp(undated, heading=undated.startswith('#')), undated)
+
+    def test_dotted_dates_are_entries_too(self):
+        text = ('# Son oturum\n\n## 12.10.2026 (gece): EN_YENİ\nkarar\n\n'
+                '## 11.10.2026 21:00 · ev\nKART ' + FILLER * 3 + '\n\n'
+                '## 26-27.09.2026: ARALIK ' + FILLER * 3 + '\n\n'
+                '## 3.10.2025: ESKİ ' + FILLER * 3 + '\n')
+        result = self.plan(text, 'Last-Session.md', 200)
+        self.assertEqual(result['moved_entries'], 3)
+        self.assertIn('EN_YENİ', result['live'])
+        for old in ('KART', 'ARALIK', 'ESKİ'):
+            self.assertNotIn(old, result['live'])
+        self.assertEqual(compact_module.stamp('- 09.05.2026 14:05 not'), ('2026-05-09', '14:05'))
+        self.assertEqual(compact_module.stamp('**5.10.2026** not'), ('2026-10-05', ''))
+        self.assertEqual(compact_module.stamp('## 20.12.2026 - 22.12.2026', heading=True), ('2026-12-20', ''))
+        self.assertEqual(compact_module.stamp('### 1.2026-12-20 x', heading=True), ('2026-12-20', ''))
+        for fact in ('- Ada 14.03.2021 doğumlu', '- [ ] 15.10.2026 beyannamesi verilmedi', '- vim 9.1.2141 kurulu'):
+            self.assertIsNone(compact_module.stamp(fact), fact)
+        # A dotted date that dates nothing does not hide the ISO date after it.
+        self.assertEqual(compact_module.stamp('- Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı'), ('2026-12-20', ''))
+        self.assertEqual(compact_module.stamp('## 31.02.2026 / 2026-12-20', heading=True), ('2026-12-20', ''))
+        for undated in ('31.02.2026', '12.13.2026', '1.12.10.2026', '192.168.10.2026', '12.10.20261',
+                        '9.1.2141', '1.2.2026.5', '12.10 2026', '12.Ekim.2026', '12 10 2026', '25.12'):
+            self.assertIsNone(compact_module.stamp('## ' + undated + ': x', heading=True), undated)
+
+    def test_a_dotted_plan_for_a_coming_day_archives_no_card(self):
+        # As the newest entry it pushed the card of today into the archive.
+        text = ('# Son oturum\n\n## 15.01.2099 sunum planı\nPLAN\n\n## 2026-12-20 10:00 · ev\nBUGÜN ' + FILLER * 3 + '\n\n'
+                '## 2026-12-10 10:00 · ev\nESKİ ' + FILLER * 3 + '\n')
+        result = self.plan(text, 'Last-Session.md', 200)
+        self.assertIn('PLAN', result['live'])
+        self.assertIn('BUGÜN', result['live'])
+        self.assertNotIn('ESKİ', result['live'])
+        self.assertIsNone(compact_module.stamp('- 15.01.2099 vadeli fatura'))
 
     def test_thread_fields_with_dates_code_fences_and_crlf_stay(self):
         text = ('# Threads\r\n## Active Threads\r\n### Thread: A\r\n**Status:** waiting, 2026-10-01\r\n'

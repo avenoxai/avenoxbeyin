@@ -96,7 +96,8 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     inbox_dir = _find_inbox_dir(vault)
 
     now = now or datetime.now(timezone.utc)
-    stamp = now.strftime("%Y%m%d-%H%M%S")
+    # A person reads the file name: the local day (#149). created_at below keeps the exact instant.
+    stamp = (now.astimezone() if now.tzinfo else now).strftime("%Y%m%d-%H%M%S")
 
     if isinstance(data, str):
         text = data.strip()
@@ -434,7 +435,8 @@ class IngestHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length)
             if len(raw) != length:
                 raise ValueError("Incomplete request body")
-            body = raw.decode("utf-8", errors="strict")
+            # A BOM (a file saved by Notepad or PowerShell 5, sent as is) is not part of the capture.
+            body = raw.decode("utf-8-sig", errors="strict")
         except UnicodeDecodeError:
             self.close_connection = True
             self._send_json(400, {"error": "bad_request", "message": "Invalid UTF-8 payload"})

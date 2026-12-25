@@ -145,7 +145,7 @@ def read_settings(state):
     the default with valid False and is never overwritten silently."""
     path = Path(state) / SETTINGS_FILE
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return default_settings(), True
     except (OSError, ValueError):  # ValueError covers UnicodeDecodeError and broken JSON
@@ -772,19 +772,37 @@ def _incoming_unsafe(vault, target):
     if diff.returncode != 0:
         raise DevicesError('cannot inspect incoming changes: ' + _short_err(diff))
     fields = diff.stdout.split('\0')
-    unsafe, landing = {}, []
+    unsafe, landing, added, removed = {}, [], [], set()
     for header, path in zip(fields[0::2], fields[1::2]):
         meta = header.lstrip(':').split()
         if len(meta) < 5 or not path:
             raise DevicesError('git returned an unexpected incoming change list')
         mode, change = meta[1], meta[4][:1]
         if change == 'D':
+            removed.add(path)
             continue
+        if change == 'A':
+            added.append(path)
         reason = _ENTRY_MODES.get(mode) or _incoming_reason(path, change == 'A')
         if reason:
             unsafe[path] = reason
         else:
             landing.append(path)
+    if added and _git(vault, 'config', '--bool', 'core.ignorecase').stdout.strip() == 'true':
+        # Two names that differ only in letter case are one file on this disk: the rebase would
+        # write one note over the other and leave the work tree dirty.
+        # Local commits count too: the rebase replays each one, also a name renamed away later.
+        tracked = _git(vault, 'ls-files', '-z', timeout=SYNC_TIMEOUT)
+        replayed = _git(vault, 'log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--',
+                        timeout=SYNC_TIMEOUT)
+        for listed in (tracked, replayed):
+            if listed.returncode != 0:
+                raise DevicesError('cannot inspect incoming changes: ' + _short_err(listed))
+        names = (tracked.stdout + '\0' + replayed.stdout).split('\0')
+        spelled = {name.lower(): name for name in (item.lstrip('\n') for item in names) if name not in removed}
+        for path in added:
+            if spelled.setdefault(path.lower(), path) != path:
+                unsafe.setdefault(path, 'case_clash')
     if landing:
         # A path this machine ignores and does not track (check-ignore skips tracked paths) would
         # replace or remove a local-only file, for example this machine's installation or its local
@@ -887,11 +905,13 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'unsafe_count': len(unsafe),
                 'pushed': False,
                 'rebased': False,
-                'message': ('The remote brings links, submodules, launch files or paths this machine keeps '
-                            'out of Git; nothing was changed.'),
+                'message': ('The remote brings links, submodules, launch files, paths this machine keeps out of '
+                            'Git or names that differ only in letter case; nothing was changed.'),
                 'recovery_steps': [
                     'Inspect the incoming commits: git log --stat HEAD..@{u}',
                     'If the listed paths were not added on purpose, remove them on the device that pushed them.',
+                    ('case_clash: do not delete the note. On the device that pushed it (or another that has it), git mv '
+                     'it to a name that differs by more than letter case, commit and push.'),
                     ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
                      'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
                 ],

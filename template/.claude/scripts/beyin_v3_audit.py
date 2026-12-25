@@ -33,6 +33,7 @@ from beyin_v3 import (
     _trusted_record,
     _link_fold,
     _link_keys,
+    RECENCY_ALIASES,
     RETIRED_STATUSES,
     resolve_supersedes,
     STOPWORDS,
@@ -346,6 +347,15 @@ def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
     return len(val_a & val_b) / min(len(val_a), len(val_b)) < threshold
 
 
+def _capture_url(meta: dict) -> str | None:
+    """The page a Yakala card records, or None. The page's own text stays outside the card, in .ham."""
+    if fold(str(meta.get('tur') or '')) != 'yakala':
+        return None
+    from beyin_v3_yakala import canonical  # as capture compares them: http, www or youtu.be is the same page
+    # A shared link gets another ?igsh= or ?utm_ each time: such a pair keeps the ordinary rule.
+    return canonical(str(meta.get('url') or '').strip()).partition('?')[0] or None
+
+
 def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     explicit_title = str(meta.get('title') or '').strip()
     if not explicit_title:
@@ -353,8 +363,9 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     title = explicit_title or path.stem
     created_val = meta.get('created') or meta.get('created_at') or meta.get('date')
     created_ts = parse_date_to_timestamp(created_val)
-    modified_val = meta.get('modified') or meta.get('updated_at') or meta.get('modified_at')
-    updated_ts = parse_date_to_timestamp(modified_val)
+    # The core's recency keys: Obsidian templates date a change as `updated`, not `updated_at`.
+    updated_ts = next((stamp for key in ('updated_at', *RECENCY_ALIASES, 'modified_at')
+                       if (stamp := parse_date_to_timestamp(meta.get(key))) is not None), None)
     if updated_ts is None:
         # Sync and checkout can rewrite mtime; only a note's own dates establish chronology.
         updated_ts = created_ts if created_ts is not None else 0.0
@@ -379,6 +390,7 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         'title': title,
         'tokens': body_tokens | title_tokens,
         'template': template,
+        'capture_url': _capture_url(meta),
         # `durum` stands in for a missing status, as the core reads it.
         'status': str(_status_value(meta) or '').lower().strip(),
         'created_ts': created_ts,
@@ -595,6 +607,9 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
         )
     else:
         return None
+    if a.get('capture_url') and b.get('capture_url') and a['capture_url'] != b['capture_url']:
+        # Two Yakala cards record two sources; what they share is the card's own form.
+        return _TEMPLATE_PAIR
     if _template_only_overlap(a, b, threshold):
         # Sibling cards that only crossed the gate via shared headings and field labels describe
         # different records; skip both overlap noise and false cross-entity status flips (#953).
@@ -741,6 +756,7 @@ def audit_memory(
     type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
     findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'],
                                     item['older_note'], item['newer_note']))
+    findings_total = len(findings)
     findings = findings[:limit]
 
     return {
@@ -756,6 +772,8 @@ def audit_memory(
         'threshold': threshold,
         'min_shared': min_shared,
         'findings': findings,
+        # Present only when --limit cut the list: how many findings there were.
+        **({'findings_total': findings_total} if findings_total > len(findings) else {}),
     }
 
 
@@ -768,19 +786,23 @@ def format_audit_human(report: dict) -> str:
     findings = report.get('findings', [])
     linked_skipped = report.get('linked_pairs_skipped', 0)
     template_skipped = report.get('template_pairs_skipped', 0)
+    total = report.get('findings_total', len(findings))
+    shown = str(len(findings))
+    if total > len(findings):
+        shown += f" / {total} (kalanlar icin --limit {total})"
 
     if target:
         lines.append(f"Hedef Not: {target}")
-        lines.append(f"Karsilastirilan Not: {notes_scanned} | Bulgu: {len(findings)}\n")
+        lines.append(f"Karsilastirilan Not: {notes_scanned} | Bulgu: {shown}\n")
     else:
-        lines.append(f"Taranan Not: {notes_scanned} | Aday Karsilastirma: {pairs_compared} | Bulgu: {len(findings)}\n")
+        lines.append(f"Taranan Not: {notes_scanned} | Aday Karsilastirma: {pairs_compared} | Bulgu: {shown}\n")
 
     if linked_skipped:
         lines.append(f"Birbirine bagli oldugu icin raporlanmayan ortusme: {linked_skipped} cift\n")
     if template_skipped:
         lines.append(f"Ortak sablon yapisi disinda icerigi ayri oldugu icin raporlanmayan ortusme: {template_skipped} cift\n")
 
-    if not findings:
+    if not total:
         lines.append("Belirgin bir tekrar, celiski veya guncellik sorunu tespit edilmedi; hafiza durumu dengeli.")
         return '\n'.join(lines)
 

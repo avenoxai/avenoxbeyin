@@ -246,6 +246,68 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
         self.assertIn('-->25 Kasım<!--', self.home.read_text(encoding='utf-8'))
 
+    def test_a_mistyped_number_waits_alone_and_a_decimal_is_a_number(self):
+        recipe = self.vault/'notes/tarif.md'
+        recipe.write_text(render(dict(id='tarif', kind='note', project='tarifler',
+            facts=dict(porsiyon=4, sure='30 dk', kisi=2)), 'Aile tarifi.\n'), encoding='utf-8')
+        self.cli('sync')
+        request = Path(self.tmp.name)/'recipe-homepage-create.json'
+        request.write_text(json.dumps(dict(source='notes/Tarifler.md', expected_sha256=None,
+            title='Tarifler', project='tarifler', selections=[dict(source='notes/tarif.md', fields=[
+                dict(field='facts.porsiyon', label='Porsiyon', editable=True),
+                dict(field='facts.sure', label='Süre', editable=True),
+                dict(field='facts.kisi', label='Kişi', editable=False)])])), encoding='utf-8')
+        self.cli('homepage-create', '--file', str(request))
+        self.home = self.vault/'notes/Tarifler.md'
+        shown, minutes = '4', 30
+        for typed in ('4,5', 'dört', 'true', '"5"', '4.500', '-18.500', ''):
+            with self.subTest(typed):
+                self.home_edit(f'-->{shown}<!--', f'-->{typed}<!--')
+                self.home_edit(f'-->{minutes} dk<!--', f'-->{minutes + 1} dk<!--')
+                shown, minutes = typed, minutes + 1
+                result = self.cli('sync')['workspace_homepages']
+                self.assertEqual(self.values('tarif'), dict(porsiyon=4, sure=f'{minutes} dk', kisi=2))
+                self.assertEqual(result['conflicts'], [dict(homepage='notes/Tarifler.md', source='notes/tarif.md',
+                    field='facts.porsiyon', reason='invalid_value', source_value=4, homepage_value=typed)])
+                self.assertEqual(result['warnings'], [])
+                self.assertIn(f'-->{typed}<!--', self.home.read_text(encoding='utf-8'))
+        self.assert_replay()  # an unread value is reported again, never rewritten
+        for typed, stored in (('4.5', 4.5), ('6', 6)):
+            with self.subTest(typed):
+                self.home_edit(f'-->{shown}<!--', f'-->{typed}<!--')
+                shown = typed
+                self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
+                self.assertEqual(repr(self.values('tarif')['porsiyon']), repr(stored))  # 6, not 6.0
+        # A price that got a decimal is still a price: 18.501 is no eighteen and a half.
+        self.home_edit('-->6<!--', '-->18500.5<!--')
+        self.cli('sync')
+        self.home_edit('-->18500.5<!--', '-->18.501<!--')
+        self.assertEqual([conflict['reason'] for conflict in self.cli('sync')['workspace_homepages']['conflicts']], ['invalid_value'])
+        self.assertEqual(self.values('tarif')['porsiyon'], 18500.5)
+        self.home_edit('-->18.501<!--', '-->18501<!--')
+        self.home_edit('-->2<!--', '-->2,5<!--')
+        result = self.cli('sync')['workspace_homepages']
+        self.assertEqual([conflict['reason'] for conflict in result['conflicts']], ['read_only_field'])
+        self.assertEqual(self.values('tarif')['kisi'], 2)
+        self.assert_replay()
+
+    def test_a_negative_number_does_not_hold_back_the_page(self):
+        note = self.vault/'notes/hava.md'
+        note.write_text(render(dict(id='hava', kind='note', project='hava',
+            facts=dict(derece=-3, oran=-2.5e-07, ek='a--b -->', yer='Kars')), 'Hava.\n'), encoding='utf-8')
+        self.cli('sync')
+        request = Path(self.tmp.name)/'weather-homepage-create.json'
+        request.write_text(json.dumps(dict(source='notes/Hava sayfasi.md', expected_sha256=None, title='Hava', project='hava',
+            selections=[dict(source='notes/hava.md', fields=[dict(field='facts.' + name, label=name, editable=True)
+                                                             for name in ('derece', 'oran', 'ek', 'yer')])])), encoding='utf-8')
+        self.cli('homepage-create', '--file', str(request))
+        self.home = self.vault/'notes/Hava sayfasi.md'
+        self.home_edit('-->Kars<!--', '-->Van<!--')
+        self.home_edit('-->-3<!--', '-->-4<!--')
+        result = self.cli('sync')['workspace_homepages']
+        self.assertEqual((result['warnings'], result['conflicts']), ([], []))
+        self.assertEqual(self.values('hava'), dict(derece=-4, oran=-2.5e-07, ek='a--b -->', yer='Van'))
+
     def test_empty_optional_fields_on_the_homepage_are_read_as_unset(self):
         metadata, body = parse(self.home.read_text(encoding='utf-8'))
         metadata.update(kind=None, status=None, updated_at=None)

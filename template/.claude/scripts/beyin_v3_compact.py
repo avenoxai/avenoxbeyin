@@ -46,18 +46,20 @@ CHECKPOINT_CARD_START = re.compile(
     r'## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · [^\r\n]+ · ([a-zA-Z0-9_-]{1,8}) '
     r'<!-- beyin-checkpoint:([0-9a-f]{64}):[0-9a-f]{64} -->')
 CHECKPOINT_CARD_END = re.compile(r'<!-- /beyin-checkpoint:([0-9a-f]{64}) -->')
-# Month names for dates written out as `12 Ekim 2026` or `12 October 2026`. A day range such
-# as `4→5 Ekim 2026` or `26–27 Eylül 2026` dates the entry by its last day.
+# Month names for dates written out as `12 Ekim 2026` or `12 October 2026`; `12.10.2026` is
+# the same day. A day range such as `4→5 Ekim 2026` or `26-27.09.2026` dates the entry by its last day.
 MONTHS = {name: number for number, names in enumerate((
     ('ocak', 'january'), ('şubat', 'subat', 'february'), ('mart', 'march'), ('nisan', 'april'),
     ('mayıs', 'mayis', 'may'), ('haziran', 'june'), ('temmuz', 'july'), ('ağustos', 'agustos', 'august'),
     ('eylül', 'eylul', 'september'), ('ekim', 'october'), ('kasım', 'kasim', 'november'),
     ('aralık', 'aralik', 'december')), 1) for name in names}
+# A version number is no date: `9.1.2141`, `1.2.2026.5` and `3.1.12.2026` stay undated.
+_DOTTED = r'(?<!\d\.\d)(?<!\d\.\d\d)\.(?=\d{1,2}\.(?:19|20)\d\d(?!\.?\d))'
 _DATE = (r'(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])'
-         r'|(?:\d{1,2}[ \t]*[-–→][ \t]*)?(\d{1,2})[ \t]+('
-         + '|'.join(sorted(MONTHS, key=len, reverse=True)) + r')[ \t]+(\d{4}))(?!\d)')
+         r'|(?:\d{1,2}[ \t]*[-–→][ \t]*)?(\d{1,2})(?:[ \t]+(?!\d)|' + _DOTTED + r')('
+         + '|'.join(sorted(MONTHS, key=len, reverse=True)) + r'|0?[1-9]|1[0-2])(?:(?<!\d)[ \t]+|(?<=\d)\.)(\d{4}))(?!\d)')
 DATE = re.compile(r'(?<!\d)' + _DATE, re.IGNORECASE)
-CLOCK = re.compile(r'(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)')
+CLOCK = re.compile(r'(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\.?\d)')
 ITEM = re.compile(r'(?:[-*+]|\d{1,3}[.)])[ \t]')
 LEADING = re.compile(r'(?:(?:[-*+>]|\d{1,3}[.)])[ \t]+)?[*_`\[(]*' + _DATE, re.IGNORECASE)
 # The same section names the context extractor already treats as history.
@@ -97,6 +99,7 @@ LINE_BREAKS = re.compile('[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]')
 # leading open-work label dropped; `yok şimdilik` is still carried.
 OPEN_PLACEHOLDERS = {'yok', 'none', 'n/a', '-', '—', '–', 'hiç', 'kalmadi', 'nothing'}
 OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}[ \t]+')
+CHECKED_BOX = re.compile(r'\[[xX]\](?:[ \t]|$)')  # a checked task box; `[x](url)` is a link
 # A list item that is a card field (`- **Dosyalar:** ...`) or a thematic break ends an open list.
 CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
 RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
@@ -319,8 +322,8 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     """(path, text) of the monthly archives a lookup may read, nearest month first.
 
     Compaction holds the shared note-writer lock, so with `now` this is the current
-    month (the file the run appends to; pass its text as `current` when already read)
-    plus at most BACKUP_LOOKBACK_MONTHS earlier months within BACKUP_LOOKBACK_BYTES,
+    month (the file the run appends to; pass its text as `current` when already read),
+    the next one (see below) and at most BACKUP_LOOKBACK_MONTHS earlier months within BACKUP_LOOKBACK_BYTES,
     the bound #460 set. Anything outside is a cache miss: the run writes one more
     copy and never loses text. now=None reads every month; only the offline,
     read-only recovery tool uses that.
@@ -332,7 +335,8 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     else:
         month_number = now.year * 12 + now.month - 1
         paths = []
-        for offset in range(BACKUP_LOOKBACK_MONTHS + 1):
+        # The archive is named by the local month, `now` may be UTC: at a month's edge that is one month ahead.
+        for offset in (0, -1, *range(1, BACKUP_LOOKBACK_MONTHS + 1)):
             year, month = divmod(month_number - offset, 12)
             paths.append(archives / f'{stem}-{year:04d}-{month + 1:02d}.md')
     remaining, found = BACKUP_LOOKBACK_BYTES, []
@@ -452,7 +456,7 @@ def _iso(match):
         if not match[1]:
             return datetime.strptime(match[0], '%Y-%m-%d').strftime('%Y-%m-%d')
         month = match[2].replace('İ', 'i').lower()
-        return datetime(int(match[3]), MONTHS[month], int(match[1])).strftime('%Y-%m-%d')
+        return datetime(int(match[3]), MONTHS.get(month) or int(month), int(match[1])).strftime('%Y-%m-%d')
     except (KeyError, ValueError):
         return None
 
@@ -462,11 +466,18 @@ def stamp(line, heading=False):
 
     The date (ISO, or written out as in MONTHS) must be among the first 48 characters and,
     outside headings, before any colon: `**Status:** active, 2026-10-01` is a field,
-    `2026-09-24 14:05: ...` and `12 Ekim 2026: ...` are entries.
+    `2026-09-24 14:05: ...` and `12 Ekim 2026: ...` are entries. A dotted date also opens the
+    line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update. One of a
+    coming day dates a plan, as in companion.stamp (a day ahead may be another time zone's today).
     """
     text = unicodedata.normalize('NFC', line.strip())
-    date = DATE.search(text, 0, 48)
-    iso = _iso(date) if date else None
+    date = iso = None
+    for date in DATE.finditer(text, 0, 48):
+        iso = _iso(date)
+        if '.' not in date[0] or iso and (heading or LEADING.match(text)) and (
+                iso <= (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')):
+            break
+        iso = None  # "Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı": the later date is the entry's
     if not iso:
         return None
     colon = text.find(':')
@@ -916,12 +927,47 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
             yield index, heading, bare
 
 
+def _decision_block(lines, index, line, moved, dated=False):
+    """A decision with the moved lines that belong to it.
+
+    Text on the label's own line wraps as an open item does (_open_text). Under a bare
+    `**Karar:**` the list below, or indented lines, are the decision and are kept verbatim.
+    With `dated` (a thread), an item that opens with a date is the thread's next update."""
+    first = line
+    if first[DECISION.match(first).end():].strip():
+        return _open_text(lines, index, first, moved)
+    column = len(first) - len(first.lstrip(' \t'))
+    listed = ITEM.match(first.lstrip(' \t'))
+    block, blank = [first], []
+    for following in range(index + 1, len(lines)):
+        line = lines[following].rstrip('\r\n')
+        body = line.strip()
+        if following not in moved:
+            break
+        if not body:
+            blank.append(line)
+            continue
+        if (HEADING.match(body) or RULE.match(line) or _open_fence(body) or body.startswith('<!--')
+                or DECISION.match(line) or OPEN_ITEM.match(line)):
+            break
+        bullet = ITEM.match(body)
+        update = dated and LEADING.match(unicodedata.normalize('NFC', body))
+        wrapped = not update and not blank and block[-1].rstrip().endswith(',') and _wraps(block[-1], line)
+        if not wrapped and len(line) - len(line.lstrip(' \t')) <= column and (
+                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip()) or update):
+            break
+        block += blank + [line]
+        blank = []
+    return '\n'.join(block)
+
+
 def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
-    """(card heading, decision line) pairs among the moved lines, in file order, each decision whole."""
+    """(card heading, decision) pairs among the moved lines, in file order, each decision whole."""
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     rows = _moved_card_lines(lines, moved, checkpoint_cards)
-    return [(heading, _open_text(lines, index, line, moved)) for index, heading, line in rows if pattern.match(lines[index])]
+    return [(heading, _decision_block(lines, index, line, moved, dated=not checkpoint_cards))
+            for index, heading, line in rows if pattern.match(lines[index])]
 
 
 def _following_open_list(lines, start, moved):
@@ -929,13 +975,15 @@ def _following_open_list(lines, start, moved):
 
     A deeper-indented line belongs to the item above it, and so does one that _wraps it: a wrapped
     line joins that item's text, a nested item or code block stays with its parent in the archive, and
-    the next sibling is still read, so no item is carried cut short and none after it is silently left behind."""
+    the next sibling is still read, so no item is carried cut short and none after it is silently left
+    behind. An open box under a checked parent joins that parent's text: a finished parent alone would
+    not be carried."""
     items, indent, nested, fence, in_item = [], None, False, None, item_line_fence()
     for index in range(start, len(lines)):
         if index not in moved:
             break
         line = lines[index].rstrip('\r\n')
-        body = line.lstrip(' ')
+        body = line.lstrip(' \t')
         if fence:
             if _close_fence(body, fence):
                 fence = None
@@ -945,11 +993,16 @@ def _following_open_list(lines, start, moved):
         if in_item(line):
             nested = True
             continue
-        column = len(line) - len(body)
+        column = _column(line)
         if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
-            fence = _open_fence(body)
-            if fence or ITEM.match(body):
+            fence, child = _open_fence(body), ITEM.match(body)
+            if fence:
                 nested = True
+            elif child:
+                text = _open_box_below(items[-1], body)
+                nested = text is None
+                if not nested:
+                    items[-1] += ' ' + text
             elif not nested and not OPEN_ITEM.match(body):  # an open-work line carries itself
                 items[-1] += ' ' + body.strip()
             continue
@@ -962,6 +1015,18 @@ def _following_open_list(lines, start, moved):
         indent, nested = column, False
         items.append(item)
     return items
+
+
+def _column(line):
+    """Width of the indentation; a tab counts as four."""
+    return len(line[:len(line) - len(line.lstrip(' \t'))].expandtabs(4))
+
+
+def _open_box_below(parent, body):
+    """The text of an open box that _following_open_list joins to the checked item `parent` above it, else None."""
+    child = ITEM.match(body)
+    text = body[child.end():].strip() if child else ''
+    return text if text.startswith('[ ]') and CHECKED_BOX.match(parent) else None
 
 
 def _wraps(above, line):
@@ -997,14 +1062,15 @@ def _held_text(section):
     single, values, items, indent, last = [], [], [], 0, None
     for index, _, line in _moved_card_lines(lines, range(len(lines)), False):
         line, body = line.rstrip(), line.strip()
-        column = len(line) - len(line.lstrip(' '))
+        column = _column(line)
         follows = last == index - 1  # no heading or code between them
         if follows and _wraps(single[-1], line):
             values[-1].append(body)
         else:
             values.append([line])
-        if body and follows and column > indent and not ITEM.match(body):
-            items[-1].append(body)
+        below = follows and column > indent and _open_box_below(ITEM.sub('', items[-1][0].lstrip(), count=1), body)
+        if below or body and follows and column > indent and not ITEM.match(body):
+            items[-1].append(below or body)
         elif body or not follows:
             items.append([line])
             indent = column
@@ -1029,11 +1095,22 @@ def open_items(text, moved_lines, now):
         if moment and moment[0] >= first:
             item = match[1]
             if item is not None:
-                found.append((heading, _open_text(lines, index, item, moved)))
+                item = _open_text(lines, index, item, moved)
+                found.append((heading, item))
+                if _done(item) and re.match(r' {0,3}\*\*', line):  # the list below a finished value can still be open
+                    start = index + 1
+                    while start < len(lines) and _wraps(lines[start - 1], lines[start].rstrip('\r\n')):
+                        start += 1
+                    found.extend((heading, below) for below in _following_open_list(lines, start, moved) if '[ ]' in below)
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     found = [(heading, _one_line(item)) for heading, item in found]
-    return [(heading, item) for heading, item in found if not _placeholder(item)]
+    return [(heading, item) for heading, item in found if not _placeholder(item) and not _done(item)]
+
+
+def _done(item):
+    """A checked box with no open one after it: `[x] a, [ ] b` still holds open work."""
+    return bool(CHECKED_BOX.match(item)) and '[ ]' not in item
 
 
 def _one_line(text):
@@ -1220,11 +1297,21 @@ def _archive_text(vault, relative):
     return path.read_bytes().decode('utf-8')
 
 
+def _os_reason(exc):
+    """Why a read or write failed, without the temporary file names the raw message carries."""
+    return 'file could not be read or written: ' + (exc.strerror or str(exc))
+
+
 def _current_bytes(path):
+    """The file's bytes for a re-read; None when it is absent, False when another program holds it.
+
+    False equals no text and no absent file, so the caller reports a conflict to retry."""
     try:
         return path.read_bytes()
     except FileNotFoundError:
         return None
+    except PermissionError:
+        return False
 
 
 def _undo(path, previous, written):
@@ -1282,7 +1369,7 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
     for heading, group in groups:
         added.append(newline + ''.join('<!-- beyin-decision: ' + key + ' -->' + newline for _, key in group))
         added.append((heading if heading else '## (başlıksız)') + newline + 'Arşiv: `' + archive_relative + '`' + newline)
-        added.extend(line + newline for line, _ in group)
+        added.extend(line.replace('\n', newline) + newline for line, _ in group)
     text = existing + ''.join(added)
     _write(path, text)
     if written is not None:
@@ -1422,6 +1509,8 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
 def _compact_files(vault, target, configured, dry_run=False, now=None, state=None,
                    protected_owners=None, overrides=None):
     now = now or datetime.now(timezone.utc)
+    # The archive month and the open-item window follow the local day, like the card headings and daily/v3 (#149).
+    now = now.astimezone() if now.tzinfo else now
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     archive_folder = archive_directory(target)
@@ -1445,7 +1534,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             if path.is_symlink() or not path.is_file():
                 continue
             _inside(path, vault)
-            raw = path.read_bytes()
+            try:
+                raw = path.read_bytes()
+            except PermissionError as exc:
+                # One file another program holds must not cost the report for the others.
+                files[name] = {'status': 'needs_attention', 'reason': _os_reason(exc) + '; nothing moved',
+                               'limit': limit}
+                continue
             try:
                 text = raw.decode('utf-8')
             except UnicodeDecodeError:
@@ -1524,7 +1619,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             continue
         archive = target / archive_folder / archive_name
         _inside(archive, vault)
-        previous = archive.read_bytes() if archive.exists() else None
+        try:
+            previous = archive.read_bytes() if archive.exists() else None
+        except PermissionError as exc:
+            files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; nothing moved')
+            continue
         try:
             existing = previous.decode('utf-8') if previous is not None else None
         except UnicodeDecodeError:
@@ -1626,24 +1725,28 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             elif not existing.endswith('\n'):
                 existing += newline
             archive_written = existing + ''.join(added)
-            current_live = path.read_bytes() if path.exists() else None
-            current_archive = archive.read_bytes() if archive.exists() else None
-            if current_live != raw or current_archive != previous:
+            if _current_bytes(path) != raw or _current_bytes(archive) != previous:
                 report.pop('backup', None)
                 files[name] = dict(report, status='conflict',
                                    reason='file changed during compaction; nothing moved, retry')
                 continue
-            _write(archive, archive_written)
+            try:
+                _write(archive, archive_written)
+            except PermissionError as exc:
+                for key in ('backup', 'backup_format', 'backup_archive'):
+                    report.pop(key, None)
+                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; nothing moved')
+                continue
             # Best-effort conflict detection for writers that do not take our lock.
             # Separate reads and writes are not an atomic compare-and-swap.
-            if path.read_bytes() != raw:
+            if _current_bytes(path) != raw:
                 # #193: Roll back only if the archive still holds this invocation's exact write.
                 # A concurrent caller that already committed its own archive is never reverted.
                 _undo(archive, previous, archive_written)
                 report.pop('backup', None)
                 files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
                 continue
-        elif path.read_bytes() != raw:
+        elif _current_bytes(path) != raw:
             # Archive reuse still needs the external-writer check.
             report.pop('backup', None)
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
@@ -1656,8 +1759,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         ledger_written = []
         if found:
             # Store the searchable copy before removing its original live card.
-            report.update(decisions_added=_record_decisions(target, vault, found, archive_relative, result['newline'],
-                                                           source_relative=f'{relative}/{name}', written=ledger_written))
+            try:
+                report.update(decisions_added=_record_decisions(target, vault, found, archive_relative,
+                                                               result['newline'], source_relative=f'{relative}/{name}',
+                                                               written=ledger_written))
+            except PermissionError as exc:
+                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
+                continue
         if carried:
             # An open item written only on its card reaches Threads.md before the card leaves
             # (#1400). If that fails the card stays live; the next run reuses the archive copy.
@@ -1680,7 +1788,12 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 report.pop(key, None)
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
             continue
-        _write(path, result['live'])
+        try:
+            _write(path, result['live'])
+        except PermissionError as exc:
+            # The archive copy stays: the next run finds it and does not append the text again.
+            files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
+            continue
         files[name] = dict(report, status='compacted')
     statuses = {entry['status'] for entry in files.values()}
     still_over = any(entry.get('within_limit_after') is False and not entry.get('protected_cards')

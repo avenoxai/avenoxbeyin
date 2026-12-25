@@ -128,6 +128,66 @@ class EmbeddedIPv4GateTest(unittest.TestCase):
         self.assertEqual(dialled, [])
 
 
+class PageTitleTest(unittest.TestCase):
+    PAGE = ('<html><head><title>Asil\n   Baslik</title></head><body><svg><title>Menu ikonu</title><path/></svg>'
+            '<p>' + 'Govde metni. ' * 30 + '</p><svg><title>Ara ikonu</title></svg></body></html>')
+    BODY_ONLY = '<html><body><svg><title>Menu ikonu</title></svg><p>' + 'Govde metni. ' * 30 + '</p></body></html>'
+
+    def test_an_svg_icon_title_is_not_the_page_title(self):
+        def agent(page):
+            fetched = {'url': 'https://kaynak.example/', 'body': page.encode(), 'bytes': len(page),
+                       'sha256': '0' * 64, 'content_type': 'text/html'}
+            with patch.object(yakala, '_agent_public_get', return_value=fetched):
+                return yakala._agent_fetch_source(fetched['url'])
+
+        self.assertEqual(agent(self.PAGE)['title'], 'Asil Baslik')
+        self.assertEqual(agent(self.BODY_ONLY)['title'], '')
+        self.assertNotIn('ikonu', agent(self.PAGE)['text'])
+
+    def test_the_plain_fetch_writes_one_heading_line(self):
+        for page, first in ((self.PAGE, '# Asil Baslik'), (self.BODY_ONLY, 'Govde metni.')):
+            with self.subTest(first=first), patch.object(yakala, '_fetch_html', return_value=page):
+                text = yakala.via_stdlib('https://kaynak.example/')
+                self.assertTrue(text.splitlines()[0].startswith(first), text[:80])
+                self.assertNotIn('ikonu', text)
+
+    def read_both(self, page):
+        """The (title, text) of the agent's reader and the whole text of the plain one, for the same page."""
+        fetched = {'url': 'https://kaynak.example/', 'body': page.encode(), 'bytes': len(page),
+                   'sha256': '0' * 64, 'content_type': 'text/html'}
+        with patch.object(yakala, '_agent_public_get', return_value=fetched), \
+                patch.object(yakala, '_fetch_html', return_value=page):
+            agent = yakala._agent_fetch_source(fetched['url'])
+            return agent['title'], agent['text'], yakala.via_stdlib(fetched['url'])
+
+    def test_a_blank_title_does_not_hide_the_filled_one(self):
+        body = '<p>' + 'Govde metni. ' * 30 + '</p>'
+        for blank in ('', ' ', '\n  '):
+            with self.subTest(blank=blank):
+                title, text, plain = self.read_both(
+                    '<html><head><title>' + blank + '</title><title>Dolu</title></head>' + body + '</html>')
+                self.assertEqual(title, 'Dolu')
+                self.assertTrue(text.startswith('Govde metni.'), text[:80])
+                self.assertTrue(plain.startswith('# Dolu\n\nGovde metni.'), plain[:80])
+
+    def test_a_title_inside_a_page_header_is_still_the_page_title(self):
+        icon = '<svg><title>Menu ikonu</title></svg>'
+        title, text, plain = self.read_both('<html><body><header>' + icon + '<title>Eski Site</title></header>'
+                                            '<p>' + 'Govde metni. ' * 30 + '</p></body></html>')
+        self.assertEqual(title, 'Eski Site')
+        self.assertTrue(plain.startswith('# Eski Site\n\nGovde metni.'), plain[:80])
+        self.assertNotIn('ikonu', text + plain)
+
+    def test_the_item_titles_of_a_feed_stay_in_the_text(self):
+        items = ''.join('<item><title>Yazi %d</title><p>%s</p></item>' % (n, 'Govde metni. ' * 20) for n in (1, 2))
+        title, text, plain = self.read_both('<rss><channel><title>Blog</title>' + items + '</channel></rss>')
+        self.assertEqual(title, 'Blog')
+        self.assertTrue(plain.startswith('# Blog\n'), plain[:80])
+        for name in ('Yazi 1', 'Yazi 2'):
+            self.assertIn(name, text)
+            self.assertIn(name, plain)
+
+
 class SlowSource:
     """A loopback stand-in for a public source that answers as slowly as it likes."""
 
@@ -315,11 +375,43 @@ class TableTextTest(unittest.TestCase):
         table = '<table><tr><td><pre>1\n2</pre></td><td><pre>if a:\n    b</pre></td></tr></table>'
         self.assertEqual(self.both(table), [['1', '2 | if a:', 'b']] * 2)
 
+    def test_a_block_in_a_table_cell_does_not_break_its_row(self):
+        page = (f'<html><body><p>{"Uzun makale metni. " * 15}SON</p><table><tr><td><div>Ankara</div><span>Merkez</span></td>'
+                '<td><div>12</div>%</td></tr><tr><td>x</td><td><pre>a = 1\nb = 2 # not</pre><pre>c = 3</pre></td></tr></table><h5>Ek</h5>Son</body></html>')
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertEqual([line.strip() for line in text.split('SON', 1)[1].splitlines() if line.strip()],
+                         ['Ankara Merkez | 12 %', 'x | a = 1', 'b = 2 # not', 'c = 3', 'Ek', 'Son'])
+
+    def test_blocks_of_a_minified_page_do_not_run_together(self):
+        page = (f'<html><body><p>{"Uzun makale metni. " * 15}SON</p><dl><dt>Terim</dt><dd>Tanım</dd></dl><h5>Beş</h5>'
+                '<h6>Altı</h6><blockquote>Alıntı</blockquote>Sonra<ul><li>bir</li><li>iki</li></ul>Devam'
+                '<h3>Örnek</h3><pre>kod</pre><p>bir <b>ka</b><i>lın</i> söz</p></body></html>')
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertEqual([line for line in text.split('SON', 1)[1].splitlines() if line],
+                         ['Terim', 'Tanım', 'Beş', 'Altı', 'Alıntı', 'Sonra', 'bir', 'iki', 'Devam', 'Örnek', 'kod',
+                          'bir kalın söz'])
+
     def test_an_empty_grid_is_not_taken_for_an_article(self):
         page = '<html><body><table>' + ('<tr>' + '<td> </td>' * 7 + '</tr>') * 40 + '</table><p>Yükleniyor</p></body></html>'
         with patch.object(yakala, '_fetch_html', return_value=page):
             self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))
 
+
+    def test_an_empty_code_box_is_not_taken_for_an_article(self):
+        page = '<html><body><p>Yükleniyor</p><pre>' + ' ' * 400 + '</pre>x</body></html>'
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))
+
+    def test_code_keeps_its_indentation_in_the_plain_fallback(self):
+        code = 'def f(x):\n    if x:\n        return 1\n\treturn  0'
+        page = f'<html><body><p>{"Uzun makale   metni. " * 15}</p>\n<pre><code>{code}</code></pre>\n<p>son    söz</p></body></html>'
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertIn(code, text)
+        self.assertIn('Uzun makale metni.', text)  # prose still folds its runs of blanks
+        self.assertTrue(text.endswith('son söz'), text[-40:])
 
 
 class SourceCharsetTest(unittest.TestCase):

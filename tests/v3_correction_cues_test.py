@@ -169,6 +169,28 @@ class CorrectionCueTest(unittest.TestCase):
         self.assertTrue(old.exists())
         self.assertNotIn('Earlier sessions', self.hook('UserPromptSubmit', 'session-y', 'next task'))
 
+    def test_a_correction_typed_through_remote_control_counts(self):
+        # Remote Control hands the hook the same environment as `claude -p`; an inner `claude -p` inherits it.
+        remote = {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli', 'CLAUDE_CODE_SESSION_ATTENDED': '0',
+                  'CLAUDE_CODE_ENVIRONMENT_KIND': 'bridge'}
+        row = lambda entry, text='tamam': json.dumps({'type': 'assistant', 'entrypoint': entry,
+                                                      'message': {'content': text}}) + '\n'
+        long_row = row('sdk-cli', 'x' * 300_000)
+        cases = (('typed', row('cli') + row('remote-control') + '{"type":"mode"}\n', True),
+                 ('long history', long_row + row('remote-control'), True),
+                 ('half-written last row', row('remote-control') + '{"entrypoint":"sdk', True),
+                 ('claude -p', row('sdk-cli'), False),
+                 ('resumed by claude -p', row('remote-control') + row('sdk-cli'), False),
+                 ('named only in a message', row('sdk-cli', '"entrypoint":"remote-control"'), False),
+                 ('no entrypoint', '{"type":"mode"}\n[1]\n', False), ('empty', '', False), ('missing', None, False))
+        for index, (label, text, counted) in enumerate(cases):
+            with self.subTest(label):
+                transcript = self.vault.parent / f'session-{index}.jsonl'
+                if text is not None:
+                    transcript.write_text(text, encoding='utf-8')
+                self.hook('UserPromptSubmit', f'session-u{index}', CORRECTION, env=remote, transcript_path=str(transcript))
+                self.assertEqual(self.cue_file(f'session-u{index}').exists(), counted)
+
     def test_a_message_from_another_session_is_no_correction(self):
         # The prompt as Claude Code hands it to the hook: the envelope alone, no origin field (#1795).
         peer = f'<cross-session-message from="uds:/tmp/cc-socks/1.sock">\n{CORRECTION}\n</cross-session-message>'
