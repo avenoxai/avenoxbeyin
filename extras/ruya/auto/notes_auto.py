@@ -269,7 +269,8 @@ def _select(rows, limit, weekly_mode):
 
 
 def _terms(text):
-    return {word[:7] for word in re.findall(r"[^\W\d_]{5,}", text.casefold())
+    normalized = unicodedata.normalize("NFC", text).casefold()
+    return {word[:7] for word in re.findall(r"[^\W\d_]{5,}", normalized)
             if word not in {"olarak", "ancak", "şimdi", "yapmak", "şekilde", "önceki"}}
 
 
