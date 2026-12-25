@@ -98,7 +98,8 @@ def check(preview, candidates, notes):
         texts = docs | {digest(" ".join(r["text"].casefold().split())) for r in refs}
         if ((kind == "rule" and len(users) < 2)
                 or (kind == "stale" and not (docs and users))
-                or (kind in ("link","skill") and (len(origins)+len(docs) < 2 or len(texts) < 2))
+                or (kind in ("link","skill") and (len(origins)+len(docs) < 2 or len(texts) < 2)
+                    and not (kind == "skill" and weekly.asked_again(refs)))
                 or (kind == "merge" and (not docs or len(texts) < 2))
                 or (kind == "learning" and not (users or docs))
                 or (not docs and not users)):

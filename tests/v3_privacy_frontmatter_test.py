@@ -84,21 +84,45 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             self.assertNotIn('Visibility', private_records[rel])
             self.assertNotIn('VISIBILITY', private_records[rel])
 
+    def test_history_of_a_note_whose_unreadable_header_says_private_is_withheld(self):
+        for front, shown in (('visibility: private\nplan: {a: [}', False), ('tags:\n- GİZLİ', False),
+                             ('visibility: gizli', False), ('Visibility: "hidden"', False),
+                             ('visibility: public\nplan: {a: [}', True), ('plan: {a: [}', True), (None, True)):
+            with self.subTest(front=front):
+                self.write_note('notes/dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY.\n')
+                self.engine.sync()
+                if front is None:
+                    (self.vault / 'notes/dava.md').unlink()
+                else:
+                    self.write_note('notes/dava.md', f'---\nid: dava\n{front}\n---\nZirkon HISTORY_CANARY.\n')
+                self.engine.sync()
+                self.assertEqual(self.records(), [])
+                self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
+
     def test_private_looking_property_that_hides_nothing_is_said(self):
         hinted = {
             'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',
             'privacy.md': 'privacy: private', 'access.md': 'access: private', 'is.md': 'is_private: true',
             'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet', 'tags.md': 'tags: "#ev #gizli"',
+            'json.md': '{"is_private": true}', 'json-level.md': '{"title": "Not", "Gizlilik": "gizli"}',
+            # Another warning about the same header does not replace it.
+            'remote.md': 'remote-allowed: true\nis_private: true', 'trust.md': 'Trusted: no\ngizlilik: gizli',
+            'json-remote.md': '{"Remote_Allowed": false, "is_private": true}',
         }
         silent = {
             'level-no.md': 'gizlilik: yok', 'policy.md': 'privacy: high', 'is-no.md': 'is_private: hayır',
             'equity.md': 'tags: private equity', 'stated.md': 'visibility: internal\nis_private: true', 'plain.md': 'title: Not',
+            'json-no.md': '{"is_private": false, "privacy": {"level": 1}}',
         }
-        for name, line in {**hinted, **silent}.items():
+        # Kept private by an alias: saying that it is not would be wrong.
+        hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}'}
+        for name, line in {**hinted, **silent, **hidden}.items():
             self.write_note('notes/' + name, f'---\n{line}\n---\nZirkon kaydı {name}.\n')
         result = self.engine.sync()
         # The meaning of the note stays: a repository export says `isPrivate: true` about the repository.
-        self.assertEqual({r['source'] for r in self.records()}, {'notes/' + name for name in {**hinted, **silent}})
+        # `Trusted: no` keeps a note out of context for its own reason.
+        self.assertEqual({r['source'] for r in self.engine.store.retrieve('Zirkon', audience='internal', limit=40)['records']},
+                         {'notes/' + name for name in {**hinted, **silent}} - {'notes/trust.md'})
         said = {w['source'] for w in result['warnings'] if 'does not keep this note private' in w['reason']}
         self.assertEqual(said, {'notes/' + name for name in hinted})
 
@@ -415,6 +439,32 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         for leaked in ('Saglik Raporu', 'Banka Sifresi', 'CANARY'):
             self.assertNotIn(leaked, human)
 
+    def test_doctor_does_not_call_a_property_that_hides_nothing_a_recognized_spelling(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('beyin_entry_privacy_open', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        recognized, ineffective = 'Bu sürüm onları tanıyor', 'gizlilik isteği gibi duran ama notu gizlemeyen'
+        self.write_note('notes/Maas Pazarligi.md', '---\nis_private: true\n---\nZirkon OPEN_CANARY.\n')
+        for extra, spellings in ((None, 0), ('notes/Saglik Raporu.md', 1)):
+            with self.subTest(spellings=spellings):
+                if extra:
+                    self.write_note(extra, '---\nprivate: true\n---\nZirkon ALIAS_CANARY.\n')
+                (self.state / 'hook-health.json').write_text(
+                    json.dumps({'at': 1.0, 'worker_pid': 1, 'sync': self.engine.sync()}), encoding='utf-8', newline='\n')
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
+                     'doctor'], capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env())
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                doctor = json.loads(proc.stdout)
+                human = entry.human_result(doctor, 'doctor', '3.34.0')
+                self.assertEqual((entry.privacy_open_count(doctor), entry.privacy_spelling_count(doctor)), (1, spellings))
+                self.assertIn('Gizlilik uyarısı: 1 notta ' + ineffective, human)
+                self.assertEqual(human.count(recognized), spellings)
+                self.assertEqual(human.count(f'Gizlilik yazımı uyarısı: {spellings} notun'), spellings)
+                for leaked in ('Maas', 'Saglik', 'CANARY'):
+                    self.assertNotIn(leaked, proc.stdout + human)
+
     def test_cli_sync_and_context_repro_from_issue_963(self):
         self.write_note('notes/a.md', '---\nVisibility: private\n---\nZirkon ISSUE963_A_CANARY.\n')
         self.write_note('notes/b.md', '---\nvisibility: Private\n---\nZirkon ISSUE963_B_CANARY.\n')
@@ -682,6 +732,57 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
                     yakala._agent_read_note(self.vault / f'notes/{name}.md')
 
+    def test_a_lookalike_of_sensitivity_does_not_replace_it(self):
+        import beyin_v3_yakala as yakala
+        lookalike = 'sensi-tivity: "public"'
+        for name, front in {'before': f'{lookalike}\nsensitivity: sensitive', 'after': f'sensitivity: sensitive\n{lookalike}',
+                            'case': f'{lookalike}\nSensitivity: sensitive'}.items():
+            with self.subTest(name=name):
+                text = f'---\n{front}\n---\nZirkon BG_SENSITIVE_CANARY\n'
+                self.write(f'notes/{name}.md', text)
+                with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
+                    yakala._agent_read_note(self.vault / f'notes/{name}.md')
+                metadata = beyin_v3_sync.parse(text)[0]
+                self.assertEqual((metadata['sensitivity'], metadata['sensi-tivity']), ('sensitive', 'public'))
+        # Alone it is an ordinary property: nothing restricts the note and nothing is warned about.
+        metadata, _, warnings, _ = beyin_v3_sync._parse_frontmatter('---\nsensi-tivity: x\n---\nZirkon\n')
+        self.assertEqual((metadata, warnings), ({'sensi-tivity': 'x'}, []))
+
+    def test_yakala_background_job_never_reads_what_jev_or_sync_keeps_back(self):
+        import beyin_v3_yakala as yakala
+        from beyin_v3_jev import remote_allowed
+        for value in ('sensitive', 'high', 'YÜKSEK', '"private"', 'Gizli', 'özel'):
+            with self.subTest(sensitivity=value):
+                path = self.write('notes/s.md', f'---\nSensitivity: {value}\n---\nZirkon body\n')
+                self.assertFalse(remote_allowed(beyin_v3_sync.parse(path.read_text(encoding='utf-8'))[0]))
+                with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
+                    yakala._agent_read_note(path)
+        # Sync refuses these headers, so no other door shows the note either.
+        for front in ('visibility: gizli', 'visibility: özel', 'tags: [ev, #gizli]', 'tags: [ev, #private] # not',
+                      '{"ayar": {"remote_allowed": false}}', '{"ayar": {"visibility": "private"}}'):
+            with self.subTest(front=front):
+                path = self.write('notes/r.md', f'---\n{front}\n---\nZirkon body\n')
+                with self.assertRaisesRegex(ValueError, 'private'):
+                    yakala._agent_read_note(path)
+        self.assertIn('Zirkon', yakala._agent_read_note(self.write('notes/o.md', '---\ntags: [ev, #bahçe]\n---\nZirkon\n')))
+
+    def test_yakala_background_job_does_not_read_copies_of_a_note_turned_private(self):
+        import beyin_v3_yakala as yakala
+        from beyin_v3_homepages import create
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        front = '{"id": "seans", "title": "Seans", %s"facts": {"tarih": "Zirkon 6 Nisan"}}'
+        self.write('notes/seans.md', '---\n' + front % '' + '\n---\nZirkon\n')
+        engine.sync()
+        engine.receipt(event_id='seans-1', summary='Zirkon seans tarihi yazıldı.', refs=['notes/seans.md'], harness='claude')
+        create(engine, {'source': 'notes/Sayfam.md', 'expected_sha256': None, 'title': 'Sayfam', 'project': None,
+                        'selections': [{'source': 'notes/seans.md', 'fields': [
+                            {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
+        self.write('notes/seans.md', '---\n' + front % '"visibility": "private", ' + '\n---\nZirkon\n')
+        self.write('notes/acik.md', 'Zirkon açık\n')
+        found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
+        self.assertEqual([m['path'] for m in found['matches']], ['notes/acik.md'])
+
     def test_yakala_background_job_does_not_read_alias_private_notes(self):
         import beyin_v3_yakala as yakala
         private = {
@@ -690,6 +791,8 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
             'notes/c.md': '---\ntags:\n  - work\n  - private\n---\nZirkon BG_TAG_CANARY\n',
             'notes/d.md': '---\n{"tags": ["#gizli"]}\n---\nZirkon BG_JSON_TAG_CANARY\n',
             'notes/e.md': '---\nprivate: 1\n---\nZirkon BG_ONE_CANARY\n',
+            # Sync refuses this visibility, so the alias beside it is all that says private.
+            'notes/i.md': "---\nvisibility: 'gizli' \nprivate: true\n---\nZirkon BG_UNKNOWN_CANARY\n",
         }
         open_notes = {
             'notes/f.md': '---\nprivate: false\n---\nZirkon BG_OPEN_FALSE\n',
@@ -710,6 +813,29 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
         self.assertEqual({m['path'] for m in found['matches']}, set(open_notes))
         self.assertNotIn('CANARY', json.dumps(found))
+
+    def test_yakala_background_job_does_not_read_what_sync_refuses_for_privacy(self):
+        import beyin_v3_yakala as yakala
+        refused = {
+            'remote': '{"metadata": {"remote-allowed": false}}', 'visibility': '{"metadata": {"visibility": "private"}}',
+            'list': '{"kaynak": [{"trusted": false}]}', 'value': 'visibility: gizli', 'json-value': '{"visibility": "gizli"}',
+        }
+        # Refused for another reason, or a nested name that says nothing about the note: read as before.
+        kept = {'flow': 'meta: {a: 1}', 'repo': '{"repo": {"Visibility": "private", "private": true}}',
+                'yes': '{"metadata": {"remote-allowed": true}}', 'plain': '{"visibility": "Internal"}'}
+        for name, front in {**refused, **kept}.items():
+            self.write(f'notes/{name}.md', f'---\n{front}\n---\nZirkon {name}\n')
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertEqual({w['source'] for w in engine.sync()['warnings'] if w.get('kind') == 'privacy_refused'},
+                         {f'notes/{name}.md' for name in refused})
+        for name in refused:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, 'private'):
+                    yakala._agent_read_note(self.vault / f'notes/{name}.md')
+                self.assertIn('Zirkon', yakala._agent_read_note(self.vault / f'notes/{name}.md', own=True))
+        found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
+        self.assertEqual({m['path'] for m in found['matches']}, {f'notes/{name}.md' for name in kept})
 
     def test_yakala_agrees_with_sync_when_sync_cannot_read_the_header(self):
         # Invariant: the background reader refuses a note exactly when sync indexes it private,
@@ -823,6 +949,25 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         self.assertNotIn('notes/broken.md', json.dumps(source_sync), label)
         if 'warning_count' in source_sync:
             self.assertEqual(source_sync['warning_count'], 1, label)
+
+    def test_only_sync_names_a_private_note_whose_header_it_cannot_read(self):
+        named = {'notes/Bozuk Ayar.md': '---\nplan: {a: [}\ntitle: Not\n---\nZirkon acik.\n'}
+        held = {
+            'notes/Bosanma Davasi.md': '---\nvisibility: private\nplan: {a: [}\n---\nZirkon dava.\n',
+            'notes/Tahlil Sonucu.md': '---\ntags:\n- GİZLİ\n- ev\n---\nZirkon tahlil.\n',
+            'notes/Maas Pazarligi.md': '---\ntitle: Bir\ntitle: İki\nprivate: true\n---\nZirkon maas.\n',
+        }
+        for name, text in {**named, **held}.items():
+            (self.vault / name).write_text(text, encoding='utf-8', newline='\n')
+        synced = json.loads(self.cli('sync').stdout)
+        self.assertLessEqual({*named, *held}, {w['source'] for w in synced['warnings']})
+        for args in (('context', 'Zirkon'), ('recap',), ('history', 'yok')):
+            with self.subTest(command=args[0]):
+                proc = self.cli(*args)
+                self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual([w['source'] for w in shown['warnings'] if 'source' in w], [*named])
+        self.assertEqual(shown['warning_count'], 5)
 
     def test_only_sync_names_alias_private_notes(self):
         synced = json.loads(self.cli('sync').stdout)

@@ -547,6 +547,24 @@ class WarmSyncTest(unittest.TestCase):
         self.assertIn('notes/Müşteri (çakışan kopya).md', [warning['source'] for warning in fast['warnings']])
         self.assertEqual(fast['warnings'], full['warnings'])
 
+    def test_a_private_looking_field_keeps_its_warning_and_the_fast_walk(self):
+        # `isPrivate: true` hides nothing and is only reported: one such note must not slow every sync down.
+        path = self.vault / 'notes/dokum.md'
+        path.parent.mkdir()
+        path.write_text('---\nisPrivate: true\n---\nDepo dökümü.\n', encoding='utf-8')
+        self.write('notes/gizli.md', id='gizli', private=True)
+        self.settle()
+        for _ in range(2):
+            fast_engine, fast, full_engine, full = self.fast_and_full()
+            said = [warning for warning in fast['warnings'] if warning['source'] == 'notes/dokum.md']
+            self.assertEqual([warning['kind'] for warning in said], ['privacy_frontmatter'])
+            self.assertEqual(fast['warnings'], full['warnings'])
+        path.write_text('---\ntitle: Depo\n---\nDepo dökümü.\n', encoding='utf-8')
+        self.settle()
+        self.assertNotIn('notes/dokum.md', [warning['source'] for warning in self.fast_and_full()[1]['warnings']])
+        path.unlink()
+        self.assertNotIn('notes/dokum.md', [warning['source'] for warning in self.engine.sync()['warnings']])
+
     def test_fast_walk_registers_a_receipt_view_found_for_the_first_time(self):
         self.settle()
         view = self.vault / 'daily/2026-01-01.md'

@@ -100,6 +100,22 @@ class KanitDenetcisiTest(unittest.TestCase):
                 cikti = self.calistir(self.dokum(istek='şunu yapıştırdım' + ayirici + 'fatura geldi mi'))
                 self.assertEqual(cikti.get('decision'), 'block')
 
+    def ozet(self, metin):
+        return {'type': 'user', 'timestamp': iso(self.istek_zamani + timedelta(seconds=20)), 'isCompactSummary': True,
+                'message': {'role': 'user', 'content': metin}}
+
+    def test_sikistirma_ozeti_kaydedilmis_kaniti_dusurmez(self):
+        # Özet isteği alıntılar ve kanıttan sonra yazılır; istek sayılırsa kanıt eski görünür.
+        self.yaz_kurallar('engelle')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
+        self.assertEqual(self.calistir(self.dokum(ek=[self.ozet('Kullanıcının isteği: ' + GIZLI_ISTEK)])), {})
+        self.assertEqual([o['sonuc'] for o in self.olaylar()], ['tamam'])
+
+    def test_sikistirma_ozeti_eksik_kaniti_gizlemez(self):
+        self.yaz_kurallar('engelle')
+        cikti = self.calistir(self.dokum(ek=[self.ozet('Önceki konuşmanın devamı.')]))
+        self.assertEqual(cikti.get('decision'), 'block')
+
     def test_ikinci_stopta_engellemez(self):
         self.yaz_kurallar('engelle')
         olay = dict(self.dokum(), stop_hook_active=True)

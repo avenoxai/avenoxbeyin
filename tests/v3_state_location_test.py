@@ -266,6 +266,82 @@ beyin_v3_hook.main()
         self.assertEqual(json.loads(hook.stdout), {})
         self.assertTrue((Path(location["effective_state"]) / "hook-queue").is_dir())
 
+    @unittest.skipIf(os.name == "nt", "Windows drive pin is absolute on Windows")
+    def test_installed_doctor_treats_foreign_pin_as_information(self):
+        env = isolated_env(self.state.parent / "home")
+        env["BEYIN_UPDATES_OFF"] = "1"
+        with patch.dict(os.environ, env, clear=True):
+            local = CLI.default_state(self.vault)
+        done = install(self.vault, local, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        pin = r"E:\Beyin-State"
+        self.pin(pin)
+        done = run_python(self.vault / "beyin.py", ["doctor", "--json"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        location = report["state_location"]
+        self.assertEqual(report["status"], "never_seen")
+        self.assertEqual(location["effective_state"], str(local))
+        self.assertTrue(location["installed_at_effective_state"])
+        self.assertEqual(location["pinned_state"], pin)
+        with self.subTest(mode="json"):
+            self.assertEqual(self.codes(location), ["pinned_state_not_absolute"], location)
+            self.assertIsNone(location["pinned_resolves_here_to"])
+            self.assertIsNone(location["installed_at_pinned_state"])
+        with self.subTest(mode="human"):
+            done = run_python(self.vault / "beyin.py", ["doctor", "--human"], self.state, env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            output = done.stdout.decode("utf-8")
+            self.assertIn("State konumu (bilgi)", output)
+            self.assertIn("Her şey yolunda", output)
+
+    def test_human_doctor_counts_a_foreign_pin_only_without_a_local_installation(self):
+        env = isolated_env(self.state.parent / "home")
+        env["BEYIN_UPDATES_OFF"] = "1"
+        with patch.dict(os.environ, env, clear=True):
+            local = CLI.default_state(self.vault)
+        done = install(self.vault, local, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        pins = ([r"C:\Users\ayse\AppData\Local\beyin-v3\0123456789abcdef"] if os.name == "nt" else
+                ["/Users/ayse/Library/Application Support/beyin-v3/0123456789abcdef", r"E:\Beyin-State"])
+        for installed, summary in ((True, "Her şey yolunda"), (False, "Bakmanız gereken 1 şey var.")):
+            if not installed:
+                local.rename(local.with_name("lost"))
+            for pin in pins:
+                with self.subTest(pin=pin, installed=installed):
+                    self.pin(pin)
+                    done = run_python(self.vault / "beyin.py", ["doctor", "--human"], self.state, env)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    output = done.stdout.decode("utf-8")
+                    self.assertTrue(output.startswith(summary), output)
+                    self.assertIn(".beyin-runtime.json içindeki state yolu", output)
+                    self.assertEqual("kurulum kaydı yok" in output, not installed, output)
+                    self.assertNotIn("yeni --state ile", output)
+        self.assertFalse(local.exists())
+
+    def test_installed_doctor_counts_empty_local_pin(self):
+        env = isolated_env(self.state.parent / "home")
+        env["BEYIN_UPDATES_OFF"] = "1"
+        done = install(self.vault, self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.pin(str(self.state / "missing-install"))
+        args = ["--state", str(self.state), "doctor"]
+        done = run_python(self.vault / "beyin.py", [*args, "--json"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("pinned_state_empty", self.codes(json.loads(done.stdout)["state_location"]))
+        done = run_python(self.vault / "beyin.py", [*args, "--human"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Bakmanız gereken 2 şey var.", done.stdout.decode("utf-8"))
+
+    def test_human_doctor_counts_actionable_state_location_warnings(self):
+        spec = importlib.util.spec_from_file_location("state_location_entry", ROOT / "scripts/beyin_entry.py")
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        for warning in ("state_split", "note_folder_refused"):
+            with self.subTest(warning=warning):
+                report = {"status": "never_seen", "state_location": {"warnings": [warning + ": x"]}}
+                self.assertEqual(entry.doctor_attention_count(report), 1)
+
     def test_foreign_paths_in_state_location(self):
         paths = [
             r"C:\Users\User\AppData\Local\beyin-v3\1234567890abcdef",
@@ -391,6 +467,30 @@ beyin_v3_hook.main()
                     self.assertEqual(call.returncode, 1, call.stdout + call.stderr)
                     self.assertIn("Windows drive", call.stderr)
                     self.assertEqual(list(work.iterdir()), [])
+
+    @unittest.skipIf(os.name == "nt", "Windows reads these paths itself")
+    def test_posix_never_makes_a_folder_named_after_any_other_windows_path(self):
+        # A network share, a drive without a separator and an unexpanded variable are relative names on POSIX.
+        env = isolated_env(self.state.parent / "home")
+        installed = install(self.vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        work, other = self.state.parent / "work", self.state.parent / "other"
+        work.mkdir()
+        other.mkdir()
+        for raw in (SEP * 2 + SEP.join(("nas", "beyin", "state")), "E:Beyin-State", "%LOCALAPPDATA%" + SEP + "beyin"):
+            with patch.dict(os.environ, env, clear=True):
+                for module in (CLI, CORE):
+                    with self.subTest(raw=raw, resolve=module.__name__):
+                        self.assertEqual(module.resolve_state(self.vault, Path(raw)), CLI.default_state(self.vault).resolve())
+            for command in ([ROOT / "scripts/install_v3.py", "--vault", other, "--state", raw],
+                            [ROOT / "scripts/beyin_v3.py", "--vault", other, "--state", raw, "init"],
+                            [self.vault / "beyin.py", "--state", raw, "recover", "--json"]):
+                with self.subTest(raw=raw, command=command[0].name):
+                    call = subprocess.run([sys.executable, *map(str, command)], capture_output=True, text=True,
+                                          encoding="utf-8", cwd=str(work), env=env, timeout=60)
+                    self.assertEqual(call.returncode, 1, call.stdout + call.stderr)
+                    self.assertIn("--state cannot be a Windows", call.stderr)
+                    self.assertEqual([*work.iterdir(), *other.iterdir()], [])
 
     @unittest.skipIf(os.name == "nt", "POSIX fallback for foreign Windows MSIX container pins")
     def test_posix_resolve_state_falls_back_on_windows_msix_container_paths(self):

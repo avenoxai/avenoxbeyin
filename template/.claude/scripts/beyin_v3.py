@@ -143,14 +143,17 @@ _REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal",
 
 
 def _normalize_remote_flags(metadata, entries):
-    """One lowercase `remote_allowed` / `sensitivity` from any letter case or separator; a restricting value wins.
+    """One lowercase `remote_allowed` / `sensitivity` from any letter case; a restricting value wins.
 
-    Only the key folds: a value means what it means under the lowercase key.
+    `remote_allowed` counts with any word separator too (`Remote-Allowed`). `sensitivity` is one word:
+    `sensi-tivity` stays a property of its own. Only the key folds: a value means what it means
+    under the lowercase key.
     """
     warnings = []
     for field, allowed in _REMOTE_OPEN.items():
-        name = field.replace("_", "")
-        found = [(k, v) for k, v in entries if _privacy_name(k) == name]
+        fold = _privacy_name if field == "remote_allowed" else _fold_privacy_token
+        name = fold(field)
+        found = [(k, v) for k, v in entries if fold(k) == name]
         if not found or (len(found) == 1 and found[0][0] == field):
             continue
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
@@ -160,7 +163,7 @@ def _normalize_remote_flags(metadata, entries):
         value = False if plain_no else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
-            if _privacy_name(key) != name:
+            if fold(key) != name:
                 result[key] = old
             else:
                 result.setdefault(field, value)
@@ -404,8 +407,9 @@ def agent_sync_warnings(warnings):
     a warning the list is returned as it was, so those outputs stay as released.
 
     A privacy_refused warning names a note sync refused because its visibility or trust value
-    could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
-    meant to hide it. It stays in the list, counted and actionable, without its path.
+    could not be applied (`visibility: gizli`, a nested `visibility:`), or one whose unreadable
+    header says private: the user most likely meant to hide it. It stays in the list, counted
+    and actionable, without its path.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
@@ -450,21 +454,23 @@ def _resolve_state_path(pinned: Path) -> Path:
     return resolved
 
 
-def _foreign_windows_drive_state(raw: str) -> bool:
-    # Path("C:/") is spelled "C:" on POSIX.
-    return os.name != "nt" and bool(re.match(r"^[A-Za-z]:(?:$|[/\\])", raw))
+def _relative_on_posix(pinned: Path) -> bool:
+    """A saved state is absolute. On POSIX a Windows path (`E:\\...`, `\\\\server\\...`, `%LOCALAPPDATA%\\...`) is not, and
+    would name a folder inside the working directory of whichever command reads it."""
+    try:
+        return os.name != "nt" and not Path(pinned).expanduser().is_absolute()
+    except RuntimeError:  # "~name" of an unknown user
+        return True
 
 
 def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
     raw = str(pinned)
-    if not raw.strip() or _foreign_windows_drive_state(raw):
+    if not raw.strip() or _relative_on_posix(pinned):
         return expected
     if _in_package_container(raw):
         try:
-            if os.name != "nt" and not Path(pinned).expanduser().is_absolute():
-                return expected
             resolved = _resolve_state_path(pinned)
             if _is_absolute_cross_platform(str(resolved)):
                 return resolved
@@ -2561,6 +2567,8 @@ class MemoryStore:
         that synchronization deleted (source removed or no longer valid) keeps its
         audit trail: the snapshot stored in its final delete event sets the
         boundary instead, because there is no current source left to verify.
+        When the file still stands and its unreadable header says private, the
+        trail is withheld: its last snapshot is from before the note was hidden.
         Old snapshots expire under beyin_v3_retention.py; the newest event of a
         current record is always kept (#585).
         """
@@ -2591,6 +2599,14 @@ class MemoryStore:
                     return []
             except (ValueError, OSError, TypeError):
                 return []
+        elif "private" not in allowed:
+            try:  # sync dropped the note but its file stands: the header it cannot read may say private
+                from beyin_v3_sync import _header_says_private
+                source = self.vault_root / self._source(boundary.get("source"))
+                if _header_says_private(source.read_text(encoding="utf-8", errors="replace")):
+                    return []
+            except (ImportError, ValueError, OSError, TypeError):
+                pass  # a removed source keeps its audit trail
         # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],

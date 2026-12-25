@@ -753,16 +753,18 @@ def _page_target(path, kind, body):
     if not path.is_file() or path.stat().st_size > 4_000_000:
         return None, desired, 'user_owned'
     original = path.read_bytes()
-    _, marker, content = original.partition(b' -->\n')
+    # Git for Windows checks the page out with CRLF; only that difference is not a user edit.
+    page = original.replace(b'\r\n', b'\n')
+    _, marker, content = page.partition(b' -->\n')
     if not marker:
         return original, desired, 'user_owned'
     try:
         owned = _owned_page(kind, content.decode('utf-8'))
     except UnicodeError:
         return original, desired, 'user_owned'
-    if owned != original:
+    if owned != page:
         return original, desired, 'user_owned'
-    return original, desired, 'unchanged' if original == desired else 'updated'
+    return original, desired, 'unchanged' if page == desired else 'updated'
 
 
 def write_journey(vault, state, result):

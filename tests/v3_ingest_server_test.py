@@ -518,6 +518,23 @@ class IngestServerTest(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertTrue((self.vault / response['file']).read_bytes().endswith(body + b'\n'))
 
+    def test_an_object_without_a_saved_field_is_never_accepted_as_an_empty_note(self):
+        # Plain text that happens to be a JSON object (a shared config snippet) is kept as written.
+        body = '{"mcpServers": {"örnek": {"command": "py"}}}'.encode('utf-8')
+        status, response = self.post_in_memory(body, 'text/plain; charset=utf-8')
+        self.assertEqual(status, 201)
+        self.assertEqual((self.vault / response['file']).read_bytes().splitlines()[-1], body)
+        # A JSON request with a wrong key hears about it instead of an "accepted" for nothing.
+        before = sorted(self.vault.rglob('*.md'))
+        for body in ('{"metin": "Randevu salı 14:30"}', '{}'):
+            with self.subTest(body=body):
+                status, response = self.post_in_memory(body.encode('utf-8'), 'application/json')
+                self.assertEqual((status, response['error']), (400, 'missing_fields'))
+        self.assertEqual(sorted(self.vault.rglob('*.md')), before)
+        # One known field is enough.
+        status, _ = self.post_in_memory(b'{"url": "https://example.com/a"}', 'application/json')
+        self.assertEqual(status, 201)
+
     def test_json_null_title_and_text_are_not_saved_as_the_word_none(self):
         status, response = self.post_in_memory(b'{"title": null, "text": "merhaba dunya"}', 'application/json')
         self.assertEqual(status, 201)

@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from statistics import median
 import threading
 import time
 
@@ -572,6 +573,8 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             'GROUP_CONCAT(DISTINCT r.model) modeller, ' + _sums('r.') +
             ' FROM ureq r' + rw +
             ' GROUP BY r.session ORDER BY toplam DESC LIMIT 200', rargs))
+        # The list above stops at 200; the total does not.
+        out['oturum_sayisi'] = con.execute('SELECT COUNT(DISTINCT session) FROM ureq' + where, args).fetchone()[0]
         mw, margs = _where(days, project, 'r.', 'r.agent_type IS NULL', day, hour, now=now)
         out['top_tur'] = _rows(con.execute(
             'SELECT r.session, r.project, r.prompt_idx, MIN(r.ts) ts, ' + _sums('r.') +
@@ -616,7 +619,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
         out['acilis'] = {
             'oturum': len(starts),
             'ortalama_baglam': round(sum(ctx_values) / n) if starts else None,
-            'medyan_baglam': sorted(ctx_values)[len(ctx_values) // 2] if ctx_values else None,
+            'medyan_baglam': round(median(ctx_values)) if ctx_values else None,
             'en_buyuk': max(ctx_values) if ctx_values else None,
             'parcalar': sorted(({'ad': k, 'ortalama_karakter': round(v / n)} for k, v in parts_total.items()),
                                key=lambda x: -x['ortalama_karakter']),
@@ -627,10 +630,32 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             out['acilis']['olculmeyen_kalan'] = max(round(out['acilis']['ortalama_baglam'] - estimated), 0)
         t = out['toplam']
         t['taze'] = (t.get('inp') or 0) + (t.get('out') or 0) + (t.get('cc5') or 0) + (t.get('cc1h') or 0)
+        out['ajan_bekleme'] = _agent_waits(con, where, args)
         out['ipuclari'] = _tips(out)
         return out
     finally:
         con.close()
+
+
+# 1 saatlik cache yazması girdinin 2 katı, 5 dakikalık 1,25 katıdır: subagentPromptCacheTtl ayarı ancak
+# yeniden yazmalar toplam yazmanın yaklaşık %40'ını geçince kazandırır (0,75 / (2 - okuma katsayısı)).
+WAIT_SHARE = 0.4
+
+
+def _agent_waits(con, where, args):
+    """Beş dakikalık cache süresi dolduktan sonra bağlamını yeniden yazan subagent istekleri.
+
+    Ölçülen usage sayılarından: önceki istekten beş dakika ile bir saat arası sonra, önceki bağlamın
+    yarısından azı cache'ten okunmuş ve yarısından fazlası yeniden yazılmışsa sayılır. Bir saatten uzun
+    arada 1 saatlik cache de dolmuş olurdu."""
+    row = con.execute(
+        'SELECT COALESCE(SUM(cc), 0) yazma, COALESCE(SUM(CASE WHEN bekledi THEN cc END), 0) yeniden, '
+        'COALESCE(SUM(bekledi), 0) kez FROM (SELECT *, cc5 > 0 AND cr < onceki * 0.5 AND cc > onceki * 0.5 '
+        'AND (julianday(ts) - julianday(onceki_ts)) * 1440 BETWEEN 5 AND 60 bekledi FROM ('
+        'SELECT day, project, ts, agent_type, cc5, cr, cc5 + cc1h cc, '
+        'LAG(inp + cc5 + cc1h + cr) OVER sira onceki, LAG(ts) OVER sira onceki_ts '
+        'FROM ureq WHERE agent_type IS NOT NULL WINDOW sira AS (PARTITION BY file ORDER BY ctx_idx)))' + where, args)
+    return dict(row.fetchone())
 
 
 def session_detail(state, session):
@@ -677,6 +702,13 @@ def _tips(data):
     if agent:
         tips.append({'baslik': 'Subagent payı',
                      'metin': f'Token\'ların %{100 * agent / total:.0f} kadarı subagent\'larda. Her subagent bağlamı sıfırdan kurar.'})
+    wait = data['ajan_bekleme']
+    if wait['yeniden'] >= WAIT_SHARE * wait['yazma'] and wait['kez'] > 1:
+        tips.append({'baslik': 'Bekleyen subagent\'lar',
+                     'metin': f"Subagent'lar 5 dakika ile 1 saat arası bekledikten sonra bağlamlarını {wait['kez']} kez yeniden yazmış: "
+                              f"{_fmt(wait['yeniden'])} token, subagent cache yazmalarının %{100 * wait['yeniden'] / wait['yazma']:.0f} kadarı. "
+                              'Claude Code\'un subagentPromptCacheTtl: "1h" ayarı cache\'i bir saat tutar; 1 saatlik yazma daha '
+                              'pahalıdır, hiç beklemeyen kısa işlerde kazandırmaz.'})
     ac = data['acilis']
     if ac.get('ortalama_baglam'):
         big = ac['parcalar'][:3]

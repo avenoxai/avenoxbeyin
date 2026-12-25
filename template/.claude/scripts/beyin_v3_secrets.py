@@ -309,6 +309,13 @@ _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?P<name>""" + _SECRET_NAME +
     r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
     + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
+# npm writes the name with a leading underscore: //registry.npmjs.org/:_authToken=X in .npmrc. A
+# rule of its own that runs last (_redact_secrets): among the names above, its value could be the
+# command or the label of another secret ("_authToken: redis-cli -a SECRET"), and one shared match
+# would leave that secret visible. A variable or a template (${NPM_TOKEN}) in its place stays text.
+_UNDERSCORE_ASSIGNMENT = re.compile(_ASSIGNMENT.pattern.replace(_SECRET_NAME, "_" + _SECRET_NAME))
+_UNDERSCORE_HINT = re.compile(r"_[a-z][A-Za-z0-9]*[A-Z]")
+_ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
 # A label written with Markdown markup: **şifre:** V, **şifre**: V, __password:__ V,
 # `token`: `V`, ***parola***: V, ==api_key:== V. The marks that close the label stand
@@ -380,7 +387,8 @@ def _is_prose_token(match):
     """True when an assignment match is a bare token label that names a word, or a word after a
     colon that reaches eight characters only because its letters are decomposed (`değişti`), or
     a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
-    if match.group("value").strip("\\" + _VALUE_MARKS) == '[REDACTED]':
+    value = match.group("value").strip("\\" + _VALUE_MARKS)
+    if value == '[REDACTED]' or match.re is _UNDERSCORE_ASSIGNMENT and _is_template(value.rstrip('.,;:!?)')):
         return True
     if match.group("sep") != ":":
         return False
@@ -455,11 +463,12 @@ _EVM_PRIVATE_KEY = re.compile(
     r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
     r"""(?P<redact>(?:0x)?[0-9a-f]{64})(?![0-9a-z_])""")
 # A short password flag only names a password for its own tool: sshpass -p, the MySQL and MariaDB
-# clients' attached -pSECRET (a bare -p prompts), docker login -p and redis-cli -a. Elsewhere -p is a
-# port, a path or a profile, and a capital -P is the MySQL port. So only the tool's own arguments may
-# stand between its name and the flag: options with their values and a database, server or command
-# word. sshpass ends its options at the command it runs, so the -p of "sshpass -e ssh -p 2222" is a
-# port; a prose sentence or another command ("mysql için mkdir -pv") does not reach the flag either.
+# clients' attached -pSECRET (a bare -p prompts), docker login -p, redis-cli -a and the SQL Server
+# tools' -P. Elsewhere -p is a port, a path or a profile, and a capital -P is the MySQL port. So
+# only the tool's own arguments may stand between its name and the flag: options with their values
+# and a database, server or command word. sshpass ends its options at the command it runs, so the
+# -p of "sshpass -e ssh -p 2222" is a port; a prose sentence or another command ("mysql için mkdir
+# -pv") does not reach the flag either.
 # A line may go on after a backslash, in the JSON form too. Every argument is atomic and every count
 # is bounded, so the scan stays linear. Only the value is masked, as for curl -u, and
 # _is_flag_text() tells it from a placeholder, a port mapping and a word of prose.
@@ -474,6 +483,12 @@ def _own_options(flag, words, most=24):
             + "(?:" + _ARG_WORD + "){0,%d}){0,%d}?" % (words, most))
 
 
+# A quoted value ends where its shell word does; an unquoted one goes on over an escaped
+# separator or space and a quoted piece, so no tail is left visible.
+_FLAG_VALUE = (
+    r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
+    r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
+    r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
 _SHORT_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
     r"sshpass(?:\.exe)?(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
@@ -484,12 +499,14 @@ _SHORT_PASSWORD_FLAG = re.compile(
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))"
     r"|(?:docker|podman)(?:\.exe)?" + _own_options("-p", 1, 6) + _ARG_GAP + "login(?:" + _ARG_WORD + ")?"
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))(?:" + _ARG_GAP + ")?"
-    r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")"
-    # A quoted value ends where its shell word does; an unquoted one goes on over an escaped
-    # separator or space and a quoted piece, so no tail is left visible.
-    r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
-    r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
-    r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
+    r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")" + _FLAG_VALUE)
+# sqlcmd, osql and bcp (db.dbo.table out file); their lowercase -p prints statistics. A rule of its
+# own that runs last (_redact_secrets): its arguments may hold another tool's password, as in "osql
+# -E yerine mysql -pSECRET -P 3306", and one shared match would leave that password visible.
+_SQL_PASSWORD_FLAG = re.compile(
+    r"(?i)(?a:(?<![a-z0-9_-]))(?:(?:sqlcmd|osql)(?:\.exe)?"
+    r"|bcp(?:\.exe)?" + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
+    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola))(?:" + _ARG_GAP + ")?" + _FLAG_VALUE)
 # An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
 # the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
 # the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
@@ -505,7 +522,7 @@ _QUOTED_AUTHORIZATION = re.compile(
 _KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
                r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
-                    _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
+                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -1240,9 +1257,9 @@ def _match_span(pattern, text, match):
     if pattern is _CURL_USER or pattern is _CURL_PROXY:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
-    if pattern is _SHORT_PASSWORD_FLAG:
+    if pattern is _SHORT_PASSWORD_FLAG or pattern is _SQL_PASSWORD_FLAG:
         start, stop = match.span('redact')
-        return None if _is_flag_text(text[start:stop], text[start - 1] == 'p') else (start, stop)
+        return None if _is_flag_text(text[start:stop], text[start - 1] in 'pP') else (start, stop)
     if pattern is _QUOTED_AUTHORIZATION:
         value = match['redact'].split(None, 1)[1]
         return None if _is_placeholder(value) or _reads_as_prose(value) else match.span('redact')
@@ -1289,7 +1306,7 @@ def _sub_normalized(pattern, text, positions, status_source=None):
         span = _match_span(pattern, text, match)
         if span is None:
             continue
-        if pattern is _ASSIGNMENT and _is_prose_token(match):
+        if pattern in _ASSIGNMENTS and _is_prose_token(match):
             continue
         mstart, mstop = span
         start, stop = positions[mstart], positions[mstop - 1] + 1
@@ -1362,7 +1379,7 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
                          if not _is_status_line(result, m.start(), m.end())
                          and not _is_prose_token(m)]
                 result, matches = _restore_original(result, spans)
-            elif pattern is _ASSIGNMENT:
+            elif pattern in _ASSIGNMENTS:
                 kept = []
                 result, matches = pattern.subn(_keep_prose_token(kept), result)
                 matches -= len(kept)
@@ -1395,7 +1412,8 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     return _restore_original(text, spans, collect)
 
 
-def redact(text, state, *, preserve_status=False):
+def redact(text, state, *, preserve_status=False, late=True):
+    # late=False leaves out the two rules of 3.34.0 that run last on what the others left (_redact_secrets).
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     preserve_status = preserve_status and ': ' in text and '.' in text
@@ -1416,7 +1434,7 @@ def redact(text, state, *, preserve_status=False):
                                           provider_patterns=_PROVIDER_TOKEN_PATTERNS))
     literals = _custom_literals(state)
     if not early_curl and not provider_spans:
-        return _redact_secrets(text, literals, preserve_status, prepared=prepared)
+        return _redact_secrets(text, literals, preserve_status, prepared=prepared, late=late)
 
     # Run the existing sequence as well: earlier masks can shorten arguments or
     # cover more of a credential than the curl pattern. Merge in original coordinates.
@@ -1436,7 +1454,7 @@ def redact(text, state, *, preserve_status=False):
             positions = mapped
 
         previous = _redact_secrets(text, literals, preserve_status, collect,
-                                   prepared=prepared, provider_spans=provider_spans)
+                                   prepared=prepared, provider_spans=provider_spans, late=late)
         return previous, spans
 
     def covered_size(masks):
@@ -1469,7 +1487,7 @@ def redact(text, state, *, preserve_status=False):
     return result
 
 
-def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=()):
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True):
     result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
                             prepared=prepared, provider_spans=provider_spans)
     basic_spans = []
@@ -1510,6 +1528,18 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
                 result = result.replace(literal, '[REDACTED]')
         if matches:
             literal_probe = None
+        count += matches
+    if not late:
+        return result, count
+    probe = prepared[0] if prepared else text
+    lower, last = probe.lower(), []
+    if 'sqlcmd' in lower or 'osql' in lower or 'bcp' in lower:
+        last.append(_SQL_PASSWORD_FLAG)
+    if _UNDERSCORE_HINT.search(probe):
+        last.append(_UNDERSCORE_ASSIGNMENT)
+    if last:
+        # On what is left, so they cannot hide a match of the rules and the literals above.
+        result, matches = _redact(result, last, collect=collect, prepared=literal_probe)
         count += matches
     return result, count
 

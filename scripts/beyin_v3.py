@@ -301,8 +301,17 @@ def _resolve_state_path(pinned: Path) -> Path:
 
 
 def _foreign_windows_drive_state(raw: str) -> bool:
-    # Path("C:/") is spelled "C:" on POSIX.
-    return os.name != "nt" and bool(re.match(r"^[A-Za-z]:(?:$|[/\\])", raw))
+    # A drive, a \\server share or %LOCALAPPDATA%. Path("C:/") is spelled "C:" on POSIX.
+    return os.name != "nt" and bool(re.match(r"(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))", raw))
+
+
+def _relative_on_posix(pinned: Path) -> bool:
+    """A saved state is absolute. On POSIX a Windows path (`E:\\...`, `\\\\server\\...`, `%LOCALAPPDATA%\\...`) is not, and
+    would name a folder inside the working directory of whichever command reads it."""
+    try:
+        return os.name != "nt" and not Path(pinned).expanduser().is_absolute()
+    except RuntimeError:  # "~name" of an unknown user
+        return True
 
 
 # Complete standard layouts, rather than a generic /state/ or /local/ suffix.
@@ -325,12 +334,10 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
     raw = str(pinned)
-    if not raw.strip() or _foreign_windows_drive_state(raw):
+    if not raw.strip() or _relative_on_posix(pinned):
         return expected
     if _in_package_container(raw):
         try:
-            if os.name != "nt" and not Path(pinned).expanduser().is_absolute():
-                return expected
             resolved = _resolve_state_path(pinned)
             if _is_absolute_cross_platform(str(resolved)):
                 return resolved
@@ -431,6 +438,7 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     is only warned about on Windows: a POSIX symlink resolves the same for every
     process, so a relocated state behind one is not a split. The note writer's folder is
     named when this process may not list it (a sandboxed client, #1680): note writes fail there.
+    So is the state's markdown-journal, which new notes, tasks and receipts are written through.
     """
     windows = sys.platform == "win32" if windows is None else windows
     report = {"effective_state": str(state),
@@ -444,6 +452,13 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
             "note_folder_refused: this process may not open " + str(note_folder) + ", so note writes fail here. "
             "Beyin creates it for the owner's account only and a sandboxed client can run without that access. "
             "Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
+    journal = state / "markdown-journal"
+    if _listing_refusal(journal) is not None:
+        report["warnings"].append(
+            "journal_folder_refused: this process may not open " + str(journal) + ", so note-create, task-create, "
+            "task-update, receipt, observation approve and the receipt step of checkpoint fail here. sync runs, but "
+            "cannot finish a write left pending there. Do not widen the permissions: run the command outside the "
+            "sandbox or in a normal terminal.")
     config = vault / ".beyin-runtime.json"
     pinned = None
     if config.is_file():
@@ -456,15 +471,17 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
         report["pin_status"] = "present" if pinned else "unreadable"
     if pinned is None:
         return report
+    report["pinned_state"] = pinned
     try:
-        resolved = _resolve_state_path(pinned)
+        local_pin = Path(pinned).expanduser()
+        resolved = _resolve_state_path(pinned) if local_pin.is_absolute() else None
     except (OSError, ValueError, RuntimeError):
-        report.update(pinned_state=pinned, installed_at_pinned_state=False)
+        report["installed_at_pinned_state"] = False
         report["warnings"].append(
             "invalid_state_path: the pinned state root cannot be resolved on this machine; "
             "the local default is used. Reinstall here to bind lifecycle commands.")
         return report
-    if not Path(pinned).expanduser().is_absolute():
+    if resolved is None:
         report["warnings"].append(
             "pinned_state_not_absolute: the pinned state root is not an absolute path on this "
             "machine. The installer pins an absolute path, so this one was written by another OS "
@@ -474,11 +491,8 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     elif resolve_state(vault, Path(pinned)) != resolved:
         report['warnings'].append('foreign_default_state: the synced default state belongs to another user or OS; '
                                   'this machine uses its local default. Reinstall here to bind lifecycle commands.')
-    same = os.path.normcase(str(resolved)) == os.path.normcase(pinned)
-    report.update({"pinned_state": pinned, "pinned_resolves_here_to": str(resolved),
-                   "pinned_in_package_container": _in_package_container(pinned),
-                   "pin_resolves_elsewhere": not same,
-                   "installed_at_pinned_state": (resolved / "v3-install.json").is_file()})
+    # This advisory describes the pin text and does not require a local path.
+    report["pinned_in_package_container"] = _in_package_container(pinned)
     if report["pinned_in_package_container"]:
         report["warnings"].append(
             "pinned_in_package_container: the pinned state root runs through an MSIX package "
@@ -486,6 +500,11 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
             "identity and goes away when the package is reset or reinstalled under another "
             "identity. Moving the state to a plain local directory is the durable fix; "
             "see https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/UPDATE.md.")
+    if resolved is None:
+        return report
+    same = os.path.normcase(str(resolved)) == os.path.normcase(pinned)
+    report.update({"pinned_resolves_here_to": str(resolved), "pin_resolves_elsewhere": not same,
+                   "installed_at_pinned_state": (resolved / "v3-install.json").is_file()})
     if report["pin_resolves_elsewhere"] and windows:
         report["warnings"].append(
             "pin_resolves_elsewhere: this process resolves the pinned path to " + str(resolved) +
@@ -837,6 +856,9 @@ DAMAGED_REPAIRS = {
                          'klasorunden silebilirsiniz.'),
     'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
                         'klasorunden silebilirsiniz.'),
+    'release-preferences.json': ('State klasorundeki dosyayi duzeltin veya bir yedege tasiyin. Dosya yokken surum bildirimi '
+                                 'aciktir; kapali kalsin istiyorsaniz tasidiktan sonra beyin.py preferences '
+                                 '--update-notifications off calistirin.'),
     'receipt-gaps.json': 'Bir sonraki beyin.py sync bu dosyayi yeniden yazar; state klasorunden silebilirsiniz.',
     'v3-install.json': ('Kurulum kaydi okunamiyor; dosyayi state klasorunun yedeginden geri yukleyin. Yedek yoksa dosyayi '
                         'state klasorunden baska bir yere tasiyin ve kasadaki surumle ayni paketin install_v3.py '
@@ -2764,7 +2786,7 @@ def main(argv=None, return_result=False, outside_check=True):
         if not vault.is_dir():
             raise ValueError("--vault must be an existing directory")
         if args.state is not None and _foreign_windows_drive_state(str(args.state)):
-            raise ValueError("--state cannot be a Windows drive path on POSIX. Pass a local --state path.")
+            raise ValueError("--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.")
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
         if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
@@ -2999,7 +3021,19 @@ def main(argv=None, return_result=False, outside_check=True):
                 if marker is not None and (preferences._is_redirected_or_nonregular(marker) or marker.st_size != 0):
                     raise ValueError('receipt-notice.enabled must be an empty regular file')
             import beyin_v3_releases as releases
-            releases.preferences(state)  # read-only here: an invalid file refuses before anything is saved
+            release_notice = ''
+            try:
+                update_notifications = releases.preferences(state)
+            except (ValueError, OSError, RecursionError) as exc:
+                # Preference options default to None, False or an empty list. Zero
+                # and an empty string are explicit values for some settings.
+                if any(value is not None and value is not False and value != []
+                       for key, value in vars(args).items() if key not in ('command', 'vault', 'state', 'json')):
+                    raise releases.ReleaseError(
+                        'invalid_update_preferences: release-preferences.json in the runtime state is invalid; '
+                        'fix or remove it first') from exc
+                update_notifications = {'effective': False}
+                release_notice = 'release-preferences.json gecersiz; surum bildirimi kapali sayiliyor.'
             # Context-fill config (issue #685): machine-local in state/context-fill.json
             import beyin_v3_context_fill as context_fill
             fill_changes = {}
@@ -3134,10 +3168,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['client_context_notice'] = (f"Claude Code ve Codex oturumlarinda otomatik baglam {companion.client_budget('claude', widest)} "
                                                    'karakterde tutulur: Claude Code 10.000 karakteri, Codex yaklasik 10.000 bayti '
                                                    'asan hook baglamini dosyaya tasiyip modele yalniz bir onizleme gosterir.')
-            import beyin_v3_releases as releases
-            result['update_notifications'] = releases.preferences(state, None if args.update_notifications is None else args.update_notifications == 'on')
             if args.update_notifications is not None:
+                update_notifications = releases.preferences(state, args.update_notifications == 'on')
                 result['status'] = 'saved'
+            result['update_notifications'] = update_notifications
+            if release_notice:
+                result['update_notifications_notice'] = release_notice
             from beyin_v3_bridge import project_context_settings, save_project_context
             if args.project_context is not None:
                 save_project_context(state, args.project_context == 'on')
@@ -3345,6 +3381,10 @@ def main(argv=None, return_result=False, outside_check=True):
             if isinstance(last_sync, dict) and isinstance(last_sync.get("warnings"), list):
                 kept, withheld = engine.agent_sync_warnings(last_sync["warnings"])
                 if withheld:
+                    # The other side of the same warning: a property that hides nothing (`is_private: true`).
+                    last_sync["privacy_open_count"] = sum(
+                        "does not keep this note private" in str(w.get("reason")) for w in last_sync["warnings"]
+                        if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
             try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
@@ -3495,6 +3535,12 @@ def main(argv=None, return_result=False, outside_check=True):
                         'Automatic context injection is off.')
             import beyin_v3_releases as releases
             result['updates'] = releases.status(vault, state)
+            try:
+                releases.preferences(state)
+            except (ValueError, OSError, RecursionError) as exc:
+                name = 'release-preferences.json'
+                damaged.append(damaged_entry(name, 'state', exc, state / name))
+
             from beyin_v3_secrets import health as secret_filter_health
             result['secret_filter'] = secret_filter_health(state)
             result['secrets_redacted'] = result['secret_filter']['total']

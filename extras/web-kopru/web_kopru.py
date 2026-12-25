@@ -437,21 +437,56 @@ def _homepage_sources_allowed(
     """A workspace homepage shows values of other notes: each of those must be shareable too.
 
     The core decides on the index whether the page still stands for its sources (a value removed
-    from its source, another note at the old path, a retired source); then every source passes
-    this pack's own gates. Found by content, so the bytes exported are the bytes the core checked.
+    from its source, another note at the old path, a retired source) and whether it may leave this
+    machine; then every source passes this pack's own gates and must still hold the value shown.
+    Found by content, so the bytes exported are the bytes the core checked.
     """
     digest = hashlib.sha256(raw_bytes).hexdigest()
     try:
         store = core["beyin_v3"].MemoryStore(state_dir, vault, read_only=True, busy_timeout=2)
         pages, _ = store._eligible(records=[r for r in store._records() if r.get("source_sha256") == digest])
+        homepages = importlib.import_module("beyin_v3_homepages")  # loaded by the core for these pages
     except Exception:  # no index on this machine, a locked or an older one: nothing vouches for the values
         return False
-    names = {item["source"] for page in pages for item in page.get("homepage_dependencies", [])}
-    for name in names:
-        source = _safe_rel_md_path(vault, name)
-        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[0] is None:
+    for page in pages:
+        # The index can be stricter than the files: a source restricted there restricts the page.
+        if not core["beyin_v3_jev"].remote_allowed(page):
+            return False
+        notes = {}
+        for item in page.get("homepage_dependencies", []):
+            source = _safe_rel_md_path(vault, item["source"])
+            note = None if source is None else _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1]
+            if note is None:
+                return False
+            notes[item["source"]] = note
+        try:
+            for match in homepages.CELL.finditer(page["text"]):
+                binding = homepages._binding(match[1])
+                value = homepages._fact(notes[binding["source"]], binding["field"])
+                # An index-only refresh leaves the old value in the cell and in its comment.
+                if match[0] != homepages._cell(dict(binding, base=value), value):
+                    return False
+        except (KeyError, TypeError, ValueError):
             return False
     return bool(pages)
+
+
+def _receipt_sources_allowed(
+    vault: Path,
+    record: dict[str, object],
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    state_dir: Path,
+) -> bool:
+    """A receipt tells what was done in the notes it cites and is never edited: when one of them is made
+    private, untrusted or local later, the receipt stays on this machine as well."""
+    refs = record.get("refs")
+    for ref in refs if isinstance(refs, list) else []:
+        source = _safe_rel_md_path(vault, ref)
+        if source is not None and source.is_file() and _read_vault_note(
+                vault, source, policy, core, state_dir, [], [], [0])[1] is None:
+            return False
+    return True
 
 
 def _read_vault_note(
@@ -512,6 +547,10 @@ def _read_vault_note(
         skipped.append({"source": rel, "reason": "privacy_or_trust_blocked"})
         return None, None
 
+    if record.get("kind") == "receipt" and not _receipt_sources_allowed(vault, record, policy, core, state_dir):
+        skipped.append({"source": rel, "reason": "receipt_source_blocked"})
+        return None, None
+
     # v3.25.1 uzaktan paylaşım eşiği: sır örüntüsü taşıyan kaynak dışarı çıkmaz.
     _, secret_count = core["beyin_v3_secrets"].redact(text, state_dir)
     if secret_count > 0:
@@ -569,12 +608,16 @@ def _collect_open_tasks(
 
     entries.sort(key=lambda item: item[0], reverse=True)
     items: list[str] = []
+    left_out = 0
     for _, p in entries:
-        body, rec = _read_vault_note(vault, p, policy, core, state_dir, included, skipped, budget)
+        # Past the limit a task passes the same checks before it is counted: the number goes to a
+        # web model and must not tell that there are hidden tasks. Nothing of it is exported.
+        full = len(items) >= limit
+        body, rec = _read_vault_note(vault, p, policy, core, state_dir, included, skipped, [0] if full else budget)
         if body is None or rec is None:
             continue
         status_word = core["beyin_v3"]._status_word(rec)
-        if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES:
+        if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES | core["beyin_v3"].RETIRED_STATUSES:
             included.pop()
             continue
         # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a
@@ -606,9 +649,14 @@ def _collect_open_tasks(
             included.pop()
             skipped.append({"source": rel, "reason": "contains_secret"})
             continue
-        items.append(line_out)
-        if len(items) >= limit:
-            break
+        if full:
+            included.pop()
+            skipped.append({"source": rel, "reason": "task_limit"})
+            left_out += 1
+        else:
+            items.append(line_out)
+    if left_out:
+        items += ["", f"_Son değişen {limit} açık görev listelendi. Daha eski {left_out} açık görev bu özette yok._"]
     return items
 
 
@@ -762,17 +810,34 @@ def _unescape_docs_block(text: str) -> str:
 
 
 def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
-    line_field_re = re.compile(r"^(?:-[ \t]+)?(" + "|".join(NOTE_FIELDS) + r")[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
+    marker_re = re.compile(r"^([-*][ \t]+)?(?:" + "|".join(NOTE_FIELDS) + r")[ \t]*:", re.IGNORECASE | re.MULTILINE)
+    # A Markdown export may write bullets as `*`. They mark fields only in a block that opens with one and has
+    # more of them than `-` fields; elsewhere `* Proje: ...` is a list item.
+    markers = [marker[:1] for marker in marker_re.findall(block)]
+    bullet = "*" if markers[:1] == ["*"] and markers.count("*") > markers.count("-") else "-"
+    line_field_re = re.compile(
+        rf"^(?:{re.escape(bullet)}[ \t]+)?(" + "|".join(NOTE_FIELDS) + r")[ \t]*:[ \t]*(.*)$", re.IGNORECASE
+    )
     inline_field_re = re.compile(r"\s(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
     parsed: dict[str, object] = {}
     current_key: str | None = None
     seen_keys: set[str] = set()
     collapsed_line = False
+    lines = [
+        (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
+    ]
+    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith(bullet)}
 
-    for raw_line in block.splitlines():
-        m = line_field_re.match(raw_line.strip())
-        if m and not raw_line.startswith(("  ", "\t")):
-            key = m.group(1).lower()
+    for raw_line, m in lines:
+        key = m.group(1).lower() if m else ""
+        # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
+        # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
+        # Where every field carries a bullet, only a field before the lists that was already given is an item.
+        list_item = (
+            m and current_key in ("ozet", "kararlar") and m.group(0).startswith(bullet)
+            and (key in plain_keys or (key in ("tarih", "proje", "tur", "baslik") and (plain_keys or key in seen_keys)))
+        )
+        if m and not list_item:
             if key in seen_keys:
                 return None, "duplicate_field"
             seen_keys.add(key)

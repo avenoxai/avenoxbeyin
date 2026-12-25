@@ -281,12 +281,42 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['text'], 'Önce\n\nAd | Şehir | Rol\nAyşe |  | Müdür / Arşiv\n'
                                          'Çağrı | İzmir | Satış\n\nSonra')
 
+    def test_a_merged_cell_keeps_the_later_values_under_their_own_column(self):
+        def cell(text, span=None):
+            merged = f'<w:tcPr><w:gridSpan w:val="{span}"/></w:tcPr>' if span else ''
+            return f'<w:tc>{merged}<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>'
+        result = extract_docx(document(
+            '<w:tbl><w:tr>' + cell('2026 satışları', 4) + '</w:tr>'
+            '<w:tr>' + cell('Ürün') + cell('Ocak') + cell('Şubat') + cell('Mart') + '</w:tr>'
+            '<w:tr>' + cell('Elma') + cell('kapalı', 2) + cell('30') + '</w:tr>'
+            '<w:tr>' + cell('Armut') + cell('5', 'x') + cell('6', 0) + cell('7') + '</w:tr></w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'issues': [], 'text':
+                                  '2026 satışları\nÜrün | Ocak | Şubat | Mart\nElma | kapalı |  | 30\nArmut | 5 | 6 | 7'})
+
+    def test_a_row_that_starts_further_right_keeps_its_values_under_their_own_column(self):
+        def row(*texts, before=None):
+            skipped = f'<w:trPr><w:gridBefore w:val="{before}"/></w:trPr>' if before else ''
+            return '<w:tr>' + skipped + ''.join(f'<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>' for t in texts) + '</w:tr>'
+        result = extract_docx(document('<w:tbl>' + row('Ürün', 'Ocak', 'Şubat') + row('10', '20', before=1)
+                                       + row('Elma', '30', before='x') + '</w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'issues': [],
+                                  'text': 'Ürün | Ocak | Şubat\n | 10 | 20\nElma | 30'})
+
     def test_positional_tab_separates_text_like_a_tab(self):
         # Word writes an absolute-position tab (right-aligned page numbers, Ad<ptab>Tarih) as w:ptab.
         run = ('<w:r><w:t>Giriş</w:t><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>'
                '<w:t>3</w:t></w:r>')
         result = extract_docx(document(f'<w:p>{run}</w:p><w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>'))
         self.assertEqual(result, {'state': 'ready', 'text': 'Giriş\t3\n\nGiriş 3', 'issues': []})
+
+    def test_an_equation_left_out_of_the_text_is_reported(self):
+        # Word keeps an equation in m:oMath with m:t runs; the reader has no text form for fractions or powers.
+        math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        raw = document(f'<w:p><w:r><w:t xml:space="preserve">Sınır değer </w:t></w:r><m:oMath {math}><m:r><m:t>x&gt;5</m:t></m:r>'
+                       '</m:oMath><w:r><w:t xml:space="preserve"> olmalıdır.</w:t></w:r></w:p>')
+        result = extract_docx(raw)
+        self.assertEqual((result['state'], result['issues']), ('partial', ['unsupported_content']))
+        self.assertEqual(result['text'], 'Sınır değer  olmalıdır.')
 
     def test_whitespace_and_page_break_only_docx_reports_no_extractable_text(self):
         blank = document(

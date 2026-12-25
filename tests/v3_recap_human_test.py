@@ -584,9 +584,15 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         (vault / 'tasks/two.md').write_text(
             '---\nkind: task\ntitle: RETIRED MARKER\nstatus: superseded\n---\nOld task.\n',
             encoding='utf-8')
+        for name, indent in (('three', '    '), ('four', '\t')):
+            (vault / f'tasks/{name}.md').write_text(
+                f'---\nkind: task\ntitle: EXAMPLE {name}\nstatus: active\ndue_at: 2026-01-05\n---\n'
+                f'Şablonda şu satır olacak:\n\n{indent}status: done\n\nDaha yapılmadı.\n', encoding='utf-8')
         result = self._run_entry(vault, ['recap', '--human'], env)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = result.stdout.decode('utf-8')
+        self.assertIn('EXAMPLE three', output)
+        self.assertIn('EXAMPLE four', output)
         self.assertEqual(output.count('sıradaki adım'), 1, output)
         self.assertNotIn('BODY CLOSED MARKER', output)
         self.assertNotIn('RETIRED MARKER', output)

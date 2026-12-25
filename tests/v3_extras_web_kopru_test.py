@@ -184,6 +184,8 @@ class WebKopruPackTest(unittest.TestCase):
             "---\ntitle: Fatura odemesi\nstatus: open\n---\n# Notlar\nSon gun cuma.\n", encoding="utf-8")
         (self.vault / "tasks" / "bekleyen.md").write_text(
             "---\ndurum: bekliyor\n---\n# Onay Bekleyen\n", encoding="utf-8")
+        (self.vault / "tasks" / "arsiv.md").write_text(
+            "---\ndurum: Arşivlendi\n---\n# Emekli Gorev\n", encoding="utf-8")
         (self.vault / "tasks" / "sonra.md").write_text(
             "---\nstatus: open\n---\n~~~\n# yorum\n~~~\n# Gercek Baslik\n", encoding="utf-8")
         out = self.base / "out" / "BEYIN-OZET.md"
@@ -195,6 +197,44 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertIn("- [open] Acik Gorev (`tasks/t-open.md`)", lines)
         # The Turkish durum field is the task's status when status is missing, as the core reads it.
         self.assertIn("- [bekliyor] Onay Bekleyen (`tasks/bekleyen.md`)", lines)
+        self.assertNotIn("Emekli Gorev", "\n".join(lines))
+
+    def test_ozet_says_when_the_task_limit_left_files_out(self):
+        out = self.base / "out" / "BEYIN-OZET.md"
+        for i in range(1, 23):
+            task = self.vault / "tasks" / f"t-{i:02}.md"
+            task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
+            os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
+        # t-21, t-22 and the open task of the sample vault are older than the first 20.
+        left = {f"tasks/{name}.md" for name in ("t-21", "t-22", "t-open")}
+        info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
+        text = out.read_text(encoding="utf-8")
+        self.assertEqual(text.count("- [open] "), 20)
+        self.assertIn("Daha eski 3 açık görev bu özette yok.", text)
+        self.assertEqual({item["source"] for item in info["skipped"] if item["reason"] == "task_limit"}, left)
+        for name in left:
+            (self.vault / name).unlink()
+        info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
+        text = out.read_text(encoding="utf-8")
+        self.assertEqual(text.count("- [open] "), 20)
+        self.assertNotIn("Daha eski", text)
+        self.assertEqual(info["skipped"], [])
+
+    def test_ozet_never_counts_a_hidden_or_closed_task_past_the_limit(self):
+        out = self.base / "out" / "BEYIN-OZET.md"
+        for i in range(20):
+            task = self.vault / "tasks" / f"t-{i:02}.md"
+            task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
+            os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
+        (self.vault / "tasks" / "t-open.md").unlink()
+        ozet = lambda: json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
+        before = ozet()
+        for name, extra in (("gizli", "visibility: private\n"), ("yerel", "remote_allowed: false\n")):
+            (self.vault / "tasks" / f"{name}.md").write_text(f"---\nstatus: open\n{extra}---\n# {name}\n", encoding="utf-8")
+        info = ozet()
+        self.assertNotIn("Daha eski", out.read_text(encoding="utf-8"))
+        self.assertEqual({item["reason"] for item in info["skipped"]}, {"privacy_or_trust_blocked"})
+        self.assertEqual((info["chars"], info["included_count"]), (before["chars"], before["included_count"]))
 
     def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
         notes = {
@@ -319,7 +359,7 @@ class WebKopruPackTest(unittest.TestCase):
         out = self.base / "OZET.md"
 
         def summary(front="", rule=None, source=True, note="id: maas\n", fact="facts:\n  tutar: TUTAR_KANARYA\n",
-                    shown=page, sync=True):
+                    shown=page, sync=True, after=None):
             home.write_text(shown, encoding="utf-8")
             policy.unlink(missing_ok=True)
             if rule:
@@ -329,12 +369,25 @@ class WebKopruPackTest(unittest.TestCase):
                 maas.write_text("---\n" + note + front + fact + "---\nNot.\n", encoding="utf-8")
             if sync:
                 SyncEngine(self.vault, state).sync()
+            if after:
+                after(SyncEngine(self.vault, state))
             out.unlink(missing_ok=True)
             result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
                                   "--out", str(out), "--json")
             return out.read_text(encoding="utf-8"), json.loads(result.stdout)
 
+        def restrict_in_the_index(engine):
+            record, = [r for r in engine.store._records() if r["id"] == "maas"]
+            engine.store.update_task("maas", record["revision"], {"remote_allowed": False})
+
+        def new_value(engine, index_only=True):
+            maas.write_text(maas.read_text(encoding="utf-8").replace("TUTAR_KANARYA", "TUTAR_YENI"), encoding="utf-8")
+            engine.sync(index_only=index_only)
+
         self.assertIn("TUTAR_KANARYA", summary()[0])
+        text = summary(after=lambda engine: new_value(engine, index_only=False))[0]
+        self.assertIn("TUTAR_YENI", text)
+        self.assertNotIn("TUTAR_KANARYA", text)
         for case in (dict(front="visibility: private\n"), dict(front="trust: untrusted\n"),
                      dict(front="remote_allowed: false\n"), dict(rule={"local_only_files": ["projects/acme/maas.md"]}),
                      dict(source=False),
@@ -342,11 +395,32 @@ class WebKopruPackTest(unittest.TestCase):
                      dict(fact="facts:\n  baska: 1\n"), dict(note="id: yonlendirme\n"),
                      # Values pasted over their cells: the page is still a homepage.
                      dict(front="visibility: private\n", shown=re.sub(r"<!--.*?-->", "", page)),
-                     dict(front="visibility: private\n", sync=False)):
+                     dict(front="visibility: private\n", sync=False),
+                     # The index restricts the source although its file does not; the page still shows the old value.
+                     dict(after=restrict_in_the_index), dict(after=new_value)):
             with self.subTest(**case):
                 text, report = summary(**case)
                 self.assertNotIn("TUTAR_KANARYA", text)
                 self.assertIn("homepage_source_blocked", json.dumps(report))
+
+    def test_a_receipt_stays_out_once_a_note_it_cites_is_private(self):
+        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        from beyin_v3_sync import SyncEngine
+        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        note = self.vault / "knowledge" / "Karar.md"
+        note.write_text("Karar.\n", encoding="utf-8")
+        engine = SyncEngine(self.vault, state)
+        engine.sync()
+        source = engine.receipt("olay-1", "MAKBUZ_KANARYA karari verildi.", ["knowledge/Karar.md"], "claude")["source"]
+        cfg.write_text(json.dumps({"ek_notlar": [source]}), encoding="utf-8")
+        for front, shown in (("", True), ("---\nvisibility: private\n---\n", False), ("---\nremote_allowed: false\n---\n", False)):
+            with self.subTest(front=front):
+                note.write_text(front + "Karar.\n", encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
+                                      "--out", str(out), "--json")
+                self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), shown)
+                self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
 
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
@@ -448,6 +522,74 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(len(ml_notes), 1)
         self.assertEqual(ml_notes[0]["baslik"], "Yeni kararlar: taslak")
         self.assertEqual(ml_notes[0]["ozet"], ["Satir bir devam"])
+
+    def test_a_list_item_that_starts_with_a_field_name_stays_in_its_list(self):
+        def notes(block):
+            source = self.base / "madde.md"
+            source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
+            res = self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json")
+            return json.loads(res.stdout)["notes"]
+
+        # A seen field name (proje) and one that comes later (sonraki_adim), as Turkish list items.
+        found = notes("tarih: 2026-12-24\nproje: Sera\nbaslik: Vana seçimi\nozet:\n- İki teklif alındı\n"
+                      "- Proje: Sera ikinci aşamaya geçti\n- Sonraki_adim: ölçüm ekibi belirleyecek\nkararlar:\n"
+                      "- Tarih: teslim 5 Ocak\nsonraki_adim: Sipariş ver\n")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["proje"], "Sera")
+        self.assertEqual(found[0]["ozet"], ["İki teklif alındı", "Proje: Sera ikinci aşamaya geçti",
+                                             "Sonraki_adim: ölçüm ekibi belirleyecek"])
+        self.assertEqual(found[0]["kararlar"], ["Tarih: teslim 5 Ocak"])
+        self.assertEqual(found[0]["sonraki_adim"], "Sipariş ver")
+        # A block whose fields are bullets themselves is read as before.
+        found = notes("- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- Bir\n- sonraki_adim: Sipariş ver\n")
+        self.assertEqual((found[0]["proje"], found[0]["ozet"], found[0]["sonraki_adim"]), ("Sera", ["Bir"], "Sipariş ver"))
+        # A field given twice outside a list is still rejected.
+        self.assertEqual(notes("tarih: 2026-12-24\nproje: A\nozet:\n- Bir\nproje: B\n"), [])
+
+    def test_a_field_with_a_bullet_in_a_mixed_block_stays_a_field(self):
+        def note(block):
+            source = self.base / "karma.md"
+            source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
+            res = self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json")
+            return json.loads(res.stdout)["notes"][0]
+
+        # Only the first field, or every field before the lists, is written without a bullet.
+        for head in ("tarih: 2026-12-24\n- proje: Sera\n- ozet:\n", "tarih: 2026-12-24\nproje: Sera\nozet:\n"):
+            with self.subTest(head=head):
+                found = note(head + "- Bir\n- kararlar: Pirinç vana\n- sonraki_adim: Sipariş ver\n")
+                self.assertEqual((found["proje"], found["ozet"], found["kararlar"], found["sonraki_adim"]),
+                                 ("Sera", ["Bir"], ["Pirinç vana"], "Sipariş ver"))
+        # An item may be a bare field name, and an item never names the project of a note without one.
+        found = note("tarih: 2026-12-24\nozet:\n- Kararlar:\n- Proje: Sera ikinci aşamada\nkararlar:\n- Bir\n")
+        self.assertEqual((found["ozet"], found["kararlar"]), (["Kararlar:", "Proje: Sera ikinci aşamada"], ["Bir"]))
+        self.assertNotIn("proje", found)
+
+    def _notes_in(self, block):
+        source = self.base / "maddeli.md"
+        source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
+        return json.loads(self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json").stdout)["notes"]
+
+    def test_fields_written_as_star_bullets_are_read_as_fields(self):
+        head = "* tarih: 2026-12-24\n* proje: Sera\n* ozet:\n"
+        for items in ("  * Bir\n  * Proje: ikinci aşama\n", "* Bir\n* Proje: ikinci aşama\n", "- Bir\n- Proje: ikinci aşama\n"):
+            with self.subTest(items=items):
+                found = self._notes_in(head + items + "* sonraki_adim: Sipariş ver\n")
+                self.assertEqual([(n["tarih"], n["proje"], n["ozet"], n["sonraki_adim"]) for n in found],
+                                 [("2026-12-24", "Sera", ["Bir", "Proje: ikinci aşama"], "Sipariş ver")])
+        # Under fields without a star, a starred line stays a list item whatever it is called.
+        for mark in ("", "- "):
+            with self.subTest(mark=mark):
+                found = self._notes_in(f"{mark}proje: Sera\n{mark}ozet:\n* Kararlar: yarın\n* Tarih: 5 Ocak\n* Tur: iki\n")
+                self.assertEqual((found[0]["proje"], found[0]["ozet"]), ("Sera", ["Kararlar: yarın", "Tarih: 5 Ocak", "Tur: iki"]))
+
+    def test_an_item_named_like_a_given_field_does_not_drop_a_bulleted_note(self):
+        head = "- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- İki teklif alındı\n"
+        found = self._notes_in(head + "- Proje: Sera ikinci aşamaya geçti\n- kararlar:\n- Tarih: teslim 5 Ocak\n- sonraki_adim: Sipariş ver\n")
+        self.assertEqual([(n["tarih"], n["proje"], n["ozet"], n["kararlar"], n["sonraki_adim"]) for n in found],
+                         [("2026-12-24", "Sera", ["İki teklif alındı", "Proje: Sera ikinci aşamaya geçti"],
+                           ["Tarih: teslim 5 Ocak"], "Sipariş ver")])
+        # Two notes in one block are still rejected: the second must not end up under the first one's project.
+        self.assertEqual(self._notes_in(head + "- tarih: 2026-12-25\n- proje: Depo\n- ozet:\n- Raf alındı\n"), [])
 
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"

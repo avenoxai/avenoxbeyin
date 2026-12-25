@@ -1965,17 +1965,25 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
 
 def vtt_text(raw):
     """WebVTT to paragraphs that start with a timestamp roughly every 30 seconds; rolling duplicates removed."""
-    paragraphs, last, mark, stamp = [], None, -999, None
-    for line in raw.splitlines():
+    from html import unescape
+    paragraphs, last, mark, stamp, cue = [], None, -999, None, False
+    lines = raw.splitlines()
+    for line, following in zip(lines, lines[1:] + ['']):
+        cue = cue and line != ''  # only an empty line ends a cue; YouTube puts a line with one space inside
         line = line.strip()
         match = re.match(r'^(?:(\d+):)?(\d+):(\d+)[.,]\d+\s+-->', line)
         if match:
             hours, minutes, seconds = (int(part or 0) for part in match.groups())
-            stamp = hours * 3600 + minutes * 60 + seconds
+            stamp, cue = hours * 3600 + minutes * 60 + seconds, True
             continue
-        if not line or line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit() or '-->' in line:
+        # Cue numbers, comments and headers stand outside a cue; inside one, `1500` and `NOTER` are speech.
+        if not cue and (line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit()):
             continue
-        line = re.sub(r'<[^>]+>', '', line).strip()
+        # Without a clean empty line between cues the next number and timing look like speech: WebVTT
+        # allows no `-->` in cue text, and a number right above a timing line is that cue's number.
+        if '-->' in line or line.isdigit() and '-->' in following:
+            continue
+        line = unescape(re.sub(r'<[^>]+>', '', line)).replace('\xa0', ' ').strip()
         if not line or line == last:
             continue
         last = line
@@ -2361,7 +2369,7 @@ def _fetch_html(url, complete=False, budget=None):
                 if complete:
                     return None  # never compare headings from a truncated response
                 raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
-            return raw.decode(response.headers.get_content_charset() or 'utf-8', 'replace')
+            return raw.decode(response.headers.get_content_charset() or _meta_charset(raw), 'replace')
 
     def run():
         try:
@@ -2534,6 +2542,19 @@ def _completeness_check(html, markdown):
     return {}
 
 
+_ROW, _CELL = '\x1e', '\x1f'  # marks an HTML reader leaves at a table row and between its cells
+
+
+def _table_text(parts):
+    """The read text with every table row on one line, its cells as `a | b`, however the HTML is indented."""
+    lines = []
+    for row in ''.join(parts).split(_ROW):
+        cells = [cell.strip() for cell in row.split(_CELL)]
+        # A row with no text (a spacer, a grid filled in by a script) says nothing.
+        lines.append(row if len(cells) == 1 else ' | '.join(cells) if any(cells) else '')
+    return '\n'.join(lines)
+
+
 def via_stdlib(url):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text."""
     from html.parser import HTMLParser
@@ -2544,18 +2565,28 @@ def via_stdlib(url):
         def __init__(self):
             super().__init__()
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
+            self.row_open = False
 
         def handle_starttag(self, tag, attrs):
             if tag in self.skip:
                 self.depth += 1
             if tag == 'title':
                 self.in_title = True
-            if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'tr', 'div', 'section', 'article'):
+            if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
+            if tag == 'tr':
+                self.parts.append(_ROW)
+                self.row_open = False
+            elif tag in ('td', 'th') and not self.depth:
+                if self.row_open:
+                    self.parts.append(_CELL)  # between cells, as in DOCX tables
+                self.row_open = True
 
         def handle_endtag(self, tag):
             if tag in self.skip and self.depth:
                 self.depth -= 1
+            if tag == 'table':
+                self.parts.append(_ROW)
             if tag == 'title':
                 self.in_title = False
 
@@ -2570,7 +2601,7 @@ def via_stdlib(url):
         return None
     parser = Text()
     parser.feed(html)
-    text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', ''.join(parser.parts))).strip()
+    text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
 
 
@@ -13106,11 +13137,15 @@ def _agent_read_note(path, own=False, trust=None):
                     raise ValueError('Privacy metadata must have an unambiguous scalar value.')
                 metadata[key] = str(metadata[key]).strip().casefold().replace('\u0307', '')
         if (('remote_allowed' in metadata and metadata['remote_allowed'] not in ('true', 'yes', '1', 'on', 'evet')) or
-                metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'hassas', 'gizli') or
+                metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'private', 'high',
+                                                'hassas', 'gizli', 'özel', 'yüksek') or
                 metadata.get('kaynak_guveni') in ('blocked', 'engellendi', 'yasak')):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
-        if not own and (metadata.get('visibility') == 'private' or _agent_index_private(text)):
+        if not own and _agent_index_private(metadata, text):
             raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
+        if not own and (metadata.get('kind') in ('receipt', 'receipt-index') or '<!-- beyin-field:' in text):
+            # Written while the source was open; every other door asks the source again.
+            raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
             trust['untrusted'] = _agent_untrusted(metadata, text)
     return text
@@ -13166,15 +13201,19 @@ def _agent_untrusted(metadata, text):
         return False
 
 
-def _agent_index_private(text):
-    """True when sync indexes the note as private: `private: true`, `gizli: evet`, a private tag
-    or a case variant of `visibility` keep it out of hook context (#963), so out of this job too."""
-    from beyin_v3_sync import parse
+def _agent_index_private(metadata, text):
+    """True when the note stays out of hook context for its privacy, so out of this job too: a visibility
+    other than public and internal in the strict header or as sync reads it (`private: true`, `gizli: evet`,
+    a private tag, a case variant, #963), or a gate for which sync refuses the note (`visibility: gizli`,
+    `{"metadata": {"remote-allowed": false}}`)."""
+    from beyin_v3_sync import _PRIVACY_REFUSAL, parse
+    indexed = {}
     try:
-        metadata, _ = parse(text)
-    except (TypeError, ValueError, RecursionError):
-        return _agent_alias_private(text)
-    return metadata.get('visibility') == 'private'
+        indexed, _ = parse(text)
+    except (TypeError, ValueError, RecursionError) as exc:
+        if _PRIVACY_REFUSAL.match(str(exc)) or _agent_alias_private(text):
+            return True
+    return any(header.get('visibility', 'internal') not in ('public', 'internal') for header in (metadata, indexed))
 
 
 def _agent_alias_private(text):
@@ -13192,7 +13231,9 @@ def _agent_alias_private(text):
         entries = list(data.items()) if isinstance(data, dict) else []
     else:
         def scalar(raw):
-            raw = re.split(r'\s+#', raw.strip(), maxsplit=1)[0].strip()
+            raw = raw.strip()
+            listed = re.match(r'\[.*\]', raw)  # `[ev, #gizli]`: that # is a tag here, not a comment
+            raw = listed[0] if listed else re.split(r'\s+#', raw, maxsplit=1)[0].strip()
             if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
                 return raw[1:-1]
             return raw
@@ -13505,6 +13546,25 @@ def _web_charset(name):
     return 'utf-8'
 
 
+def _meta_charset(raw):
+    """The codec of an HTML body whose response header names none: utf-8 when the bytes are valid
+    utf-8, else the one its <meta> declares near the top, as older Turkish sites do (windows-1254).
+    A broken byte, or a letter cut at the size limit, leaves a utf-8 page mostly readable as utf-8;
+    in a page of another encoding most letters break, so such a page alone asks its <meta>.
+    """
+    try:
+        raw.decode('utf-8')
+        return 'utf-8'
+    except UnicodeDecodeError:
+        text = raw.decode('utf-8', 'replace')
+        if len(text) - len(text.encode('ascii', 'ignore')) > 2 * text.count('\ufffd'):
+            return 'utf-8'
+        head = re.sub(rb'<!--.*?-->', b'', raw[:4096], flags=re.S)
+        found = re.search(rb'<meta\b[^>]*?\bcharset\s*=\s*["\']?\s*([A-Za-z0-9._:-]+)', head, re.I)
+    codec = _web_charset(found.group(1).decode('ascii')) if found else 'utf-8'
+    return 'utf-8' if codec.startswith(('utf-16', 'utf-32')) else codec  # a readable <meta> rules them out
+
+
 def _agent_fetch_source(url):
     from html.parser import HTMLParser
     from urllib.parse import urljoin
@@ -13513,7 +13573,11 @@ def _agent_fetch_source(url):
     if mime and not (mime.startswith('text/') or mime in ('application/xhtml+xml', 'application/json', 'application/xml')):
         raise ValueError('This source is not text; use download for a media file.')
     charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
-    text = fetched['body'].decode(_web_charset(charset.group(1) if charset else 'utf-8'), 'replace')
+    if charset:
+        codec = _web_charset(charset.group(1))
+    else:
+        codec = _meta_charset(fetched['body']) if mime in ('', 'text/html', 'application/xhtml+xml') else 'utf-8'
+    text = fetched['body'].decode(codec, 'replace')
     if '\0' in text:
         raise ValueError('The source body is not plain text.')
 
@@ -13521,6 +13585,7 @@ def _agent_fetch_source(url):
         def __init__(self):
             super().__init__(convert_charrefs=True)
             self.skip, self.in_title, self.title, self.parts, self.links = 0, False, [], [], []
+            self.row_open = False
 
         def handle_starttag(self, tag, attrs):
             if tag in ('script', 'style', 'noscript', 'svg', 'math'):
@@ -13531,6 +13596,13 @@ def _agent_fetch_source(url):
                 return
             if tag in ('p', 'div', 'br', 'li', 'section', 'h1', 'h2', 'h3'):
                 self.parts.append('\n')
+            if tag == 'tr':
+                self.parts.append(_ROW)
+                self.row_open = False
+            elif tag in ('td', 'th'):
+                if self.row_open:
+                    self.parts.append(_CELL)  # between cells, as in DOCX tables
+                self.row_open = True
             attributes = dict(attrs)
             value = attributes.get('href') if tag == 'a' else attributes.get('src') if tag in ('audio', 'video', 'source') else None
             if tag == 'meta' and attributes.get('property', '').startswith(('og:audio', 'og:video')):
@@ -13546,6 +13618,8 @@ def _agent_fetch_source(url):
         def handle_endtag(self, tag):
             if tag in ('script', 'style', 'noscript', 'svg', 'math') and self.skip:
                 self.skip -= 1
+            if tag == 'table':
+                self.parts.append(_ROW)
             if tag == 'title':
                 self.in_title = False
 
@@ -13560,7 +13634,7 @@ def _agent_fetch_source(url):
         parsed = Plain()
         parsed.feed(text)
         title = ' '.join(''.join(parsed.title).split())[:500]
-        text, links = re.sub(r'[ \t]+', ' ', ''.join(parsed.parts)).strip(), parsed.links
+        text, links = re.sub(r'[ \t]+', ' ', _table_text(parsed.parts)).strip(), parsed.links
     text = text.encode('utf-8')[:_AGENT_NOTE_BYTES].decode('utf-8', 'ignore')
     return {'url': fetched['url'], 'title': title, 'text': text, 'links': links,
             'content_type': fetched['content_type'], 'source_trust': 'untrusted'}

@@ -125,6 +125,7 @@ def _records(path):
     with os.fdopen(os.open(path, flags), "rb") as stream:
         if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ValueError("Döküm okuma sırasında değişti.")
+        previous = None
         for number, line in enumerate(stream, 1):
             if not line.strip():
                 continue
@@ -132,6 +133,9 @@ def _records(path):
                 row = json.loads(line.decode("utf-8-sig"))
                 if not isinstance(row, dict):
                     raise ValueError
+                row, previous = ozet.sohbet_kaydi(row, previous)
+                if row is None:
+                    continue
                 role = row.get("type")
                 if role not in ("user", "assistant") or any(
                     row.get(k) for k in ("isMeta", "isCompactSummary", "isSidechain", "isSynthetic")
@@ -148,7 +152,7 @@ def _records(path):
             except (KeyError, TypeError, ValueError, RecursionError):
                 raise ValueError(f"Eksik veya bozuk döküm satırı ({number}). İz ilerletilmedi.") from None
             if text:
-                yield stamp, role, text, row.get("uuid") or number
+                yield stamp, role, text, row.get("uuid") or number, bool(row.get("kuyruk"))
         after = path.lstat()
         if not os.path.samestat(before, after) or (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
             raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
@@ -176,18 +180,22 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             links += 1
             continue
         session = _digest(key, file.name)[:20]
-        user, part = False, []
-        for ts, role, text, uid in _records(file):
+        user, marked, part = False, False, []
+        for ts, role, text, uid, queued in _records(file):
             if ts > now:
                 continue
             if ts <= start and role == "assistant":
                 continue
+            text = ozet.HATIRLATMA.sub("", text)  # not the person's words, and never part of the output
             safe = _mask(text)
+            if role == "user" and safe != "":
+                # A message added while the answer is being written belongs to the same turn and keeps its mark.
+                marked = queued and marked or safe is None and bool(ozet.KAYDETME.search(text))
             if not safe:
                 if safe is None and ts > start:
                     private += 1
                 continue
-            user |= role == "user"
+            user |= role == "user" and not marked
             if ts <= start:
                 continue
             at = ts.isoformat()
@@ -195,6 +203,9 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             if mid in deferred:
                 retained[mid] = dict(id=mid, session=session, at=at, role=role)
             if mid in seen or mid in fresh:
+                continue
+            if marked:  # The reply to a message the person marked can repeat what it said.
+                private += 1
                 continue
             fresh.add(mid)
             part.append(dict(id=mid, session=session, at=at, role=role, text=safe))
@@ -252,6 +263,11 @@ def preview(project, state, *, enabled=False, now=None, allow_large=False):
 KINDS = ("rule", "stale", "merge", "learning", "link", "open", "skill", "finding")
 
 
+def asked_again(messages):
+    """The person wrote these on three local days. Repeated wording is evidence for a skill, in one long session too."""
+    return len({_timestamp(m["at"]).astimezone().date() for m in messages if m["role"] == "user"}) >= 3
+
+
 def _label(raw, limit):
     if not isinstance(raw, str) or not 0 < len(raw) <= limit:
         raise ValueError("Kısa konu ve gerekçe gerekli.")
@@ -306,7 +322,8 @@ def _decisions(view, decisions, note_ids):
         if choice != "reject" and (
             (kind == "rule" and len(human) < 2)
             or (kind == "stale" and not (docs and human))
-            or (kind in ("link", "skill") and len(sessions) + len(docs) < 2)
+            or (kind in ("link", "skill") and len(sessions) + len(docs) < 2
+                and not (kind == "skill" and asked_again(refs[i] for i in ids if i in refs)))
             or (kind == "merge" and not (docs and len(set(ids)) >= 2))
             or not (human or docs)
         ):
