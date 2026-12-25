@@ -1259,6 +1259,14 @@ class CheckpointTest(unittest.TestCase):
                         live = threads.read_bytes().decode("utf-8").replace("\r\n", "\n")
                         self.assertIn(structure, live)
                         self.assertLess(live.index("- Birinci\n"), live.index("- İkinci\n"))
+                        if name == "comment":
+                            # Compaction never moves an update inside a comment (#2845): the step goes below it, whole.
+                            from beyin_v3_compact import plan
+                            self.assertGreater(live.index("- Birinci\n"), live.index(structure) + len(structure) - 1)
+                            moved = plan(live, "Threads.md", 1, "Arşivlenen metin: `x`")
+                            self.assertIn("- İkinci\n", moved["live"] if moved else live)
+                            self.assertIn(structure, moved["live"] if moved else live)
+                            continue
                         self.assertLess(live.index("- İkinci\n"), live.index(structure))
 
     def test_next_step_never_lands_inside_the_block_above_the_newest_update(self):
