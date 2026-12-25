@@ -2554,6 +2554,8 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
             exclude_components=(), include_components=(), rebind_state=False, restore_deleted=False):
     _reject_windows_drive_state(state)
+    vault = Path(vault).expanduser()
+    state = Path(state).expanduser()
     package = package_defaults()
     if package is not None:
         if version is not None and version != package['version']:
@@ -2692,6 +2694,9 @@ def main():
     os.umask(0o077)
     try:
         _reject_windows_drive_state(args.state)
+        args.vault = args.vault.expanduser()
+        if args.state is not None:
+            args.state = args.state.expanduser()
         # An explicit state path needs no CLI defaults during a regular install.
         if args.state is None or args.reconcile_hooks:
             spec = importlib.util.spec_from_file_location("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")
