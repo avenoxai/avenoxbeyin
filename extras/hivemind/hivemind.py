@@ -228,7 +228,7 @@ GIZLI = (
         # Etiket Markdown ile de yazılır: **Şifre:** V, - `token`: V
         r"(?i)" + GIZLI_ETIKET + r"[:=]\s*(?:[\"'`*_~]{1,6}\s*)?(?=\S*\d)\S{8,}")),
     ("anahtar ya da parola ataması", re.compile(  # tablo: | parola | V |; echo $TOKEN | sha256sum tablo değildir
-        r"(?i)\|[^|]{0,60}?" + GIZLI_ETIKET + r"\|\s*(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,}")),
+        r"(?i)\|[^|]{0,60}?" + GIZLI_ETIKET + r"\|\s*(?!(?:sha\d+|b2|md5)sum\b)(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,}")),
     ("kart numarası biçimi", re.compile(r"(?<!\d)(?:\d{4}([ .-])\d{4}\1\d{4}\1\d{2,4}|\d{4}[ .-]\d{6}[ .-]\d{5})(?!\d)")),
     ("IBAN biçimi", re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}")),
     ("uzun sayı dizisi", re.compile(r"(?<!\d)\d{11,}(?!\d)")),

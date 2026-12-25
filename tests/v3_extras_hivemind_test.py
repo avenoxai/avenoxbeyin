@@ -1498,7 +1498,8 @@ class HivemindPackTest(unittest.TestCase):
                                    "| parola | açıklama |\n| şifre | 2026-12-03 |\n| token | kısa1 |")
         # Token counts, dates and a shell pipe are not a password.
         self.draft(self.a, "plan", "**Token:** 1.250.000 harcandı\n- **Token**: **12.345.678**\ntoken: 1.250.000\n`token`: 2026-12-03'te yenilendi\n"
-                                   "**Tokenlar:** 200.000-300.000\necho -n \"$PASSWORD\" | sha256sum\necho $TOKEN | sha256sum | cut -c1-8")
+                                   "**Tokenlar:** 200.000-300.000\necho -n \"$PASSWORD\" | sha256sum\necho $TOKEN | sha256sum | cut -c1-8\n"
+                                   "cat liste.txt | grep token | sha256sum")
 
     def test_hyphenated_names_are_not_an_api_key(self):
         self.draft(self.a, "plan", "Not: task-management-dashboard.md\nDal: fix/disk-cleanup-weekly-job\nhelpdesk-ticket-automation-notes\n"
