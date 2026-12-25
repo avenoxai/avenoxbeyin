@@ -294,10 +294,21 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             return
         # This directory is owned by this feature; bound both lifetime and count. The prune runs
         # before the write, so it leaves room for this session's file: MAX_SESSIONS in all.
-        files = sorted((p for p in path.parent.glob('*.json') if not p.is_symlink() and p != path),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-        for candidate in files[MAX_SESSIONS - 1:]:
-            remove_file(candidate)
+        candidates = []
+        for entry in path.parent.glob('*.json'):
+            if entry == path:
+                continue
+            try:
+                if not entry.is_symlink():
+                    candidates.append((entry.stat().st_mtime, entry))
+            except OSError:
+                continue
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for _, candidate in candidates[MAX_SESSIONS - 1:]:
+            try:
+                remove_file(candidate)
+            except OSError:
+                pass
         write_file(path, json.dumps(value).encode('utf-8'), mode=0o600, durable=False)
     except (OSError, ValueError):
         # Prefer a miss to the earlier topic. If another turn has already
