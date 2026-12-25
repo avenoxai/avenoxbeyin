@@ -13,6 +13,7 @@ our own processes, not a general file-range API.
 from __future__ import annotations
 
 import contextlib
+import errno
 import subprocess
 import sys
 import time
@@ -33,7 +34,9 @@ if sys.platform == "win32":  # pragma: no cover - platform branch
         try:
             msvcrt.locking(handle.fileno(), mode, 1)
             return True
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
             return False
 
     def _release(handle: IO[Any]) -> None:
@@ -56,7 +59,9 @@ else:
         try:
             fcntl.flock(handle.fileno(), flags)
             return True
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
             return False
 
     def _release(handle: IO[Any]) -> None:
