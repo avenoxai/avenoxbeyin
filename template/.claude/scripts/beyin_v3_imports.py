@@ -211,11 +211,24 @@ def _definition(rel, head):
     if name.endswith('.json'):
         try:
             data = json.loads(head.decode('utf-8-sig'))
+            keys = set(data) if isinstance(data, dict) else set()
         except (ValueError, RecursionError):
-            data = None
-        keys = set(data) if isinstance(data, dict) else set()
+            if len(head) >= HEAD_BYTES:
+                for key in ('mcpServers', 'hooks', 'provides_hooks'):
+                    token = b'"' + key.encode('ascii') + b'"'
+                    start = head.find(token)
+                    while start >= 0:
+                        if head[start + len(token):].lstrip(b' \t\r\n').startswith(b':'):
+                            keys.add(key)
+                            break
+                        start = head.find(token, start + len(token))
     elif name in ('plugin.yaml', 'plugin.yml'):
-        keys = {row.partition(b':')[0].decode('ascii', 'replace') for row in head.splitlines() if row[:1].isalpha()}
+        for raw in head.splitlines():
+            row = raw.lstrip() if raw.lstrip(b' ')[:1] == b'\t' else raw
+            if row[:1].isalpha() or row[:1] in (b'"', b"'"):
+                key = row.partition(b':')[0].decode('utf-8', 'replace').strip().strip('"\'')
+                if key:
+                    keys.add(key)
     if 'mcpServers' in keys:
         return 'mcp_definition'
     return 'hook_definition' if keys & {'hooks', 'provides_hooks'} else None
@@ -317,7 +330,7 @@ def _review(source, name, vault):
             findings.append({'code': 'symlink', 'path': shown})
             continue
         if info and stat.S_ISDIR(info.st_mode):
-            if rel.name in VCS_DIRECTORIES:
+            if rel.name.lower() in VCS_DIRECTORIES:
                 findings.append({'code': 'vcs_directory', 'path': shown})
             continue
         own = hashlib.sha256()
