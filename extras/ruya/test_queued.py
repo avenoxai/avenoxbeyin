@@ -144,6 +144,25 @@ class Queued(unittest.TestCase):
                 decision, decision='accept', source_ids=ids)], enabled=True, confirmed=True, now=now)
             self.assertEqual(saved['decisions'][0]['decision'], 'accept')
 
+    def test_a_closed_copy_hides_only_its_own_message(self):
+        early = dict(type='user', timestamp='2026-12-23T11:00:00Z', sessionId='session', uuid='once', message=dict(content='devam et'))
+        mark = dict(type='user', timestamp='2026-12-23T11:30:00Z', sessionId='session', uuid='gizli', message=dict(content='[kaydetme] bak'))
+        q = {**self.queued('devam et'), 'uuid': 'kuyruk'}
+        u = dict(type='user', timestamp='2026-12-23T12:00:01Z', sessionId='session', uuid='satir', message=dict(content='devam et'))
+        with tempfile.TemporaryDirectory() as root, patch.object(ozet, 'motor', return_value=None):
+            root = Path(root).resolve()
+            (root / 'project').mkdir()
+            path, now = root / 'project/session.jsonl', datetime(2026, 12, 24, tzinfo=timezone.utc)
+            show = lambda: weekly.preview(root / 'project', root / 'state', enabled=True, now=now)
+            path.write_text(json.dumps(u) + '\n', encoding='utf-8')
+            weekly.close(root / 'project', root / 'state', show()['batch'], [], enabled=True, confirmed=True, now=now)
+            path.write_text(''.join(json.dumps(row) + '\n' for row in (early, mark, q, u)), encoding='utf-8')
+            self.assertEqual([m['at'][:16] for m in show()['messages']], ['2026-12-23T11:00'])
+
+    def test_a_copy_without_a_time_does_not_stop_the_review(self):
+        u = dict(type='user', timestamp=None, sessionId='session', message=dict(content='Kule çizimi'))
+        self.assertEqual(self.read([self.queued(), u], 'weekly'), ['Kule çizimi'])
+
 
 if __name__ == '__main__':
     unittest.main()
