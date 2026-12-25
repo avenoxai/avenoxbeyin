@@ -527,6 +527,23 @@ class DeletedManagedFilesTest(InstallerCase):
         self.installed(vault, state, '--uninstall')
         self.assertEqual({name: (vault / name).read_bytes().decode('utf-8') for name in own}, own)
 
+    def test_a_rollback_after_deleted_files_came_back_leaves_a_vault_that_starts(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        whole = tree(vault)
+        self.lose(vault, '.claude', '.beyin-runtime.json')
+        self.installed(vault, state, '--version', '3.0.1')
+        def cli(*args):
+            return subprocess.run([sys.executable, str(vault / 'beyin.py'), *args], capture_output=True, text=True,
+                                  encoding='utf-8', env=self.env, cwd=str(vault), timeout=600)
+        result = cli('rollback')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        managed = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+        now = tree(vault)
+        self.assertEqual({name: now.get(name) for name in managed}, {name: whole[name] for name in managed})
+        self.assertEqual(now['.beyin-version'].decode().strip(), '3.0.0')
+        self.assertEqual(cli('sync').returncode, 0)
+
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()
         self.installed(vault, state)

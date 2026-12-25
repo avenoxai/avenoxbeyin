@@ -1185,6 +1185,9 @@ def rollback(vault, state):
             skipped = unmanaged_hooks(vault)
         finally:
             sys.path.remove(directory)
+        earlier = next((decode(item['old']) for item in original['operations']
+                        if item['scope'] == 'state' and item['name'] == 'v3-install.json'), None)
+        earlier = json.loads(earlier).get('files', {}) if earlier else {}
         operations = []
         for item in original['operations']:
             if item['scope'] == 'vault' and item['name'] in skipped:
@@ -1208,6 +1211,12 @@ def rollback(vault, state):
                         raise
                     kept.append(item['name'])
                     continue
+            if item['scope'] == 'vault' and item['old'] is None and restore is None:
+                # The earlier release had installed this file and it was missing when the installer ran.
+                # Deleting it again would leave that release without its own files.
+                restore = decode(earlier.get(item['name'], {}).get('installed_content'))
+                if restore is not None:
+                    item = dict(item, old_mode=item.get('new_mode'))
             if skipped and restore and item['scope'] == 'state' and item['name'] == 'v3-install.json':
                 # A pre-parts uninstall must not claim the registrations we left to the user. The
                 # evidence a later `off` needs moves aside (retained_hooks, which an older release
