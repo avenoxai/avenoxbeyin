@@ -159,6 +159,9 @@ class FileLinkTest(WebSourceCase):
 
 class PageShapeTest(WebSourceCase):
     """Parts of a page the plain-HTTP text used to lose, and the furniture it still leaves out."""
+    STATE = '<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="x">'  # every ASP.NET WebForms page has it
+    PRIVACY = ('<p>Devam ederek Kullanım Koşulları’nı ve Kişisel Verilerin Korunması Aydınlatma Metni’ni okuduğunu kabul '
+               'edersin. Kişisel verilerin hizmeti sunmak ve geliştirmek için işlenir. Sorun yaşarsan destek ekibine yaz.</p>') * 2
 
     def text(self, html):
         self.page('/sayfa', '<html><head><title>Sayfa</title></head><body>' + html + '</body></html>')
@@ -168,12 +171,20 @@ class PageShapeTest(WebSourceCase):
     def test_a_page_inside_a_form_is_read(self):
         # ASP.NET WebForms wraps the whole body in one form; old pages leave a search form unclosed.
         options = '<select><option>Adana ili</option><option>Adıyaman ili</option></select>'
-        for name, html in (('aspnet', '<form id="aspnetForm" action="./Duyuru.aspx"><input type="hidden" value="x">' + options + BODY + '</form>'),
-                           ('unclosed', '<form action="/ara"><input name="q">' + BODY)):
+        search = '<form action="/ara"><label>Sitede ara</label><input name="q">'
+        comment = '<form><p>Yorum yaz</p><input type="email">' + self.PRIVACY + '</form>'
+        aspnet = '<form id="aspnetForm" action="./Duyuru.aspx">' + self.STATE
+        for name, html in (('aspnet', aspnet + options + BODY + '</form>'),
+                           ('aspnet, search form inside', aspnet + search + '</form>' + BODY + '</form>'),
+                           ('aspnet, newsletter in the footer', aspnet + BODY + '<footer><input type="email"></footer></form>'),
+                           ('article', '<form action="/kaydet"><article>' + BODY + '</article></form>'),
+                           ('unclosed', search + BODY), ('unclosed, comment form after it', search + BODY + comment)):
             with self.subTest(name=name):
                 text = self.text(html)
                 self.assertIn('herkese açık metni', text or '')
                 self.assertNotIn('Adana ili', text)
+                self.assertNotIn('Yorum yaz', text)
+                self.assertNotIn('Aydınlatma', text)
 
     def test_search_comment_and_login_forms_stay_out(self):
         search = '<form action="/ara"><label>Sitede ara</label><input name="q"><button>Bul</button></form>'
@@ -185,6 +196,35 @@ class PageShapeTest(WebSourceCase):
         self.assertIn('herkese açık metni', text)
         for part in ('Sitede ara', 'Bul', 'E-posta', 'Parola', 'Yorum yaz'):
             self.assertNotIn(part, text)
+
+    def test_a_login_consent_or_captcha_page_in_a_form_is_no_source(self):
+        # None of these has a password field, and each has more text than the 200 characters a page needs.
+        login = '<h1>Devam etmek için giriş yap</h1>%s' + self.PRIVACY + '<button>Kod gönder</button>'
+        fields = ('<input type="email" name="u">', '<input type=TEL>', '<input name="email">', '<input autocomplete="one-time-code">',
+                  '<input type="text" name="ctl00$Icerik$txtGiris" placeholder="Kullanıcı adı">', '<div data-sitekey="x"></div>')
+        shapes = [(field + tail, '<form action="/giris">' + state + login % field + tail)
+                  for field in fields for state, tail in (('', '</form>'), (self.STATE, '</form>'), ('', ''))]
+        shapes += [('consent', '<form class="consent"><h1>Devam etmeden önce</h1><p>Çerez kullanıyoruz.</p>' + self.PRIVACY
+                    + '<button>Tümünü kabul et</button></form>'),
+                   ('captcha', '<form id="challenge-form"><h1>Robot olmadığını doğrula</h1>' + self.PRIVACY + '</form>'),
+                   ('contact form of an empty shell', '<div id="root"></div><form><h3>Bize yaz</h3>' + self.PRIVACY + '</form>')]
+        for name, html in shapes:
+            with self.subTest(name=name):
+                self.page('/uye', '<html><title>Giriş yap</title>' + html + '</html>')
+                entry, _ = self.isle(SITE + '/uye')
+                self.assertEqual(entry['durum'], 'hata')
+                self.assertIn('Web Clipper ile sayfa acikken yakala', entry['not'])
+
+    def test_a_long_form_beside_the_article_stays_out(self):
+        article = '<article><h1>Haber</h1>' + BODY + '</article>'
+        brands = ''.join('<label><input type="checkbox">Marka %d</label> ' % number for number in range(60))
+        for name, html in (('comment', article + '<form><p>Yorum yaz</p>' + self.PRIVACY + '</form>'),
+                           ('filter', '<form action="/filtre">' + brands + '</form>' + article)):
+            with self.subTest(name=name):
+                text = self.text(html)
+                self.assertIn('herkese açık metni', text or '')
+                for part in ('Yorum yaz', 'Aydınlatma', 'Marka'):
+                    self.assertNotIn(part, text)
 
     def test_the_header_of_an_article_is_text_and_the_site_header_is_not(self):
         lead = '<header><h1>Köprü açıldı</h1><p>Köprü bugün trafiğe açıldı.</p></header>'

@@ -2553,6 +2553,11 @@ def _completeness_check(html, markdown):
     return {}
 
 
+# What a text box that asks who you are is called: ASP.NET writes most of them as type=text.
+_IDENTITY_FIELD = re.compile(r'mail|e-?posta|phone|telefon|gsm|user.?name|kullan[ıi]c[ıi]|kimlik|one-time|captcha|g[üu]venlik', re.I)
+_NO_TEXT_BOX = {'hidden', 'submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'search', 'file'}
+
+
 def via_stdlib(url, info=None):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text. `info`: see _fetch_html."""
     from html.parser import HTMLParser
@@ -2562,24 +2567,42 @@ def via_stdlib(url, info=None):
 
         def __init__(self):
             super().__init__()
-            self.parts, self.depth, self.title, self.in_title = [], 0, '', False
-            self.form, self.login = None, False  # where the open form starts in `parts`; it asks a password
+            self.parts, self.size, self.depth, self.title, self.in_title = [], 0, 0, '', False
+            self.forms = []  # each open form: [`parts` and `size` before it, it holds the page, it asks who you are]
             self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
 
-        def end_form(self):
-            """Search, comment and login forms stay out. A form can also hold the page: ASP.NET wraps the
-            whole body in one, and an old page may leave its search form open."""
-            if self.form is not None and (self.login or len(' '.join(''.join(self.parts[self.form:]).split())) <= 200):
-                del self.parts[self.form:]
-            self.form, self.login = None, False
+        def end_form(self, closed=True):
+            """Leave a form out unless something shows that it holds the page: the state field of ASP.NET, which
+            wraps the whole body in one form, an article or main inside it, or no end tag (an old search form).
+            Its length shows nothing, a login or consent page has a long privacy text. A form that asks for a
+            password, an e-mail address or a phone number stays out even then: the page may be the login page."""
+            start, size, page, asks = self.forms.pop()
+            if asks or closed and not page or self.size - size <= 200:
+                del self.parts[start:]
+                self.size = size
+
+        def form_field(self, field):
+            kind = (field.get('type') or '').lower()
+            if (field.get('name') or '').startswith('__VIEWSTATE'):
+                self.forms[-1][2] = True
+            elif kind == 'password':
+                self.forms[-1][3] = True
+            elif not self.depth:  # a newsletter box in the footer says nothing about the page
+                names = ' '.join(field.get(key) or '' for key in ('name', 'id', 'autocomplete', 'placeholder'))
+                if kind in ('email', 'tel') or kind not in _NO_TEXT_BOX and _IDENTITY_FIELD.search(names):
+                    self.forms[-1][3] = True
 
         def handle_starttag(self, tag, attrs):
             if tag == 'form':
-                self.form, self.login = len(self.parts), False
-            if tag == 'input' and (dict(attrs).get('type') or '').lower() == 'password':
-                self.login = True
+                self.forms.append([len(self.parts), self.size, False, False])
+            if self.forms and tag == 'input':
+                self.form_field(dict(attrs))
+            if self.forms and not self.depth and any(key == 'data-sitekey' for key, _ in attrs):
+                self.forms[-1][3] = True  # a captcha box: reCAPTCHA, hCaptcha or Turnstile
             if tag in ('article', 'main'):
                 self.regions += 1
+                if self.forms:
+                    self.forms[-1][2] = True
             if tag == 'header':
                 self.headers.append(not self.regions)  # an article's own header holds its title and lead
             if tag in self.skip or tag == 'header' and self.headers[-1]:
@@ -2590,7 +2613,7 @@ def via_stdlib(url, info=None):
                 self.parts.append('\n')
 
         def handle_endtag(self, tag):
-            if tag == 'form':
+            if tag == 'form' and self.forms:
                 self.end_form()
             if tag in ('article', 'main') and self.regions:
                 self.regions -= 1
@@ -2604,13 +2627,15 @@ def via_stdlib(url, info=None):
                 self.title += data
             elif not self.depth:
                 self.parts.append(data)
+                self.size += len(' '.join(data.split()))
 
     html = _fetch_html(url, budget=FETCH_BUDGET, info=info)
     if html is None:
         return None
     parser = Text()
     parser.feed(html)
-    parser.end_form()
+    while parser.forms:
+        parser.end_form(closed=False)
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', ''.join(parser.parts))).strip()
     return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
 
