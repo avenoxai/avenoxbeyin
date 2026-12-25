@@ -637,13 +637,15 @@ class Handler(BaseHTTPRequestHandler):
         """A top-level page load of the one-time launch link. The CLI hands the browser a private
         file that redirects here, and a page from file:// navigates cross-site; only the token
         opens a session, so this one navigation may come from any site."""
+        modes = self.headers.get_all('Sec-Fetch-Mode') or []
+        dests = self.headers.get_all('Sec-Fetch-Dest') or []
         return (url.path == '/' and 'token' in urllib.parse.parse_qs(url.query)
-                and (self.headers.get('Sec-Fetch-Mode') or '').strip().lower() == 'navigate'
-                and (self.headers.get('Sec-Fetch-Dest') or '').strip().lower() == 'document')
+                and len(modes) == 1 and modes[0].strip().lower() == 'navigate'
+                and len(dests) == 1 and dests[0].strip().lower() == 'document')
 
     def _cross_site(self):
-        site = self.headers.get('Sec-Fetch-Site')
-        return site is not None and site.strip().lower() not in ('same-origin', 'none')
+        sites = self.headers.get_all('Sec-Fetch-Site') or []
+        return any(site.strip().lower() not in ('same-origin', 'none') for site in sites)
 
     def _guard(self, launch=False):
         """Host, Origin and Sec-Fetch-Site must all name this listener; checked before anything else."""
@@ -651,8 +653,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(hosts) != 1 or hosts[0].strip().lower() not in self._authorities():
             self._fail(403, 'Bu sunucu yalnız kendi yerel adresinden kullanılabilir')
             return False
-        origin = self.headers.get('Origin')
-        if origin is not None and origin.strip().lower() not in {'http://' + a for a in self._authorities()}:
+        origins = self.headers.get_all('Origin') or []
+        if len(origins) > 1 or (origins and origins[0].strip().lower() not in {'http://' + a for a in self._authorities()}):
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
         if self._cross_site() and not launch:
@@ -796,7 +798,8 @@ class Handler(BaseHTTPRequestHandler):
         if body is None or not self._guard():
             return
         path = urllib.parse.urlsplit(self.path).path
-        if self._bearer() and self.headers.get('Origin') is None:
+        origins = self.headers.get_all('Origin') or []
+        if self._bearer() and not origins:
             if path == '/api/kapat':
                 self._json(200, {'durum': 'kapaniyor'})
                 self.server.stop_soon()
@@ -810,7 +813,7 @@ class Handler(BaseHTTPRequestHandler):
         if not session:
             self._fail(401, 'Oturum yok; beyin.py web ac ile yeniden aç')
             return
-        if self.headers.get('Origin') is None:
+        if len(origins) != 1:
             self._fail(403, 'Yazma isteği kaynak (Origin) başlığı taşımalı')
             return
         if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
