@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from typing import Any
 
 class TrialStopped(RuntimeError): pass
@@ -268,7 +269,7 @@ def validate_against_schema(data: Any, schema: dict[str, Any], path: str = "$") 
 
 
 def _normalize_text(text: str) -> str:
-    return _SPACE_RE.sub(" ", text.strip()).casefold()
+    return _SPACE_RE.sub(" ", unicodedata.normalize("NFC", text.strip())).casefold()
 
 
 def _text_hash(text: str) -> str:
