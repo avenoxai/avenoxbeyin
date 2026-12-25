@@ -1883,6 +1883,8 @@ def _prompt_defuddle_approval(state):
     if state is None:
         return False
     try:
+        if sys.stderr and hasattr(sys.stderr, 'reconfigure'):
+            sys.stderr.reconfigure(errors='replace')
         # Never consume piped/agent input or wait for an open pipe. Saved consent still
         # permits headless use; the first approval requires a person's terminal.
         if sys.stdin is None or not sys.stdin.isatty():
@@ -16093,5 +16095,7 @@ if __name__ == '__main__':
         raise SystemExit(main())
     except ValueError as exc:
         if sys.stderr:
+            if hasattr(sys.stderr, 'reconfigure'):
+                sys.stderr.reconfigure(errors='replace')
             print(str(exc), file=sys.stderr)
         raise SystemExit(1)
