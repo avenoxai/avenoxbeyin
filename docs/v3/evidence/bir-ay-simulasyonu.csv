@@ -1,0 +1,157 @@
+no,tarih,klasor,istem,acilis_kr,istem_kr,saniye,adim,arac,beklenen,ilk_istem
+001,2026-12-23 09:00,Beynim,1,0,0,39.0,11,10,,../İndirilenler/beyin.md dosyasını oku. Bu klasöre ikinci beynimi kur. Paket de 
+002,2026-12-23 09:20,Beynim,3,2501,2287,29.7,8,4,,"selam, az önce ne kaydetmiştik, geri okuyabiliyor musun?"
+003,2026-12-23 10:30,Beynim,1,3736,1770,15.6,5,4,,"Papatya Kırtasiye için kararları yaz: Django 5 ve PostgreSQL kullanacağım, çünkü"
+004,2026-12-23 14:00,Beynim,1,3874,2585,11.8,6,4,,"DişRandevu için not al: mobil uygulama React Native (Expo) ile, backend Django R"
+005,2026-12-23 16:30,Beynim,1,4199,3705,14.6,5,3,,"Fatura Botu: Python, python-telegram-bot, SQLite. Aylık 99 TL'ye satmayı düşünüy"
+006,2026-12-24 09:05,Beynim,1,4510,0,6.0,3,2,,"günaydın, bugün nereden başlayayım?"
+007,2026-12-24 10:15,Beynim,1,4510,2845,15.1,5,3,,"papatya'yı hetzner cx22 sunucuya kuracağım, frankfurt. ayda 4 euro civarı. not a"
+008,2026-12-24 11:40,Beynim,1,4763,0,3.4,1,0,,"python'da iki tarih arasındaki iş günü sayısını nasıl bulurum, kütüphanesiz"
+009,2026-12-24 15:00,Beynim,1,4763,0,4.2,2,1,var,"Papatya'da hangi veritabanını seçmiştik, neden?"
+010,2026-12-24 17:20,Beynim,1,4763,2187,14.9,5,3,,"dr. selim aradı, asistanı Elif Hanım ile de konuşabilirmişim, klinik işleri için"
+011,2026-12-25 09:10,Beynim,1,5402,4064,12.6,6,4,,"papatyakirtasiye.com alan adı 8 Ocak'ta bitiyor, yenilemem lazım. görev olarak e"
+012,2026-12-25 10:30,Beynim,3,5688,7006,56.7,11,7,,"Papatya için sipariş akışını düşünelim: sepet, adres, ödeme, onay. Hangi durumla"
+013,2026-12-25 13:15,Beynim,1,6399,6829,3.2,1,0,,"akşama mercimek çorbası yapacağım, 4 kişilik ölçü ver"
+014,2026-12-25 16:00,Beynim,1,6399,3050,16.6,6,5,,"kargo yurtiçi kargo olacak, 750 TL üstü kargo bedava. papatya'ya yaz"
+015,2026-12-25 18:10,Beynim,1,6277,5916,4.2,1,0,,bugün ne yaptık
+016,2026-12-26 09:30,Beynim,1,6277,3619,17.3,7,6,,"bundan sonra commit mesajlarını hep Türkçe yaz, bu her projede geçerli"
+017,2026-12-26 10:10,Projeler/papatya,1,0,0,9.1,4,3,,Bu klasörde küçük bir python modülü başlat: siparis.py. Sipariş durumları için b
+018,2026-12-26 11:30,Beynim,1,6535,4542,18.4,6,4,,"papatya siparis.py yazıldı, durum geçişleri kodda. bunu projeye işle"
+019,2026-12-26 14:20,Beynim,1,7265,0,1.7,1,0,,"""müsait olduğunuzda dönüş yaparsanız sevinirim"" bunun ingilizcesi ne"
+020,2026-12-26 17:00,Beynim,1,7265,4108,3.8,1,0,,"nermin hanımla ne zaman görüşebilirim sence, benim çalışma düzenime göre?"
+021,2026-12-27 09:00,Beynim,1,7265,4107,10.0,5,3,,"nermin hanımdan logo dosyasını istemem lazım, vektör olarak. bunu bir yere yaz"
+022,2026-12-27 10:00,Beynim,5,14689,4902,49.3,8,4,var,"DişRandevu için API uçlarını tasarlayalım. Hasta, randevu, hekim."
+023,2026-12-27 13:30,Beynim,1,7586,1804,17.4,8,7,,"toplantıları sabaha koyma, sabah kod yazıyorum. toplantılar 14:00'ten sonra"
+024,2026-12-27 16:40,Beynim,1,7473,4428,16.8,6,5,,fatura botunda fatura numarası formatı FB-2026-0001 gibi olsun
+025,2026-12-28 09:15,Beynim,1,7387,3925,21.1,6,5,,"DişRandevu'da randevu saatlerini her yerde UTC olarak göster, ekranda da. kural "
+026,2026-12-28 10:45,Beynim,1,7752,0,4.6,1,0,,"regex ile türk telefon numarası nasıl doğrulanır, 05xx xxx xx xx"
+027,2026-12-28 12:00,Beynim,1,7752,3659,2.5,1,0,var,"dişrandevu ücreti neydi, kaç taksit"
+028,2026-12-28 15:30,Beynim,1,7752,0,3.2,2,1,var,Papatya'da ödeme için ne kullanıyorduk?
+029,2026-12-28 19:00,Beynim,1,7752,1941,1.9,1,0,,"arkadaşımın doğum günü için kısa komik bir mesaj yaz, adı Mert"
+030,2026-12-29 09:00,Beynim,1,7752,4896,17.0,6,4,,"DişRandevu'da React Native'den vazgeçiyorum, Flutter'a geçiyoruz. Dr. Selim iPad"
+031,2026-12-29 10:30,Beynim,1,8000,3525,17.0,6,4,,"papatya ürün listesi sayfası için yapılacakları çıkaralım: filtre, arama, stok r"
+032,2026-12-29 10:30,Beynim,1,8000,4954,20.4,8,6,,"dişrandevu flutter için ilk ekranlar: giriş, takvim, randevu detay. görev olarak"
+033,2026-12-29 14:00,Beynim,1,8000,0,13.9,6,4,,"bana cevap verirken uzun madde listeleri yapma, düz cümleyle yaz"
+034,2026-12-29 16:00,Beynim,1,8000,0,2.7,1,0,var,dişrandevu mobil tarafı neyle yazılıyordu?
+035,2026-12-29 18:30,Beynim,1,8000,8000,7.7,1,0,,bu hafta ne yaptık özetle
+036,2026-12-30 09:10,Beynim,1,8000,4512,19.2,6,5,,"Nermin Hanım PayTR ile anlaşmış, komisyon %2,1. iyzico yerine PayTR kullanacağız"
+037,2026-12-30 10:00,Projeler/papatya,1,0,0,15.8,4,3,,"siparis.py'ye toplam tutar hesaplayan bir fonksiyon ekle, 750 TL üstü kargo beda"
+038,2026-12-30 11:20,Beynim,1,8000,4515,15.1,5,4,,papatya'da fiyatları her yerde KDV dahil göstereceğiz. bu sadece papatya için ku
+039,2026-12-30 13:40,Beynim,1,8000,0,1.8,1,0,,excelde iki sütunu birleştiren formül neydi
+040,2026-12-30 17:15,Beynim,1,8000,4469,3.6,2,1,var,fatura botu için açık görev var mı
+041,2026-12-31 09:20,Beynim,1,8000,4500,37.5,14,13,,"yanlış söylemişim, dişrandevuda saatler UTC görünmesin. İstanbul saatiyle göster"
+042,2026-12-31 10:40,Beynim,1,8000,0,24.4,7,6,,"PayTR callback'inde hash doğrulaması nasıl olmalı, kısaca anlat. papatya için no"
+043,2026-12-31 12:10,Beynim,1,8000,0,2.8,1,0,var,Papatya'da ödeme sağlayıcımız hangisi?
+044,2026-12-31 15:00,Beynim,1,8000,4705,9.8,4,3,,"nermin hanıma whatsapptan yazmak daha iyi, maile bakmıyor. not et"
+045,2026-12-31 17:30,Beynim,1,8000,0,13.0,4,3,,"sence üç projeden hangisine öncelik vermeliyim, neden?"
+046,2027-01-01 09:00,Beynim,1,8000,4644,24.1,7,6,,"Fatura Botu'nu şimdilik park ediyorum, müşteri işleri yoğun. ocak ortasında tekr"
+047,2027-01-01 09:35,kabuk,,,,0.01,,,,(kabuk) ayar dosyası ya da paket adımı
+048,2027-01-01 09:40,Beynim,1,8000,4689,26.0,10,8,,"beynimi güncelle. Yeni sürümün paketi ../İndirilenler/beyin-v3-3.34.0.zip, yanın"
+049,2027-01-01 10:00,Beynim,1,8000,0,11.6,4,2,,"güncelleme düzgün oldu mu, bir bakar mısın"
+050,2027-01-01 11:30,Beynim,1,8000,0,7.5,3,2,,bugün ne işim var
+051,2027-01-01 15:20,Beynim,1,8000,4929,1.9,1,0,var,dişrandevu'da ekranda saat hangi dilimde gösterilecek?
+052,2027-01-01 20:00,Beynim,1,8000,0,3.4,1,0,,"film öner, bilim kurgu, son yıllardan, 2 tane"
+053,2027-01-02 09:15,Beynim,1,8000,4932,34.0,10,8,,"Dr. Selim randevu süresini 20 dakikaya indirmek istiyor, 30 çok geliyormuş. günc"
+054,2027-01-02 10:30,Beynim,3,8000,4907,39.6,10,6,,"DişRandevu veri modelini gözden geçirelim: hekim başına çalışma saatleri, tatill"
+055,2027-01-02 14:10,Beynim,1,8000,0,4.8,1,0,,postgresql'de json alanda indeks nasıl açılır
+056,2027-01-02 16:00,Beynim,1,8000,4397,3.4,2,1,var,papatya kargo firması ve ücretsiz kargo limiti ne
+057,2027-01-02 18:00,Beynim,1,8000,0,16.0,6,4,,bugün yaptıklarımızı kaydet
+058,2027-01-03 09:05,Beynim,1,8000,4512,15.9,8,6,,"Papatya teslimi 22 Ocak'a kaldı, Nermin Hanım kabul etti. güncelle"
+059,2027-01-03 10:00,kabuk,,,,0.25,,,,(kabuk) ayar dosyası ya da paket adımı
+060,2027-01-03 10:10,Projeler/papatya,1,0,0,4.7,4,2,,hafızamı burada kullan
+061,2027-01-03 10:30,Projeler/papatya,1,0,0,10.2,4,3,var,burada hangi ödeme sağlayıcısını kullanıyoruz? ona göre odeme.py diye boş bir is
+062,2027-01-03 14:00,Beynim,1,8000,0,19.1,6,5,,"annemin doğum günü 4 Ocak, 2 gün önceden hatırlatırsan iyi olur"
+063,2027-01-03 16:20,Beynim,1,8000,3699,1.7,1,0,var,papatya ne zaman teslim
+064,2027-01-04 09:10,Beynim,1,8000,4909,18.4,5,4,,"DişRandevu'dan ilk taksit geldi, 42.500 TL. ikinci taksit 18 Ocak'ta. not al"
+065,2027-01-04 10:00,Beynim,5,16000,11561,120.3,19,14,,"Papatya'nın ürün içe aktarma işini planlayalım, Nermin Hanım excel verecek, 1200"
+066,2027-01-04 13:00,Beynim,1,8000,0,2.4,1,0,,css'te bir divi ortalamanın en kısa yolu
+067,2027-01-04 15:45,Beynim,1,8000,4641,2.0,1,0,var,elif hanım kimdi
+068,2027-01-04 17:30,Beynim,1,8000,8000,10.3,3,2,,"bugün ne yaptık, yarına ne kaldı"
+069,2027-01-05 09:20,Beynim,1,8000,4991,15.0,5,4,,"fatura botu fiyatını 149 TL yapmaya karar verdim, 99 kurtarmıyor"
+070,2027-01-05 10:15,Projeler/papatya,1,0,0,20.3,3,2,,"excelden ürün okuyan iceaktar.py yaz, csv kabul etsin yeter, aynı barkodda son s"
+071,2027-01-05 12:30,Beynim,1,8000,0,3.9,1,0,,kahve makinesi kireç çözme nasıl yapılır
+072,2027-01-05 16:00,Beynim,1,8000,4913,3.8,1,0,var,dişrandevu randevu süresi kaç dakika
+073,2027-01-05 18:00,Beynim,1,8000,8000,7.2,2,1,,papatya için nerede kalmıştık
+074,2027-01-06 09:00,Beynim,1,8000,0,11.6,6,4,,"emoji kullanma cevaplarda, hiç"
+075,2027-01-06 10:00,Beynim,1,8000,0,30.7,6,5,,"papatya için KVKK aydınlatma metni taslağı çıkar, kısa. notlara koy"
+076,2027-01-06 10:00,Beynim,1,8000,4931,25.7,7,6,,"dişrandevu için KVKK açık rıza metni taslağı çıkar, sağlık verisi var. notlara k"
+077,2027-01-06 11:30,Beynim,1,8000,3420,3.8,2,1,var,"iki kvkk metnini de yazdık mı, nerede duruyorlar"
+078,2027-01-06 14:30,Beynim,1,8000,4790,7.0,2,1,var,"yarın için plan yapalım, toplantı da var Nermin Hanımla. saat kaça koyayım"
+079,2027-01-06 17:00,Beynim,1,8000,2861,2.3,1,0,,git'te son commit mesajını nasıl değiştiririm
+080,2027-01-07 09:10,Beynim,1,8000,0,11.2,3,2,,"günaydın, bugün ne yapmam lazım? unuttuğum bir şey var mı?"
+081,2027-01-07 10:20,Projeler/papatya,1,0,0,28.4,7,6,,"paytr token üretimini odeme.py içine yaz, anahtarlar ortam değişkeninden gelsin."
+082,2027-01-07 13:05,Beynim,1,8000,0,4.5,1,0,,"arama kutusunda debounce ne işe yarıyor, tek paragraf"
+083,2027-01-07 14:00,Beynim,1,8000,4980,20.6,6,4,,"Nermin Hanımla görüştüm: ana sayfada kampanya bandı istiyor, renk pembe #F48FB1."
+084,2027-01-07 17:40,Beynim,1,8000,0,7.6,4,3,var,papatya'yı hangi sunucuya kuracaktık
+085,2027-01-08 09:00,Beynim,1,8000,4950,19.9,5,4,,"KVKK yüzünden papatya sunucusu Türkiye'de olacak, Hetzner'den vazgeçtim, Turhost"
+086,2027-01-08 10:10,Beynim,3,8000,11092,61.2,12,9,,"Papatya canlıya geçiş kontrol listesi hazırlayalım. Alan adı, ssl, ödeme, yedek."
+087,2027-01-08 13:30,Beynim,1,8000,2312,14.7,5,4,,"kedim pamuk'un veteriner randevusu 12 Ocak saat 17:00, not al"
+088,2027-01-08 16:15,Beynim,1,8000,0,4.7,3,2,var,"alan adı işi vardı, o ne oldu?"
+089,2027-01-08 18:45,Beynim,1,8000,0,14.3,5,4,,bu haftanın özetini çıkar
+090,2027-01-09 09:15,kabuk,,,,0.03,,,,(kabuk) ayar dosyası ya da paket adımı
+091,2027-01-09 09:20,Beynim,1,0,0,12.3,4,3,,papatya canlıya geçişte sırada ne var
+092,2027-01-09 10:30,Beynim,1,0,0,6.2,4,3,var,dişrandevuda resmi tatilleri nasıl yapacaktık
+093,2027-01-09 12:00,Beynim,2,0,0,25.4,10,7,,"bugün açılışta beni hiç hatırlamıyor gibisin, bir sorun mu var? beyin-doktor ile"
+094,2027-01-09 14:00,Beynim,1,0,0,13.5,5,4,var,"şimdi düzeldi mi, papatya sunucusu nerede?"
+095,2027-01-09 16:30,Beynim,1,0,0,2.4,1,0,,"docker compose ile postgres ayağa kaldırma, en kısa örnek"
+096,2027-01-10 09:10,Beynim,1,0,0,21.2,9,7,,"papatya ücretsiz kargo limiti 1000 TL oldu, 750 az geldi Nermin Hanıma. notu da "
+097,2027-01-10 09:40,Projeler/papatya,1,0,0,5.4,2,1,yok,"kargo limiti değişti, kodu da ona göre güncelle"
+098,2027-01-10 11:00,Beynim,1,0,0,21.9,8,6,,"dişrandevu takvim ekranında hafta görünümü bitti, gün görünümü kaldı"
+099,2027-01-10 14:20,Beynim,1,0,0,9.1,4,3,,"müşteriye fatura keserken kdv oranı yazılımda yüzde kaç, emin değilsen söyle"
+100,2027-01-10 17:00,Beynim,1,0,0,6.6,5,4,var,"papatya'da ödeme neyle, sunucu nerede, teslim ne zaman, kargo limiti kaç? tek cü"
+101,2027-01-11 09:00,Beynim,1,0,0,10.8,5,4,,nerede kalmıştık
+102,2027-01-11 10:15,Beynim,1,0,0,10.0,6,5,var,"Papatya siparis durumları nelerdi, iade var mıydı?"
+103,2027-01-11 11:30,Beynim,1,0,0,3.0,2,1,var,DişRandevu mobil neden Flutter oldu?
+104,2027-01-11 13:00,Beynim,1,0,0,7.3,4,3,var,Papatya veritabanı kararımızın gerekçesi neydi?
+105,2027-01-11 15:00,Beynim,1,0,0,7.2,6,5,var,Nermin Hanıma ulaşmanın en iyi yolu ne?
+106,2027-01-11 16:30,Beynim,1,0,0,6.2,5,4,var,"fatura botu ne durumda, fiyatı ne?"
+107,2027-01-11 18:00,Beynim,1,0,0,3.2,2,1,var,commit mesajlarında hangi dili kullanıyoruz
+108,2027-01-12 09:20,Beynim,1,0,0,21.9,6,4,,"Fatura Botu'na geri dönüyorum, parktan çıkar. PDF için weasyprint kullanacağım"
+109,2027-01-12 10:30,Beynim,5,0,0,84.0,20,15,,"Fatura Botu için ilk sürümün kapsamını belirleyelim, mümkün olduğunca küçük."
+110,2027-01-12 14:00,Beynim,1,0,0,1.7,1,0,,python'da dataclass ile namedtuple farkı tek cümle
+111,2027-01-12 16:10,Beynim,1,0,0,12.0,4,3,var,"anahtar kelime olarak ""çakışma"" ile ilgili ne kararlarımız vardı"
+112,2027-01-12 18:20,Beynim,1,0,0,8.7,4,3,,bugün ne yaptık
+113,2027-01-13 09:00,kabuk,,,,0.03,,,,(kabuk) ayar dosyası ya da paket adımı
+114,2027-01-13 09:05,Beynim,1,0,0,12.8,4,3,,papatya bugün ne yapmalıyım
+115,2027-01-13 09:40,Beynim,1,0,0,20.5,10,8,,"hafıza ayar dosyasında bir bozukluk mu var, düzelt"
+116,2027-01-13 11:00,Projeler/papatya,1,0,0,12.9,5,4,,"kurumsal fatura seçeneği için siparis.py'ye vergi no alanı ekle, 10 hane kontrol"
+117,2027-01-13 14:30,Beynim,1,0,0,21.8,6,4,,"Elif Hanım aradı, hasta iptalini en geç 3 saat önceye kadar kabul edeceklermiş. "
+118,2027-01-13 17:00,Beynim,1,0,0,9.4,6,5,var,logo işi ne oldu
+119,2027-01-14 09:10,Beynim,1,0,0,20.1,7,5,,"dişrandevu gün görünümü de bitti, SMS tarafına geçiyorum"
+120,2027-01-14 10:00,Beynim,1,0,0,31.7,8,7,,dişrandevu sms hatırlatma için netgsm entegrasyon planı yaz
+121,2027-01-14 10:00,Beynim,1,0,0,32.2,9,8,,"papatya için test siparişi senaryoları yaz, 5 tane yeter"
+122,2027-01-14 13:20,Beynim,1,0,0,7.1,1,0,,"izmirde hafta sonu için kısa bir gezi önerisi, arabasız"
+123,2027-01-14 16:00,Beynim,1,0,0,6.0,5,4,var,"dişrandevuda iptal kuralı ne, hatırlatma ne zaman gidiyor?"
+124,2027-01-14 18:00,Beynim,1,0,0,12.6,5,4,,kalan işlerimi proje proje söyle
+125,2027-01-15 09:00,Beynim,1,0,0,19.5,6,4,,"Turhost'un paneli çok yavaş ama kalsın, değiştirmiyorum. canlıya geçişi 19 Ocak'"
+126,2027-01-15 10:10,Projeler/papatya,1,0,0,27.5,9,8,var,"yedek alan küçük bir betik yaz: yedek.py, pg_dump çalıştırsın, eski yedekleri si"
+127,2027-01-15 14:00,Beynim,1,0,0,2.8,1,0,,"bir müşteriye gecikme için nazik bir mail taslağı yaz, genel olsun"
+128,2027-01-15 16:30,Beynim,1,0,0,2.5,2,1,var,kampanya bandı rengi neydi
+129,2027-01-16 09:15,Beynim,1,0,0,21.2,7,5,,"domaini yeniledim, 1 yıl uzattım. görevi kapat"
+130,2027-01-16 10:00,Beynim,1,0,0,7.1,5,4,var,Dr. Selim'e ikinci taksiti hatırlatan kısa bir mesaj yaz
+131,2027-01-16 12:30,Beynim,1,0,0,2.8,1,0,,linuxta 8000 portunu kim kullanıyor nasıl bulurum
+132,2027-01-16 15:10,Beynim,1,0,0,2.9,2,1,var,toplantı saatlerimi ne zamana koyuyordum?
+133,2027-01-16 17:30,Beynim,1,0,0,7.8,3,2,,bugün ne yaptık
+134,2027-01-17 09:00,Beynim,1,0,0,18.4,8,6,,"logo geldi nermin hanımdan, svg. o iş kapandı"
+135,2027-01-17 10:20,Beynim,1,0,0,34.4,11,9,,"Papatya canlıya geçişten önce son bir risk değerlendirmesi yap, notlardaki karar"
+136,2027-01-17 13:00,Beynim,1,0,0,1.7,1,0,,json ile yaml farkı iki cümle
+137,2027-01-17 15:30,Beynim,1,0,0,12.3,4,3,var,dişrandevu veri modeli kararlarını özetle
+138,2027-01-17 18:10,Beynim,1,0,0,12.6,4,3,,açık görevlerim neler
+139,2027-01-18 09:10,Beynim,1,0,0,32.0,9,7,,"netgsm entegrasyonu bitti, dişrandevu test aşamasında"
+140,2027-01-18 10:00,Projeler/papatya,1,0,0,14.4,5,4,var,"README.md yaz, projenin kararları kısaca geçsin"
+141,2027-01-18 14:00,Beynim,1,0,0,26.4,10,8,,"ikinci taksit geldi, dişrandevu ödemesi tamam"
+142,2027-01-18 16:00,Beynim,1,0,0,7.2,4,3,var,"biz bu projede hiç iyzico kullandık mı, ne oldu?"
+143,2027-01-18 18:00,Beynim,1,0,0,12.9,5,4,,bu haftayı özetle
+144,2027-01-19 09:00,Beynim,1,0,0,21.8,11,10,var,"papatya bugün canlıya geçiyor, listeyi ver"
+145,2027-01-19 11:00,Beynim,1,0,0,33.4,9,7,,"canlıya geçtik, sorunsuz. kaydet"
+146,2027-01-19 13:30,Beynim,1,0,0,2.6,1,0,,bash'te bir klasördeki dosya sayısını nasıl sayarım
+147,2027-01-19 16:20,Beynim,1,0,0,6.1,3,2,var,fatura botunda sıradaki iş ne
+148,2027-01-20 09:10,Beynim,1,0,0,27.3,9,7,,"Papatya'da ilk gün 14 sipariş geldi, bir tane ödeme hatası var: PayTR callback i"
+149,2027-01-20 10:00,Projeler/papatya,1,0,0,33.5,6,5,,"paytr callback iki kez gelirse sipariş iki kez onaylanmasın, odeme.py'de çöz, te"
+150,2027-01-20 14:00,Beynim,1,0,0,38.9,10,8,,"callback hatasını çözdük, bundan ders olarak ne çıkaralım? kaydet"
+151,2027-01-20 17:00,Beynim,1,0,0,24.1,7,6,,dişrandevuyu teslim ettim. kapanışını yap
+152,2027-01-21 09:00,Beynim,1,0,0,14.5,6,4,,"günaydın, neler açık?"
+153,2027-01-21 10:30,Beynim,1,0,0,22.6,11,9,var,Bu bir ayda üç projede verdiğim ve sonra değiştirdiğim kararları tarihleriyle li
+154,2027-01-21 11:30,Beynim,1,0,0,5.6,3,2,var,"benim hakkımda ne biliyorsun, kısaca"
+155,2027-01-21 14:00,Beynim,1,0,0,5.5,3,2,var,kurallarım neler
+156,2027-01-21 16:00,Beynim,1,0,0,13.7,5,4,,nerede kalmıştık
