@@ -392,6 +392,15 @@ class TurkishLocativeKiTest(VaultTestCase):
             with self.subTest(word=word):
                 self.assertFalse(_tokens(word) & _tokens(root))
 
+    def test_a_case_ending_after_ki_reaches_the_same_root(self):
+        # "çekmecedeki" lost its ending and "çekmecedekini" did not, so the two met no more.
+        from beyin_v3 import _tokens
+        for word in ('çekmecedeki', 'mutfaktaki', 'telefondaki', 'buzdolabındaki'):
+            for ending in ('ni', 'ne', 'nin', 'nde', 'nden', 'ler', 'leri'):
+                with self.subTest(word=word + ending):
+                    self.assertEqual(_tokens(word + ending), _tokens(word))
+        self.assertFalse(_tokens('sendekini') & _tokens('send'))
+
     def test_a_root_in_on_survives_the_locative(self):
         for passages in (True, False):
             self.store.STRICT_PASSAGES = passages

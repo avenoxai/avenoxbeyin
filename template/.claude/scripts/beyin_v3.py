@@ -1189,7 +1189,8 @@ _VOICELESS = frozenset("cfhkpst")
 # simulasyon+dan. The words that do end in o are listed in _O_ROOTS: radyonun, videonda.
 _SUFFIXES = (
     # -ki follows a locative (telefondaki, klinikteki); the locative itself peels in the next pass.
-    ("ki", 4, "locative"),
+    # Its accusative and dative go in one step: çekmecedekini would stop at "cekmecedek".
+    ("ki", 4, "locative"), ("kini", 4, "locative"), ("kine", 4, "locative"),
     # Verb endings (#430) peel only after l or n, which cover passive/reflexive forms:
     # kurulmali, kurulmasin, kurulur, kurulmus and kuruldu all reach "kurul". This is a
     # conservative spelling heuristic, not a voice classifier.
