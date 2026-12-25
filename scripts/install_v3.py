@@ -1582,6 +1582,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                           for name, content in restore.items()]
             operations.append({"scope": "state", "name": "v3-install.json",
                                "old": encode(manifest_path.read_bytes()), "new": None})
+            # Last: a rerun without --state finds the stopped uninstall's journal through it.
+            operations.sort(key=lambda item: item["name"] == ".beyin-runtime.json")
             journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
                        "result": result, "skill_mirrors": sorted({link.relative_to(vault).as_posix()
                                                                 for link in aliases.values()}),

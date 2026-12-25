@@ -69,6 +69,26 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertFalse((self.vault / 'beyin.py').exists())
         self.assertEqual(self.ok(*installer), {'status': 'uninstalled', 'restored': 0})
 
+    def test_a_stopped_uninstall_is_finished_by_the_same_command(self):
+        self.env.update(isolated_env(self.base / 'home'))
+        self.install()
+        script = self.base / 'stop.py'
+        script.write_text("import pathlib, runpy, sys\nreal = pathlib.Path.unlink\n"
+                          "def unlink(path, *args, **kwargs):\n"
+                          "    if path.name == 'AGENTS.md': raise PermissionError('in use')\n"
+                          "    return real(path, *args, **kwargs)\n"
+                          "pathlib.Path.unlink = unlink\nsys.argv = sys.argv[1:]\n"
+                          "sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))\n"
+                          "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding='utf-8')
+        installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
+        self.assertEqual(self.run_cli(script, *installer).returncode, 1)
+        self.assertTrue((self.state / 'update-journal.json').exists())
+        finished = self.ok(*installer)
+        self.assertTrue(finished.get('resumed'), finished)
+        self.assertEqual([name for name in ('AGENTS.md', 'beyin.py', '.beyin-runtime.json')
+                          if (self.vault / name).exists()], [])
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
     def test_uninstalling_a_copy_keeps_the_record_of_the_original(self):
         self.env.update(isolated_env(self.base / 'home'))
         self.install()
