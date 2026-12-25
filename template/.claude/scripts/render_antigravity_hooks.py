@@ -106,6 +106,14 @@ def main() -> int:
         default="windows" if os.name == "nt" else "posix",
     )
     args = parser.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            if sys.stdout.isatty():
+                sys.stdout.reconfigure(errors="backslashreplace")
+            else:
+                sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (OSError, ValueError):
+            pass
     print(write(args.vault, args.platform))
     return 0
 
