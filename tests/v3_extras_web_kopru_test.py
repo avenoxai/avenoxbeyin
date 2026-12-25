@@ -605,6 +605,27 @@ class WebKopruPackTest(unittest.TestCase):
         # Two notes in one block are still rejected: the second must not end up under the first one's project.
         self.assertEqual(self._notes_in(head + "- tarih: 2026-12-25\n- proje: Depo\n- ozet:\n- Raf alındı\n"), [])
 
+    def test_a_block_given_again_after_a_cut_off_answer_is_read(self):
+        found = self._notes_in("tarih: 2026-12-24\nproje: Sera\nozet:\n- İki tek\n\nYanıt kesildi, yeniden:\n\n"
+                               "[BEYIN-NOTU]\ntarih: 2026-12-24\nproje: Sera\nozet:\n- İki teklif alındı\n")
+        self.assertEqual([(n["proje"], n["ozet"]) for n in found], [("Sera", ["İki teklif alındı"])])
+        # A line of the text that only begins with the mark cuts nothing off.
+        for head in ("tarih: 2026-12-24\nproje: Sera\ntur: karar\nbaslik: Şablon\n", "tarih: 2026-12-24\nproje: Sera\n"):
+            found = self._notes_in(head + "ozet:\n- Şablon düzeltildi\n[BEYIN-NOTU] bloğu artık tek satır olabilir.\nkararlar:\n- a\n")
+            self.assertEqual([(n["proje"], n["ozet"], n["kararlar"]) for n in found],
+                             [("Sera", ["Şablon düzeltildi [BEYIN-NOTU] bloğu artık tek satır olabilir."], ["a"])])
+
+    def test_a_block_inside_a_list_step_or_a_quote_is_read(self):
+        lines = ("[BEYIN-NOTU]", "tarih: 2026-12-24", "proje: Sera", "ozet:", "- İki teklif - biri pahalı", "- Proje: ikinci aşama",
+                 "sonraki_adim: Sipariş ver", "[/BEYIN-NOTU]")
+        source = self.base / "icerde.md"
+        for mark in ("   ", "> "):
+            with self.subTest(mark=mark):
+                source.write_text("1. Kopyala:\n\n" + "".join(mark + line + "\n" for line in lines), encoding="utf-8")
+                found = json.loads(self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json").stdout)["notes"]
+                self.assertEqual([(n["tarih"], n["proje"], n["ozet"], n["sonraki_adim"]) for n in found],
+                                 [("2026-12-24", "Sera", ["İki teklif - biri pahalı", "Proje: ikinci aşama"], "Sipariş ver")])
+
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"
         state.mkdir()

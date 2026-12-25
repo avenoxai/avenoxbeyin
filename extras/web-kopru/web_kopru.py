@@ -18,6 +18,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import textwrap
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -906,6 +907,28 @@ def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
     return parsed
 
 
+def _own_block(whole: str) -> str:
+    """The fields of a block that was given again after a cut-off answer, or that stands in a list step or a quote."""
+    # Only a mark alone on its line, or with a field after it, starts a block: `[BEYIN-NOTU] bloğu ...` is text.
+    names = "|".join(NOTE_FIELDS).replace("_", r"\\?_")
+    text = re.split(rf"(?im)^[ \t>]*\\?\[BEYIN-NOTU\\?\](?=[ \t]*(?:$|(?:{names})[ \t]*:))", whole[: whole.rindex("[/")])[-1]
+    text = text.removesuffix("\\")
+    first, _, rest = text.partition("\n")
+    if first.strip() or not rest:
+        return text
+    if all(line.lstrip().startswith(">") for line in rest.split("\n") if line.strip()):
+        rest = re.sub(r"(?m)^[ \t]*> ?", "", rest)
+    return textwrap.dedent(rest)
+
+
+def _parse_block(block: str) -> tuple[dict[str, object] | None, bool]:
+    """The note, and whether its fields stand on lines of their own."""
+    parsed, status = _parse_multiline_block(block)
+    if parsed is None and status != "duplicate_field":
+        return _parse_singleline_docs_block(block), False
+    return parsed, parsed is not None
+
+
 def parse_beyin_notu_blocks(
     raw_text: str,
     source_name: str,
@@ -917,19 +940,19 @@ def parse_beyin_notu_blocks(
     notes: list[dict[str, object]] = []
     redacted_total = 0
 
-    for match in block_re.finditer(norm):
-        raw_block = match.group(1).strip()
-        is_escaped = match.group(0).startswith(r"\[")
-        block = _unescape_docs_block(raw_block) if is_escaped else raw_block
-        if secrets_mod is not None:
-            block, c = secrets_mod.redact(block, state_dir or Path.cwd())
-            redacted_total += c
+    def plain(raw_block: str, is_escaped: bool) -> tuple[str, int]:
+        block = _unescape_docs_block(raw_block.strip()) if is_escaped else raw_block.strip()
+        return (block, 0) if secrets_mod is None else secrets_mod.redact(block, state_dir or Path.cwd())
 
-        parsed, status = _parse_multiline_block(block)
-        if status == "duplicate_field":
-            continue
-        if parsed is None:
-            parsed = _parse_singleline_docs_block(block)
+    for match in block_re.finditer(norm):
+        block, c = plain(match.group(1), match.group(0).startswith(r"\["))
+        parsed, own_lines = _parse_block(block)
+        if not own_lines:
+            own, own_c = plain(_own_block(match.group(0)), match.group(0).rpartition("[/")[0].endswith("\\"))
+            again, own_lines = _parse_block(own) if own != block else (None, False)
+            if again and (parsed is None or own_lines and parsed.keys() <= again.keys()):
+                parsed, c = again, own_c
+        redacted_total += c
         if parsed is None:
             continue
         parsed["kaynak"] = source_name
