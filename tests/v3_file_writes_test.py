@@ -480,6 +480,24 @@ def learning_candidates(state, vault, busy):
 
 
 @place()
+def mutation_queue(state, vault, busy):
+    import beyin_v3_mutation as module
+    module._save_all_mutations(state, [{'a': 1}])
+    busy()
+    module._save_all_mutations(state, [{'a': 2}])
+    return state / module.MUTATION_QUEUE_FILE
+
+
+@place()
+def note_idempotency(state, vault, busy):
+    import beyin_v3_notes as module
+    module._save_idempotency(vault / 'kayit.json', {'a': 1}, 'x')
+    busy()
+    module._save_idempotency(vault / 'kayit.json', {'a': 2}, 'x')
+    return vault / 'kayit.json'
+
+
+@place()
 def usage_gap(state, vault, busy):
     import beyin_v3_usage as module
     (state / module.DATABASE).write_bytes(b'sentetik, bir veritabani degil')

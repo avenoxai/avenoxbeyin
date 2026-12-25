@@ -383,11 +383,11 @@ print(json.dumps(result))
     def test_view_claim_while_preparing_write_is_rechecked_before_replace(self):
         source = 'daily/2026-10-19.md'
         path = self.write(source)
-        original = notes.tempfile.mkstemp
+        original = tempfile.mkstemp
         def prepare(*args, **kwargs):
             self.track_view(source)
             return original(*args, **kwargs)
-        with patch.object(notes.tempfile, 'mkstemp', side_effect=prepare), \
+        with patch.object(tempfile, 'mkstemp', side_effect=prepare), \
                 patch.object(self.engine, 'sync') as refresh, \
                 patch.object(os, 'replace', wraps=os.replace) as replace:
             with self.assertRaisesRegex(ValueError, 'managed source'):
