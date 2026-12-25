@@ -947,7 +947,8 @@ class SourceSyncTest(unittest.TestCase):
         expected = dict(original, status='waiting', revision=revision + 1)
         rendered = source.read_bytes().decode('utf-8')
         self.assertEqual(json.loads(rendered.split('---', 2)[1]), expected)
-        self.assertEqual(source.read_bytes(), self.module.render(expected, body).encode('utf-8'))
+        header = self.module.render(expected, '').replace('\n', newline)
+        self.assertEqual(source.read_bytes(), (header + body).encode('utf-8'))
         self.assertEqual(self.module.parse(rendered), (expected, body))
         for key, value in expected.items():
             self.assertEqual(updated[key], value)
