@@ -81,13 +81,18 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
         self.assertEqual(full['conflicts'], [], full)
         self.assertEqual(full['warnings'], [], full)
 
-    def rename_linked_note(self):
+    def rename_linked_note(self, crlf=False):
         """Two receipts link notes/a.md; the person renames it in Obsidian, which updates the links."""
         (self.vault / 'notes/b.md').write_text('# Other source\n', encoding='utf-8')
         summary = 'Seeds listed in [[a]], [[notes/a#Synthetic source|the list]] and [here](notes/a.md).'
         for event_id, ref in (('cites-the-note', 'notes/a.md'), ('links-the-note', 'notes/b.md')):
             created = self.cli('receipt', '--harness', 'claude', payload={
                 'event_id': event_id, 'summary': summary, 'refs': [ref]})
+        if crlf:  # Git for Windows checks the receipts out like this; the views stay as the engine wrote them.
+            for source in (self.vault / 'receipts').glob('*.md'):
+                source.write_bytes(source.read_bytes().replace(b'\n', b'\r\n'))
+            settled = self.cli('sync', '--full')
+            self.assertEqual((settled['status'], settled['warnings']), ('succeeded', []), settled)
         (self.vault / 'notes/a.md').rename(self.vault / 'notes/Bahçe Planı.md')
         for note in self.vault.rglob('*.md'):
             if not any(part.startswith('.') for part in note.relative_to(self.vault).parts):
@@ -99,7 +104,13 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
         self.assertIn('[[Bahçe Planı]]', (self.vault / created['source']).read_text(encoding='utf-8'))
 
     def test_a_link_updated_after_a_rename_does_not_block_context_and_recap(self):
-        self.rename_linked_note()
+        self.rename_and_read(crlf=False)
+
+    def test_a_link_updated_in_a_crlf_receipt_keeps_the_views_refreshed(self):
+        self.rename_and_read(crlf=True)
+
+    def rename_and_read(self, crlf):
+        self.rename_linked_note(crlf)
         full = self.cli('sync', '--full')
         self.assertEqual((full['status'], full['warnings'], full['conflicts']), ('succeeded', [], []), full)
         for args in (('context', 'other source'), ('recap',)):

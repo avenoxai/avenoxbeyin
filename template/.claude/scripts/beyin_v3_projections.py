@@ -1922,7 +1922,8 @@ def follow_relinked_views(engine, db, relinked):
         written = raw
         for source in re.findall(rb'\[\[(receipts/[0-9a-f]{64}\.md)(?:\||\]\])', raw):
             if source.decode('ascii') in relinked:
-                old, new = (_receipt_lf(_literal_unclosed_tags(summary)).encode('utf-8')
+                # A summary read from a CRLF receipt keeps its final CR (_receipt_event); no text follows from it.
+                old, new = (_receipt_lf(_literal_unclosed_tags(summary.removesuffix('\r'))).encode('utf-8')
                             for summary in relinked[source.decode('ascii')])
                 written = written.replace(new, old)
         if written != raw and _hash(written) == tracked:
