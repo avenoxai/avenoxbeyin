@@ -569,7 +569,10 @@ class Cikti:
                 old = json.loads(path.read_text(encoding='utf-8'))
                 self.rows = {r['id']: r for r in old.get('isler', []) if isinstance(r, dict) and r.get('id')}
                 self.runs = list(old.get('kosular', []))
-            except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            except RecursionError:  # yenisi yazılsaydı biten işlerin kaydı silinirdi
+                raise SystemExit(f'uret: {path} okunamadı (geçerli JSON değil, çok derin iç içe); üzerine yazılmadı. '
+                                 'Dosyayı başka yere taşı ya da yeni bir --out ver') from None
+            except (OSError, ValueError, TypeError, AttributeError):
                 print('uyarı: eski manifest.json okunamadı, yenisi yazılacak', file=sys.stderr)
 
     def bitti_mi(self, job):

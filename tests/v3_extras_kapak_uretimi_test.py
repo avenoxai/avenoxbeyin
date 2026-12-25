@@ -1220,10 +1220,16 @@ class ReviewRegressionTest(Base):
         code, _, err = run_main(argv + ["--kuru"])
         self.assertEqual((code, "jobs.jsonl:1 JSON değil" in err), (2, True), err)
         jobs.write_text('{"id": "a", "prompt": "x"}', encoding="utf-8")
-        for text in (deep, '{"isler": [{"id": 5}]}'):
-            (out / "manifest.json").write_text(text, encoding="utf-8")
-            self.assertEqual(run_main(argv + ["--kuru"])[0], 0)
-            self.assertEqual(run_main(["denetle", str(out)])[0], 0)
+        manifest = out / "manifest.json"
+        manifest.write_text('{"isler": [{"id": 5}]}', encoding="utf-8")
+        self.assertEqual(run_main(argv + ["--kuru"])[0], 0)
+        self.assertEqual(run_main(["denetle", str(out)])[0], 0)
+        manifest.write_text(deep, encoding="utf-8")
+        self.assertEqual(run_main(["denetle", str(out)])[0], 0)  # only reads
+        with self.assertRaisesRegex(SystemExit, "çok derin iç içe.*üzerine yazılmadı") as stop:
+            uret.Cikti(out, "api")
+        self.assertIn(str(manifest), str(stop.exception))
+        self.assertEqual(manifest.read_text(encoding="utf-8"), deep)
         (out / "manifest.json").unlink()
         (out / "manifest.json").mkdir()
         code, _, err = run_main(argv + ["--api-url", "http://127.0.0.1:9"], env={"OPENAI_API_KEY": "sk-test-xxxxxxxxxxxxxxxxxxxx"})
