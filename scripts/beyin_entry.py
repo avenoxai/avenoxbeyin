@@ -2925,10 +2925,11 @@ def main(argv=None):
                 parser.error('--dismiss cannot use --check, --plan or --package')
             if args.command == 'update':
                 import beyin_v3_releases as releases
+                package = args.package.expanduser() if args.package is not None else None
                 if args.metadata_only: result = releases.check(vault, state)
                 elif args.dismiss is not None: result = releases.dismiss(vault, state, args.dismiss)
-                elif args.plan: result = updater.update(vault, state, args.package, preview=True)
-                else: result = updater.update(vault, state, args.package, args.check)
+                elif args.plan: result = updater.update(vault, state, package, preview=True)
+                else: result = updater.update(vault, state, package, args.check)
             elif args.command == 'rollback': result = updater.rollback(vault, state)
             else: result = updater.recover(vault, state)
             if human:
