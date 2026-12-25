@@ -686,8 +686,9 @@ class BridgeKapiTest(Base):
         (self.app / 'src').mkdir()
         (self.app / 'README.md').write_text('# app\n', encoding='utf-8', newline='\n')
         subprocess.run(['git', '-C', str(self.app), 'add', '-A'], check=True, capture_output=True)
+        # commit starts a detached `git maintenance`; its lock file would come and go while install() lists the root.
         subprocess.run(['git', '-C', str(self.app), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
-                        'commit', '-qm', 'ilk'], check=True, capture_output=True)
+                        '-c', 'maintenance.auto=false', 'commit', '-qm', 'ilk'], check=True, capture_output=True)
         self.other = self.root / 'kod' / 'bağsız'
         self.other.mkdir()
 
