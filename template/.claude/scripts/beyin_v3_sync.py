@@ -85,12 +85,12 @@ def _shown_parts(given, masked):
     return parts
 
 
-def _recovery_phrase_spans(value):
+def _recovery_phrase_spans(value, prose=False):
     if _MODULE_DIR not in sys.path:
         sys.path.insert(0, _MODULE_DIR)
     from beyin_v3_secrets import recovery_phrase_spans
     # Only the containers the facts walk rebuilds, so every path can be masked in place.
-    return recovery_phrase_spans(value, sequences=list)
+    return recovery_phrase_spans(value, sequences=list, prose=prose)
 
 
 def _hash(data):
@@ -986,7 +986,7 @@ class SyncEngine:
                     if reading in readings:
                         continue
                     readings.append(reading)
-                    for run in _recovery_phrase_spans(reading):
+                    for run in _recovery_phrase_spans(reading, prose='facts' not in group):
                         fresh = False
                         for path, start, end in run:
                             given, text = reading, protected
