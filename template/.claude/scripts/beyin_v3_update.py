@@ -755,6 +755,9 @@ def _apply(vault, state, journal, migration=None):
             # The recorded old mode, not the one on disk: a recovery after the replacement sees the
             # temporary file's mode and must still land on the same result.
             new_mode = _planned_mode(new_mode, operation.get('old_mode'))
+        elif journal['direction'] == 'uninstall' and new_mode is not None:
+            # The file is the user's again: the mode it has now counts, also when they changed it after a stop.
+            new_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
         # A rollback restores the mode recorded before the update, as it restores the bytes.
         actual = path.read_bytes() if path.exists() else None
         if actual != after:

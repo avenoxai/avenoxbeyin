@@ -537,9 +537,9 @@ _CLIENT_HOOKS = (("claude", (".claude/settings.local.json", ".claude/settings.js
                  ("antigravity", (".agents/hooks.json",), "harnesses/antigravity"))
 
 
-def _globally_registered(client, vault):
+def _globally_registered(client, vault, unreadable=True):
     """True when the client's own settings in the home folder start Beyin for this vault (a hook the user
-    moved there), and when they cannot be read: then nothing is claimed. The bridge never serves the vault."""
+    moved there), and `unreadable` when they cannot be read. The bridge never serves the vault."""
     from beyin_v3_bridge import global_hook_path, hook_arguments
     try:
         path = global_hook_path(client)
@@ -549,11 +549,11 @@ def _globally_registered(client, vault):
         for _key, _event, handler in _hook_entries(".agents/hooks.json" if client == "antigravity" else "", data):
             for text in _handler_texts(handler):
                 words = hook_arguments(text)
-                if any("beyin_v3_" in word and "beyin_v3_bridge" not in word for word in words) and any(
+                if any(re.search(r"(?:^|[\\/])beyin_v3_(?!bridge)\w*\.py$", word) for word in words) and any(
                         flag == "--vault" and Path(value).resolve() == vault for flag, value in zip(words, words[1:])):
                     return True
     except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
-        return True
+        return unreadable
     return False
 
 
@@ -571,7 +571,7 @@ def registered_elsewhere(vault, record):
                            name, json.loads((vault / name).read_text(encoding="utf-8-sig"))))
         except (OSError, ValueError, AttributeError, TypeError):
             here = False
-        if here or _globally_registered(client, vault):
+        if here or _globally_registered(client, vault, unreadable=False):
             found.add(names[0])
     return found
 

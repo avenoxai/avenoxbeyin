@@ -426,6 +426,8 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         self.assertEqual([line.split(' ')[2] for line in text.splitlines() if line.startswith('Hafıza hijyeni: ')],
                          ['Journal.md'])
         self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 2 şey var.')
+        report['sync_warnings']['warnings'][0]['source'] = [root + '/Threads.md']  # a damaged record
+        self.assertIn('Hafıza hijyeni: ', self.entry.human_result(report, 'doctor', '3.12.0'))
 
     def test_every_counted_item_prints_its_own_line(self):
         baseline = self.entry.human_result(healthy_report(), 'doctor', '3.12.0').splitlines()

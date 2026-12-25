@@ -2683,7 +2683,8 @@ def via_stdlib(url):
                                                 if low.count('<' + tag) == low.count('</' + tag)}
     parser.feed(html)
     if web_forms and parser.password:
-        parser = Text()  # a login box is no article: read only what stands outside the forms
+        outside, parser = parser.skip | {'form'}, Text()
+        parser.skip = outside  # a login box is no article: read only what stands outside the forms
         parser.feed(html)
     # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
     # of its own (code, paragraphs) keeps them apart as elsewhere.
