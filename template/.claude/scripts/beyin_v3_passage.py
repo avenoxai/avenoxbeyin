@@ -178,10 +178,11 @@ def _particle_stripped_tokens(query):
 # encoding or version designator, not an identifier: the two-term gate stays for it (#430). Plain letter+digit words (d68, s2) and hex ids already tokenize.
 # A date or a project name may stand before it: 2026-12-01-GÖREV-42.md, proje-ADR-0007.md.
 _IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
+_FILE_NUMBER = re.compile(r"(?<![a-z0-9/])((?:19|20)[0-9]{2})/([1-9][0-9]{1,9})(?![a-z0-9/])")
 
 
 def _identifier_tokens(text):
-    """Hyphenated identifiers of text, each as its hyphenated and its catenated spelling.
+    """File numbers and hyphenated identifiers, the latter also in their catenated spelling.
 
     Folded like the words: unfolded, ÇÖZÜM-10 and SÜRÜM-10 are both cut to m-10 and APİ-42 is no identifier.
     """
@@ -190,6 +191,11 @@ def _identifier_tokens(text):
 
 def _folded_identifiers(text):
     out = set()
+    if "/" in text:
+        for match in _FILE_NUMBER.finditer(text):
+            # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
+            if int(match[2]) > 12 and int(match[2]) != int(match[1]) + 1:
+                out.add(match[0])
     for match in _IDENTIFIER.finditer(text.replace("\u2010", "-")):
         out.add(match.group())
         out.add(match.group().replace("-", ""))
@@ -327,7 +333,7 @@ def _clean_query_urls(query):
 
 
 def _query_terms(query, ignored):
-    """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
+    """(terms, compounds) of a strict query: _query_compounds plus the query's identifiers."""
     query = _clean_query_urls(query)
     if empty_question(query):
         return set(), {}
@@ -335,6 +341,10 @@ def _query_terms(query, ignored):
     terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
     owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
+        if "/" in identifier:
+            terms.difference_update(identifier.split("/"))  # the year alone points to unrelated files
+            terms.add(identifier)
+            continue
         if "-" not in identifier:
             continue
         terms.add(identifier)
@@ -862,7 +872,7 @@ def _passages(record):
 # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
 # The rules for -ki and what follows it need kutudakini. Capitals that are no letters need 𝐏𝐋𝐀𝐍.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 𝐏𝐋𝐀𝐍")
+          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 𝐏𝐋𝐀𝐍 2026/89")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
@@ -1207,7 +1217,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     sources_total = max(1, index.sources)
     wanted = min(len(terms), COVERAGE_CAP)
     probes = [(term, " " + term + " ") for term in sorted(terms)]
-    exact = {term for term in terms if _IDENTIFIER.fullmatch(term)}
+    file_numbers = {term for term in terms if "/" in term}
+    exact = file_numbers | {term for term in terms if _IDENTIFIER.fullmatch(term)}
     named = exact | {term.replace("-", "") for term in exact}
     # In a long paste a joined spelling counts toward the minimum like any other rare term.
     minimum_exempt = exact if needs_long_minimum else named
@@ -1237,6 +1248,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if passage_filter is not None and not passage_filter(index.passage(reference)):
             continue
         shared = [term for term, probe in probes if probe in tokens]
+        if file_numbers and file_numbers.isdisjoint(shared):
+            continue  # A different file can match the rest of the question verbatim.
         shared += [root for term_probe, root, probe in roots if term_probe not in tokens and probe in tokens]
         if joined:
             shared += [stem for term_probe, root_probe, stem, probe in joined
