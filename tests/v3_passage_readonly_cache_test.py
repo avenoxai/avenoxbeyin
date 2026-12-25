@@ -11,9 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_passage as passage  # noqa: E402
+import beyin_v3_passage_store as index_store  # noqa: E402
 
 QUERY = "quartz observatory calibration"
 RECORDS = 6
+WORDS = {"quartz", "observat", "zircon", "1", "yok"}
 
 
 class ReadOnlyPassageCacheTest(unittest.TestCase):
@@ -31,7 +33,7 @@ class ReadOnlyPassageCacheTest(unittest.TestCase):
             (self.vault / source).write_text(text, encoding="utf-8")
             writer.ingest({"id": f"n{number}", "source": source, "text": text, "facts": {}, "kind": "note",
                            "status": "active", "visibility": "internal", "updated_at": "2026-09-20T10:00:00Z"})
-        self.cache = self.state / passage.CACHE_NAME
+        self.cache = self.state / index_store.NAME
         self.assertFalse(self.cache.exists())
 
     def read_only_store(self):
@@ -39,14 +41,13 @@ class ReadOnlyPassageCacheTest(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
-    def test_existing_utf8_cache_below_64_mib_is_reused_without_rewriting(self):
+    def test_complete_index_is_reused_without_rewriting(self):
         store = self.read_only_store()
-        with patch.object(passage, 'CACHE_MAX_BYTES', 64 * 1024 * 1024):
-            expected = passage.context_for(store, 'claude', QUERY)
+        expected = passage.context_for(store, 'claude', QUERY)
         self.assertTrue(expected['records'])
         original = self.cache.read_bytes()
         with patch.object(passage, '_passages', side_effect=AssertionError('rebuilt')), \
-                patch.object(passage, '_write_cache', side_effect=AssertionError('rewritten')):
+                patch.object(index_store, 'save', side_effect=AssertionError('rewritten')):
             actual = passage.context_for(self.read_only_store(), 'claude', QUERY)
         self.assertEqual(actual, expected)
         self.assertEqual(self.cache.read_bytes(), original)
@@ -82,23 +83,25 @@ class ReadOnlyPassageCacheTest(unittest.TestCase):
         self.assertTrue(context["records"])
         self.assertEqual(hashlib.sha256((self.state / "memory.sqlite3").read_bytes()).hexdigest(), database)
 
-    def test_hook_steps_carry_frequencies_only_for_the_exact_cached_pool(self):
+    def test_frequencies_count_only_the_given_pool(self):
         store = self.read_only_store()
         notes = store._eligible()[0]
         with runtime._context_budget(time.monotonic() + 30):
             for step in (1, 2):
                 with self.assertRaises(passage.IndexPending):
                     passage.build(self.state, notes, seconds=-1)
-                partial = passage._read_cache(self.cache)
-                self.assertEqual(partial['source_df']['quartz'], step)
-            # Dropping a record between turns must drop its counts too.
-            actual = passage.build(self.state, notes[1:])
-        expected = passage.build(self.state.parent / 'empty', notes[1:], write=False)
-        self.assertEqual(actual.source_df, expected.source_df)
-        self.assertEqual(actual.block_df, expected.block_df)
+                snapshot, _status = index_store.read(self.state, passage._FORMAT, WORDS)
+                self.assertEqual(snapshot.postings['quartz'][2], step)
+            # A record that left between turns takes its counts along, before and after it is dropped.
+            for whole in (False, True, True):
+                actual = passage.build(self.state, notes[1:], words=WORDS, whole=whole)
+                expected = passage.build(self.state.parent / 'empty', notes[1:], write=False, words=WORDS)
+                self.assertEqual(actual.source_df, expected.source_df)
+                self.assertEqual(actual.block_df, expected.block_df)
+                self.assertEqual(actual.total, expected.total)
 
     def test_unwritable_cache_is_only_slower(self):
-        with patch.object(passage, "BUILD_SECONDS", -1.0), patch.object(passage.tempfile, "NamedTemporaryFile",
+        with patch.object(passage, "BUILD_SECONDS", -1.0), patch.object(index_store.os, "open",
                                                                        side_effect=PermissionError("read-only state")):
             with self.assertRaises(passage.IndexPending):
                 passage.context_for(self.read_only_store(), "claude", QUERY, strict=True)

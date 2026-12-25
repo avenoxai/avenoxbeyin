@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
@@ -66,6 +67,13 @@ class StrictIdentifierTest(unittest.TestCase):
     def test_the_identifier_tokens_are_emitted_on_the_passage_side(self):
         self.assertEqual(passage._identifier_tokens("bkz. D-68'i ve ADR-0007; 2026-11-17 tarihli"), {"d-68", "d68", "adr-0007", "adr0007"})
         self.assertEqual(passage._identifier_tokens("CVE-2026-109619 ve utf-8, gpt-4, e-posta"), {"cve-2026-109619", "cve2026109619"})
+
+    def test_the_words_and_codes_of_a_passage_come_from_one_fold(self):
+        for text in ("GÖREV-42 kaydı, claude\u2010mem ve D-68'i", "İSTANBUL ıhlamur e-posta məktəb", "\u210c-10 ﬁnans-12 ２０２６", "plain", ""):
+            with self.subTest(text=text), patch.object(passage, "_fold", wraps=passage._fold) as fold:
+                tokens = passage._passage_tokens(text)
+                self.assertEqual(fold.call_count, 1)
+                self.assertEqual(tokens, passage._tokens(text) | passage._identifier_tokens(text))
 
     def test_a_turkish_letter_stays_inside_the_identifier(self):
         for text, code in (("GÖREV-42", "gorev-42"), ("APİ-42", "api-42"), ("ÇÖZÜM-10", "cozum-10"), ("SÜRÜM-10", "surum-10"),

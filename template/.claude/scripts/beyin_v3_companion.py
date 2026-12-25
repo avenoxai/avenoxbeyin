@@ -1948,18 +1948,12 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 
 
 CLIP_MARKER = '\n[truncated: read source]\n'
-# Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7
-# seconds of CPU at 105 MB of passages.json (2 to 3 with its own word counts at hand), the passage
-# search every prompt uses 1.5; above RELATED_WHOLE_NOTES bytes that one goes first.
-RELATED_WHOLE_NOTES = 16 * 1024 * 1024
+# Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7 seconds
+# of CPU at 90 million characters of indexed words (indexed_characters), the passage search every prompt
+# uses far less; above RELATED_WHOLE_NOTES characters that one goes first. Counted in what the notes hold,
+# not in what a file takes: 3.34.0 drew the line at 16 MiB of passages.json, here 13.0 to 14.3 million.
+RELATED_WHOLE_NOTES = 13_400_000
 RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
-
-
-def _passage_cache_size(store):
-    try:
-        return (Path(store.state_dir) / 'passages.json').stat().st_size
-    except OSError:
-        return 0
 
 
 def _related_in_large_vault(store, harness, query, project, room, deadline):
@@ -3103,9 +3097,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # The handoff above answers a "where were we" question; related notes are an extra. Past the
         # client's own limit the hook is killed and the handoff is lost with them. So the search stops in time.
         from beyin_v3 import ContextDeadlineExceeded
+        from beyin_v3_passage import indexed_characters
         ranked, room = {'records': []}, max(0, retrieval_budget - 100)
         try:
-            if _passage_cache_size(store) > RELATED_WHOLE_NOTES:
+            if indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
                 ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
             else:
                 ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)

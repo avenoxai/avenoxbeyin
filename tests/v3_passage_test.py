@@ -20,6 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_jev as advisor  # noqa: E402
 import beyin_v3_passage as passage  # noqa: E402
+import beyin_v3_passage_store as index_store  # noqa: E402
 from v3_package_helpers import isolated_env  # noqa: E402
 
 FILLER = ' '.join(f'dolgu{i} kelime{i % 7} satir{i % 11}.' for i in range(60))
@@ -359,7 +360,7 @@ class PassageContextTest(Vault):
         self.assertEqual(self.sources('pusula kobalt zirkon')[:2], ['knowledge/a.md', 'knowledge/b.md'])
         # The same two passages ranked by block frequency would come out the other way round.
         eligible, _ = self.store._eligible()
-        index = passage.build(self.store.state_dir, passage.pool(self.store, eligible), write=False)
+        index = passage.build(self.store.state_dir.parent / 'empty', passage.pool(self.store, eligible), write=False)
         by_id = {p[0]['id']: p for p in index.passages if p[0]['id'] in ('a', 'b')}
         terms = runtime._tokens('pusula kobalt zirkon')
 
@@ -518,97 +519,76 @@ class ConfigAndCacheTest(Vault):
         self.configure(strict_exclude=[unicodedata.normalize('NFC', 'arşiv öğeleri/')])
         self.assertEqual(self.sources('zirkon kovası yedekleme'), [])
 
-    def test_cache_is_json_private_and_rebuilt_when_damaged_or_foreign(self):
+    def stored(self, format=None):
+        """The documents of the index file, or None."""
+        snapshot, _status = index_store.read(self.store.state_dir, format or passage._FORMAT)
+        return snapshot and snapshot.docs
+
+    def test_index_is_private_and_rebuilt_when_damaged_or_foreign(self):
         self.ingest('rich', RICH, 'projects/kuzey.md')
         first = self.strict('yedekleme zirkon kovası hangisiydi')
-        cache = self.store.state_dir / passage.CACHE_NAME
-        blob = json.loads(cache.read_text(encoding='utf-8'))
-        self.assertEqual((blob['version'], blob['params']), (passage.CACHE_VERSION, passage._PARAMS))
+        path = self.store.state_dir / index_store.NAME
+        self.assertEqual(len(self.stored()), 1)
         if os.name == 'posix':
-            self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
-        cache.write_bytes(b'\x80\x04garbage')  # a pickle header is just bytes to a JSON reader
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        path.write_bytes(b'\x80\x04garbage')
         self.assertEqual(self.strict('yedekleme zirkon kovası hangisiydi'), first)
-        self.assertEqual(json.loads(cache.read_text(encoding='utf-8'))['version'], passage.CACHE_VERSION)
-        blob['params'] = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP, 'another-tokenizer']
-        blob['records'] = {key: [['sahte', 0, 5, 'zirkon kova yedekleme']] for key in blob['records']}
-        cache.write_text(json.dumps(blob), encoding='utf-8')
+        self.assertEqual(len(self.stored()), 1)
+        # Another tokenizer's file is sound but says nothing about this one's words.
+        with patch.object(passage, '_FORMAT', 'another-tokenizer'), \
+                patch.object(passage, '_passages', return_value=[['sahte', 0, 5, 'zirkon kova yedekleme', '']]):
+            self.strict('yedekleme zirkon kovası hangisiydi')
+        self.assertEqual(len(self.stored('another-tokenizer')), 1)
         self.assertEqual(self.strict('yedekleme zirkon kovası hangisiydi'), first)
+        self.assertEqual(len(self.stored()), 1)
+
+    def old_index(self, probe_tokens, change):
+        """The index as a release with other word rules would leave it: its stems, under its own probe."""
+        params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
+                  hashlib.sha256(' '.join(sorted(probe_tokens)).encode()).hexdigest()[:16]]
+        self.assertNotEqual(params, passage._PARAMS)
+        real = passage._passages
+
+        def older(record):
+            return [[head, start, end, change(tokens), only] for head, start, end, tokens, only in real(record)]
+        with patch.object(passage, '_FORMAT', json.dumps([*json.loads(passage._FORMAT)[:3], params], separators=(',', ':'))), \
+                patch.object(passage, '_passages', older):
+            self.assertTrue(passage.build(self.store.state_dir, self.store._records()).saved)
 
     def test_cache_from_an_older_stemmer_is_rebuilt(self):
         # 3.11.0 wrote its own stems ("kurulmas") under a probe the #430 rules leave intact.
-        old_probe = 'Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026'
-        old_params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
-                      hashlib.sha256(' '.join(sorted(runtime._tokens(old_probe))).encode()).hexdigest()[:16]]
+        probe = 'Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026'
         self.ingest('mem0', 'Mem0 kurulmasın; yerel hafıza yeterli.', 'knowledge/mem0.md')
-        self.assertEqual(self.sources('Mem0 kurulmalı mı'), ['knowledge/mem0.md'])
-        cache = self.store.state_dir / passage.CACHE_NAME
-        blob = json.loads(cache.read_text(encoding='utf-8'))
-        blob['params'] = old_params
-        blob['records'] = {key: [[head, start, end, ' '.join('kurulmas' if t == 'kurul' else t for t in tokens.split()),
-                                  head_only]
-                                 for head, start, end, tokens, head_only in entries]
-                           for key, entries in blob['records'].items()}
-        blob.pop('pool', None)
-        cache.write_text(json.dumps(blob), encoding='utf-8')
+        self.old_index(runtime._tokens(probe),
+                               lambda tokens: ' '.join('kurulmas' if t == 'kurul' else t for t in tokens.split()))
         self.assertEqual(self.sources('Mem0 kurulmalı mı'), ['knowledge/mem0.md'])
 
     def test_cache_from_the_3_12_stemmer_is_rebuilt(self):
         # 3.12.0 kept "calisir" whole under a probe the active verb rule (#430) leaves intact.
         probe = 'Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-        old_params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
-                      hashlib.sha256(' '.join(sorted(runtime._tokens(probe))).encode()).hexdigest()[:16]]
-        self.assertNotEqual(old_params, passage._PARAMS)
         self.ingest('zirkon', 'Zirkon servisi her gece çalışır.', 'knowledge/zirkon.md')
-        self.assertEqual(self.sources('zirkon çalışıyor mu'), ['knowledge/zirkon.md'])
-        cache = self.store.state_dir / passage.CACHE_NAME
-        blob = json.loads(cache.read_text(encoding='utf-8'))
-        blob['params'] = old_params
-        blob['records'] = {key: [[head, start, end, ' '.join('calisir' if t == 'calist' else t for t in tokens.split()),
-                                  head_only]
-                                 for head, start, end, tokens, head_only in entries]
-                           for key, entries in blob['records'].items()}
-        blob.pop('pool', None)
-        cache.write_text(json.dumps(blob), encoding='utf-8')
+        self.old_index(runtime._tokens(probe),
+                       lambda tokens: ' '.join('calisir' if t == 'calist' else t for t in tokens.split()))
         self.assertEqual(self.sources('zirkon çalışıyor mu'), ['knowledge/zirkon.md'])
 
     def test_cache_from_before_the_schwa_fold_is_rebuilt(self):
         # 3.30.0 split "məktəb" at each ə under a probe that has no ə.
         probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
                  ' çalışıyor devri claude-mem D-68')
-        old_params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
-                      hashlib.sha256(' '.join(sorted(passage._passage_tokens(probe))).encode()).hexdigest()[:16]]
-        self.assertNotEqual(old_params, passage._PARAMS)
         self.ingest('gezinti', 'Məktəb üçün şənbə günü seçildi.', 'knowledge/gezinti.md')
-        self.assertEqual(self.sources('mekteb senbe'), ['knowledge/gezinti.md'])
-        cache = self.store.state_dir / passage.CACHE_NAME
-        blob = json.loads(cache.read_text(encoding='utf-8'))
         split = {'mektep': 'm kt b', 'senb': 's nb'}
-        blob['params'] = old_params
-        blob['records'] = {key: [[head, start, end, ' '.join(split.get(t, t) for t in tokens.split()), head_only]
-                                 for head, start, end, tokens, head_only in entries]
-                           for key, entries in blob['records'].items()}
-        blob.pop('pool', None)
-        cache.write_text(json.dumps(blob), encoding='utf-8')
+        self.old_index(passage._passage_tokens(probe),
+                       lambda tokens: ' '.join(split.get(t, t) for t in tokens.split()))
         self.assertEqual(self.sources('mekteb senbe'), ['knowledge/gezinti.md'])
 
     def test_cache_from_before_the_identifier_fold_is_rebuilt(self):
         # 3.32.0 cut GÖREV-42 to rev-42 under a probe without such an identifier.
         probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
                  ' çalışıyor devri claude-mem məktəb D-68')
-        old_params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
-                      hashlib.sha256(' '.join(sorted(passage._passage_tokens(probe))).encode()).hexdigest()[:16]]
-        self.assertNotEqual(old_params, passage._PARAMS)
         self.ingest('gorev', 'GÖREV-42 kaydı cuma günü kapandı.', 'knowledge/gorev.md')
-        self.assertEqual(self.sources('GÖREV-42'), ['knowledge/gorev.md'])
-        cache = self.store.state_dir / passage.CACHE_NAME
-        blob = json.loads(cache.read_text(encoding='utf-8'))
         cut = {'gorev-42': 'rev-42', 'gorev42': 'rev42'}
-        blob['params'] = old_params
-        blob['records'] = {key: [[head, start, end, ' '.join(cut.get(t, t) for t in tokens.split()), head_only]
-                                 for head, start, end, tokens, head_only in entries]
-                           for key, entries in blob['records'].items()}
-        blob.pop('pool', None)
-        cache.write_text(json.dumps(blob), encoding='utf-8')
+        self.old_index(passage._passage_tokens(probe),
+                       lambda tokens: ' '.join(cut.get(t, t) for t in tokens.split()))
         self.assertEqual(self.sources('GÖREV-42'), ['knowledge/gorev.md'])
 
     def test_changed_record_is_reindexed(self):
@@ -622,14 +602,12 @@ class ConfigAndCacheTest(Vault):
             self.ingest(f'n{i}', f'# Not {i}\n\n' + FILLER + f'\n\n## Yedekleme\n\nZirkon kovası yedekleme ayarı {i}.',
                         f'knowledge/n{i}.md')
         note_level = self.store.retrieve('zirkon kovası yedekleme', strict=True)
-        cache = self.store.state_dir / passage.CACHE_NAME
         with patch.object(passage, 'BUILD_SECONDS', -1.0):  # every call may tokenise one record only
             for step in (1, 2):
                 self.assertEqual(self.strict('zirkon kovası yedekleme'), note_level)  # pending: old path
-                blob = json.loads(cache.read_text(encoding='utf-8'))
-                self.assertEqual((len(blob['records']), 'pool' in blob), (step, False))
+                self.assertEqual(len(self.stored()), step)
             finished = self.strict('zirkon kovası yedekleme')
-        self.assertIn('pool', json.loads(cache.read_text(encoding='utf-8')))
+        self.assertEqual(len(self.stored()), 3)
         self.assertNotEqual(finished, note_level)
         self.assertEqual(finished, self.strict('zirkon kovası yedekleme'))
         self.assertTrue(all(r['text'].lstrip('# ').startswith('Not ') for r in finished['records']))
