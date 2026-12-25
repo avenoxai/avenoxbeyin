@@ -433,6 +433,26 @@ class CheckpointTest(unittest.TestCase):
         self.assertIsInstance(res["steps"]["receipt"], dict)
         self.assertEqual(res["steps"]["receipt"]["status"], "error")
 
+    def test_a_parallel_save_between_read_and_write_costs_no_step(self):
+        import beyin_v3_checkpoint as checkpoint
+        apply, busy = checkpoint.note_apply, []
+
+        def other_session_first(sync, request):
+            if request['source'] not in busy:
+                busy.append(request['source'])
+                path = self.vault / request['source']
+                path.write_text(path.read_text(encoding='utf-8') + '\n### Diğer oturum\n- satırı\n', encoding='utf-8')
+            return apply(sync, request)
+
+        request = {'card': {'label': 'kapanış', 'body': 'Kartım.'},
+                   'threads': [{'heading': 'Aktif İşler', 'next_step': 'yeni adım'}]}
+        with patch.object(checkpoint, 'note_apply', other_session_first):
+            result = run_checkpoint(self.sync, self.vault, self.state, request, 'claude', 'a' * 24)
+        self.assertEqual((result['status'], len(busy)), ('succeeded', 2))
+        for name, mine in (('Last-Session.md', 'Kartım.'), ('Threads.md', '- yeni adım')):
+            text = (self.comp / name).read_text(encoding='utf-8')
+            self.assertEqual((text.count(mine), text.count('### Diğer oturum')), (1, 1))
+
     def test_retry_after_interrupted_candidate_does_not_duplicate_writes(self):
         request = {
             "threads": [{"heading": "Aktif İşler", "next_step": "Şifreyi yenile"}],
