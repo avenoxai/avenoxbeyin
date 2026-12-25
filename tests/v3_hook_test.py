@@ -709,6 +709,12 @@ class HookInstallerTest(unittest.TestCase):
                 self.lifecycle('PostToolUse', name, 'claude', tool_name='Write', tool_input={'file_path': str(note)})
                 self.assertEqual(bool(self.lifecycle('Stop', name, 'claude')), reminded)
 
+    def test_claudes_own_memory_after_the_receipt_is_no_new_work(self):
+        for path, own in (('/home/u/.claude/projects/-home-u-is/memory/MEMORY.md', True), ('/home/u/is/memory/a.md', False)):
+            with self.subTest(path=path):
+                payload = {'tool_name': 'Write', 'tool_input': {'file_path': path}}
+                self.assertEqual(self.hook._edits_only_session_notes(self.vault, payload), own)
+
     def test_an_unanswered_late_edit_reminder_does_not_silence_the_next_window(self):
         engine = self.seed()
         session = hashlib.sha256(b'unanswered').hexdigest()[:24]

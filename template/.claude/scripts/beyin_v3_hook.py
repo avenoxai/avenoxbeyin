@@ -756,7 +756,8 @@ def _edits_knowledge(vault, payload):
 
 
 def _edits_only_session_notes(vault, payload):
-    """True when every path is the agent's own closing note: its companion folder or distilled knowledge.
+    """True when every path is the agent's own closing note: its companion folder, distilled knowledge
+    or Claude's memory folder (the global bridge counts edits outside the vault too).
 
     Written after the receipt, the session card or the lesson of that same receipt is no new work to record.
     """
@@ -767,8 +768,9 @@ def _edits_only_session_notes(vault, payload):
         root, companion = Path(vault).resolve(), directory(vault)
         paths = [path.resolve() for path in edited_paths(payload, limit=None, include_deleted=True)]
         return bool(paths) and all(
-            path.relative_to(root).as_posix().startswith(DISTILLATION_ROOTS) or
-            companion is not None and path.is_relative_to(companion.resolve()) for path in paths)
+            re.search(r"/\.claude/projects/[^/]+/memory/", path.as_posix()) or
+            companion is not None and path.is_relative_to(companion.resolve()) or
+            path.relative_to(root).as_posix().startswith(DISTILLATION_ROOTS) for path in paths)
     except (ValueError, OSError, RuntimeError):
         return False
 
