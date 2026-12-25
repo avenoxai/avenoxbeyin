@@ -68,6 +68,16 @@ class LearningResolutionErrorsTest(unittest.TestCase):
         again = self.cli('learn', '--resolve', 'distilled', '--session', 'resolution-test')
         self.assertEqual(again['resolved_count'], 0)
 
+    def test_installed_cli_resolve_with_source_leaves_other_sources_open(self):
+        (self.vault / 'notes/other.md').write_text('# Other\n', encoding='utf-8')
+        learning.stage_candidate(self.state, 'resolution-test', 'Other source', source='notes/other.md')
+        learning.stage_candidate(self.state, 'resolution-test', 'No source')
+        args = ('learn', '--resolve', 'discarded', '--session', 'resolution-test', '--source')
+        self.assertEqual(self.cli(*args, 'notes/missing.md')['resolved_count'], 0)
+        self.assertEqual(self.cli(*args, 'notes\\synthetic.md')['resolved_count'], 1)
+        left = self.cli('learn', '--list', '--session', 'resolution-test')['candidates']
+        self.assertEqual([row['candidate'] for row in left], ['Other source', 'No source'])
+
     def test_receipt_keeps_best_effort_and_replay_contract(self):
         self.block_resolution()
         args = ('synthetic-event', 'Saved synthetic note', ['notes/synthetic.md'], 'claude')
