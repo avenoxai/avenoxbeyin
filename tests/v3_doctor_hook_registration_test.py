@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -44,6 +45,11 @@ class DoctorHookRegistrationTest(unittest.TestCase):
     def missing(self):
         return [(row['client'], row['reason']) for row in self.doctor().get(KEY, [])]
 
+    def assert_moved_away_is_healthy(self, name):
+        kept = (self.vault / name).rename(self.vault / (name + '.tasindi'))
+        self.assertEqual([row['path'] for row in self.doctor()['katman']['degisen_yonetilen']], [])
+        kept.rename(self.vault / name)
+
     def test_a_deleted_registration_is_reported_and_the_advice_restores_it(self):
         for name in (CLAUDE, CODEX, AGENTS):
             (self.vault / name).write_text('{}', encoding='utf-8')
@@ -82,6 +88,7 @@ class DoctorHookRegistrationTest(unittest.TestCase):
         before = shared.read_bytes() if shared.exists() else None
         shared.write_text(original, encoding='utf-8')
         self.assertEqual(self.missing(), [])
+        self.assert_moved_away_is_healthy(CLAUDE)
         shared.unlink() if before is None else shared.write_bytes(before)
         # The home folder, for this vault only.
         for client, name, target in (('claude', CLAUDE, '.claude/settings.json'),
@@ -96,6 +103,11 @@ class DoctorHookRegistrationTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(original, encoding='utf-8')
                 self.assertNotIn((client, 'removed'), self.missing())
+                self.assert_moved_away_is_healthy(name)
+                # The bridge serves other projects, never the vault: it does not replace the vault's own hook.
+                bridge = re.sub(r',\s*"commandWindows": "[^"]*"', '', original).replace('beyin_v3_hook.py', 'beyin_v3_bridge.py')
+                path.write_text(bridge, encoding='utf-8')
+                self.assertIn((client, 'removed'), self.missing())
                 path.write_text('{}', encoding='utf-8')
                 self.assertIn((client, 'removed'), self.missing())
         # The user's own decisions.
