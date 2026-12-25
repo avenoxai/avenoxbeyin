@@ -1208,8 +1208,9 @@ def set_index_aside(state, vault):
 
     Returns that name, or None when another sync was faster. The index alone remembers which folders an
     unreadable exclusion list kept out, so it stays until that list is readable again."""
-    _ensure_scripts_path()
-    from beyin_v3_files import replace_file
+    replace_file = getattr(_files(), "replace_file", None)
+    if replace_file is None:
+        raise OSError("an update stopped halfway")  # `recover` comes first
     from beyin_v3_index import exclusions
     state = Path(state)
     report = exclusions(state, vault)[1] or {}
