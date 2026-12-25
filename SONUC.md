@@ -1,55 +1,61 @@
-# SONUC: 3.36.0 için #2031 #2044 #2049 #2050 #2051 #2052 #2054 #2055
+# SONUC: 3.35.0 için #2056 ile #2066 arası
 
-Dal: `claude/release-3-36-0-review-3qehqn`, taban `fda80860` (maint/taban-20261225c). Sekizi de alındı, kapatılan ya da sahibine kalan yok.
-Her sorun tabanda yeniden üretildi. Katkıcı commit'leri olduğu gibi, düzeltmeler ayrı commit ve test, `replies/` altında sekiz cevap.
-PR'ların hiçbiri bir issue'ya bağlı değil ("İlgili kayıt: yok" ya da kapalı komşu kayıt), bu yüzden `replies/issue-*.md` yok.
+Dal: `claude/pr-review-2056-2066-93c7e2`, taban `maint/taban-20261225d` (c9896e4f). Önce `claude/release-3-36-0-review-3qehqn` birleştirildi (#2031 #2044 #2049 #2050 #2051 #2052 #2054 #2055); onun sonuç dosyası `a1128fb7` içinde.
+Katkıcı commit'leri olduğu gibi. **#2059 `patches/2059.patch` olmadan yayımlanmamalı:** 18000 yazan bilgiye 18.500 yazılınca kayıt sessizce 18.5 oluyor.
 
 | PR | Karar | Bizim eklediğimiz |
 | --- | --- | --- |
-| #2031 yavaş diskte test | al | yok |
-| #2044 verilmemiş bölüm | al | yok (ayar varsayılan olarak kapalı) |
-| #2049 "depodaki", "telefonda" | düzeltmeyle al | "içindeki", "sıradaki" gibi yer gösteren sözcükler köke inmiyor; "telefonun" da "telefon"; o ile biten kökler listesi |
-| #2050 açılışta geciken görev | düzeltmeyle al | en çok geciken bir görev, sonra bugünküler, sonra öteki gecikenler; kırpılmış açılışta da aynı |
-| #2051 okunamayan son tarih | al | yok |
-| #2052 makbuzdan sonraki düzenleme | düzeltmeyle al | oturum kartı, `knowledge/` ve Claude hafızası yeni iş sayılmıyor; cevaplanan yalın "yok" yeniden sorulmuyor |
-| #2054 Yakala kartları | düzeltmeyle al | adres `canonical` ile, `?` sonrası olmadan kıyaslanıyor (www, youtu.be, igsh) |
-| #2055 satır içi ders | düzeltmeyle al | "yok. Testler geçti", "yok, rutin iş" ders değil; "Ders:" ve "Lesson:" kendi satırını istiyor |
+| #2056 adres/adresi | düzeltmeyle al | "olması", "elması", "kurusu", "başkası" ilgisiz not getirmiyor (commit c46467a0); kapsam sayımı (yama) |
+| #2057 18500 / 18.500 | düzeltmeyle al | "2000 yılı", "2000 model" fiyat sayılmıyor (yama) |
+| #2058 açılışta görev satırı | düzeltmeyle al | sır maskesi, yinelenen başlık, tarih olmayan son tarih (yama) |
+| #2059 ana sayfada yanlış sayı | düzeltmeyle al | binlik yazım 18.5 olmuyor (yama, zorunlu) |
+| #2060 25.12.2026 | düzeltmeyle al | öndeki noktalı tarih arkadakini gizlemiyor; ileri günlü başlık en yeni girdi değil (yama) |
+| #2061 Uzaktan Kontrol düzeltmesi | al | yok |
+| #2062 blok bağlantısı | kapalı | aynısı #1877 ile 3.34.0'da; katkıcı da aynı sonuca varıp kendisi kapattı |
+| #2063 Jev süresi | al | yok |
+| #2064 "Mustafa'nın" | al | yok |
+| #2066 kod içindeki kapsam etiketi | düzeltmeyle al | `- ` ile aynı satırda açılan kod bloğu (yama) |
 
-Değişen katkıcı testleri: #2050 beklenen sıra, #2055 bir örnek (`**Ders:**` yerine `**Öğrenilen:**`).
+Birleştirmede iki çakışma elle çözüldü: `second_stems` içinde #2049 ile #2057, `COMPANION-PARITY.md` içinde #2060. PR'lar bir issue'ya bağlı değil, bu yüzden `replies/issue-*.md` yok.
 
 ## Sayılar
-#2049, uydurma 307 notluk kasa, 3.513 farklı Türkçe istem, otomatik bağlam:
+Arama: uydurma 222 not, 4.279 farklı Türkçe istem, kancanın kullandığı sıkı arama. Yamalı ağaç da dal ile aynı sonucu verdi.
 
-| İstem | Taban | PR | Düzeltmeyle |
-| --- | --- | --- | --- |
-| "-daki" sorusu (915): doğru not | 9 | 846 | 846 |
-| "-daki" sorusu: yalnız yanlış not / sessiz | 30 / 876 | 0 / 69 | 0 / 69 |
-| Öteki çekimler (732): doğru / yalnız yanlış / sessiz | 674 / 6 / 52 | 692 / 4 / 36 | 692 / 4 / 36 |
-| Depodaki sabit sorular (60): doğru | 56 | 56 | 56 |
-| Cevabı kasada olmayan (1.806): yanlış not | 10 | 22 | 10 |
+| İstem | Önce | Sonra |
+| --- | --- | --- |
+| s/ş ile biten sözcüğün öbür çekimi (900): doğru / sessiz | 528 / 372 | 864 / 36 |
+| noktasız sorulan sayı (100): doğru / sessiz | 20 / 80 | 100 / 0 |
+| "Ad'ın ..." o konuda notu olmayan kişi (592): başkasının notu | 136 | 56 |
+| "Ad'ın ..." notu olan kişi (192): doğru / fazladan not | 192 / 344 | 192 / 96 |
+| benzeyen başka sözcük tuzağı (480): yanlış not | 18 | 42 |
+| cevabı kasada olmayan (400) ve sıradan soru (800) | aynı | aynı |
 
-Doğru notunu kaybeden istem yok. Ölçüm son kodla yinelendi, sonuç aynı.
-#2050, on sabah, iki unutulmuş görevli kullanıcı: bugünkü görevlerden biri tabanda 0, PR'da 8, düzeltmeyle 1 gün eksik (o gün iki görev var).
-En eski görev tabanda 8 gün hiç görünmüyordu, şimdi her gün görünüyor.
-#2052, on gün: makbuzdan sonra kart ya da ders notu yazan tur PR'da 10'ar gereksiz hatırlatma alıyordu, şimdi 0. Başka not değişirse 1 hatırlatma.
-#2044 (bağımsız deneme, 4.566 kanca turu): sessizce kaybolan bölüm tabanda 84, PR ile 0. Ayar kapalıyken çıktı aynı.
+Doğru notunu kaybeden istem yok. Tuzaktaki artış "garaj sırası" sorusuna "sıras" yazan not gibi, bizim uydurduğumuz sözcüklerden; bilinen gerçek örnekler düzeltildi.
+İstem başına süre: ortanca 18,1 ms yerine 17,6 ms, yani fark yok. 97.000 karakterlik sayı yapıştırmasında kapsam sayımı 0,03 yerine 0,8 saniye sürüyordu, `2056.patch` ile 0,08.
+#2058, on sıradan gün, yedi görev: günde ortalama 110 karakter (0 ile 213 arası), yamayla 102. Günü gelmiş görev yoksa 0.
+#2060: 20.000 rastgele dosyada kaybolan ya da çiftlenen satır yok.
 
-## Testler
-- Bütün V3 takımı (531 modül), son kod, Linux: Python 3.11 ve 3.14, ikisinde de aynı 2 test düşüyor. İkisi tabanda da aynı düşüyor:
-  `v3_extras_kapak_codex_sandbox_test` (winds_down) ve `v3_uninstall_user_text_test` (under_the_lock). Dokunulmadı, bu görevin dışında.
-- `scripts/evaluate_v3.py` geçti. Bağımsız üç alt ajan sonuçları kırmayı denedi; buldukları yukarıda düzeltildi ya da aşağıda yazıyor.
+## Left for the maintainer
+`template/.claude/scripts` altındaki düzeltmeler bu oturumda onay penceresi açtı, bu yüzden yama metni olarak duruyor. Hepsi dalın ucuna birlikte ya da tek tek `git apply patches/*.patch` ile uygulanıyor.
+Yamalar dalda uygulanmadı; geçici bir kopyada denendi: her yamanın testi yamasız düşüyor, yamayla geçiyor. Bağımsız deneme ilk hallerinde üç kusur buldu, üçü de giderildi ve testlendi.
+- `patches/2056.patch`, `2057.patch`, `2058.patch`, `2059.patch`, `2060.patch`, `2066.patch`: neden ve denenmeyen, her dosyanın ilk üç satırında.
+- `replies/` metinleri yamaların alındığını varsayıyor. Alınmayan yama varsa o cümle çıkmalı.
 
 ## Bilerek bırakılanlar
-- #2044: ikinci bölüm tek başına gelirken yalnız eşleşen parçası geliyor (1.140 oturumun en çok 9'u). Kapalı bir ayar için dört dosyaya daha dokunmak gerekiyordu; cevapta yazıldı.
-- #2050: iki yerlik açılışta bugün iki görev varsa biri görünmez.
-- #2052: ilk makbuzda damıtılmamış ders, ardından geç düzenleme varsa ders sorusu bir tur sonra gelir ve o turun kendi düzenlemesi anılmaz.
-  `context` kipinde (ve köprüde) hatırlatmaya cevap verdikten sonra aynı turda yapılan düzenleme de anılmaz.
-- #2052: dosya zamanını yukarı yuvarlayan disk (FAT) ya da iki companion klasörü nadiren fazladan bir hatırlatma verebilir.
-- #2051: "her ayın 5'i", "2027 Q1" gibi değerler de okunamıyor diye yazılır. Doğru bir uyarı, tarih zaten okunmuyor.
-- #2054: aynı videonun kısa bağlantısı ya da `/p/` ile `/reel/` yazılışı iki ayrı kart sayılır. Yakalamanın ikinci kart açması #1951'de.
-- #2055: "Öğrenilen: yeni bir şey yok." ders sayılır; kendi satırında da eskiden beri öyle.
+- #2066: etiketini maddenin başında ters tırnakla yazmış kullanıcının kuralı artık her projede görünür. `Kurallar.md` şablonu etiketi ters tırnak içinde gösterdiği için olabilir; karar sahibinin.
+- #2060: `- 15.01.2027: son ödeme günü` satırı, ISO tarihte olduğu gibi en yeni kayıt sayılır ve güncel satırı arşive itebilir.
+- #2061: Uzaktan Kontrol oturumunu `claude -p` sürdürürse ilk mesaj yanlışlıkla sayılabilir (en fazla bir hatırlatma).
+- #2064: "doğum günü" gibi iki ortak sözcüklü konularda başkasının notu yine gelebilir. #2059: ondalık duran bilgiye yazılan 4.500, tabandaki gibi 4.5 olur.
+
+## Sürüm notu cümleleri
+- "Depo adresi" diye sorunca "depo adres" yazan not da bulunuyor; sipariş, servis, maaş gibi sözcüklerde de öyle.
+- 18500 diye sorduğunuz tutar notta 18.500 yazıyorsa bulunuyor.
+- "Mustafa'nın randevusu" sorusu artık çoğu zaman başka birinin notunu getirmiyor.
+- Oturum açılışı günü gelen görevin adını, son tarihini ve sonraki adımını söylüyor.
+- 25.12.2026 biçimindeki tarihler açılışta, sıkıştırmada ve `triage` içinde okunuyor.
+- Ana sayfada yanlış yazılan bir sayı öteki bilgileri bekletmiyor, hangi bilginin yanlış olduğu söyleniyor.
+- Telefondan yazdığınız düzeltmeler de hatırlanıyor. Kural içinde örnek verilen kapsam etiketi kuralı gizlemiyor.
 
 ## Bakılmayanlar
-Windows ve macOS'ta çalıştırılmadı. Python 3.12 ve 3.13'te bütün takım değil, yalnız ilgili testler (3.13) koştu. Gerçek kasa denenmedi, PR'lardaki gerçek kasa sayıları katkıcının beyanı.
-#2056 ve #2058 aynı kodlara dokunuyor (kök kuralları, açılıştaki görevler); bu dalla birlikte denenmedi.
-Not: commit'ler bu ortamın SSH anahtarıyla imzalı; GitHub'da "Unverified" görünebilir.
+Bütün takım koşturulmadı (bakımcı birleşik ağaçta koşacak); yalnız ilgili test dosyaları, Linux ve Python 3.13. Windows, macOS, gerçek kasa ve gerçek Uzaktan Kontrol oturumu denenmedi.
+#2069 ile #2109 arasında sonradan açılan 21 PR'a (@bakiabaci) bakılmadı.
