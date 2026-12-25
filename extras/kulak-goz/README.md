@@ -81,8 +81,8 @@ kullanılmaz (24 Aralık 2026'da okundu: https://help.openai.com/en/articles/572
 
 Bu yüzden ajan yayımlanmamış ya da özel bir kaydı ilk kez göndermeden önce sana sorar ve içinde
 parola, anahtar ya da kişisel veri olduğunu bildiği dosyayı göndermez. Paket hiçbir anahtar okumaz ve
-yazmaz; `agy` ve `codex` kendi oturumlarını kullanır. Çalışma kopyaları varsayılan olarak `~/kulak-goz-is/` altında,
-kasanın dışında durur; işin bitince silebilirsin.
+yazmaz; `agy` ve `codex` kendi oturumlarını kullanır. Çalışma kopyaları ve çıkarılan kareler varsayılan olarak
+`~/kulak-goz-is/` altında, kasanın dışında durur; işin bitince silebilirsin.
 
 ## Sınırlar
 

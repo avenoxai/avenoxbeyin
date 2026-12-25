@@ -87,6 +87,8 @@ LISTE_BICIMLERI = {"concat", "hls", "applehttp", "dash", "imf", "ffmetadata", "i
                    "rtsp", "rtp", "tee", "lavfi", "avisynth", "vapoursynth"}
 # Kaynağı okuyan her ffmpeg ve ffprobe çağrısı yalnız yerel dosya açabilir.
 DOSYA_PROTOKOLU = ["-protocol_whitelist", "file"]
+# Süreyi kesin yazmayan ham ses biçimleri: ffprobe süreyi ilk karelerin bit hızından tahmin edebilir.
+TAHMINI_SURE_BICIMLERI = {"mp3", "aac"}
 # Kapsayıcının bildirdiği süre dosyanın kendi beyanıdır; bir gün ve bin dilim üstü işlenmez.
 EN_UZUN_SURE = 24 * 3600
 EN_COK_DILIM = 1000
@@ -322,6 +324,12 @@ def calistir(komut, zaman_asimi=60):
     return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
 
 
+def ffprobe_json(cikti):
+    """ffprobe'un yazdığı JSON. calistir() stderr'i arkasına ekler: yayının ortasından başlayan bir kayıtta
+    ffprobe geçerli JSON'un yanında çözücü uyarıları da yazar, onlar okunmaz. JSON yoksa ValueError."""
+    return json.JSONDecoder().raw_decode(cikti[cikti.find("{"):])[0]
+
+
 def ffmpeg_gerekli():
     ffmpeg, ffprobe = arac("ffmpeg"), arac("ffprobe")
     if not ffmpeg or not ffprobe:
@@ -348,6 +356,24 @@ def motor_gerekli(motor):
     return codex_gerekli() if motor == "codex" else agy_gerekli()
 
 
+def _paket_sonu(ffprobe, kaynak, bicim):
+    """İlk ses izinin son paketinin bittiği an (mutlak saniye); okunamazsa None."""
+    kod, cikti = calistir([ffprobe, "-v", "quiet", "-select_streams", "a:0", "-show_entries",
+                           "packet=pts_time,duration_time", "-of", "csv=p=0", *kaynak_girdisi(kaynak, bicim)],
+                          zaman_asimi=120)
+    if kod != 0:
+        return None
+    for satir in reversed(cikti[-4000:].splitlines()):  # uzun kayıtta milyonlarca satır olabilir
+        alanlar = satir.split(",")
+        try:
+            son = float(alanlar[0]) + float(alanlar[1])
+        except (ValueError, IndexError):
+            continue
+        if math.isfinite(son):
+            return son
+    return None
+
+
 def kaynak_bilgisi(yol):
     _, ffprobe = ffmpeg_gerekli()
     kod, cikti = calistir([ffprobe, "-v", "error", *DOSYA_PROTOKOLU, "-show_entries",
@@ -357,7 +383,7 @@ def kaynak_bilgisi(yol):
     if kod != 0:
         raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
     try:
-        veri = json.loads(cikti[cikti.find("{"):])
+        veri = ffprobe_json(cikti)
         sure = float(veri["format"]["duration"])
         bicimler = [b.strip() for b in str(veri["format"].get("format_name") or "").split(",") if b.strip()]
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -381,10 +407,18 @@ def kaynak_bilgisi(yol):
         baslangic = 0.0
     if not math.isfinite(baslangic):
         baslangic = 0.0
+    duzeltildi = tahmini = False
+    if ses and bicimler[0] in TAHMINI_SURE_BICIMLERI:
+        son = _paket_sonu(ffprobe, yol, bicimler[0])
+        if son is None or son <= baslangic:
+            tahmini = True
+        elif abs(son - baslangic - sure) > 0.1:
+            sure, duzeltildi = son - baslangic, True
     sonlar = [son for son in (_akis_sonu(akis) for akis in veri.get("streams", [])
                               if akis.get("codec_type") == "video"
                               and not (akis.get("disposition") or {}).get("attached_pic")) if son is not None]
-    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic,
+    return {"sure": sure, "sure_duzeltildi": duzeltildi, "sure_tahmini": tahmini,
+            "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic,
             "goruntu_sonu": max(0.0, min(sonlar) - baslangic) if sonlar else None}
 
 
@@ -479,7 +513,8 @@ def dilim_plani(sure, dilim, ortusme):
 
 def varsayilan_is_klasoru(kaynak):
     kok = Path.home() / "kulak-goz-is"
-    kimlik = hashlib.sha256(str(Path(kaynak).resolve()).encode("utf-8")).hexdigest()[:8]
+    # surrogatepass: Linux'ta UTF-8 olmayan dosya adı da kimlik alabilsin.
+    kimlik = hashlib.sha256(str(Path(kaynak).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:8]
     ad = re.sub(r"[^\w.-]+", "-", Path(kaynak).stem)[:40] or "dosya"
     return kok / f"{ad}-{kimlik}"
 
@@ -544,7 +579,7 @@ def _dilim_bos(ffprobe, dosya, tur):
     if kod != 0:
         return False
     try:
-        akislar = json.loads(cikti[cikti.find("{"):]).get("streams") or []
+        akislar = ffprobe_json(cikti).get("streams") or []
     except (ValueError, AttributeError):
         return False
     aranan = {"audio"} if tur == "ses" else {"audio", "video"}  # sesin saat görüntüsü kaynaktan gelmez
@@ -627,6 +662,11 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     klasor.mkdir(parents=True, exist_ok=True)
     durum = kaynak.stat()
     imza = {"kaynak": str(kaynak), "boyut": durum.st_size, "degisim": durum.st_mtime_ns, "ayar": ayar}
+    if bilgi["sure_duzeltildi"]:
+        imza["sure"] = round(bilgi["sure"], 3)  # yanlış tahminle hazırlanmış eski plan ve cevaplar kullanılmasın
+    if bilgi["sure_tahmini"] and not sessiz:
+        print(f"Not: dosyanın süresi kesin okunamadı; {sure_metni(bilgi['sure'])} bir tahmin, "
+              "kaydın sonu dilimlerin dışında kalabilir.")
     plan_yolu = klasor / "plan.json"
     if plan_yolu.is_file():
         try:
@@ -1558,7 +1598,7 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
     bilgi = kaynak_bilgisi(video)
     if not bilgi["video"]:
         raise Hata("Bu dosyada görüntü yok; kare çıkarılamaz.")
-    hedef = Path(hedef)
+    hedef = Path(hedef).expanduser()  # `--is=~/x`: kabuk açmaz, bulunulan klasörde `~` klasörü doğardı
     hedef.mkdir(parents=True, exist_ok=True)
     cikanlar = []
     for an in anlar:
@@ -1604,7 +1644,9 @@ def komut_kare(args):
         hedef = hedef or yol.parent / "kareler"
     if not anlar:
         raise Hata("En az bir an ya da --bulgular ver.")
-    cikanlar = kare_cikar(args.video, sorted(set(anlar)), hedef or Path.cwd() / "kareler", args.cevre)
+    # Komut çoğu zaman kasanın içinde çalışır; kareler bulunulan klasöre değil iş klasörüne yazılır.
+    hedef = hedef or varsayilan_is_klasoru(Path(args.video).expanduser().resolve()) / "kareler"
+    cikanlar = kare_cikar(args.video, sorted(set(anlar)), hedef, args.cevre)
     if args.json:
         print(json.dumps(cikanlar, ensure_ascii=False, indent=1))
     else:
@@ -2059,7 +2101,9 @@ def ayristirici():
     kr.add_argument("video")
     kr.add_argument("anlar", nargs="*", help="3:12, 192 ya da 1:02:03 biçiminde anlar")
     kr.add_argument("--bulgular", help="bulgular.json; içindeki her bulgunun anı çıkarılır")
-    kr.add_argument("--is", dest="is_klasoru", help="karelerin yazılacağı klasör")
+    kr.add_argument("--is", dest="is_klasoru",
+                    help="karelerin yazılacağı klasör (varsayılan ~/kulak-goz-is/<ad>-<kimlik>/kareler, "
+                         "--bulgular ile bulgular.json'un yanındaki kareler)")
     kr.add_argument("--cevre", type=float, default=0.0, help="her anın bu kadar saniye öncesi ve sonrası da")
     kr.add_argument("--json", action="store_true")
     sn = alt.add_parser("sinav", help="cevabı bilinen sentetik malzemeyle bu makinede ölç")
