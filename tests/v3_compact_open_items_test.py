@@ -415,6 +415,23 @@ class OpenItemNoiseTest(unittest.TestCase):
         for left_in_archive in ('DONE_', 'OPEN_NESTED'):
             self.assertNotIn(left_in_archive, threads)
 
+    def test_a_list_indented_with_tabs_is_read_like_one_with_spaces(self):
+        report, threads = self.carry('**Açık:**', '- [x] fatura kesildi.', '\t- [ ] CHILD ödemeyi takip et.',
+                                     '- [ ] FIRST taslağı gönder.', '\t- NESTED ayrıntı', '- [ ] SECOND kapağı seç.')
+        self.assertEqual(report['open_items_carried'], 3)
+        self.assertIn('- Açık: [x] fatura kesildi. [ ] CHILD ödemeyi takip et. (kart:', threads)
+        self.assertIn('- Açık: [ ] FIRST taslağı gönder. (kart:', threads)
+        self.assertIn('- Açık: [ ] SECOND kapağı seç. (kart:', threads)
+        self.assertNotIn('NESTED', threads)
+
+    def test_open_boxes_below_a_finished_value_are_still_carried(self):
+        report, threads = self.carry('**Açık:** [x] fatura kesildi.', '- [ ] BELOW ödemeyi takip et.',
+                                     '- [x] DONE makbuzu yaz.', '- PLAIN not')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: [ ] BELOW ödemeyi takip et. (kart:', threads)
+        for left_in_archive in ('DONE', 'PLAIN', 'fatura'):
+            self.assertNotIn(left_in_archive, threads)
+
     def test_card_fields_after_a_blank_line_are_not_open_work(self):
         report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
                                      '* * *', '- Sonraki kartın maddesi.')
