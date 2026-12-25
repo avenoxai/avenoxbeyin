@@ -767,6 +767,12 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     protected_owners.add(written_owner)
             except Exception as exc:
                 steps["card"] = {"status": "error", "message": str(exc)}
+                # The filter reads the whole file. A clean card must not be blamed for what is in there already.
+                if str(exc).startswith("secret_filter rejected") and not sync._protect(
+                        f"{card_data.get('label')}\n{card_data.get('body')}")[1]:
+                    steps["card"] = {"status": "needs_attention", "message": (
+                        "The card was not written: Last-Session.md already holds a password or key, and this file "
+                        "opens in every session. Ask the user to take it out of that file, then send the same card again.")}
 
     # 2. Threads update
     threads_data = request.get("threads")

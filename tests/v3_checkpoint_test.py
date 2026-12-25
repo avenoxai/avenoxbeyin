@@ -1432,6 +1432,23 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual([path.name for path in traces], ["2026-10.md"])
         self.assertEqual(traces[0].read_text(encoding="utf-8").count("Sohbet özeti"), 1)
 
+    def test_a_password_already_in_the_file_is_not_blamed_on_a_clean_card(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {"secret_filter": True})
+        path = self.comp / "Last-Session.md"
+        card = lambda body: {"card": {"label": "Teklif", "body": body}}
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, card("Bir."), session="s")["steps"]["card"], "written")
+        clean = path.read_text(encoding="utf-8")
+        path.write_text(clean.replace("Bir.", "Bir.\n**Şifre:** Qz7mKv2Lp9Wx"), encoding="utf-8")
+        step = run_checkpoint(self.sync, self.vault, self.state, card("İki."), session="s")["steps"]["card"]
+        self.assertEqual(step["status"], "needs_attention")
+        self.assertIn("Last-Session.md already holds", step["message"])
+        self.assertNotIn("Qz7m", step["message"])
+        path.write_text(clean, encoding="utf-8")
+        step = run_checkpoint(self.sync, self.vault, self.state, card("**Şifre:** Qz7mKv2Lp9Wx"), session="s")["steps"]["card"]
+        self.assertNotIn("already holds", str(step))
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, card("İki."), session="s")["steps"]["card"], "written")
+
     def test_learning_rejects_private_and_sensitive_sources_before_sync(self):
         sources = {
             "Müşteri Kayıtları/not.md": "# Dizin adı korunmalı",
