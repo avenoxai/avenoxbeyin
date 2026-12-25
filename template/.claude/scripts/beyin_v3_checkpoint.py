@@ -583,6 +583,16 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             log_key = session_key(log_key, vault)
     except Exception:
         log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
+    # A wrong JSON type failed inside its step with a Python message ("'str' object has no
+    # attribute 'get'") and exit 0. Refuse it before anything is written; an empty value skips the step.
+    for name, kind, expected in (("card", dict, "an object"), ("threads", list, "a list of objects"),
+                                 ("learn", list, "a list of objects"), ("receipt", dict, "an object"),
+                                 ("chat_trace", str, "a text")):
+        value = request.get(name)
+        if value and (not isinstance(value, kind) or
+                      (kind is list and not all(isinstance(item, dict) for item in value))):
+            raise ValueError(f"checkpoint {name} must be {expected}; nothing was written")
+
     steps = {}
     evidence = None
 
