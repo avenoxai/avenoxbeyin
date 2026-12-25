@@ -1210,8 +1210,17 @@ def recall_topic(query):
 def stamp(header):
     """Sortable (date, time) of a Journal header; an untimed entry sorts before timed ones."""
     date = re.search(r'\d{4}-\d{2}-\d{2}', header)
+    if not (day := date and date[0]):
+        # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`. They date the entry they
+        # open; a plan for a coming day is not the newest one (a day ahead may be another time zone's today).
+        from datetime import date as calendar, timedelta
+        from beyin_v3_compact import LEADING, _iso
+        written = LEADING.match(unicodedata.normalize('NFC', header).lstrip('# \t'))
+        day = _iso(written) if written else None
+        if day and day > (calendar.today() + timedelta(days=1)).isoformat():
+            day = None
     clock = re.search(r'(?<!\d)([01]?\d|2[0-3]):[0-5]\d(?!\d)', header)
-    return (date[0], clock[0].rjust(5, '0') if clock else '') if date else None
+    return (day, clock[0].rjust(5, '0') if clock else '') if day else None
 
 
 # Recognize named active/open sections, including custom suffixes (#758).
@@ -1574,13 +1583,13 @@ def scope_key(value):
 
 
 def rule_scopes(rule_text):
-    """Set of lower-cased scope names for a rule, or empty set for global."""
+    """Set of lower-cased scope names for a rule, or empty set for global. A tag in code is an example."""
     scopes = set()
-    for match in SCOPE_TAG.finditer(rule_text):
+    for match in SCOPE_TAG.finditer(_masked_code(rule_text)):
         raw = match.group(1) or match.group(2)
         if raw:
             for item in raw.split(','):
-                cleaned = scope_key(item)
+                cleaned = scope_key(item.replace(INLINE, ''))
                 if cleaned and cleaned not in ('global', 'genel', 'all', 'herkes'):
                     scopes.add(cleaned)
     return scopes
@@ -1597,16 +1606,17 @@ def filter_scoped_rules(text, active_project=None):
     lines = text.split('\n')
     filtered_lines = []
     current_rule = []
-    current_scopes = set()
     is_rule = False
 
     def flush():
-        nonlocal current_rule, current_scopes, is_rule
+        nonlocal current_rule, is_rule
         if current_rule:
-            if not current_scopes or active in current_scopes:
+            # Masked as one item, so a fence is seen whole; a tag still ends with its line.
+            masked = _masked_code('\n'.join(current_rule)).split('\n')
+            scopes = set().union(*map(rule_scopes, masked))
+            if not scopes or active in scopes:
                 filtered_lines.extend(current_rule)
             current_rule = []
-            current_scopes = set()
             is_rule = False
 
     for line in lines:
@@ -1614,14 +1624,12 @@ def filter_scoped_rules(text, active_project=None):
             flush()
             is_rule = True
             current_rule.append(line)
-            current_scopes.update(rule_scopes(line))
         elif is_rule:
             if line.strip() == '' or line.startswith('#'):
                 flush()
                 filtered_lines.append(line)
             else:
                 current_rule.append(line)
-                current_scopes.update(rule_scopes(line))
         else:
             filtered_lines.append(line)
     flush()
@@ -1648,7 +1656,7 @@ def rule_starts(text):
 
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
 PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
-ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+ITEM_FENCE = re.compile(r'^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$')
 INLINE_RUN = re.compile(r'`+')
 
 
@@ -2072,6 +2080,39 @@ def inert_retrieved(record, sources=()):
 def one_line(text):
     """A value printed inside a one-line label (a source path, a person fact), never a new line."""
     return text.translate(_ONE_LINE)
+
+
+def _task_line(record, store=None):
+    """A task's title, due date and next step on one line; its body alone does not say that it is due."""
+    from beyin_v3 import _is_closed_task, _is_task
+    if not _is_task(record) or _is_closed_task(record):  # a finished task would read as an overdue one
+        return ''
+
+    redact = None
+    if store is not None:  # hand-written fields are not screened in the index, as in the explicit search
+        try:
+            from beyin_v3_preferences import read
+            if read(store.vault_root)['secret_filter']:
+                from beyin_v3_secrets import redact
+        except (ImportError, OSError, ValueError):
+            record = {'due_at': record.get('due_at')}
+
+    def field(name, limit):
+        value = record.get(name)
+        if not isinstance(value, str):
+            return ''
+        if redact:
+            value = redact(value, store.state_dir, preserve_status=True)[0]
+        value = ' '.join(one_line(value).split())
+        return value if len(value) <= limit else value[:limit - 1] + '…'
+
+    title, action = field('title', 160), field('next_action', 200)
+    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].strip('# \t\r'):
+        title = ''  # the body opens with it
+    due = re.match(r'\d{4}-\d{2}-\d{2}', str(record.get('due_at')))
+    parts = (title, due and 'due ' + due[0], action and 'next: ' + action)
+    line = ' · '.join(filter(None, parts))
+    return f'Task: {line}\n' if line else ''
 
 
 def _omitted_section(total_chars, budget):
@@ -3152,7 +3193,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
-            addition = label + clip(inert_retrieved(record, uncut), room)
+            task = _task_line(record, store)
+            addition = label + clip(task + inert_retrieved(record, uncut), room)
             extra += addition
             related_records.append(record)
             retrieval_used += len(addition)

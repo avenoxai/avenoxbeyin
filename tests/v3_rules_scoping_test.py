@@ -131,6 +131,34 @@ class RulesScopingTest(unittest.TestCase):
         self.assertIn('Kural', companion.filter_scoped_rules(text, 'arsiv'))
         self.assertNotIn('Other', companion.filter_scoped_rules(text, 'arşiv'))
 
+    def test_a_scope_tag_in_code_is_an_example(self):
+        # As a pin marker (#890) and a reason (#924) quoted in code: the rule stays global.
+        self.seed('# Kurallar\n\n'
+                  '- INLINE-MARKER: proje kuralına `[kapsam: proje]` etiketi koy.\n'
+                  '- BARE-MARKER: commit başlığında `scope: api` yaz.\n'
+                  '- FENCE-MARKER: istek şöyle olsun:\n  ```yaml\n  scope: openid\n  ```\n'
+                  '- QUOTED-MARKER: [kapsam: `proje`] biçiminde yaz.\n'
+                  '- BETA-MARKER: [kapsam: beta] commit başlığında `scope: alpha` yaz.\n')
+        for project, own in (('alpha', False), ('beta', True)):
+            with self.subTest(project=project):
+                text = companion.context(self.store, 8000, 'session-1', 'claude', project=project)
+                for marker in ('INLINE-MARKER', 'BARE-MARKER', 'FENCE-MARKER', 'QUOTED-MARKER'):
+                    self.assertIn(marker, text)
+                self.assertIn('scope: openid', text)
+                self.assertEqual('BETA-MARKER' in text, own)
+
+    def test_a_tag_after_a_fence_on_the_marker_line_counts(self):
+        for marker in ('-', '1.', '*'):
+            with self.subTest(marker):
+                text = f'{marker} ```\n  git push\n  ```\n  [kapsam: alpha] KURAL\n'
+                self.assertNotIn('KURAL', companion.filter_scoped_rules(text, 'beta'))
+                self.assertIn('KURAL', companion.filter_scoped_rules(text, 'alpha'))
+
+    def test_code_beside_a_scope_tag_makes_no_new_tag(self):
+        self.assertEqual(companion.rule_scopes('- Etikette kapsam: `proje` yaz'), set())
+        self.assertEqual(companion.rule_scopes('- `not` [kapsam: alpha] `scope: beta` kuralı'), {'alpha'})
+        self.assertEqual(companion.rule_scopes('- Kapanmayan ` işareti [kapsam: alpha]'), {'alpha'})
+
     def test_path_traversal_project_is_safely_ignored(self):
         self.seed('# Kurallar\n- Global kural\n')
 

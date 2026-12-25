@@ -491,6 +491,94 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
         self.assertEqual(runtime.query_term_coverage('e-postasını taşı', [{'text': 'e-postası'}])[1], ['tasi'])
 
 
+class TurkishRootInSTest(VaultTestCase):
+    """adresi reads as adre+si, like kapısı: "adresi" and "adres" have to find each other's notes."""
+
+    def context(self, query):
+        return [record['id'] for record in self.store.context_for('claude', query, strict=True)['records']]
+
+    def test_the_possessive_and_the_bare_root_find_each_other(self):
+        self.ingest('yalin', 'Depo adres: Rıhtım Caddesi 4.', 'knowledge/yalin.md')
+        self.ingest('ekli', 'Şantiye adresi: Çınar Sokak 9.', 'knowledge/ekli.md')
+        self.ingest('siparis', 'Toptancı sipariş takvimi: her salı.', 'knowledge/siparis.md')
+        self.assertEqual(self.context('depo adresi neydi'), ['yalin'])
+        self.assertEqual(self.context('depo adresinde kim var'), ['yalin'])
+        self.assertEqual(self.context('şantiye adres'), ['ekli'])
+        self.assertEqual(self.context('şantiye adresimiz'), ['ekli'])
+        self.assertEqual(self.context('toptancı siparişi ne zaman'), ['siparis'])
+        self.assertEqual(self.context('toptanci siparisi ne zaman'), ['siparis'])
+
+    def test_a_note_without_the_word_stays_out(self):
+        # The second stem of konusu is another word's, konuş.
+        self.ingest('cit', 'Bahçe ekibiyle konuş, çit yarım kaldı.', 'knowledge/cit.md')
+        self.assertEqual(self.context('Bahçe çiçeği konusu ne oldu'), [])
+        self.assertEqual(self.context('bahçe konusu neydi'), [])
+
+    def test_another_word_with_the_same_ending_brings_no_note(self):
+        for ident, text in (('salon', 'Düğün bizde olmasın, salon tutulsun.'), ('kapi', 'Kapı kartını başkasına verme.'),
+                            ('pazar', 'Elma 50 kuruş oldu, pazar pahalı.'), ('gezi', 'Amasya gezisi: annem elmas yüzük baktı.'),
+                            ('tarla', 'Ali tarlada iki karış toprak kazdı.'), ('kosu', 'Koşu yarış takvimi asıldı.')):
+            self.ingest(ident, text, f'knowledge/{ident}.md')
+        for query in ('salonun geniş olması lazım mı', 'kapıyı başkası mı açtı', 'elma kurusu nerede',
+                      'Amasya elması ne zaman toplanır', 'Ali karisi kim'):
+            with self.subTest(query):
+                self.assertEqual(self.context(query), [])
+        self.assertEqual(self.context('koşu yarışı ne zaman'), ['kosu'])  # spelled with ş it is the word itself
+
+    def test_coverage_counts_the_word_as_found(self):
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime.query_term_coverage('depo adresi', [{'text': 'Depo adres: Rıhtım'}])[1], [])
+        # Two forms of one word in a question: both are found, or the word is missing once.
+        for query, text, missing in (('Elif bütçesi ne, bütçesini kim onayladı', 'Elif bütçesi 3 bin.', ['onayladi']),
+                                     ('depo adresi neydi, adresini yaz', 'Depo adresi: Rıhtım', ['yaz']),
+                                     ('Elif bütçesi ne, bütçesini yaz', 'Elif geldi.', ['butcesi', 'yaz'])):
+            with self.subTest(query):
+                self.assertEqual(runtime.query_term_coverage(query, [{'text': text}])[1], missing)
+        # A stem alone holds other words too: kuru beside kuruş, elma beside elmas.
+        for query, text, missing in (('depo kuruş hesabı', 'Depo kuru temizleme hesabı', ['kurus']),
+                                     ('elmas yüzük', 'Elma ve yüzük masada', ['elmas'])):
+            self.assertEqual(runtime.query_term_coverage(query, [{'text': text}])[1], missing)
+        self.assertEqual(runtime._s_roots('adresi, siparişler, sitesi, istasyonu ve telefonu'),
+                         {'adre': ('adres', 'adres'), 'siparis': ('sipar', 'sipariş'), 'site': ('sites', 'sites')})
+
+
+class GroupedNumberTest(VaultTestCase):
+    """The question says 18500, the note 18.500."""
+
+    def context(self, query):
+        return [record['id'] for record in self.store.context_for('claude', query, strict=True)['records']]
+
+    def test_a_plain_number_finds_its_grouped_spelling(self):
+        self.ingest('kombi', 'Kombi teklifi 18.500 TL, montaj dahil.', 'knowledge/kombi.md')
+        self.ingest('cati', 'Çatı teklifi 18.500.000 TL geldi, 500 kiremit var.', 'knowledge/cati.md')
+        self.ingest('boya', 'Boya teklifi 500 TL.', 'knowledge/boya.md')
+        self.assertEqual(self.context('teklif 18500 müydü'), ['kombi'])
+        self.assertEqual(self.context('teklif 18500000 müydü'), ['cati'])
+        self.assertEqual(self.context('teklif 28500 müydü'), [])
+        self.ingest('klima', 'Klima teklifi 24.750,00 TL.', 'knowledge/klima.md')
+        self.assertEqual(self.context('teklif 24750 müydü'), ['klima'])
+
+    def test_the_year_2000_is_no_price(self):
+        self.ingest('kaporta', 'Arabaya 2.000 TL kaporta masrafı.', 'knowledge/kaporta.md')
+        self.ingest('aidat', 'Site aidatı 2.000 TL.', 'knowledge/aidat.md')
+        self.assertEqual(self.context('2000 model araba'), [])
+        self.assertEqual(self.context('site 2000 yılında mı yapıldı'), [])
+        self.assertEqual(self.context('aidat 2000 miydi'), ['aidat'])
+
+    def test_coverage_needs_the_whole_number(self):
+        runtime = evaluator.load_runtime()
+        for text, missing in (('Kombi teklifi 18.500 TL', []), ('Kombi teklifi 18.500,00 TL', []),
+                              ('Kombi teklifi 500 TL', ['18500']), ('Kombi teklifi 118.500 TL', ['18500']),
+                              ('Kombi teklifi 18.500.000 TL', ['18500'])):
+            with self.subTest(text=text):
+                self.assertEqual(runtime.query_term_coverage('kombi teklifi 18500', [{'text': text}])[1], missing)
+
+    def test_dates_codes_and_phone_numbers_have_no_grouped_spelling(self):
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime._grouped_numbers('05321234567, 2026-12-25, 2024 raporu, D-1234, 18500, a1234, 12.5000 ve 1500.'),
+                         {'18500': ('500', '18.500'), '1500': ('500', '1.500')})
+
+
 class TurkishVerbIssueTest(VaultTestCase):
     """Issue #430: the question and the note conjugate the same verb differently."""
 
