@@ -607,6 +607,23 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(code, 0, err)
         self.assertIn("choice A + B", (vault_a / "Threads.md").read_text(encoding="utf-8"))
 
+    def test_a_rebase_git_never_started_is_not_reported_as_a_conflict(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
+        git(vault_a, "commit", "-qam", "A")
+        git(vault_a, "push", "-q")
+        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
+        git(vault_b, "add", "local.md")
+        git(vault_b, "commit", "-q", "-m", "B")
+        (vault_b / ".git" / "index.lock").write_bytes(b"")
+
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('"conflict"', out)
+        self.assertIn("git rebase did not start", out + err)
+        self.assertIn("index.lock", out + err)
+
     def test_sync_once_reports_busy_when_lock_is_held(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()
         devices.apply(vault_a, state_a, {"level": "computers"})
