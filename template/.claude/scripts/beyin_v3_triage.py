@@ -574,7 +574,22 @@ def _threads_source(vault, state):
 
 
 def _unfenced_thread_lines(lines):
-    """Yield thread source lines outside fenced examples, with strict closers."""
+    """Yield thread source lines outside fenced examples and Obsidian %% comments."""
+    from beyin_v3_lint import _blank_inline_code
+    lines = list(_outside_fences(lines))
+    marks = [(i, found.start()) for i, line in enumerate(lines)
+             for found in re.finditer('%%', _blank_inline_code(line))]
+    # Hidden in Obsidian's reading view, so neither a topic nor a date. An unpaired %% stays text.
+    for (first, start), (last, stop) in zip(marks[::2], marks[1::2]):
+        for i in range(first, last + 1):
+            left = start if i == first else 0
+            right = stop + 2 if i == last else len(lines[i])
+            lines[i] = lines[i][:left] + ' ' * (right - left) + lines[i][right:]
+    yield from lines
+
+
+def _outside_fences(lines):
+    """Yield lines outside fenced examples, with strict closers."""
     from beyin_v3_compact import FENCE
     fence = None
     for line in lines:

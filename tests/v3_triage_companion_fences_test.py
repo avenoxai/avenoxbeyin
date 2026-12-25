@@ -64,6 +64,21 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.count(text), expected)
 
+    def test_obsidian_comments_hold_no_topics(self):
+        cases = [
+            ('## Active\n- Real\n%%\n- Hidden\n## Closed\n%%\n- Second\n', 2),
+            ('## Active\n- Real\n%% - Hidden %%\n', 1),
+            ('## Active\n### Real\n%%\n### Hidden\n**Status:** active\n%%\n', 1),
+            # An unpaired marker, or one quoted as code, hides nothing.
+            ('## Active\n- Real %% half\n- Second\n', 2),
+            ('## Active\n- `%%` marker\n- Second\n- `%%` again\n', 3),
+            ('## Active\n```\n%%\n```\n- Real\n%% note %%\n- Second\n', 2),
+        ]
+        for text, expected in cases:
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    self.assertEqual(self.count(text.replace('\n', newline)), expected)
+
     def test_non_fenced_legacy_and_section_semantics_are_preserved(self):
         cases = [
             ('**Status:** 🟢 Active: first\n**Durum:** aktif: second\n', 2),
