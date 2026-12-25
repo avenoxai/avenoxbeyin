@@ -276,10 +276,11 @@ def _prepare_card(content, card, session, now):
         # The marker names the text this session wrote. Anything else in the card came from somebody
         # else (a line the person added): that card stays below the new one, without the markers.
         first, _, rest = content[span[0]:span[1]].partition("\n")
-        written, rest, kept = first.rpartition(" <!-- ")[0], rest[:rest.rindex(end)], ""
-        live = rest.replace("\r\n", "\n").strip("\n")
-        if span[2] != _step_key(session, "card", written.partition(" · ")[2].rpartition(" · ")[0], live):
-            kept = newline + written + newline + rest
+        written, kept = first.rpartition(" <!-- ")[0], ""
+        live = rest[:rest.rindex(end)].replace("\r\n", "\n").strip("\n")
+        heading = re.fullmatch(rf"## \d{{4}}-\d\d-\d\d \d\d:\d\d · (.+) · {re.escape(short)}", written)
+        if not heading or span[2] != _step_key(session, "card", heading[1], live):
+            kept = newline + written + newline + _closed_fence(live).replace("\n", newline) + newline
         return content[:span[0]] + card_text + kept + content[span[1]:], owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     starts = _line_headings(content, 2)
