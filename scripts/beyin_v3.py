@@ -4073,6 +4073,9 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_writelog as write_log
             if args.session == "":
                 raise ValueError("--session cannot be empty")
+            if args.apply == "":
+                # An unset shell variable read as "preview only" and exited 0: nothing was restored.
+                raise ValueError("--apply cannot be empty; pass the plan_id of the reviewed preview")
             key = args.session_key
             if args.session is not None:
                 if args.client is not None:
