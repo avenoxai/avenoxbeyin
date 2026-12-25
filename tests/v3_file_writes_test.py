@@ -872,6 +872,7 @@ def _new_client_settings(module, path):
 
 ALONE = {
     'template/.claude/scripts/beyin_v3_yakala.py': [('kart.md', _new_card), ('is.json', _new_agent_record)],
+    'extras/uzun-cikti/kisalt.py': [('settings.json', _new_client_settings)],
 }
 
 

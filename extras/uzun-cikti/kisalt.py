@@ -129,6 +129,43 @@ def kanca():
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'updatedToolOutput': {**yanit, 'stdout': kisa}}}))
 
 
+# beyin_v3_files.py ile aynı kalır (tests/v3_file_writes_test.py denetler): bu dosya tek başına da çalışır.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230).
+    """
+    for wait in (*waits, None):
+        try:
+            return operation(*paths)
+        except PermissionError as exc:
+            if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
 def ayarla(kur):
     """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
     yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
@@ -157,9 +194,19 @@ def ayarla(kur):
         del ayar['hooks']
     os.makedirs(os.path.dirname(yol), exist_ok=True)
     gecici = f'{yol}.{os.getpid()}.tmp'
-    with open(os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as dosya:
-        dosya.write(json.dumps(ayar, ensure_ascii=False, indent=2) + '\n')
-    os.replace(gecici, yol)
+    tanitici = os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with open(tanitici, 'w', encoding='utf-8') as dosya:
+            dosya.write(json.dumps(ayar, ensure_ascii=False, indent=2) + '\n')
+            dosya.flush()
+            os.fsync(dosya.fileno())
+        if os.name != 'nt' and os.path.exists(yol):
+            os.chmod(gecici, stat.S_IMODE(os.stat(yol).st_mode))
+        _patiently(os.replace, gecici, yol)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(gecici)
+        raise
 
 
 def main(argv):
