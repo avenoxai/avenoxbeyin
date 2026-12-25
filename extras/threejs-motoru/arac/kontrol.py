@@ -38,16 +38,26 @@ def mutlak_girdi(girdi):
     return bool(girdi) and os.path.isabs(girdi) and (os.name != "nt" or bool(os.path.splitdrive(girdi)[0]))
 
 
+SAFE_ENV_KEYS = frozenset({
+    "APPDATA", "COMSPEC", "HOME", "HOMEDRIVE", "HOMEPATH", "LANG", "LC_ALL",
+    "LC_CTYPE", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "PATHEXT",
+    "PROCESSOR_ARCHITECTURE", "SYSTEMROOT", "TEMP", "TERM", "TMP", "TMPDIR",
+    "TZ", "USERPROFILE", "WINDIR",
+})
+
+
 def calistir(komut, sure=20):
     """Komutu çalıştır, (kod, çıktı) döndür. Araç yoksa ya da çalışmazsa (None, '').
 
     Araç kendi klasöründe çalışır, proje ya da not kasası klasöründe değil: npm.cmd gibi bir
     sarmalayıcı çıplak `node` başlatır (Windows'ta cmd.exe onu önce bulunduğu klasörde arar, göreli
     PATH girdisi de o klasörü gösterir) ve npm bulunduğu klasördeki .npmrc'yi okur. Çocuğun PATH'inden
-    göreli girdiler çıkar, Windows'ta NoDefaultCurrentDirectoryInExePath de verilir."""
-    ortam = dict(os.environ)
-    if "PATH" in ortam:
-        ortam["PATH"] = os.pathsep.join(g for g in ortam["PATH"].split(os.pathsep) if mutlak_girdi(g))
+    göreli girdiler çıkar, gizli ve enjeksiyon değişkenleri aktarılmaz, Windows'ta
+    NoDefaultCurrentDirectoryInExePath de verilir."""
+    ortam = {k: v for k, v in os.environ.items() if k.upper() in SAFE_ENV_KEYS}
+    path_key = next((k for k in os.environ if k.upper() == "PATH"), None)
+    if path_key is not None:
+        ortam["PATH"] = os.pathsep.join(g for g in os.environ[path_key].split(os.pathsep) if mutlak_girdi(g))
     if os.name == "nt":
         ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
