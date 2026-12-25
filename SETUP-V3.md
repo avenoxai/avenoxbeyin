@@ -29,7 +29,7 @@ Kullanıcı bu dosyayı takip etmeni istediğinde mevcut desteklenen istemci otu
 
 ### Codex'in yazma izni
 
-Beyin'in state klasörü vault dışındadır. Codex'in olağan `workspace-write` ortamı vault dışına yazamaz, bu yüzden `context`, `sync`, `recap` ve `receipt` durur. İki yol var: Codex sorunca komutu onayla ya da klasörü kalıcı olarak yazılabilir yap. İkincisi için kullanıcının onayıyla `~/.codex/config.toml` dosyasına, vault'taki `.beyin-runtime.json` dosyasının `state` yolunu yaz:
+Beyin'in state klasörü vault dışındadır. Codex'in olağan `workspace-write` ortamı vault dışına yazamaz, bu yüzden `sync`, `recap` ve `receipt` durur, `context` yalnız son okunan notlarla yanıt verir. İki yol var: Codex sorunca komutu onayla ya da klasörü kalıcı olarak yazılabilir yap. İkincisi için kullanıcının onayıyla `~/.codex/config.toml` dosyasına, vault'taki `.beyin-runtime.json` dosyasının `state` yolunu yaz:
 
 ```toml
 sandbox_mode = "workspace-write"
