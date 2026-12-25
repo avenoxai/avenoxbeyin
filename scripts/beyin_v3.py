@@ -3444,8 +3444,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     last_sync["privacy_open_count"] = sum(
                         "does not keep this note private" in str(w.get("reason")) for w in last_sync["warnings"]
                         if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")
+                    last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
-                last_sync["warnings"] = kept  # also without a count: a refused private note stays, without its path
             if not isinstance(last_sync, dict):
                 last_sync = {}
             # The other lists of that result follow the same rule. Without a readable index nobody can
