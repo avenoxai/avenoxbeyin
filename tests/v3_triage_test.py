@@ -288,7 +288,7 @@ class TriageTest(unittest.TestCase):
         self.assertEqual((source.read_bytes(), source.stat().st_mtime_ns), before)
 
     def test_bullet_counters_share_active_section_gates(self):
-        for active in ('Active Threads', 'Open topics', 'Aktif konular', 'Açık konular'):
+        for active in ('Active Threads', 'Open topics', 'Aktif konular', 'Açık konular', 'Aktifler', '🟢 Aktifler (2)'):
             for closed in ('Closed Threads', 'Kapalı konular', 'Kapananlar', 'Other'):
                 with self.subTest(active=active, closed=closed):
                     self.thread_source(
@@ -329,7 +329,7 @@ class TriageTest(unittest.TestCase):
                 triage_module.scan_companion(self.vault, self.state, self.now)['active_threads'])
 
     def test_both_counts_of_a_report_close_at_a_decorated_closed_heading(self):
-        for active in ('Aktif Konular', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
+        for active in ('Aktif Konular', 'Aktifler', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
             for closed in ('Kapalı Konular', '🔒 Kapalı Konular', '2. Kapalı', '**Closed**', '📦 Arşiv', '🔒 KAPALI'):
                 for topic in ('### ', '- '):
                     with self.subTest(active=active, closed=closed, topic=topic):

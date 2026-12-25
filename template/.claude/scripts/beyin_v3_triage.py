@@ -679,7 +679,7 @@ def _thread_bullet_topics(lines):
             section = []
             level, label = heading
             word = _heading_word(label)
-            active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
+            active = (word.startswith('aktif') or word in ('active', 'acik', 'open') if level == 2
                       else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
         elif not heading and active:
             section.append(line)
@@ -709,7 +709,7 @@ def _thread_topics(text):
             level, label = heading
             if level < 3:
                 word = _heading_word(label)
-                active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
+                active = (word.startswith('aktif') or word in ('active', 'acik', 'open') if level == 2
                           else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
             elif active:
                 title, body = label or None, [label]
