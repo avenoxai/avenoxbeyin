@@ -205,5 +205,21 @@ class DailyLocalDayProjectionTest(unittest.TestCase):
         self.assertEqual(self.days(), ['2026-09-29.md'])
 
 
+    @unittest.skipUnless(hasattr(time, 'tzset'), 'time.tzset is POSIX only')
+    def test_a_conflict_copy_is_named_by_the_local_day(self):
+        import beyin_v3_mutation as mutation
+
+        class Late(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 31, 22, 5, tzinfo=timezone.utc)
+
+        self.system_zone('Etc/GMT-3')
+        (self.vault / 'notes/plan.md').write_text('# Plan\n', encoding='utf-8')
+        with patch.object(mutation.datetime, 'datetime', Late):
+            name = mutation.isolate_conflict(self.vault, {'source': 'notes/plan.md', 'payload': {'text': 'Metin.'}}, self.engine)
+        self.assertRegex(name, r'^notes/plan\.sync-conflict-20270101-010500-[0-9a-f]{8}\.md$')
+
+
 if __name__ == '__main__':
     unittest.main()

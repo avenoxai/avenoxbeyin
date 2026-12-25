@@ -8071,7 +8071,7 @@ def parse_hotkey(spec):
     """'cmd+"' / 'ctrl+alt+b' / '⌘⇧K' -> (sorted modifiers, key). The key is the last part."""
     text = str(spec or '').strip()
     if not text:
-        raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+b ya da cmd+"')
+        raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+k')
     for symbol in '⌘⌃⌥⇧':
         text = text.replace(symbol, MAC_SYMBOL_REVERSE[symbol] + '+')
     parts = text.split('+')
@@ -8086,7 +8086,7 @@ def parse_hotkey(spec):
         if name not in mods:
             mods.append(name)
     if not key:
-        raise ValueError('Kisayolda tus eksik; ornek: cmd+"')
+        raise ValueError('Kisayolda tus eksik; ornek: ctrl+alt+k')
     if len(key) > 1:
         key = key.lower()
         if key not in MAC_NAMED:
@@ -10421,7 +10421,16 @@ def uninstall(vault, state):
     if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
-    return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
+    result = {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
+    left = []
+    if (_agent_root(state) / 'credentials' / 'audd.json').is_file():
+        left.append('AudD anahtari bu bilgisayarda duruyor; silmek icin: beyin.py yakala ajan-muzik kapali')
+    copies = state / 'hatirla' / 'kopyalar.jsonl'
+    if copies.is_file():
+        left.append('Hatirla kopya kaydi duruyor (kopyalanan metin icinde yok); istersen bu dosyayi sil: ' + str(copies))
+    if left:
+        result['kalan'] = left
+    return result
 
 
 def status(vault, state):
@@ -15879,7 +15888,7 @@ def human(result, command):
     if command == 'kisayol' and result.get('status') == 'kisayol':
         if not result.get('kurulu'):
             return 'Yakala kurulu degil. Kurmak icin: beyin.py yakala kur'
-        return 'Kisayol: ' + str(result.get('kisayol') or 'yok') + '\nDegistirmek icin: beyin.py yakala kisayol \'cmd+"\''
+        return 'Kisayol: ' + str(result.get('kisayol') or 'yok') + '\nDegistirmek icin: beyin.py yakala kisayol ctrl+alt+k'
     if command in ('kur', 'kisayol'):
         lines = ['Kisayol degisti.' if command == 'kisayol' else 'Yakala kuruldu.']
         if result.get('kisayol'):
@@ -15915,7 +15924,7 @@ def human(result, command):
     if command == 'hatirla':
         return result.get('neden') or 'Hatirla kapandi.'
     if command == 'kaldir':
-        return 'Yakala kaldirildi. Yakalanan notlar yerinde duruyor.'
+        return '\n'.join(['Yakala kaldirildi. Yakalanan notlar yerinde duruyor.'] + result.get('kalan', []))
     if command == 'durum':
         return ('Ajan: ' + str(result.get('ajan', 'kapali')) + '\nKurulu: ' + ('evet' if result['kurulu'] else 'hayir') +
                 ('' if result['dinleyici_calisiyor'] is None else '\nKisayol dinleyicisi: ' +
@@ -15986,7 +15995,7 @@ def main(argv=None, vault=None, state=None):
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
     window.add_argument('--instance', help=argparse.SUPPRESS)
-    listen = command_parser('dinle', help=argparse.SUPPRESS)
+    listen = command_parser('dinle')  # internal: no help text, so --help does not list it
     listen.add_argument('--keycode', type=int, default=11)
     listen.add_argument('--mods', type=int, default=0x1000 | 0x800)
     listen.add_argument('--tus')
@@ -16002,7 +16011,7 @@ def main(argv=None, vault=None, state=None):
     show.add_argument('--durum', choices=STATUSES)
     setup = command_parser('kur', help='Kisayolu, Web Clipper sablonunu, skill\'i ve oturum bildirimini kur')
     setup.add_argument('--kisayol-yok', action='store_true', help='Yalniz sablon, skill ve bildirim; kisayol kurulmaz')
-    setup.add_argument('--tus', help='Kisayol, ornek: ctrl+alt+b (varsayilan) ya da cmd+"')
+    setup.add_argument('--tus', help='Kisayol, ornek: ctrl+alt+b (varsayilan) ya da ctrl+alt+k')
     setup.add_argument('--klasor', help='Kartlarin yazilacagi klasor, vault icinde (ornek: 000-Inbox/Yakala)')
     setup.add_argument('--ajan', choices=('claude', 'codex', 'kapali', 'otomatik'), help='Ctrl+Enter ajanini sec (varsayilan kapali)')
     setup.add_argument('--ajan-gorunum', choices=AGENT_VIEWS,
@@ -16044,10 +16053,10 @@ def main(argv=None, vault=None, state=None):
     release = command_parser('ajan-serbest', help='Incelenmis hata/onay kartini normal islemeye birak')
     release.add_argument('id')
     for hidden in ('_ajan-worker', '_ajan-mcp'):
-        worker = command_parser(hidden, help=argparse.SUPPRESS)
+        worker = command_parser(hidden)
         worker.add_argument('--state', type=Path, required=True)
         worker.add_argument('--job')
-    keys = command_parser('kisayol', help='Kisayolu goster ya da degistir, ornek: kisayol \'cmd+"\'')
+    keys = command_parser('kisayol', help='Kisayolu goster ya da degistir, ornek: kisayol ctrl+alt+k')
     keys.add_argument('tus', nargs='?')
     command_parser('kaldir', help='Kisayolu ve bildirimi kaldir; notlara dokunmaz')
     command_parser('durum', help='Kurulum ve arac durumu')

@@ -21,9 +21,12 @@
 3. **Do not install software silently.** When the gate reports something
    missing, show the user the exact `winget` line and ask before running it.
    Installing software is their decision, not yours.
-4. **Upgrading an existing v1 vault is out of scope.** Never run
-   `scripts/upgrade.sh` here — on Windows it doubles every hook and stamps a
-   version onto an engine that cannot load. See `docs/WINDOWS-PORT.md`.
+4. **An existing vault goes to V3, not through this file.** Follow
+   [SETUP-V3.md](SETUP-V3.md): first
+   `py -3 scripts/install_v3.py --vault "VAULT_YOLU" --plan`, then the same
+   command without `--plan`. Never run `scripts/upgrade.sh` here — on Windows it
+   doubles every hook and stamps a version onto an engine that cannot load.
+   See `docs/WINDOWS-PORT.md`.
 5. **Be the demo.** Narrate in short Turkish lines as you go: "Bağımlılıkları
    kontrol ediyorum...", "Vault iskeletini kuruyorum...", "Kancaları
    bağlıyorum...". Short sentences, no walls of text.

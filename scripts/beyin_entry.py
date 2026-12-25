@@ -75,7 +75,7 @@ def update_lines(result):
         lines = [messages.get(status, 'Sürüm bilgisi alınamadı.')]
     if result.get('checked_at'):
         from datetime import datetime, timezone
-        lines.append('Son kontrol: ' + datetime.fromtimestamp(result['checked_at'], timezone.utc).isoformat())
+        lines.append('Son kontrol: ' + datetime.fromtimestamp(result['checked_at'], timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M'))
     return lines
 
 
@@ -648,6 +648,9 @@ def project_rule_diagnosis_lines(diagnosis):
         return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): ayarlar geçersiz olduğu için ölçülemedi.']
     if status == 'context_off':
         return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): bağlam modu kapalı olduğu için ölçülemedi.']
+    if status == 'not_synced':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): kasa henüz eşitlenmediği için '
+                'ölçülemedi; önce beyin.py sync çalıştırın.']
     if status == 'unavailable':
         err = plain_text(diagnosis.get('error') or 'bilinmeyen hata')
         return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): tamamlanamadı ({err}).']
@@ -711,6 +714,28 @@ def parts_held_lines(result):
     return lines
 
 
+def missing_registration_lines(result):
+    """One doctor line per client that worked here and whose hook registration is gone."""
+    names = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+    lines = []
+    for row in result.get('hook_registrations_missing') or []:
+        if not isinstance(row, dict) or row.get('client') not in names:
+            continue
+        file = plain_text(row.get('file'))
+        own = ('Bilerek kaldırdıysanız beyin.py preferences --exclude-component harnesses/antigravity çalıştırın.'
+               if row['client'] == 'antigravity' else
+               "Beyin'i kendi kancanızdan başlatıyorsanız .beyin-parts.json içinde " + plain_text(row.get('part')) +
+               ' için "replaced", bilerek kaldırdıysanız "off" yazın.')
+        lines.append(names[row['client']] + ' kanca (hook) kaydı silinmiş: ' + file +
+                     (' yok' if row.get('reason') == 'deleted' else ' içinde Beyin kaydı yok') +
+                     '; otomatik bağlam gelmeyebilir, oturumlar izlenmeyebilir. Geri getirmek için ' +
+                     ('' if row.get('reason') == 'deleted' else 'dosyanın adını değiştirin, sonra ') +
+                     'kasadaki sürümle aynı paketin kurucusunu (scripts/install_v3.py) aynı --vault ve --state ile '
+                     'çalıştırın' + ('' if row.get('reason') == 'deleted' else '; dosyadaki kendi ayarlarınızı yeni dosyaya taşıyın') +
+                     '. ' + own)
+    return lines
+
+
 def doctor_attention_count(result):
     """Count distinct actionable items needing user attention in a doctor report.
 
@@ -747,6 +772,7 @@ def doctor_attention_count(result):
         count += 1
     if isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale':
         count += 1
+    count += len(missing_registration_lines(result))
     if isinstance(result.get('global_bridge_paths'), dict) and result['global_bridge_paths'].get('status') == 'stale':
         count += 1
     if isinstance(result.get('antigravity_pointer'), dict) and result['antigravity_pointer'].get('status') in ('legacy_paths', 'manual_cleanup'):
@@ -853,6 +879,7 @@ def doctor_attention_count(result):
         live = {'sync_conflict': sync_fault,
                 'sync_degraded': sync_fault,
                 'hook': bool(result.get('hook-error.json')) or
+                        bool(result.get('hook_registrations_missing')) or
                         (isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale'),
                 'skill_or_instruction': bool(result.get('skill_conflicts') or result.get('instruction_conflicts')),
                 'managed_files': bool(result.get('katman', {}).get('degisen_yonetilen')),
@@ -954,6 +981,10 @@ def _client_doctor_issues(result):
                     client = _HOOK_FILE_CLIENTS.get(row.get('file'))
                     if client:
                         add(client, 'kanca dosyası okunamadı' if row.get('reason') == 'unreadable' else 'kanca yolu eski')
+
+    for row in result.get('hook_registrations_missing') or []:
+        if isinstance(row, dict):
+            add(row.get('client'), 'kanca kaydı yok')
 
     bridges = result.get('global_bridge_paths')
     if isinstance(bridges, dict) and bridges.get('status') == 'stale':
@@ -1640,13 +1671,15 @@ def human_result(result, command, installed_version=None):
                     str(result.get('stale_temp_files', 0)) + ', suresi dolmus Jev onbellegi: ' +
                     str(result.get('expired_jev_cache', 0)) + vault_temp(result.get('stale_vault_temp_files')) +
                     '. Hicbir sey degismedi.')
+        if status == 'busy' and 'events_removed' not in result:
+            return 'Indeks su an kullaniliyor; hicbir sey degismedi. Acik oturumlar bitince tekrar dene.'
         lines = ['Silinen eski olay kaydi: ' + str(result.get('events_removed', 0)) + ', eski gecici dosya: ' +
                  str(result.get('temp_files_removed', 0)) + ', suresi dolmus Jev onbellegi: ' +
                  str(result.get('jev_cache_removed', 0)) + '.']
         if result.get('vacuum') == 'done':
             lines.append('Yerel indeks ' + megabytes(result.get('database_bytes_before', 0)) + ' MB -> ' +
                          megabytes(result.get('database_bytes_after', 0)) + ' MB.')
-        elif result.get('vacuum') == 'busy':
+        elif status == 'busy':
             lines.append('Indeks su an kullaniliyor; VACUUM yapilamadi. Acik oturumlar bitince tekrar dene.')
         else:
             lines.append('VACUUM tamamlanamadi: ' + ascii_text(result.get('vacuum')))
@@ -1669,6 +1702,8 @@ def human_result(result, command, installed_version=None):
         parts = [f"{k}={v.get('status') if isinstance(v, dict) else v}" for k, v in steps.items()]
         summary = ', '.join(parts) if parts else 'adim yok'
         lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
+        if result.get('message'):
+            lines.append('Bu oturumdan hiçbir şey kaydedilmedi: istekte card, threads, learn, receipt ya da chat_trace içeriği yok.')
         if result.get('previous_card_archived') is True:
             lines.append('Bu oturumun önceki devir kartı arşivde.')
         if isinstance(result.get('evidence'), dict):
@@ -1734,7 +1769,8 @@ def human_result(result, command, installed_version=None):
         for row in result.get('hook_registrations_left', []):
             lines.append(f"Bilgi: {row['file']} hala Beyin kancasını çağırıyor ({', '.join(row['events'])}); "
                          'kendi dağıtıcınız da çalışıyorsa iki motor birlikte çalışır. Girdiyi kaldırın '
-                         'ya da kaydı off yapıp güncelleyin.')
+                         'ya da kaydı off yapıp resmi paketin kurucusunu (scripts/install_v3.py) aynı --vault '
+                         've --state ile çalıştırın.')
         if 'jobs/receipt-gate' in result.get('parts_off', ()):
             lines.append('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
         if result.get('note_language'):
@@ -1919,7 +1955,9 @@ def human_result(result, command, installed_version=None):
             lines.append('Hariç tutulan bileşenler: ' + ', '.join(plain_text(x) for x in result['excluded_components']) + '.')
         if result.get('pending_exclusions') or result.get('exclusions_pending'):
             lines.append('Hariç tutma değişikliği bekliyor (' + ', '.join(plain_text(x) for x in result.get('pending_exclusions', [])) +
-                         '): bir sonraki kurulum ya da güncellemede uygulanır.')
+                         '): daha yeni bir sürüme güncellenince uygulanır; aynı sürümde beyin.py update bunu uygulamaz. '
+                         'Hemen uygulamak için resmi paketin kurucusunu (scripts/install_v3.py) aynı --vault ve --state '
+                         'ile çalıştırın.')
         if result.get('exclusions_error'):
             lines.append('.beyin-exclusions.json geçersiz; düzeltilene kadar güncelleme durur: ' + plain_text(result['exclusions_error']))
         hygiene = result.get('companion_hygiene') or {}
@@ -2186,6 +2224,7 @@ def human_result(result, command, installed_version=None):
                           'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md'
                           if any(str(warning).startswith('pinned_state_not_absolute')
                                  for warning in (result.get('state_location') or {}).get('warnings') or []) else ''))
+        lines += missing_registration_lines(result)
         tracked = result.get('tracked_machine_files') or {}
         bridges = result.get('global_bridge_paths') or {}
         if bridges.get('status') == 'stale':

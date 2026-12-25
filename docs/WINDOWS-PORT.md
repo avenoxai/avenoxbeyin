@@ -43,9 +43,10 @@ birlikte kopyalar.
 
 `upgrade.sh` bir POSIX yükselticisidir ve mevcut `.sh` hook adlarını yönetir.
 PowerShell hook'lu bir vault'u güvenle tanıyıp dönüştüren bir yol henüz yoktur;
-yanlış yolu otomatik denemek aynı olayı iki kez bağlayabilir. Bu yüzden yerel
-Windows desteği şimdilik yalnız temiz kurulum içindir; mevcut vault yükseltmesi
-açıkça kapsam dışıdır.
+yanlış yolu otomatik denemek aynı olayı iki kez bağlayabilir. Bu yüzden V2'nin
+yerel Windows desteği yalnız temiz kurulum içindir. Mevcut vault doğrudan V3'e
+geçer: `py -3 scripts/install_v3.py --vault "VAULT_YOLU"`
+([SETUP-V3.md](../SETUP-V3.md)).
 
 ## Kırılan katmanlar
 

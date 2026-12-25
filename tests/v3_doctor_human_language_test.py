@@ -4,12 +4,13 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import inherited_env, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -772,6 +773,16 @@ class DoctorHumanInstalledCliTest(unittest.TestCase):
             cli('mutation-queue', '--dismiss', records[0]['mutation_id'])
             settled = cli('doctor', '--human')
             self.assertEqual(settled.splitlines()[0], 'Her şey yolunda; yapmanız gereken bir şey yok.', settled)
+
+
+class LastCheckTimeTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(time, 'tzset'), 'TZ selects the process zone on POSIX only')
+    def test_the_last_update_check_is_shown_in_local_time(self):
+        code = ("import runpy, sys; entry = runpy.run_path(sys.argv[1]); "
+                "print(entry['update_lines']({'status': 'disabled', 'checked_at': 1798754400})[-1])")
+        shown = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT / 'scripts/beyin_entry.py')], text=True,
+                               capture_output=True, encoding='utf-8', env=inherited_env(TZ='Etc/GMT-3'), timeout=60)
+        self.assertEqual(shown.stdout.strip(), 'Son kontrol: 2027-01-01 01:00', shown.stderr)  # 22:00 UTC
 
 
 if __name__ == '__main__':

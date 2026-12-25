@@ -128,6 +128,90 @@ class VaultRebindTest(unittest.TestCase):
         self.assertNotIn('rebound', second)
         self.assertFalse((self.state / 'memory-before-rebind.1.sqlite3').exists())
 
+    def test_a_rollback_never_leads_back_to_the_folder_a_move_left(self):
+        def refused(vault, state, left):
+            before = self.snapshot(vault, state)
+            result = self.run_python(vault / 'beyin.py', 'rollback', '--json')
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(str(left), json.loads(result.stderr)['message'].replace('/', os.sep))
+            self.assertEqual({name: data for name, data in self.snapshot(vault, state).items()
+                              if data != before.get(name)}, {})
+            self.assertFalse(left.exists())
+            self.ok(vault / 'beyin.py', 'sync', '--json')
+            self.assertFalse(left.exists())
+
+        state = self.base / 'yeni state'
+        os.rename(self.state, state)
+        self.ok(INSTALLER, '--vault', self.old, '--state', state)
+        refused(self.old, state, self.state)
+        self.move()
+        self.ok(INSTALLER, '--vault', self.new, '--state', state, '--rebind-state')
+        refused(self.new, state, self.old)
+        # A run after the move is backed up for the folders in use now.
+        self.ok(INSTALLER, '--vault', self.new, '--state', state)
+        self.assertEqual(self.ok(self.new / 'beyin.py', 'rollback', '--json')['status'], 'rolled_back')
+        self.assertEqual(json.loads((self.new / '.beyin-runtime.json').read_text(encoding='utf-8'))['state'], str(state))
+
+    def test_a_stopped_state_move_is_finished_or_cancelled_without_an_empty_memory(self):
+        stop = ("import os, runpy, sys\nreal, when = os.replace, sys.argv.pop(1)\n"
+                "def replace(source, target, *args, **kwargs):\n"
+                "    pin = os.path.basename(target) == '.beyin-runtime.json'\n"
+                "    if pin and when == 'before': os._exit(137)\n"
+                "    result = real(source, target, *args, **kwargs)\n"
+                "    if pin: os._exit(137)\n"
+                "    return result\n"
+                "os.replace = replace\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+        script = self.base / 'stop.py'
+        script.write_text(stop, encoding='utf-8')
+        state, beyin = self.base / 'yeni state', self.old / 'beyin.py'
+        def stopped(when):
+            os.rename(self.state, state)
+            result = self.run_python(script, when, INSTALLER, '--vault', self.old, '--state', state)
+            self.assertEqual(result.returncode, 137, result.stderr)
+        def pinned():
+            return json.loads((self.old / '.beyin-runtime.json').read_text(encoding='utf-8'))['state']
+
+        # Cancelled: the folder goes back first.
+        stopped('after')
+        before = self.snapshot(self.old, state)
+        refused = self.run_python(beyin, '--json', 'rollback')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        message = json.loads(refused.stderr)['message']
+        self.assertIn(str(self.state), message)
+        self.assertIn('--state "' + str(state) + '" recover', message)
+        after = self.snapshot(self.old, state)
+        self.assertEqual([name for name in before.keys() | after.keys()
+                          if 'update-lock' not in name and before.get(name) != after.get(name)], [])
+        self.assertFalse(self.state.exists())
+        # A command or a hook that ran meanwhile made the old folder again: it is still not the memory.
+        self.state.mkdir()
+        refused = self.run_python(beyin, '--state', state, '--json', 'rollback')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('recover', json.loads(refused.stderr)['message'])
+        self.state.rmdir()
+        os.rename(state, self.state)
+        self.assertEqual(self.ok(beyin, '--state', self.state, '--json', 'rollback')['status'], 'rolled_back')
+        self.assertEqual(pinned(), str(self.state))
+        self.assertEqual(self.ok(beyin, '--json', 'sync')['status'], 'succeeded')
+        # Finished: with the command the refusal names, whichever folder the vault names at that moment.
+        for when in ('before', 'after'):
+            with self.subTest(when=when):
+                stopped(when)
+                refused = self.run_python(beyin, '--state', state, '--json', 'rollback')
+                self.assertIn('recover', json.loads(refused.stderr)['message'])
+                self.assertEqual(self.ok(beyin, '--state', state, '--json', 'recover')['status'], 'recovered')
+                self.assertEqual(pinned(), str(state))
+                self.assertEqual(self.ok(beyin, '--json', 'sync')['status'], 'succeeded')
+                self.assertEqual(counts(state / 'memory.sqlite3')[0], self.before[0])
+                self.assertFalse(self.state.exists())
+                os.rename(state, self.state)
+                self.ok(INSTALLER, '--vault', self.old, '--state', self.state)
+        # A target changed since stops recover, so rollback stays open as the way out.
+        stopped('after')
+        beyin.write_bytes(beyin.read_bytes() + b'# user edit\n')
+        self.assertEqual(self.run_python(beyin, '--json', 'recover').returncode, 1)
+        self.assertEqual(self.ok(beyin, '--json', 'rollback')['status'], 'rolled_back')
+
     def test_rebind_keeps_the_session_goals(self):
         self.ok(CLI, '--vault', self.old, '--state', self.state, 'preferences', '--session-goal', 'on')
         goal = ('goal', '--session', 's1', '--harness', 'claude')

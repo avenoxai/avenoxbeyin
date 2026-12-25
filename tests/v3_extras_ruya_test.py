@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -105,15 +106,26 @@ class RuyaPackTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def summary(self, project, *extra, ok=True):
+    def summary(self, project, *extra, ok=True, env=None):
         result = self.run_script("ozet.py", f"--proje={project}", "--ruya", str(self.ruya),
-                                 "--projects-dir", str(self.projects), *extra, ok=ok)
+                                 "--projects-dir", str(self.projects), *extra, ok=ok, env=env)
         if not ok:
             return result
         info = json.loads(result.stdout)
         folder = Path(info["yol"]).parent
         self.addCleanup(lambda: folder.exists() and shutil.rmtree(folder))
         return info
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "TZ selects the process zone on POSIX only")
+    def test_message_times_are_the_readers_local_time(self):
+        write_session(self.projects / "-home-u-kasa", "cccccccc3333", "Gece sorusu.", day="2026-12-31", hour=22)
+        info = self.summary("-home-u-kasa", "--since", SINCE, "--cevap-sinir", "100", env=inherited_env(TZ="Etc/GMT-3"))
+        text = Path(info["yol"]).read_text(encoding="utf-8")
+        self.assertIn("[2027-01-01T01:00] KULLANICI: Gece sorusu.", text)
+        self.assertIn("[2027-01-01T01:00] ASISTAN: Tamam.", text)
+        # A report's citations are matched with these rows, so they carry the same time.
+        self.assertIn("2027-01-01T01:00", [row["ts"] for row in json.loads(
+            Path(info["yol"]).with_name(".ruya-kosu").read_text(encoding="utf-8"))["jev_kayitlari"]])
 
     # --- import and project choice ---
 

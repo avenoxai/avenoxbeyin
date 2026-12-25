@@ -238,8 +238,7 @@ def receipt_notice(state, setting=None):
     path = Path(state) / 'receipt-notice.enabled'
     if setting == 'on':
         try:
-            with path.open('xb'):
-                pass
+            path.touch(mode=0o600, exist_ok=False)
         except FileExistsError:
             pass
     elif setting == 'off':

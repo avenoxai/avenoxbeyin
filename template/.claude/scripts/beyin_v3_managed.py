@@ -504,3 +504,60 @@ def beyin_registrations_in(vault, names, record):
             continue  # an unreadable hook file is hook_paths' finding
     commands = record.get("commands") if isinstance(record, dict) and isinstance(record.get("commands"), list) else []
     return beyin_registrations(files, commands)
+
+
+# The per-client hook files Beyin shares with the user, and the part that switches each off. A file that is
+# Beyin's alone (.kiro/hooks, the adapters) is changed_files' finding when it goes missing.
+_CLIENT_HOOKS = (("claude", (".claude/settings.local.json", ".claude/settings.json"), "hooks/claude"),
+                 ("codex", (".codex/hooks.json",), "hooks/codex"),
+                 ("antigravity", (".agents/hooks.json",), "harnesses/antigravity"))
+
+
+def _globally_registered(client, vault):
+    """True when the client's own settings in the home folder start Beyin for this vault (the bridge,
+    or a hook the user moved there), and when they cannot be read: then nothing is claimed."""
+    from beyin_v3_bridge import global_hook_path, hook_arguments
+    try:
+        path = global_hook_path(client)
+        if not path.exists():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        for _key, _event, handler in _hook_entries(".agents/hooks.json" if client == "antigravity" else "", data):
+            for text in _handler_texts(handler):
+                words = hook_arguments(text)
+                if any("beyin_v3_" in word for word in words) and any(
+                        flag == "--vault" and Path(value).resolve() == vault for flag, value in zip(words, words[1:])):
+                    return True
+    except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
+        return True
+    return False
+
+
+def missing_registrations(vault, record, lifecycle, excluded):
+    """Clients whose hook registration this machine installed and that is gone from the vault, so
+    their sessions run without Beyin: [{"client", "file", "part", "reason"}].
+
+    Silent for a client that never sent an event here (the installer registers every client), one
+    switched off, excluded, held or taken over (`replaced`), and one registered in the home folder.
+    An unreadable hook file is hook_paths' finding."""
+    from beyin_v3_parts import unmanaged_hooks
+    vault = Path(vault).resolve()
+    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
+    installed = record.get("files") if isinstance(record.get("files"), dict) else {}
+    skipped, rows = unmanaged_hooks(vault), []
+    for client, names, part in _CLIENT_HOOKS:
+        seen = lifecycle.get(client)
+        if names[0] in skipped or part in excluded or names[0] not in installed or not (seen or {}).get("events"):
+            continue
+        try:
+            files = {name: json.loads((vault / name).read_text(encoding="utf-8-sig"))
+                     for name in names if os.path.lexists(vault / name)}
+            if any(_beyin_handler(handler, commands, ()) for name, data in files.items()
+                   for _key, _event, handler in _hook_entries(name, data)):
+                continue
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        if not _globally_registered(client, vault):
+            rows.append({"client": client, "file": names[0], "part": part,
+                         "reason": "removed" if names[0] in files else "deleted"})
+    return rows

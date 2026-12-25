@@ -98,6 +98,48 @@ class CheckpointTest(unittest.TestCase):
         threads_text = (self.comp / "Threads.md").read_text(encoding="utf-8")
         self.assertIn("yeni adım", threads_text)
 
+    def test_a_checkpoint_that_saves_nothing_does_not_say_it_succeeded(self):
+        session = "123456789012345678901234"
+        run_checkpoint(self.sync, self.vault, self.state,
+                       {"card": {"label": "asıl", "body": "KORUNACAK gövde."}}, harness="claude", session=session)
+        before = {path.name: path.read_bytes() for path in self.comp.glob("*.md")}
+        for request in (
+                {},
+                {"card": {}, "learn": []},
+                {"card": {"label": "  "}},
+                {"card": {"title": "", "body": "\n"}},
+                {"card": {"include_goal": True}},
+                {"threads": [{"heading": "Aktif İşler", "next_step": " "}]},
+                {"threads": [{"heading": "Aktif İşler"}]},
+                {"learn": [{"candidate": "  "}]},
+                {"learn": [{"text": "ders"}]}):
+            for dry_run in (True, False):
+                with self.subTest(request=request, dry_run=dry_run):
+                    result = run_checkpoint(self.sync, self.vault, self.state, request, harness="claude",
+                                            session=session, dry_run=dry_run)
+                    self.assertEqual(result["status"], "failed", result)
+                    self.assertIn("Nothing of this session was saved", result["message"])
+                    self.assertEqual({path.name: path.read_bytes() for path in self.comp.glob("*.md")}, before)
+
+        # What can be saved still is.
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            "card": {"title": "başlık", "body": "gövde"},
+            "threads": [{"heading": "Aktif İşler", "next_step": "gerçek adım"}, {"heading": "eksik"}]},
+            harness="claude", session=session)
+        self.assertEqual((result["status"], result["steps"]["card"], result["steps"]["threads"]),
+                         ("succeeded", "written", "written"))
+        self.assertNotIn("message", result)
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            "card": {"label": "yalnız etiket"}, "learn": [{"text": "ders"}]}, harness="claude", session=session)
+        self.assertEqual((result["status"], result["steps"]["card"], result["steps"]["learn"]["status"]),
+                         ("partial", "written", "needs_attention"))
+
+        result = run_checkpoint(self.sync, self.vault, self.state, {})
+        with patch.object(sys, "dont_write_bytecode", True):
+            entry = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/beyin_entry.py"))
+        human = entry["human_result"](result, "checkpoint")
+        self.assertIn("hiçbir şey kaydedilmedi", human)
+
     def test_second_checkpoint_replaces_sibling_card(self):
         session_id = "123456789012345678901234"
         req1 = {

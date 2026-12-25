@@ -5,12 +5,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, isolated_env
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
@@ -53,6 +54,86 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
 
     def uninstall(self):
         return self.install('--uninstall')
+
+    def test_uninstall_without_state_uses_the_folder_the_vault_names(self):
+        self.env.update(isolated_env(self.base / 'home'))
+        self.install()
+        installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
+        wrong = self.run_cli(*installer, '--state', self.base / 'baska')
+        self.assertEqual(wrong.returncode, 1, wrong.stdout)
+        message = json.loads(wrong.stderr)['message']
+        self.assertIn('Nothing was uninstalled', message)
+        self.assertIn('--state ' + str(self.state.resolve()), message)
+        self.assertTrue((self.vault / 'beyin.py').exists())
+        self.assertGreater(self.ok(*installer)['restored'], 0)
+        self.assertFalse((self.vault / 'beyin.py').exists())
+        self.assertEqual(self.ok(*installer), {'status': 'uninstalled', 'restored': 0})
+
+    def test_a_stopped_uninstall_is_finished_by_the_same_command(self):
+        self.env.update(isolated_env(self.base / 'home'))
+        self.install()
+        script = self.base / 'stop.py'
+        script.write_text("import pathlib, runpy, sys\nreal = pathlib.Path.unlink\n"
+                          "def unlink(path, *args, **kwargs):\n"
+                          "    if path.name == 'AGENTS.md': raise PermissionError('in use')\n"
+                          "    return real(path, *args, **kwargs)\n"
+                          "pathlib.Path.unlink = unlink\nsys.argv = sys.argv[1:]\n"
+                          "sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))\n"
+                          "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding='utf-8')
+        installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
+        self.assertEqual(self.run_cli(script, *installer).returncode, 1)
+        self.assertTrue((self.state / 'update-journal.json').exists())
+        finished = self.ok(*installer)
+        self.assertTrue(finished.get('resumed'), finished)
+        self.assertEqual([name for name in ('AGENTS.md', 'beyin.py', '.beyin-runtime.json')
+                          if (self.vault / name).exists()], [])
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_uninstalling_a_copy_keeps_the_record_of_the_original(self):
+        self.env.update(isolated_env(self.base / 'home'))
+        self.install()
+        copy = self.base / 'kopya'
+        shutil.copytree(self.vault, copy, symlinks=True)
+        installer = ROOT / 'scripts/install_v3.py'
+        def everything():
+            return {path: path.read_bytes() for root in (self.vault, copy, self.state)
+                    for path in root.rglob('*') if path.is_file() and path.name != 'update-lock.sqlite3'}
+        def refused():
+            before = everything()
+            for flags in ((), ('--state', self.state)):
+                with self.subTest(flags=flags):
+                    result = self.run_cli(installer, '--vault', copy, '--uninstall', *flags)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    message = json.loads(result.stderr)['message']
+                    self.assertIn('another vault: ' + str(self.vault.resolve()), message.replace('/', os.sep))
+                    self.assertEqual(everything(), before)
+        refused()
+        # An uninstall of the original that stopped part way is not finished from the copy either.
+        journal = self.state / 'update-journal.json'
+        journal.write_text(json.dumps({'schema': 1, 'vault': str(self.vault.resolve()), 'direction': 'uninstall',
+                                       'operations': []}), encoding='utf-8')
+        refused()
+        journal.unlink()
+        self.assertGreater(self.ok(installer, '--vault', self.vault, '--uninstall')['restored'], 0)
+        self.assertFalse((self.vault / 'beyin.py').exists())
+
+    def test_a_moved_or_linked_vault_can_still_be_uninstalled(self):
+        installer = ROOT / 'scripts/install_v3.py'
+        self.install()
+        moved = self.base / 'taşınan'
+        os.rename(self.vault, moved)
+        self.vault = moved
+        self.assertGreater(self.ok(installer, '--vault', moved, '--uninstall')['restored'], 0)
+        self.fresh()
+        self.install()
+        real = self.base / 'asıl'
+        os.rename(self.vault, real)
+        try:
+            self.vault.symlink_to(real, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest('links are not available: ' + str(exc))
+        # The record names the link, the uninstall the folder behind it.
+        self.assertGreater(self.ok(installer, '--vault', real, '--uninstall')['restored'], 0)
 
     def uninstall_conflict(self):
         result = self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--uninstall')

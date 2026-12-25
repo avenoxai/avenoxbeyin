@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -1239,6 +1240,57 @@ def _rolled_back(vault, kept, aside, left=()):
     return result
 
 
+def _moved_from(operations, vault, state):
+    """The other vault or state folder a backup leads back to; None when it was made for these two.
+
+    The commands in the install record it restores name both folders, as .beyin-runtime.json and every
+    hook file of that time do."""
+    def same(recorded, folder):
+        try:
+            return Path(recorded) == folder or os.path.samefile(recorded, folder)
+        except (OSError, ValueError):
+            return False
+    moved = None
+    for item in operations:
+        if item['scope'] != 'state' or item['name'] != 'v3-install.json' or item['old'] is None:
+            continue
+        try:
+            commands = json.loads(decode(item['old'])).get('commands') or []
+        except (ValueError, AttributeError):
+            continue
+        for command in commands:
+            try:
+                words = shlex.split(command)
+            except ValueError:
+                continue
+            named = dict(zip(words, words[1:]))
+            if '--vault' not in named or '--state' not in named:
+                continue
+            other = next((named[flag] for flag, folder in (('--state', state), ('--vault', vault))
+                          if not same(named[flag], folder)), None)
+            if other is None:
+                return None
+            moved = moved or other
+    return moved
+
+
+def _lost_state(operations, vault, state):
+    """The state folder that cancelling a stopped move would pin again, when it is gone and recover can
+    finish the move instead: recover takes every target only at its recorded old or new bytes."""
+    try:
+        pin = next(item for item in operations if item['scope'] == 'vault' and item['name'] == '.beyin-runtime.json')
+        old = Path(json.loads(decode(pin['old']))['state'])
+        if not old.is_absolute() or old == state or os.path.lexists(old / 'v3-install.json'):
+            return None  # a command run meanwhile makes the folder again, without the install record
+    except (StopIteration, ValueError, KeyError, TypeError, OSError):
+        return None
+    for item in operations:
+        path = _destination(vault, state, item)
+        if (path.read_bytes() if path.exists() else None) not in (decode(item['old']), decode(item['new'])):
+            return None
+    return old
+
+
 def rollback(vault, state):
     vault, state = roots(vault, state)
     with locked(vault, state):
@@ -1282,6 +1334,18 @@ def rollback(vault, state):
                 original = resumed
                 atomic(pending, jbytes(original))
             return _rolled_back(vault, kept, aside, _apply(vault, state, original))
+        # Cancelling a stopped install is a way back to what was there; a finished move is not undone:
+        # the old .beyin-runtime.json would start an empty memory in the folder the state left.
+        moved = None if from_pending else _moved_from(original['operations'], vault, state)
+        if moved:
+            raise ValueError('rollback refused: this backup is from before the vault or its state folder was moved and '
+                             'leads back to ' + moved + '. Nothing was changed. The next update makes a new backup')
+        lost = _lost_state(original['operations'], vault, state) if from_pending else None
+        if lost:
+            here = 'beyin.py --state "' + str(state) + '" recover'
+            raise ValueError('rollback refused: it would lead back to the state folder ' + str(lost) + ', which is no '
+                             'longer there. Nothing was changed. To finish the stopped move, run ' + here + '. To cancel '
+                             'it, move the state folder back first, then run rollback with --state and that path')
         # Registration ownership follows the vault, even across an older backup.
         # Offline callers also load this module directly by file path.
         directory = str(Path(__file__).resolve().parent)
@@ -1369,6 +1433,14 @@ def rollback(vault, state):
         if found is not None:
             journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
+        launcher = '.claude/scripts/beyin_v3_user_launcher.py'
+        if (not from_pending and (vault / launcher).is_file()
+                and any(item['name'] == launcher and item['new'] is None for item in operations)):
+            # As in uninstall: the user's `beyin` command goes with the runtime it starts, and a command
+            # changed since stops the rollback before any vault file is touched.
+            spec = importlib.util.spec_from_file_location('beyin_rollback_launcher', vault / launcher)
+            module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+            module.uninstall_bound(vault)
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         left = _apply(vault, state, journal)

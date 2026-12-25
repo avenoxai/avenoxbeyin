@@ -785,6 +785,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
             folded = relative.casefold()
             return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
     from beyin_v3_compact import _frontmatter_end
+    from beyin_v3_index import dir_key
 
     vault = Path(vault).resolve()
     excluded, root_excluded = _scan_exclusion_keys(vault, state)
@@ -792,13 +793,19 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
     seen_dirs = set()
     knowledge_folders = []
     seen_files = set()
+    errors = set()  # exception classes only, as in scan_stale_tasks: a source name may be private
+
+    def scan_error(exc):
+        if not isinstance(exc, FileNotFoundError):  # absent, or deleted during the scan
+            errors.add(type(exc).__name__)
 
     def is_knowledge_dir(name: str, folded: str) -> bool:
         return 'knowledge' in folded or 'bilgi' in folded or 'decision' in folded or 'karar' in folded
 
     for folder in _find_top_matching_dirs(
         vault, is_knowledge_dir,
-        extra_exact=('knowledge', '500-knowledge', 'decisions', 'bilgiler', 'kararlar')
+        extra_exact=('knowledge', '500-knowledge', 'decisions', 'bilgiler', 'kararlar'),
+        onerror=scan_error,
     ):
         try:
             res = folder.resolve()
@@ -822,16 +829,16 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                 pass
 
     for folder in knowledge_folders:
-        for root, dirs, files in os.walk(folder):
+        if dir_key(folder.name) in excluded or dir_key(folder.name) in root_excluded:
+            continue
+        for root, dirs, files in os.walk(folder, onerror=scan_error):
             dirs[:] = [d for d in dirs if not d.startswith('.') and d not in CODE_DIRS
-                       and not sensitive_excluded(d) and not (Path(root) / d).is_symlink()]
+                       and not sensitive_excluded(d) and dir_key(d) not in excluded and not (Path(root) / d).is_symlink()]
             for f in files:
                 file_path = Path(root) / f
-                if not _scan_allowed(file_path, vault, excluded, root_excluded=root_excluded) or file_path.suffix.lower() != '.md':
-                    continue
-
                 rel = file_path.relative_to(vault).as_posix()
-                if is_distillation_path_excluded(rel):
+                if (file_path.suffix.lower() != '.md' or is_distillation_path_excluded(rel) or not _scan_allowed(
+                        file_path, vault, excluded, onerror=scan_error, root_excluded=root_excluded)):
                     continue
 
                 f_key = _path_key(file_path)
@@ -863,7 +870,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                     })
 
     outcomes_file = vault / 'outcomes.md'
-    if _scan_allowed(outcomes_file, vault, excluded, root_excluded=root_excluded):
+    if _scan_allowed(outcomes_file, vault, excluded, onerror=scan_error, root_excluded=root_excluded):
         age, date_source = _note_age_and_source(outcomes_file, now)
         if age <= digest_days:
             recent_items.append({
@@ -875,12 +882,15 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
     recent_items.sort(key=lambda x: x['age_days'])
     mtime_count = sum(1 for it in recent_items if it.get('date_source') == 'mtime')
-    return {
+    report = {
         'digest_days': digest_days,
         'count': len(recent_items),
         'mtime_count': mtime_count,
         'items': recent_items,
     }
+    if errors:
+        report.update(status='partial', reason='digest_scan_incomplete', errors=sorted(errors))
+    return report
 
 
 def scan_companion(vault: Path, state: Path | None = None, now: float | None = None) -> dict:
@@ -1058,7 +1068,9 @@ def generate_recommendations(inbox: dict, tasks: dict, digest: dict, companion: 
         recs.append(
             f"Kurallar.md dosyasinda {companion['rules_count']} kural birikmis. Ajanin dikkat penceresini rahatlatmak icin eski veya genel kurallari sadelestirin."
         )
-    if digest.get('count', 0) == 0:
+    if digest.get('status') == 'partial':
+        recs.append('Bilgi notu taramasi eksik; sayi yalniz okunabilen kaynaklari kapsiyor. Dosya/klasor erisimini kontrol edip triage komutunu yeniden calistirin.')
+    elif digest.get('count', 0) == 0:
         recs.append(
             f"Son {digest['digest_days']} gunde yeni bilgi/karar notu uretilmedi. Ogrenilenleri knowledge/ altina damitin."
         )
@@ -1216,6 +1228,8 @@ def format_human(report: dict) -> str:
     mtime_count = digest.get('mtime_count', 0)
     lines.append(f"[Bilgi ve Karar Ozeti] (son {digest_days} gun)")
     lines.append("  Tarih onceligi: created, yoksa updated, yoksa mtime; eski created varsa yeni updated sayilmaz.")
+    if digest.get('status') == 'partial':
+        lines.append('  Bilgi notu taramasi eksik; sayi yalniz okunabilen kaynaklari kapsiyor.')
     if mtime_count > 0:
         lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count} ({mtime_count} notta mtime'a dayanildi)")
     else:

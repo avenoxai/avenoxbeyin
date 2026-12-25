@@ -260,7 +260,7 @@ def _ledger_lock(state_dir: Path, timeout: float = 10.0, step: float = 0.05, *, 
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     if lock_file.is_symlink():
         raise OSError("learning ledger lock must not be a symlink")
-    handle = open(lock_file, "a+b")
+    handle = open(lock_file, "a+b", opener=lambda path, flags: os.open(path, flags, 0o600))
     acquired = False
     try:
         deadline = time.monotonic() + timeout
@@ -295,6 +295,13 @@ def _ledger_lock(state_dir: Path, timeout: float = 10.0, step: float = 0.05, *, 
         handle.close()
 
 
+def _owner_only(path):
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass  # another account's file: still writable, and the state folder is private
+
+
 def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) -> dict:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
@@ -312,6 +319,7 @@ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) 
             except FileNotFoundError:
                 pass
         with open(file_path, "a+b") as f:
+            _owner_only(file_path)  # also closes a ledger an earlier version left at 0644
             if f.seek(0, os.SEEK_END):
                 f.seek(-1, os.SEEK_END)
                 if f.read(1) != b"\n":
@@ -872,6 +880,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
             # Same byte-preserving resolver contract as the independent #493 fix.
             temp = ledger.parent / (ledger.name + ".tmp")
             with open(temp, "w", encoding="utf-8", newline="") as out:
+                _owner_only(temp)
                 out.writelines(records)
                 out.flush()
                 os.fsync(out.fileno())

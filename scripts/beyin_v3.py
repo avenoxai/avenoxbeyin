@@ -2903,10 +2903,13 @@ def main(argv=None, return_result=False, outside_check=True):
                                                                         or read_only_review or read_only_list))
                     if read_only_list and not synced_index(store):
                         store = engine.MemoryStore(state, vault)
+                except sqlite3.OperationalError as exc:
+                    if args.command != "state-compact" or not index_locked(exc):
+                        raise
                 except ValueError as exc:
+                    if not read_only_doctor and index_locked(exc.__cause__):
+                        raise exc.__cause__ from None  # it has waited for the lock already
                     if read_only_list:
-                        if index_locked(exc.__cause__):
-                            raise exc.__cause__ from None  # it has waited for the lock already
                         # No index yet, or another vault's: open it as before, which creates it or names the problem.
                         store = engine.MemoryStore(state, vault)
                     # A database file that exists but was never initialized is reported like a
@@ -3109,7 +3112,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 current_excluded = set(exclusions.read_exclusions(vault))
                 current_excluded.update(exclude_args)
                 current_excluded.difference_update(include_args)
-                exclusion_notice = 'Haric tutma tercihleri kaydedildi; bir sonraki kurulum ya da guncellemede uygulanir.'
+                exclusion_notice = ('Haric tutma tercihleri kaydedildi; daha yeni bir surume guncellenince ya da '
+                                    'kurucu (scripts/install_v3.py) yeniden calistirilinca uygulanir.')
             else:
                 # A hand-edited typo must not block unrelated preference changes.
                 try:
@@ -3507,6 +3511,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 'diger_hooklar': managed.other_hooks_in(vault, manifest_data)}
             if result['katman']['diger_hooklar']:
                 result['katman']['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
+            try:  # absent when every client that works here is still registered
+                missing = managed.missing_registrations(vault, manifest_data, done['lifecycle'],
+                                                        set(configured_excluded) | set(result['excluded_components']))
+                if missing:
+                    result['hook_registrations_missing'] = missing
+            except Exception:  # a half-applied update must never hide the rest of doctor
+                pass
             if result.get('hook_ownership'):
                 # Information only: a client the vault keeps for itself whose file still starts Beyin.
                 import beyin_v3_parts as parts_module
@@ -3592,6 +3603,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 elif prefs['context_mode'] == 'off':
                     result['companion_rules_opening'] = {'status': 'context_off'}
                     result['companion_opening'] = {'status': 'context_off'}
+                elif store is None and doctor_index_damage is None:  # no index before the first sync
+                    result['companion_rules_opening'] = {'status': 'not_synced'}
+                    result['companion_opening'] = {'status': 'not_synced'}
                 else:
                     from beyin_v3_hook import receipt_context
                     budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
@@ -3625,6 +3639,8 @@ def main(argv=None, return_result=False, outside_check=True):
                         diagnosis['status'] = 'preferences_invalid'
                     elif prefs['context_mode'] == 'off':
                         diagnosis['status'] = 'context_off'
+                    elif store is None and doctor_index_damage is None:
+                        diagnosis['status'] = 'not_synced'
                     else:
                         from beyin_v3_hook import receipt_context
                         diagnosis = companion.diagnose_project_rule_query(
@@ -3893,7 +3909,9 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['devices'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['status'] = ('needs_attention' if effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts'] or result.get('instruction_conflicts') or result['hook-error.json'] or result['quarantined_hook_events'] or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error') or result['validity']['ignored_rejection_count'] or result['validity'].get('error') or result.get('project_scopes', {}).get('status') in ('error', 'warning') else 'pending' if result['pending_events'] else 'observed_metadata' if result['acknowledged_events'] else 'never_seen')
-            if result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']:
+            if (result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']
+                    or result.get('hook_registrations_missing')
+                    or result.get('exclusions_error')):  # update and install stop until that file is fixed
                 result['status'] = 'needs_attention'
             if damaged:  # absent on a healthy install, so its JSON stays as before
                 result['damaged_files'] = damaged
@@ -3968,7 +3986,8 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "state-compact":
             _ensure_scripts_path()
             import beyin_v3_retention as retention
-            result = retention.compact(store, dry_run=args.dry_run)
+            result = ({'status': 'busy', 'vacuum': 'skipped'} if store is None  # locked since before the open
+                      else retention.compact(store, dry_run=args.dry_run))
         elif args.command == "chat-trace":
             _ensure_scripts_path()
             import beyin_v3_chat_trace as chat_trace
@@ -4781,7 +4800,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
         elif isinstance(getattr(exc, "beyin_hint", None), str):
             error["hint"] = exc.beyin_hint
-        elif args.command in ("recap", "history", "journey", "observation", "learn", "audit") and index_locked(exc):
+        elif index_locked(exc):
             error["hint"] = INDEX_LOCKED_HINT
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
