@@ -253,7 +253,7 @@ def _link_dead(vault, source, target, index):
 
 def check(vault):
     """Report complete link findings; doctor reports discovery/read errors as unavailable."""
-    vault = Path(vault).resolve()
+    vault = Path(vault).expanduser().resolve()
     files = instruction_files(vault)
     dead, index = [], None
     for source in files:
