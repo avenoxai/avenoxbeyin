@@ -605,6 +605,22 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertIn('restore that file from a backup', message)
                 self.assertEqual((tree(vault), tree(state)), before)
 
+    def test_a_lost_exclusion_list_does_not_bring_the_excluded_parts_back(self):
+        vault, state = self.fresh()
+        self.installed(vault, state, '--exclude-component', 'adapters', '--exclude-component', 'harnesses/antigravity')
+        whole = tree(vault)
+        self.lose(vault, *(path.name for path in list(vault.iterdir()) if path.name.startswith('.')))
+        self.assertIn('.beyin-exclusions.json', self.installed(vault, state, '--plan')['restored_deleted'])
+        result = self.installed(vault, state)
+        self.assertEqual(result['excluded_components'], ['adapters', 'harnesses/antigravity'])
+        self.assertIn('.beyin-exclusions.json', result['restored_deleted'])
+        self.assertEqual(set(tree(vault)), {name for name in whole if not name.startswith('.beyin-note-write/')})
+        # An explicit wish still wins over the record.
+        self.lose(vault, '.beyin-exclusions.json')
+        result = self.installed(vault, state, '--include-component', 'adapters')
+        self.assertEqual(result['excluded_components'], ['harnesses/antigravity'])
+        self.assertTrue((vault / '.opencode').is_dir())
+
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()
         self.installed(vault, state)

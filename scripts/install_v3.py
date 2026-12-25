@@ -1607,7 +1607,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     norm_exclude = [name.replace('\\', '/') for name in exclude_components]
     norm_include = [name.replace('\\', '/') for name in include_components]
     exclusions.validate_exclusions(norm_exclude + norm_include)
-    user_excluded = (set(stored_excluded) | set(norm_exclude)) - set(norm_include)
+    # A lost list is no wish to have everything back: every save writes the file, an empty list too.
+    lost_excluded = (manifest.get("excluded_components") or [] if restore_deleted and
+                     not os.path.lexists(exclusions.exclusions_path(vault)) else [])
+    user_excluded = (set(stored_excluded) | set(lost_excluded) | set(norm_exclude)) - set(norm_include)
     exclusions.validate_exclusions(sorted(user_excluded))
 
     stamp_target = (vault / ".beyin-version").resolve()
@@ -1966,7 +1969,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if block not in AGENTS_BLOCK.findall(text):
                 raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
             add(name, text.encode())
-    conflicts, restored = [], []
+    conflicts, restored = [], [".beyin-exclusions.json"] if lost_excluded and user_excluded else []
     preimage_hashes = {}
     seen = {}  # what each planned file held when it was checked; the journal's `old`
     for name in planned:
