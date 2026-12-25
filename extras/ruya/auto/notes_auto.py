@@ -6,7 +6,7 @@ An alias is not a guarantee against inference from the remaining words.
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import closing
 from copy import copy
 from datetime import date, datetime
