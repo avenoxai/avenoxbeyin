@@ -94,9 +94,10 @@ class ImportTest(unittest.TestCase):
                         f'Private & Shared/Kitaplar{ID}.csv': table,
                         f'Private & Shared/Kitaplar{ID}_all.csv': table + 'İnce Memed,Yaşar Kemal\n',
                         '../../CON: a?.md': 'kaçak', 'con:  a.md': 'ikinci', 'aux.md': 'ayrılmış ad',
-                        'Setup.md': 'kurulum', 'Uzun/' + 'ş' * 200 + '.md': 'uzun ad', '__MACOSX/._a.md': 'x', 'Gider.csv': 'Ad;Tutar\nKira;5,5;not'})
+                        'Setup.md': 'kurulum', 'Ek.md/iç.md': 'klasör', 'Ek.txt': 'dosya', 'Uzun/' + 'ş' * 200 + '.md': 'uzun ad', '__MACOSX/._a.md': 'x', 'Gider.csv': 'Ad;Tutar\nKira;5,5;not'})
         notes = self.take(packed({'Export/Export-1-Part-1.zip': inner}))
-        self.assertEqual(sorted(notes), ['Notion/CON a.md', 'Notion/Finans/Maaş.md', 'Notion/Gider.md', 'Notion/Kitaplar.md', 'Notion/Tarifler.md',
+        self.assertEqual(sorted(notes), ['Notion/CON a.md', 'Notion/Ek.md', 'Notion/Ek/iç.md', 'Notion/Finans/Maaş.md',
+                                         'Notion/Gider.md', 'Notion/Kitaplar.md', 'Notion/Tarifler.md',
                                          'Notion/Tarifler/Çorba.md', 'Notion/Uzun/' + 'ş' * 50 + '.md',
                                          'Notion/_Setup.md', 'Notion/_aux.md', 'Notion/con a 2.md'])
         self.assertEqual([p for p in self.base.rglob('CON a.md') if 'Eski Notlar' not in p.parts], [])
@@ -151,8 +152,10 @@ class ImportTest(unittest.TestCase):
         closed = self.base / 'Özel'
         closed.mkdir()
         (closed / 'a.md').write_text('Çatlak kiremit', encoding='utf-8')
-        self.run_tool(closed, '--yaz')
-        self.assertEqual(self.found('çatlak kiremit'), {})
+        for number, source in enumerate((closed, closed / 'a.md')):
+            self.run_tool(source, '--yaz')
+            self.assertEqual(self.found('çatlak kiremit'), {})
+            (self.vault / 'Eski Notlar').rename(self.vault / f'Alınan {number}')
 
 
 if __name__ == '__main__':

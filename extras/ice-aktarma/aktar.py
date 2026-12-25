@@ -208,7 +208,7 @@ def chat_files(kind, chats, state):
 
 
 def plan(records, state, place):
-    """Yazılacak dosyalar {kasadaki yol: metin} ve gizli işaretlenen not sayısı. `place` alınan klasörün adı."""
+    """Yazılacak dosyalar {kasadaki yol: metin} ve gizli işaretlenen not sayısı. `place` arşivin bulunduğu yerin adı."""
     from beyin_v3 import sensitive_source
     from beyin_v3_secrets import redact
     files, taken, private = {}, set(), 0
@@ -219,7 +219,7 @@ def plan(records, state, place):
         if kind in ('ChatGPT', 'Claude'):
             continue
         title = ' '.join((title or next(line for line in text.splitlines() if line.strip())).split())[:120]
-        parts = ['Eski Notlar', kind, *filter(None, (safe(part, 50) for part in folder.split('/')))]
+        parts = ['Eski Notlar', kind, *filter(None, (safe(re.sub(r'(?i)\.md$', '', part), 50) for part in folder.split('/')))]
         base = name = '/'.join([*parts, safe(redact(title, state)[0]) or 'Not'])
         number = 1
         while name.casefold() in taken:
@@ -263,13 +263,14 @@ def main():
     skip = [fold(word) for word in args.atla]
     kept = [r for r in records if r[4].strip() and not any(word in fold('\n'.join(r[1:3]) + '\n' + r[4]) for word in skip)]
     try:
-        files, private = plan(kept, state, source.stem)
+        files, private = plan(kept, state, f'{source.parent.name}/{source.stem}')
     except ImportError:
         parser.error('Bu kasadaki Beyin eski. Kasa klasöründe "beyin.py update" çalıştır, en az 3.37.0 gerekir.')
+    from beyin_v3_secrets import redact
     for kind in dict.fromkeys(r[0] for r in kept):
         group = [r for r in kept if r[0] == kind]
-        print(f'{kind}: {len(group)} kayıt. ' + ', '.join(r[2] or r[4].split('\n')[0][:40] for r in group[:5])
-              + (' ...' if len(group) > 5 else ''))
+        names = ', '.join(r[2] or r[4].split('\n')[0][:40] for r in group[:5])
+        print(f'{kind}: {len(group)} kayıt. ' + redact(names, state)[0] + (' ...' if len(group) > 5 else ''))
     if len(records) > len(kept):
         print(f'Alınmayan (boş ya da --atla ile eşleşen): {len(records) - len(kept)}')
     if private:
