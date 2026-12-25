@@ -1034,6 +1034,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
                 not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
             receipts = []
+        elif receipts and _reminded(done, since):
+            # The receipt that answered the reminder decides; one from before the late edit asks no more.
+            receipts = _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id) or receipts
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)

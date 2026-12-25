@@ -709,6 +709,18 @@ class HookInstallerTest(unittest.TestCase):
                 self.lifecycle('PostToolUse', name, 'claude', tool_name='Write', tool_input={'file_path': str(note)})
                 self.assertEqual(bool(self.lifecycle('Stop', name, 'claude')), reminded)
 
+    def test_an_answered_late_edit_reminder_does_not_ask_about_the_older_receipt(self):
+        engine = self.seed()
+        session = hashlib.sha256(b'answered').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'answered', 'claude')
+        engine.receipt('answered-1', 'Edited.\nÖğrenilen: yok', ['notes/task.md'], 'claude', session=session)
+        self.lifecycle('PostToolUse', 'answered', 'claude')
+        self.assertIn('no receipt was written', self.lifecycle('Stop', 'answered', 'claude').get('reason', ''))
+        engine.receipt('answered-2', 'Edited again.\nÖğrenilen: yok (rutin)', ['notes/task.md'], 'claude', session=session)
+        self.assertEqual(self.lifecycle('Stop', 'answered', 'claude', stop_hook_active=True), {})
+        self.lifecycle('PostToolUse', 'answered', 'claude')
+        self.assertIn('no receipt was written', self.lifecycle('Stop', 'answered', 'claude').get('reason', ''))
+
     def test_claudes_own_memory_after_the_receipt_is_no_new_work(self):
         for path, own in (('/home/u/.claude/projects/-home-u-is/memory/MEMORY.md', True), ('/home/u/is/memory/a.md', False)):
             with self.subTest(path=path):
