@@ -1801,18 +1801,20 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # same input we merged, or the stale plan would silently discard that edit.
     merge_inputs = {}
 
+    def utf8_text(path, raw, encoding="utf-8"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError as exc:  # an editor that saved Turkish text in the Windows code page
+            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8 text (" + str(exc) +
+                             "). Nothing was changed: save that file as UTF-8, then run this again") from exc
+
     def read_for_merge(path, encoding="utf-8", missing=""):
         raw = held(path)
         merge_inputs.setdefault(path.resolve(), raw)
         if raw is None:
             return missing
-        try:
-            text = raw.decode(encoding)
-        except UnicodeDecodeError as exc:  # an editor that saved Turkish text in the Windows code page
-            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8 text (" + str(exc) +
-                             "). Nothing was changed: save that file as UTF-8, then run this again") from exc
         # Preserve read_text's universal newlines while comparing the original bytes.
-        return io.StringIO(text, newline=None).read()
+        return io.StringIO(utf8_text(path, raw, encoding), newline=None).read()
 
     def json_for_merge(path, missing=""):
         """A client's hook file as an object. A slip in a hand edit is reported with the file it is in."""
@@ -1982,7 +1984,9 @@ On an empty local context search, use a configured note-language hint to retry w
             if name == "CLAUDE.md" and path.resolve() == (vault / "AGENTS.md").resolve():
                 continue
             merge_inputs[path.resolve()] = current_bytes
-            text = current_bytes.decode("utf-8")
+            if name not in manifest.get("files", {}) and START.encode() not in current_bytes:
+                continue  # the user's own file, with no block to take out: its encoding is theirs too
+            text = utf8_text(path, current_bytes)
             item = manifest.get("files", {}).get(name)
             if item is None and unpaired_marker_line(text) is not None:
                 continue  # not V3's file, and which of its lines a block would hold is unclear: left as it is

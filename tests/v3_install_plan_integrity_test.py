@@ -759,6 +759,22 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertEqual(tree(vault), before)
                 path.write_bytes(kept)
 
+    def test_a_code_page_file_beside_an_excluded_block(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        path = vault / 'AGENTS.md'
+        ours, own = path.read_bytes(), 'Türkçe çalış, ışığı aç\n'.encode('cp1254')
+        path.write_bytes(own + ours)  # Beyin's block is in it and has to come out
+        before = tree(vault)
+        message = self.refused(vault, state, '--exclude-component', 'agents_block')
+        self.assertTrue(message.startswith('AGENTS.md is not UTF-8 text'), message)
+        self.assertEqual(tree(vault), before)
+        path.write_bytes(ours)
+        self.installed(vault, state, '--exclude-component', 'agents_block')
+        path.write_bytes(own)  # nothing of Beyin's: no reason to stop, and none to touch it
+        self.installed(vault, state)
+        self.assertEqual(path.read_bytes(), own)
+
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()
         self.installed(vault, state)
