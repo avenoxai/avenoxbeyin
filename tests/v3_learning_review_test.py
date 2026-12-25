@@ -105,7 +105,7 @@ class LearningReviewTest(unittest.TestCase):
         from beyin_v3_learning import receipt_learning
         cases = (
             ('Yedek alındı. Öğrenilen: Kilidi önce al.', ('declared', ('Kilidi önce al.',))),
-            ('Yedek alındı (iki kez). **Ders:** Önce ölç', ('declared', ('Önce ölç',))),
+            ('Yedek alındı (iki kez). **Öğrenilen:** Önce ölç', ('declared', ('Önce ölç',))),
             ('Done! Lessons learned: lock first', ('declared', ('lock first',))),
             ('Yedek alındı. Öğrenilen: yok (rutin)', ('none', ())),
             ('Yedek alındı. Öğrenilen: yok', ('bare_none', ())),
@@ -127,16 +127,22 @@ class LearningReviewTest(unittest.TestCase):
                 ('Yedek alındı. Öğrenilen: yok. Testler geçti.', ('bare_none', ())),
                 ('Yedek alındı. Öğrenilen: yok (rutin). Sonraki iş: fatura.', ('none', ())),
                 ('Done. Learned: none. Next: docs.', ('bare_none', ())),
+                ('Yedek alındı. Öğrenilen: yok. 12 test geçti.', ('bare_none', ())),
+                ('Yedek alındı. Öğrenilen: yok, rutin iş.', ('none', ())),
+                ('Yedek alındı. Öğrenilen: yok - rutin iş.', ('none', ())),
                 ('Yedek alındı. Öğrenilen: Yok sayılan dosya da kilitli. Ölç.',
                  ('declared', ('Yok sayılan dosya da kilitli. Ölç.',))),
                 ('Priz takıldı. Öğrenilen: No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):
             with self.subTest(summary=summary):
                 self.assertEqual(receipt_learning(summary), expected)
 
-    def test_a_list_of_school_subjects_in_the_line_is_no_lesson(self):
+    def test_school_words_in_the_line_are_no_lesson(self):
         from beyin_v3_learning import receipt_learning
         self.assertEqual(receipt_learning('Haftalık plan hazır. Dersler: matematik, fizik. Öğrenilen: yok (rutin)'),
                          ('none', ()))
+        for summary in ('Program hazır. Ders: Matematik, saat 10:00.', 'Page is ready. Lesson: Unit 3 past tense.'):
+            self.assertEqual(receipt_learning(summary), ('missing_label', ()), summary)
+        self.assertEqual(receipt_learning('Ders: Önce ölç')[0], 'declared')  # its own line, as before
 
     def test_review_groups_exact_claims_and_retains_scope_and_unrelated_lessons(self):
         lesson = 'Öğrenilen: Dosya kilidini önce al.'
