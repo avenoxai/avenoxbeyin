@@ -978,8 +978,8 @@ def _following_open_list(lines, start, moved):
     line joins that item's text, a nested item or code block stays with its parent in the archive, and
     the next sibling is still read, so no item is carried cut short and none after it is silently left
     behind. An open box under a checked parent joins that parent's text: a finished parent alone would
-    not be carried."""
-    items, indent, nested, fence, in_item = [], None, False, None, item_line_fence()
+    not be carried. A boxed item with its own label (`- [ ] **Açık:** ...`) carries itself: it is stepped over."""
+    items, indent, nested, labelled, fence, in_item = [], None, False, False, None, item_line_fence()
     for index in range(start, len(lines)):
         if index not in moved:
             break
@@ -997,10 +997,13 @@ def _following_open_list(lines, start, moved):
         column = _column(line)
         if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
             fence, child = _open_fence(body), ITEM.match(body)
+            if labelled:
+                continue
             if fence:
                 nested = True
             elif child:
-                text = _open_box_below(items[-1], body)
+                own = OPEN_ITEM.match(body)
+                text = None if own and own[1] else _open_box_below(items[-1], body)
                 nested = text is None
                 if not nested:
                     items[-1] += ' ' + text
@@ -1011,6 +1014,10 @@ def _following_open_list(lines, start, moved):
         if not bullet or column > 3 or (indent is not None and indent != column) or RULE.match(line):
             break
         item = body[bullet.end():].strip()
+        labelled = item.startswith('[ ]') and OPEN_ITEM.match(body) is not None
+        if labelled:
+            indent = column
+            continue
         if not item or _open_fence(item) or OPEN_ITEM.match(body) or CARD_FIELD.match(item):
             break
         indent, nested = column, False

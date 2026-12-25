@@ -107,6 +107,26 @@ class OpenItemCarryTest(unittest.TestCase):
         self.assertIn('- [ ] **Karar:** BOXED_DECISION', ledger)
         self.assertIn('- [x] **Decision:** TICKED_DECISION', ledger)
 
+    def test_a_boxed_label_inside_an_open_list_neither_ends_nor_repeats_it(self):
+        cards = ('# Son oturum\n\n' + card(24, 18, 'a0000001', 'En yeni kart.')
+                 + card(23, 10, 'b0000002', '**Açık:**', '- [ ] ITEM_ONE', '- [ ] **Açık:** ITEM_TWO', '  - alt not',
+                        '- [ ] ITEM_THREE', '- [x] ITEM_DONE', '  - [ ] **Açık:** ITEM_FOUR', '- [ ] ITEM_FIVE'))
+        self.write(self.last, cards)
+        report = self.compact()['files']['Last-Session.md']
+        threads = self.threads.read_text(encoding='utf-8')
+        for item in ('ITEM_ONE', 'ITEM_TWO', 'ITEM_THREE', 'ITEM_FOUR', 'ITEM_FIVE'):
+            self.assertEqual(threads.count(item), 1, item)
+        self.assertNotIn('ITEM_DONE', threads)
+        self.assertEqual(report['open_items_carried'], 5)
+
+    def test_a_nested_boxed_label_whose_text_is_on_the_next_line_is_not_lost(self):
+        cards = ('# Son oturum\n\n' + card(24, 18, 'a0000001', 'En yeni kart.')
+                 + card(23, 10, 'b0000002', '**Açık:**', '- [x] Site', '  - [ ] **Açık:**', '    LOGO_ITEM', '- [ ] ITEM_B'))
+        self.write(self.last, cards)
+        self.compact()
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertEqual((threads.count('LOGO_ITEM'), threads.count('ITEM_B')), (1, 1))
+
     def test_a_carried_item_is_not_a_dated_entry_that_threads_compaction_would_move(self):
         line = ('- Açık: OPEN_B render the second shot again. '
                 '(kart: 2026-09-23 10:00 · iş b0000002 · b0000002; arşiv: `a.md`)')
