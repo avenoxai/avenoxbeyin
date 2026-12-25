@@ -1,0 +1,587 @@
+Problem: a tab from an earlier start of the panel gets raw 404 JSON, 40 slow connections of another local program make the panel answer 503, and the shared HTTP module is longer than needed.
+Fix: beyin_v3_http.py rewritten (one connection cap for both servers, one failing connection never ends the loop), the login page for an old tab, dead close_connection lines gone, test included.
+Untested: Windows and macOS (select() was tried on Linux), a real phone.
+
+diff --git a/template/.claude/scripts/beyin_v3_http.py b/template/.claude/scripts/beyin_v3_http.py
+--- a/template/.claude/scripts/beyin_v3_http.py
++++ b/template/.claude/scripts/beyin_v3_http.py
+@@ -1,7 +1,12 @@
+-"""One HTTP/1.0 request per connection. Only complete headers get a worker."""
++"""The bounded HTTP server under the web view and the ingest server: one request per connection.
++
++The serving thread reads request lines and headers itself, without blocking, and starts a handler
++thread only for a complete header block: slow or idle clients never hold a thread. Connections are
++capped in total and per remote address. At a cap the oldest connection still sending its headers is
++closed to make room; a request that already has its thread is never cut for a newcomer.
++"""
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ import io
+-import ipaddress
+ import os
+ import re
+ import selectors
+@@ -13,24 +18,33 @@
+ 
+ MAX_HEADER_BYTES = 64 * 1024
+ _HEADER_END = re.compile(rb"\r?\n\r?\n")
++# Same choice as socketserver: poll() has no descriptor ceiling; Windows has select() only.
+ _Selector = getattr(selectors, "PollSelector", selectors.SelectSelector)
+-_COMMON = (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"))
+ 
+ 
+-def _refusal(handler, status, body, extra=""):
+-    headers = "".join(f"{name}: {value}\r\n" for name, value in handler.response_headers)
+-    return (f"HTTP/1.0 {status}\r\nContent-Type: application/json; charset=utf-8\r\n"
+-            f"Content-Length: {len(body)}\r\n{headers}{extra}Connection: close\r\n\r\n").encode() + body
++def connection_cap() -> int:
++    """Stay below the process descriptor limit, with room for the server's own files and closing sockets."""
++    try:
++        import resource
++        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
++        if soft == resource.RLIM_INFINITY or soft <= 0:
++            return 256
++    except (ImportError, AttributeError, OSError, ValueError):
++        return 128
++    return max(16, min(256, (soft - 64) * 4 // 5))
+ 
+ 
+ class _Connection(io.RawIOBase):
+-    """Read buffered bytes first, then give each receive only the remaining time."""
++    """One client: what the serving thread read of it, then the socket, all under one deadline.
++
++    A plain socket timeout bounds each recv, so a client sending one byte at a time could keep a
++    request open forever; here every recv gets only the time that is left."""
+ 
+     def __init__(self, sock, address, key, header_seconds, request_seconds):
+         self.sock, self.address, self.key = sock, address, key
+-        started = time.monotonic()
+-        self.deadline = started + header_seconds
+-        self.request_deadline = started + request_seconds
++        accepted = time.monotonic()
++        self.deadline = accepted + header_seconds
++        self.request_deadline = accepted + request_seconds
+         self.buffer = bytearray()
+ 
+     def readable(self):
+@@ -38,10 +52,10 @@
+ 
+     def readinto(self, buffer):
+         if self.buffer:
+-            n = min(len(buffer), len(self.buffer))
+-            buffer[:n] = self.buffer[:n]
+-            del self.buffer[:n]
+-            return n
++            count = min(len(buffer), len(self.buffer))
++            buffer[:count] = self.buffer[:count]
++            del self.buffer[:count]
++            return count
+         left = self.deadline - time.monotonic()
+         if left <= 0:
+             raise TimeoutError("request deadline exceeded")
+@@ -54,31 +68,27 @@
+ 
+ 
+ class LocalHTTPServer(ThreadingHTTPServer):
+-    """The serving thread owns pending sockets. Workers only release their slots.
+-
+-    At capacity, make room from the oldest unfinished headers. Never evict a
+-    worker, even if the handler is still reading the body of a capture.
+-    """
++    # On Windows SO_REUSEADDR lets a second listener bind a port that is already in use.
+     allow_reuse_address = os.name != "nt" and sys.platform != "cygwin"
+-    request_queue_size = 64
++    request_queue_size = 64  # a page load's burst never overflows the listen backlog
+ 
+-    def __init__(self, address, handler, *, max_connections, per_address=0):
+-        self.max_connections, self.per_address = max_connections, per_address
+-        self._busy = _refusal(handler, "503 Service Unavailable",
+-                              b'{"error": "busy", "message": "Sunucu mesgul, birazdan tekrar deneyin."}',
+-                              "Retry-After: 5\r\n")
+-        self._large = _refusal(handler, "431 Request Header Fields Too Large",
+-                               b'{"error": "headers_too_large", "message": "Istek basliklari cok buyuk."}')
++    def __init__(self, address, handler, max_connections, per_address=None):
++        self.max_connections = max_connections
++        self.per_address = per_address or max_connections
+         self._lock = threading.Lock()
+-        self._slots = {}
+-        self._pending = {}
++        self._slots = {}  # every open connection: socket -> _Connection
++        self._pending = {}  # those still sending headers, oldest first; serving thread only
+         self._selector = None
+         self._stop = False
+         self._done = threading.Event()
+         super().__init__(address, handler)
+ 
++    def deadlines(self):
++        """Seconds from accept until the headers, and until the whole request, must be in."""
++        raise NotImplementedError
++
+     def server_bind(self):
+-        # The listener already has a numeric address. Skip HTTPServer's reverse DNS.
++        # HTTPServer.server_bind asks getfqdn(), a DNS lookup that can stall startup.
+         socketserver.TCPServer.server_bind(self)
+         self.server_name, self.server_port = self.server_address[:2]
+ 
+@@ -88,38 +98,32 @@
+ 
+     @staticmethod
+     def _per_address_limited(key):
+-        address = ipaddress.ip_address(key.partition("%")[0])
+-        return not (getattr(address, "ipv4_mapped", None) or address).is_loopback
++        return not key.startswith("127.")  # IPv4 only; every local client shares the loopback address
+ 
+-    def _remote_count(self, key):
+-        if not self._per_address_limited(key):
+-            return 0
+-        return sum(c.key == key for c in self._slots.values())
++    def _open_from(self, key):
++        return sum(conn.key == key for conn in self._slots.values()) if self._per_address_limited(key) else 0
+ 
+     def has_spare_room(self, address):
+-        """Leave half of each limit available for new clients."""
++        """At most half of each cap is in use; the other half is kept for new clients."""
+         with self._lock:
+-            return (len(self._slots) <= self.max_connections // 2 and
+-                    self._remote_count(self._address_key(address)) <= self.per_address // 2)
++            return (len(self._slots) <= self.max_connections // 2
++                    and self._open_from(self._address_key(address)) <= self.per_address // 2)
+ 
+     def process_request(self, request, client_address):
++        """Admit a new connection through the caps; its headers are read without a thread."""
+         key = self._address_key(client_address)
+-        conn = _Connection(request, client_address, key, *self.deadlines())
+         while True:
+             with self._lock:
+-                address_full = self.per_address and self._remote_count(key) >= self.per_address
++                address_full = self._open_from(key) >= self.per_address
+                 if not address_full and len(self._slots) < self.max_connections:
+-                    self._slots[request] = conn
++                    conn = self._slots[request] = _Connection(request, client_address, key, *self.deadlines())
+                     break
+             oldest = next((c for c in self._pending.values() if not address_full or c.key == key), None)
+             if oldest is None:
+-                self._refuse(request, self._busy)
++                self._refuse(request, "503 Service Unavailable", "busy", "Sunucu mesgul, birazdan tekrar deneyin.",
++                             "Retry-After: 5\r\n")
+                 return
+-            # A page may already have sent its headers while waiting for the selector.
+-            self._advance(oldest, evict=True)
+-        if self._selector is None:  # handle_request() without a serving loop
+-            super().process_request(request, client_address)
+-            return
++            self._advance(oldest, last=True)
+         request.setblocking(False)
+         self._selector.register(request, selectors.EVENT_READ, conn)
+         self._pending[request] = conn
+@@ -127,16 +131,22 @@
+     def shutdown_request(self, request):
+         try:
+             super().shutdown_request(request)
++        except OSError:
++            pass  # may run in the serving thread: one connection's failure never ends the loop
+         finally:
+             with self._lock:
+                 self._slots.pop(request, None)
+ 
+-    def _refuse(self, request, response):
++    def _refuse(self, request, status, error, message, extra=""):
++        body = f'{{"error": "{error}", "message": "{message}"}}'
++        head = "".join(f"{name}: {value}\r\n" for name, value in self.RequestHandlerClass.response_headers)
+         try:
++            # A fresh socket's send buffer is empty: this never blocks the serving thread.
+             request.setblocking(False)
+-            request.send(response)
++            request.send(f"HTTP/1.0 {status}\r\nContent-Type: application/json; charset=utf-8\r\n"
++                         f"Content-Length: {len(body)}\r\n{extra}{head}Connection: close\r\n\r\n{body}".encode("ascii"))
+             request.shutdown(socket.SHUT_WR)
+-            request.recv(65536)  # drain available bytes so the close preserves the reply
++            request.recv(65536)  # read what already arrived so the close does not reset the reply away
+         except OSError:
+             pass
+         self.shutdown_request(request)
+@@ -144,31 +154,26 @@
+     def serve_forever(self, poll_interval=0.5):
+         self._done.clear()
+         try:
+-            with _Selector() as selector:
+-                self._selector = selector
+-                selector.register(self, selectors.EVENT_READ)
++            with _Selector() as self._selector:
++                self._selector.register(self, selectors.EVENT_READ)
+                 while not self._stop:
+                     timeout = poll_interval
+                     if self._pending:
+-                        first = min(c.deadline for c in self._pending.values())
++                        first = min(conn.deadline for conn in self._pending.values())
+                         timeout = max(0, min(timeout, first - time.monotonic()))
+-                    for key, _ in selector.select(timeout):
++                    for key, _ in self._selector.select(timeout):
+                         if self._stop:
+                             break
+                         if key.data is None:
+-                            self._handle_request_noblock()
+-                        elif key.data.sock in self._pending:
++                            self._handle_request_noblock()  # as socketserver: get_request, process_request
++                        elif key.data.sock in self._pending:  # not closed for a newcomer in this round
+                             self._advance(key.data)
+                     now = time.monotonic()
+-                    for conn in list(self._pending.values()):
+-                        if now >= conn.deadline:
+-                            self._remove(conn)
+-                            self.shutdown_request(conn.sock)
+-                    self.service_actions()
++                    for conn in [c for c in self._pending.values() if c.deadline <= now]:
++                        self._advance(conn, last=True)
+         finally:
+-            self._selector = None
+-            for sock in self._pending:
+-                self.shutdown_request(sock)
++            for request in self._pending:
++                self.shutdown_request(request)
+             self._pending.clear()
+             self._stop = False
+             self._done.set()
+@@ -177,49 +182,44 @@
+         self._stop = True
+         self._done.wait()
+ 
+-    def _remove(self, conn):
+-        self._selector.unregister(conn.sock)
+-        del self._pending[conn.sock]
+-
+-    def _advance(self, conn, evict=False):
+-        try:
+-            if time.monotonic() < conn.deadline:
+-                self._read_headers(conn)
+-                if not evict:
+-                    return
+-        except Exception:  # a failed receive or thread start ends just this connection
+-            pass
+-        if conn.sock in self._pending:
+-            self._remove(conn)
+-            self.shutdown_request(conn.sock)
+-
+     def _read_headers(self, conn):
+-        buf = conn.buffer
++        """Read what has arrived; True once the header block is complete."""
++        chunk = conn.sock.recv(MAX_HEADER_BYTES - len(conn.buffer))
++        if not chunk:
++            raise ConnectionError("closed before the headers were complete")
++        start = max(0, len(conn.buffer) - 3)
++        conn.buffer += chunk
++        return _HEADER_END.search(conn.buffer, start) is not None
++
++    def _advance(self, conn, last=False):
++        """Give a complete request its thread; an incomplete one waits, or ends if this was its last chance."""
++        complete = False
+         try:
+-            chunk = conn.sock.recv(MAX_HEADER_BYTES - len(buf))
++            complete = self._read_headers(conn)
+         except (BlockingIOError, InterruptedError):
++            pass
++        except Exception:  # this thread serves everyone: the failure ends this connection only
++            last = True
++        too_large = not complete and len(conn.buffer) >= MAX_HEADER_BYTES
++        if not (complete or too_large or last):
+             return
+-        if not chunk:
+-            self._remove(conn)
+-            self.shutdown_request(conn.sock)
+-            return
+-        start = max(0, len(buf) - 3)
+-        buf.extend(chunk)
+-        if not _HEADER_END.search(buf, start):
+-            if len(buf) >= MAX_HEADER_BYTES:
+-                self._remove(conn)
+-                self._refuse(conn.sock, self._large)
++        self._selector.unregister(conn.sock)
++        del self._pending[conn.sock]
++        if too_large:
++            self._refuse(conn.sock, "431 Request Header Fields Too Large", "headers_too_large",
++                         "Istek basliklari cok buyuk.")
+             return
+-        self._remove(conn)
+-        try:
+-            super().process_request(conn.sock, conn.address)
+-        except Exception:
+-            self.shutdown_request(conn.sock)
+-            raise
++        if complete:
++            try:
++                super().process_request(conn.sock, conn.address)
++                return
++            except Exception:  # no thread could be started
++                self.handle_error(conn.sock, conn.address)
++        self.shutdown_request(conn.sock)
+ 
+-    def connection(self, sock):
++    def connection(self, request):
+         with self._lock:
+-            return self._slots[sock]
++            return self._slots[request]
+ 
+ 
+ class BodyError(ValueError):
+@@ -228,43 +228,43 @@
+         self.status = status
+ 
+ 
+-def body_length(headers, limit):
+-    """Both applications accept a single explicit byte count and no transfer coding."""
+-    lengths = headers.get_all("Content-Length", [])
+-    if not lengths:
+-        raise BodyError(411, "Content-Length header required")
+-    if len(lengths) != 1 or "Transfer-Encoding" in headers:
+-        raise BodyError(400, "Invalid Content-Length")
+-    value = lengths[0].strip(" \t")
+-    if value.startswith("-"):
+-        raise BodyError(400, "Negative Content-Length")
+-    if not value.isascii() or not value.isdecimal():
+-        raise BodyError(400, "Invalid Content-Length")
+-    digits = value.lstrip("0") or "0"
+-    if len(digits) > len(str(limit)) or int(digits) > limit:
+-        raise BodyError(413, f"Payload exceeds {limit} bytes")
+-    return int(digits)
+-
+-
+ class LocalHandler(BaseHTTPRequestHandler):
+-    response_headers = _COMMON
++    """HTTP/1.0: every response ends its connection. `timeout` bounds one read or write."""
++    timeout = 10
++    response_headers = (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"))
+ 
+     def setup(self):
+         super().setup()
+         self.reader = self.server.connection(self.request)
++        # Drop the makefile() reader, whose socket reference would keep the descriptor open after close.
+         self.rfile.close()
+         self.rfile = io.BufferedReader(self.reader)
+ 
++    def handle(self):
++        try:
++            super().handle()
++        except (ConnectionError, TimeoutError):
++            pass
++
+     def parse_request(self):
+         if not super().parse_request():
+             return False
+-        self.reader.deadline = self.reader.request_deadline
++        self.reader.deadline = self.reader.request_deadline  # the headers are in; now the body's budget
+         return True
+ 
+     def read_body(self, limit):
+-        size = body_length(self.headers, limit)
+-        body = self.rfile.read(size)
+-        if len(body) != size:
++        """The body; one plain Content-Length must announce its size, else BodyError before any of it is read."""
++        sizes = self.headers.get_all("Content-Length") or []
++        if not sizes:
++            raise BodyError(411, "Content-Length header required")
++        size = sizes[0].strip(" \t")
++        if len(sizes) > 1 or "Transfer-Encoding" in self.headers or not re.fullmatch("[0-9]+", size):
++            raise BodyError(400, ("Negative" if size.startswith("-") else "Invalid") + " Content-Length")
++        size = size.lstrip("0") or "0"
++        if len(size) > 9 or int(size) > limit:  # int() refuses thousands of digits with another error
++            raise BodyError(413, f"Payload exceeds {limit // 1024} KB")
++        body = self.rfile.read(int(size))
++        if len(body) != int(size):
+             raise BodyError(400, "Incomplete request body")
+         return body
+ 
+diff --git a/template/.claude/scripts/beyin_v3_ingest_server.py b/template/.claude/scripts/beyin_v3_ingest_server.py
+--- a/template/.claude/scripts/beyin_v3_ingest_server.py
++++ b/template/.claude/scripts/beyin_v3_ingest_server.py
+@@ -17,7 +17,7 @@
+ import time
+ import unicodedata
+ 
+-from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer
++from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer, connection_cap
+ 
+ MAX_PAYLOAD_BYTES = 1024 * 1024  # 1 MB
+ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+@@ -290,12 +290,9 @@
+                     del failures[next(iter(failures))]
+ 
+     def handle(self):
+-        try:
+-            super().handle()
+-            if self._refused_early:
+-                self._discard_body()
+-        except (ConnectionError, socket.timeout):
+-            pass
++        super().handle()
++        if self._refused_early:
++            self._discard_body()
+ 
+     def _discard_body(self):
+         """Read what the client is still sending, so the close does not reset the reply away.
+@@ -320,8 +317,7 @@
+             if self.token:
+                 self.send_header("Access-Control-Allow-Origin", "*")
+                 self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+-            if getattr(self, "close_connection", False):
+-                self.send_header("Connection", "close")
++            self.send_header("Connection", "close")
+             self.end_headers()
+             self.wfile.write(body)
+             self.wfile.flush()
+@@ -372,7 +368,6 @@
+         if self.token:
+             client = str(self.client_address[0]) if self.client_address else ""
+             if self._auth_locked(client):
+-                self.close_connection = True
+                 self._send_json(429, {"error": "too_many_attempts",
+                                       "message": "Too many failed Bearer token attempts; try again later"})
+                 return
+@@ -388,7 +383,6 @@
+             if not token_valid:
+                 if auth_header is not None:
+                     sys.stderr.write(f"[ingest-server] {client} gecersiz token reddedildi\n")
+-                self.close_connection = True
+                 self._send_json(401, {"error": "unauthorized", "message": "Invalid or missing Bearer token"})
+                 return
+ 
+@@ -402,11 +396,10 @@
+             self._send_json(exc.status, {"error": error, "message": str(exc)})
+             return
+         except UnicodeDecodeError:
+-            self.close_connection = True
+             self._send_json(400, {"error": "bad_request", "message": "Invalid UTF-8 payload"})
+             return
+         except OSError as exc:
+-            self.close_connection = True
++            self._refused_early = False
+             self._send_json(400, {"error": "bad_request", "message": str(exc)})
+             return
+ 
+@@ -415,7 +408,6 @@
+             try:
+                 data = json.loads(body)
+             except (ValueError, RecursionError):
+-                self.close_connection = True
+                 self._send_json(400, {"error": "invalid_json", "message": "Malformed JSON payload"})
+                 return
+         elif body.lstrip().startswith("{"):
+@@ -466,23 +458,7 @@
+ REFUSED_BODY_SECONDS = 2.0
+ 
+ 
+-def _default_connection_cap() -> int:
+-    """Connection cap that stays below the process descriptor limit.
+-
+-    The server needs a few descriptors of its own (listening socket, selector,
+-    capture files), and the margin leaves room for sockets that are closing.
+-    """
+-    try:
+-        import resource
+-        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+-        if soft == resource.RLIM_INFINITY or soft <= 0:
+-            return 256
+-    except (ImportError, AttributeError, OSError, ValueError):
+-        return 128
+-    return max(16, min(256, (soft - 64) * 4 // 5))
+-
+-
+-MAX_CONNECTIONS = _default_connection_cap()
++MAX_CONNECTIONS = connection_cap()
+ # Applies to remote peers only: every local client shares the loopback address.
+ MAX_CONNECTIONS_PER_ADDRESS = 8
+ 
+diff --git a/template/.claude/scripts/beyin_v3_web.py b/template/.claude/scripts/beyin_v3_web.py
+--- a/template/.claude/scripts/beyin_v3_web.py
++++ b/template/.claude/scripts/beyin_v3_web.py
+@@ -67,7 +67,7 @@
+     def write_file(path, data, **_):
+         from beyin_v3_update import atomic
+         atomic(path, data)
+-from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer
++from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer, connection_cap
+ import beyin_v3_releases as releases
+ import beyin_v3_web_ui as ui
+ 
+@@ -509,7 +509,7 @@
+         self.last_activity = time.monotonic()
+         self.work_lock = threading.Lock()
+         self.closing = False
+-        super().__init__((HOST, port), Handler, max_connections=32)
++        super().__init__((HOST, port), Handler, max_connections=connection_cap())
+         self.port = self.server_port
+ 
+     def touch(self):
+@@ -571,16 +571,9 @@
+         self.server.work_lock.acquire()
+         self._working = True
+         if self.server.closing:
+-            self.close_connection = True
+             return False
+         return True
+ 
+-    def handle(self):
+-        try:
+-            super().handle()
+-        except (ConnectionError, TimeoutError):
+-            pass
+-
+     def log_message(self, format, *args):
+         pass  # a request line can carry the launch token
+ 
+@@ -632,10 +625,14 @@
+         return True
+ 
+     def _app_request(self, path):
+-        """Only browser routes carry a session. CLI paths stay at the root."""
+-        if not path.startswith(self.server.app_path):
++        """The route without its /s/.../ prefix, and the session: only this server's own prefix carries
++        one. A tab left from an earlier start has another prefix and gets the login page, not a 404."""
++        prefix = re.match('/s/[^/]+(?=/)', path)
++        if not prefix:
++            return path, None
++        path = path[prefix.end():]
++        if prefix[0] + '/' != self.server.app_path:
+             return path, None
+-        path = '/' + path[len(self.server.app_path):]
+         name = f'beyin_web_{self.server.port}'
+         for header in self.headers.get_all('Cookie') or []:
+             for part in header.split(';'):
+diff --git a/docs/v3/WEB.md b/docs/v3/WEB.md
+--- a/docs/v3/WEB.md
++++ b/docs/v3/WEB.md
+@@ -75,9 +75,8 @@
+ - `web durdur` ve `web ac` çalışan sunucuya `web/running.json` içindeki ayrı belirteçle bağlanır.
+   Belirteç, porttaki program onu bildiğini kanıtlamadan gönderilmez. Bu dosyaların izni macOS ve
+   Linux'ta 0600'dür; Windows bu izni uygulamaz.
+-- Bir istek 10 saniyede ulaşmalıdır. Başlıklar en çok 64 KiB, gönderilen gövde en çok 64 KiB olabilir.
+-  Aynı anda en çok 32 bağlantı kabul edilir. İşler sırayla yürür. Sunucu başlamış işi kesmez. Yer açamazsa
+-  503 (meşgul) döner. Birkaç saniye sonra yeniden dene.
++- Bir isteğin tamamı 10 saniye içinde sunucuya ulaşmalıdır; ulaşmazsa bağlantı kesilir. Başlamış iş
++  (örneğin uzun bir eşitleme) kesilmez; işler sırayla yapılır.
+ 
+ **Oturumu yeniden açmak için** `beyin.py web ac` çalıştır. Kök adres yalnız giriş ekranını gösterir.
+ Her açılışta sunucu rastgele bir yol seçer. Tarayıcı çerezi yalnız bu yola gönderir.
+diff --git a/tests/v3_local_http_test.py b/tests/v3_local_http_test.py
+--- a/tests/v3_local_http_test.py
++++ b/tests/v3_local_http_test.py
+@@ -80,6 +80,21 @@
+         self.assertFalse(sends_cookie(base + '/'))
+         self.assertFalse(sends_cookie(base + '/api/durum'))
+ 
++    def test_a_tab_from_an_earlier_start_gets_the_login_page(self):
++        server = web.WebServer(0, SimpleNamespace(state=self.root))
++        self.start(server)
++        cookie = {'Cookie': f'beyin_web_{server.port}={server.new_session()}'}
++        for path, status, kind in [(server.app_path, 200, 'text/html'), ('/s/earlier-start/', 401, 'text/html'),
++                                   ('/s/earlier-start/api/durum', 401, 'application/json'),
++                                   (server.app_path + 'yok', 404, 'application/json')]:
++            with self.subTest(path=path):
++                client = http.client.HTTPConnection(web.HOST, server.port, timeout=5)
++                self.addCleanup(client.close)
++                client.request('GET', path, headers=cookie)
++                with client.getresponse() as response:
++                    response.read()
++                    self.assertEqual((response.status, response.headers.get_content_type()), (status, kind))
++
+     def test_capture_receipt_and_health_are_typed_and_not_cached(self):
+         server = ingest.create_server(self.root, port=0, token='synthetic')
+         self.start(server)
