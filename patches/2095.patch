@@ -1,0 +1,27 @@
+Problem: next to the general advice "remove them on the device that pushed them" a person can delete the clashing note, or rename it to a name that again differs only in letter case.
+Fix: the case_clash step says that the note is not to be deleted and that the new name must really differ, and that any device that has the note can do it.
+Untested: a real case-insensitive disk (Windows, macOS).
+diff --git a/template/.claude/scripts/beyin_v3_devices.py b/template/.claude/scripts/beyin_v3_devices.py
+--- a/template/.claude/scripts/beyin_v3_devices.py
++++ b/template/.claude/scripts/beyin_v3_devices.py
+@@ -910,7 +910,8 @@
+                 'recovery_steps': [
+                     'Inspect the incoming commits: git log --stat HEAD..@{u}',
+                     'If the listed paths were not added on purpose, remove them on the device that pushed them.',
+-                    'case_clash: rename the incoming note with git mv on the device that pushed it, commit and push.',
++                    ('case_clash: do not delete the note. On the device that pushed it (or another that has it), git mv '
++                     'it to a name that differs by more than letter case, commit and push.'),
+                     ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
+                      'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
+                 ],
+diff --git a/tests/v3_devices_incoming_tree_test.py b/tests/v3_devices_incoming_tree_test.py
+--- a/tests/v3_devices_incoming_tree_test.py
++++ b/tests/v3_devices_incoming_tree_test.py
+@@ -217,6 +217,7 @@
+         self.push_from_a()
+         payload = self.assert_refused(["Rapor.md"])
+         self.assertEqual(payload["unsafe_paths"], [{"path": "Rapor.md", "reason": "case_clash"}])
++        self.assertTrue(any("do not delete the note" in step for step in payload["recovery_steps"]))
+         self.assertEqual((self.b / "rapor.md").read_text(encoding="utf-8"), "B\n")
+         # Renaming here is not enough: the rebase replays the commit that still has the old name.
+         git(self.b, "mv", "rapor.md", "rapor-b.md")
