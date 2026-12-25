@@ -1338,8 +1338,11 @@ def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_sc
     return {"audit": cfg, "path": str(jev._audit_config_path(state)), "log_path": str(jev._audit_log_path(state))}
 
 
-HOOK_FILES = (".claude/settings.local.json", ".codex/hooks.json", ".agents/hooks.json",
-              ".kiro/hooks/beyin-v3.json")
+ANTIGRAVITY_FILE, KIRO_FILE = ".agents/hooks.json", ".kiro/hooks/beyin-v3.json"
+HOOK_FILES = (".claude/settings.local.json", ".codex/hooks.json", ANTIGRAVITY_FILE, KIRO_FILE)
+# The events of the two clients whose every command names its own event.
+OWN_EVENTS = {ANTIGRAVITY_FILE: ("SessionStart", "PreInvocation", "PostToolUse", "Stop"),
+              KIRO_FILE: ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")}
 ADAPTER_FILES = (
     (".claude/hermes-plugin/__init__.py", "beyin_v3_hermes.py"),
     (".opencode/plugins/beyin-v3.js", "beyin_v3_opencode.py"),
@@ -1469,6 +1472,22 @@ def _windows_side_hook(command) -> bool:
         for argument in _hook_arguments(command))
 
 
+def _hook_handlers(name, data):
+    """(event, the object with the command, the object with the timeout) of each handler in one parsed hook file."""
+    events = data.get("beyin-v3" if name == ANTIGRAVITY_FILE else "hooks")
+    if name == KIRO_FILE:
+        return [(item.get("trigger", ""), item["action"], item) for item in (events if isinstance(events, list) else ())
+                if isinstance(item, dict) and isinstance(item.get("action"), dict)]
+    found = []
+    for event, groups in (events.items() if isinstance(events, dict) else ()):
+        for group in groups if isinstance(groups, list) else ():
+            # A matcher group holds a list; most Antigravity events hold the handler itself (#903).
+            handlers = group.get("hooks", [group]) if isinstance(group, dict) else ()
+            found += [(event, handler, handler) for handler in (handlers if isinstance(handlers, list) else ())
+                      if isinstance(handler, dict)]
+    return found
+
+
 def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
@@ -1500,29 +1519,14 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
             error = ValueError(name + " must hold a JSON object")
             error.beyin_file = str(path)
             raise error
-        handlers = []
-        if name == ".kiro/hooks/beyin-v3.json":
-            for item in data.get("hooks", []) if isinstance(data.get("hooks"), list) else ():
-                if isinstance(item, dict) and isinstance(item.get("action"), dict):
-                    command = item["action"].get("command")
-                    if isinstance(command, str):
-                        handlers.append((item.get("trigger", ""), command))
-        else:
-            events = data.get("beyin-v3", {}) if name == ".agents/hooks.json" else data.get("hooks", {})
-            for event, groups in (events.items() if isinstance(events, dict) else ()):
-                for group in groups if isinstance(groups, list) else ():
-                    if not isinstance(group, dict):
-                        continue
-                    grouped = group.get("hooks", [group])
-                    for handler in grouped if isinstance(grouped, list) else ():
-                        for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
-                            if isinstance(handler, dict) and isinstance(handler.get(field), str):
-                                if field == "commandWindows" and _windows_side_hook(handler[field]):
-                                    continue  # a shared vault's Windows side (#1768)
-                                handlers.append((event, handler[field]))
-        for event, command in handlers:
+        commands = [(event, handler[field]) for event, handler, _ in _hook_handlers(name, data)
+                    for field in ("command", "commandWindows")  # Codex runs commandWindows on Windows
+                    if isinstance(handler.get(field), str)
+                    # Not a shared vault's Windows side (#1768).
+                    and not (field == "commandWindows" and _windows_side_hook(handler[field]))]
+        for event, command in commands:
             arguments = _hook_arguments(command)
-            expected = "/beyin_v3_kiro.py" if name == ".kiro/hooks/beyin-v3.json" else "/beyin_v3_hook.py"
+            expected = "/beyin_v3_kiro.py" if name == KIRO_FILE else "/beyin_v3_hook.py"
             script = next((a for a in arguments if a.replace("\\", "/").endswith(expected)), None)
             if script is None:
                 continue
@@ -1905,112 +1909,40 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     def rewrite(name, data):
         """Point the managed handlers of one parsed hook file at this vault, state and interpreter."""
-        file_reconciled = 0
-        changes = []
-
-        if name == ".kiro/hooks/beyin-v3.json":
-            for item in data.get("hooks", []) if isinstance(data.get("hooks"), list) else ():
-                if not isinstance(item, dict) or not isinstance(item.get("action"), dict):
-                    continue
-                event = item.get("trigger")
-                old_cmd = item["action"].get("command")
-                if event not in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop") or not isinstance(old_cmd, str):
-                    continue
-                args = _hook_arguments(old_cmd)
-                if not any(a.replace("\\", "/").endswith("/beyin_v3_kiro.py") for a in args):
-                    continue
-                posix, windows = _hook_commands([sys.executable, kiro_script, "--vault", vault, "--state", state,
-                                                  "--event", event], guard=True)
-                all_new_commands.extend([posix, windows])
-                target_cmd = windows if os.name == "nt" else posix
-                if old_cmd != target_cmd or force:
-                    changes.append({"event": event, "old_command": old_cmd, "new_command": target_cmd,
-                                    "old_summary": " ".join(args[:2]),
-                                    "new_summary": f"{sys.executable} {kiro_script}"})
-                    item["action"]["command"] = target_cmd
-                    item["timeout"] = 25 if os.name == "nt" else 10
-                    file_reconciled += 1
-        elif name == ".agents/hooks.json":
-            managed = data.get("beyin-v3")
-            if isinstance(managed, dict):
-                for event in ("SessionStart", "PreInvocation", "PostToolUse", "Stop"):
-                    if event in managed and isinstance(managed[event], list):
-                        posix, windows = _hook_commands([sys.executable, hook_script, "--vault", vault, "--state", state,
-                                                         "--harness", "antigravity", "--event", event])
-                        all_new_commands.extend([posix, windows])
-                        target_cmd = windows if os.name == "nt" else posix
-                        timeout = 20 if os.name == "nt" else 5
-                        # PostToolUse handlers sit in matcher groups (#903); the other events are flat.
-                        handlers = [handler for group in managed[event] if isinstance(group, dict)
-                                    for handler in (group.get("hooks") if isinstance(group.get("hooks"), list) else [group])]
-                        for handler in handlers:
-                            if isinstance(handler, dict):
-                                old_cmd = handler.get("command", "")
-                                if not isinstance(old_cmd, str):
-                                    continue
-                                args = _hook_arguments(old_cmd)
-                                if not any(a.replace("\\", "/").endswith("/beyin_v3_hook.py") for a in args):
-                                    continue
-                                if old_cmd != target_cmd or force:
-                                    old_args = _hook_arguments(old_cmd)
-                                    changes.append({
-                                        "event": event,
-                                        "old_command": old_cmd,
-                                        "new_command": target_cmd,
-                                        "old_summary": " ".join(old_args[:2]) if len(old_args) >= 2 else old_cmd[:60],
-                                        "new_summary": f"{sys.executable} {hook_script}",
-                                    })
-                                    handler["command"] = target_cmd
-                                    handler["timeout"] = timeout
-                                    file_reconciled += 1
-        else:
-            harness = "claude" if "claude" in name else "codex"
-            hooks_map = data.get("hooks", {})
-            if isinstance(hooks_map, dict):
-                posix, windows = _hook_commands([sys.executable, hook_script, "--vault", vault, "--state", state,
-                                                 "--harness", harness], guard=harness == "claude")
-                all_new_commands.extend([posix, windows])
-                target_cmd = windows if os.name == "nt" else posix
-
-                for event, groups in hooks_map.items():
-                    if not isinstance(groups, list):
-                        continue
-                    timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
-                    number = 0
-                    for group in groups:
-                        if not isinstance(group, dict):
-                            continue
-                        handlers = group.get("hooks", [group])
-                        for handler in handlers if isinstance(handlers, list) else ():
-                            if not isinstance(handler, dict):
-                                continue
-                            old_cmd = handler.get("command", "")
-                            if not isinstance(old_cmd, str):
-                                continue
-                            args = _hook_arguments(old_cmd)
-                            script = next((a for a in args if a.replace("\\", "/").endswith("/beyin_v3_hook.py")), None)
-                            if script is None:
-                                continue
-                            number += 1
-                            if harness == "codex" and not force and _windows_side_hook(handler.get("commandWindows")):
-                                kept_windows[event, number] = handler["commandWindows"]
-                            shell = kept_windows.get((event, number), windows)
-                            needs_update = (old_cmd != target_cmd or force or
-                                            (harness == "codex" and handler.get("commandWindows") != shell))
-                            if needs_update:
-                                changes.append({
-                                    "event": event,
-                                    "old_command": old_cmd,
-                                    "new_command": target_cmd,
-                                    "old_summary": " ".join(args[:2]) if len(args) >= 2 else old_cmd[:60],
-                                    "new_summary": f"{sys.executable} {hook_script}",
-                                })
-                                handler["command"] = target_cmd
-                                handler["timeout"] = timeout
-                                if harness == "codex":
-                                    handler["commandWindows"] = shell
-                                file_reconciled += 1
-        return file_reconciled, changes
+        kiro, codex = name == KIRO_FILE, name == ".codex/hooks.json"
+        script = kiro_script if kiro else hook_script
+        client = [] if kiro else ["--harness", "antigravity" if name == ANTIGRAVITY_FILE else "codex" if codex else "claude"]
+        changes, pairs, numbers = [], {}, {}
+        for event, handler, owner in _hook_handlers(name, data):
+            old = handler.get("command")
+            if not isinstance(old, str) or event not in OWN_EVENTS.get(name, (event,)):
+                continue
+            args = _hook_arguments(old)
+            if not any(a.replace("\\", "/").endswith("/" + script.name) for a in args):
+                continue
+            own = ["--event", event] if name in OWN_EVENTS else []
+            if tuple(own) not in pairs:
+                pairs[tuple(own)] = _hook_commands([sys.executable, script, "--vault", vault, "--state", state, *client, *own],
+                                                   guard=kiro or client[-1] == "claude")
+                all_new_commands.extend(pairs[tuple(own)])
+            posix, windows = pairs[tuple(own)]
+            target = windows if os.name == "nt" else posix
+            fields = {"command": target}
+            if codex:
+                number = numbers[event] = numbers.get(event, 0) + 1
+                if not force and _windows_side_hook(handler.get("commandWindows")):
+                    kept_windows[event, number] = handler["commandWindows"]
+                fields["commandWindows"] = kept_windows.get((event, number), windows)
+            if not force and all(handler.get(key) == value for key, value in fields.items()):
+                continue
+            changes.append({"event": event, "old_command": old, "new_command": target,
+                            "old_summary": " ".join(args[:2]) if len(args) >= 2 else old[:60],
+                            "new_summary": f"{sys.executable} {script}"})
+            handler["command"] = target
+            owner["timeout"] = (3 if event == "SessionEnd" else
+                                (25 if kiro else 20) if os.name == "nt" else 10 if kiro else 5)
+            handler.update(fields)
+        return len(changes), changes
 
     for name in HOOK_FILES:
         if name in skipped:
