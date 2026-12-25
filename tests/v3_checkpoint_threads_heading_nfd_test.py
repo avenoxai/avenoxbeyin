@@ -16,7 +16,7 @@ class CheckpointThreadsHeadingNfdTest(unittest.TestCase):
         nfd_heading = unicodedata.normalize("NFD", nfc_heading)
         self.assertNotEqual(nfc_heading, nfd_heading)
         content = f"# Threads\n\n## Active Threads\n\n### {nfd_heading}\n- İlk adım\n"
-        updated, replayed = checkpoint._prepare_threads(
+        updated, replayed, _ = checkpoint._prepare_threads(
             content,
             [{"heading": nfc_heading, "next_step": "İkinci adım"}],
             "session-nfd-test",
@@ -50,7 +50,7 @@ class CheckpointThreadsHeadingNfdTest(unittest.TestCase):
             with self.subTest(closed=bool(closed)):
                 content = f"# Threads\n\n## Aktif Konular\n\n### {heading}\n- yeni\n\n{closed}### {nfd}\n- eski\n"
                 steps = [{"heading": heading, "next_step": "sonraki"}, {"heading": "Başka", "next_step": "ayrı"}]
-                updated, _ = checkpoint._prepare_threads(content, steps, "session-split-test")
+                updated, _, _ = checkpoint._prepare_threads(content, steps, "session-split-test")
                 self.assertIn(f"### {heading}\n- yeni\n- sonraki\n", updated)
                 self.assertIn(f"### {nfd}\n- eski\n", updated)
                 self.assertIn("### Başka\n- ayrı\n", updated)
