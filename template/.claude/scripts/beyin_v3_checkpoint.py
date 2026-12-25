@@ -7,9 +7,11 @@ Standard library only.
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import re
 import stat
 from pathlib import Path
+import unicodedata
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, thread_section
@@ -542,6 +544,23 @@ def _cited_sources(request):
     return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
 
 
+def _ref_paths(vault, ref):
+    """The files a reference can mean. Its receipt step takes the exact path only, but the card is plain
+    text, so `[[notes/x]]`, `notes/x.md#heading` and another Unicode form of the name count here too."""
+    link = re.fullmatch(r"!?\[\[([^\]|#]+)[^\]]*\]\]", ref)
+    plain = link[1].strip() if link else ref
+    names = [plain, plain.partition("#")[0].strip()]
+    names += [name + ".md" for name in names if name and not name.casefold().endswith(".md")]
+    names = [unicodedata.normalize(form, name) for name in names if name for form in ("NFC", "NFD")]
+    found = [vault / name for name in dict.fromkeys(names) if (vault / name).is_file()]
+    if not found and link and "/" not in plain:  # Obsidian's short link: the name alone, in any folder
+        wanted = {unicodedata.normalize("NFC", name).casefold() for name in names}
+        for folder, folders, files in os.walk(vault):
+            folders[:] = [name for name in folders if not name.startswith(".")]
+            found += [Path(folder) / name for name in files if unicodedata.normalize("NFC", name).casefold() in wanted]
+    return [vault / ref, *found]
+
+
 def _withheld_refs(vault, state, refs):
     """The sources whose receipt stays withheld for privacy: a note the header keeps private or may
     want to, and anything in a sensitive folder or one the user keeps out of the index."""
@@ -556,15 +575,21 @@ def _withheld_refs(vault, state, refs):
     withheld = []
     for ref in refs:
         try:
-            path = (vault / ref).resolve()
-            source = path.relative_to(vault).as_posix()
-            hidden = sensitive_source(source) or path_excluded(source, names, root_names)
-            if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
-                hidden = header_hides(path.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, ValueError):  # missing, or outside the vault: its own step says so
+            paths = _ref_paths(vault, ref)
+        except (OSError, ValueError):
             continue
-        if hidden:
-            withheld.append(ref)
+        for path in paths:
+            try:
+                path = path.resolve()
+                source = path.relative_to(vault).as_posix()
+                hidden = sensitive_source(source) or path_excluded(source, names, root_names)
+                if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
+                    hidden = header_hides(path.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):  # missing, or outside the vault: its own step says so
+                continue
+            if hidden:
+                withheld.append(ref)
+                break
     return withheld
 
 
