@@ -329,6 +329,20 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=1), {'İş': 'hata'})
         self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?', yanit='iş kutusuna ulaşılamadı.')), {})
 
+    def test_readme_kanca_komutu_bosluklu_yolda_calisir(self):
+        metin = KANIT.with_name('README.md').read_text(encoding='utf-8')
+        kanca = json.loads(metin.split('```json\n')[1].split('```')[0])['hooks']['Stop'][0]['hooks'][0]
+        taban = self.root / 'Ali Veli Şahin'
+        hedef = taban / 'extras/kanit-denetcisi/kanit.py'
+        hedef.parent.mkdir(parents=True)
+        hedef.write_bytes(KANIT.read_bytes())
+        (taban / 'kurallar.json').write_bytes(self.kurallar.read_bytes())
+        komut = (kanca['command'].replace('python3', f'"{sys.executable}"', 1)
+                 .replace('/tam/yol', taban.as_posix()).replace('/home/kullanici', taban.as_posix()))
+        sonuc = subprocess.run(komut, shell=True, input=b'{}', capture_output=True, env=inherited_env(), timeout=30)
+        # Stop kancasında çıkış 2 turu geri çevirir: dosya bulunamazsa her tur takılırdı.
+        self.assertEqual((sonuc.returncode, sonuc.stderr), (0, b''))
+
     def test_ornek_kurallar_gecerli(self):
         kurallar = kanit.kurallari_oku(ROOT / 'extras/kanit-denetcisi/ornek-kurallar.json')
         kural = kurallar[0]
