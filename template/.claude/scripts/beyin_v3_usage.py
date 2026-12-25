@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import unicodedata
 
 from beyin_v3 import _untrusted, effective_visibility, sensitive_fold, sensitive_source
 
@@ -305,6 +306,10 @@ def record_feedback(state, target, verdict, *, session):
         normalized = target.replace("\\", "/")
         matches = [(note_id, source) for note_id, source in targets.items()
                    if note_id == target or source.replace("\\", "/") == normalized]
+        if not matches:  # a decomposed (NFD) file name looks the same as the typed path
+            normalized = unicodedata.normalize("NFC", normalized)
+            matches = [(note_id, source) for note_id, source in targets.items()
+                       if unicodedata.normalize("NFC", source.replace("\\", "/")) == normalized]
         if len(matches) != 1:
             raise ValueError(left_out or "Geri bildirim hedefi bu oturumda sunulan tek bir notla eşleşmeli.")
         note_id, source = matches[0]
