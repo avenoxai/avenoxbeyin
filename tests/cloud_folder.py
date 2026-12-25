@@ -29,6 +29,12 @@ class Info:
     def __getitem__(self, index):
         return self._info[index]
 
+    def __eq__(self, other):
+        return self._info == getattr(other, '_info', other)
+
+    def __dir__(self):
+        return {*dir(self._info), *vars(self)}
+
 
 class Entry:
     def __init__(self, entry, report):
