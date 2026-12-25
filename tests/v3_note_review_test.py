@@ -327,7 +327,7 @@ print(json.dumps(result))
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
         self.assertFalse((self.vault / notes.LOCAL_DIRECTORY / 'backups').exists())
         refresh.assert_not_called()
-        replace.assert_not_called()
+        self.assertNotIn(path, [Path(call.args[1]) for call in replace.call_args_list])
 
     def test_flat_view_in_rollback_safe_table_is_protected_without_header(self):
         source = 'daily/2026-10-19.md'
@@ -396,7 +396,7 @@ print(json.dumps(result))
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
         self.assertEqual(list(path.parent.glob('.beyin-note-*')), [])
         refresh.assert_not_called()
-        replace.assert_not_called()
+        self.assertNotIn(path, [Path(call.args[1]) for call in replace.call_args_list])
 
     def test_view_tracking_database_error_fails_before_writing(self):
         path = self.write()
@@ -407,7 +407,7 @@ print(json.dumps(result))
                 self.engine.note_edit(self.request())
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
         refresh.assert_not_called()
-        replace.assert_not_called()
+        self.assertNotIn(path, [Path(call.args[1]) for call in replace.call_args_list])
 
     def test_path_and_cleanup_exceptions_after_replace_report_write(self):
         for stage in ('source-path', 'temporary-cleanup', 'diagnostics'):
@@ -443,7 +443,7 @@ print(json.dumps(result))
         events = []
         original_fsync, original_replace, original_sync = os.fsync, os.replace, self.engine.sync
         def fsync(fd):
-            if stat.S_ISDIR(os.fstat(fd).st_mode):
+            if os.path.samestat(os.fstat(fd), path.parent.stat()):  # not the folder of the backup
                 events.append('directory')
             return original_fsync(fd)
         def replace(src, dst):
@@ -466,7 +466,7 @@ print(json.dumps(result))
         path = self.write()
         original = os.fsync
         def fsync(fd):
-            if stat.S_ISDIR(os.fstat(fd).st_mode):
+            if os.path.samestat(os.fstat(fd), path.parent.stat()):
                 raise OSError('directory durability failure')
             return original(fd)
         with patch.object(os, 'fsync', side_effect=fsync), \
@@ -476,6 +476,33 @@ print(json.dumps(result))
         self.assertIs(caught.exception.write_occurred, True)
         self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
         refresh.assert_not_called()
+
+    def test_a_backup_gets_its_name_only_when_it_is_whole(self):
+        path = self.write()
+        backups = self.vault / notes.LOCAL_DIRECTORY / 'backups'
+        original = os.fsync
+
+        def full_disk(fd):
+            if backups.is_dir():
+                raise OSError('disk full')
+            return original(fd)
+
+        with patch.object(os, 'fsync', side_effect=full_disk), self.assertRaisesRegex(OSError, 'disk full'):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(list(backups.iterdir()), [])
+
+    def test_an_empty_ignore_file_of_a_killed_writer_is_filled_and_own_rules_stay(self):
+        self.write()
+        folder = self.vault / notes.LOCAL_DIRECTORY
+        folder.mkdir()
+        ignore = folder / '.gitignore'
+        ignore.write_bytes(b'')
+        self.engine.note_edit(self.request())
+        self.assertEqual(ignore.read_bytes(), b'*\n')
+        ignore.write_bytes(b'# mine\n*\n')
+        self.engine.note_read('Project/Threads.md')
+        self.assertEqual(ignore.read_bytes(), b'# mine\n*\n')
 
     def alias_lookup(self, aliases):
         # Emulate only the filesystem's lstat alias lookup, not source_path or SQL.
