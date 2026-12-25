@@ -201,6 +201,44 @@ class HostileTranscriptTest(unittest.TestCase):
         stats = usage.summary(self.tmp / 'state', days=0, projects_dir=self.projects)
         self.assertEqual(stats['toplam']['istek'], 2)
 
+    def _workflow_agent(self, session, i):
+        run = self.proj / session / 'subagents' / 'workflows' / 'wf_1'
+        run.mkdir(parents=True, exist_ok=True)
+        (run / f'agent-{i}.jsonl').write_text(_assistant(i) + '\n', encoding='utf-8')
+        (run / f'agent-{i}.meta.json').write_text('{"agentType":"workflow-subagent"}', encoding='utf-8')
+        return run
+
+    def test_workflow_agents_are_counted_in_their_session(self):
+        (self.proj / 'sess.jsonl').write_text(_assistant(1) + '\n', encoding='utf-8')
+        sub = self.proj / 'sess' / 'subagents'
+        sub.mkdir(parents=True)
+        (sub / 'agent-2.jsonl').write_text(_assistant(2) + '\n', encoding='utf-8')
+        run = self._workflow_agent('sess', 3)
+        self._workflow_agent('sess', 4)
+        (run / 'journal.jsonl').write_text(_assistant(5) + '\n', encoding='utf-8')  # ajan dökümü değil
+        self.assertEqual(usage.ingest(self.tmp / 'state', projects_dir=self.projects)['taranan'], 4)
+        stats = usage.summary(self.tmp / 'state', days=0, projects_dir=self.projects)
+        self.assertEqual((stats['toplam']['istek'], stats['toplam']['toplam']), (4, 440))
+        self.assertEqual({a['ajan']: a['istek'] for a in stats['ajan']},
+                         {'ana oturum': 1, 'bilinmeyen': 1, 'workflow-subagent': 2})
+        self.assertEqual([(o['session'], o['ajan_toplam']) for o in stats['oturumlar']], [('sess', 330)])
+        self.assertEqual(len(usage.session_detail(self.tmp / 'state', 'sess')['ajanlar']), 3)
+
+    def test_workflow_folder_linked_from_another_session_is_counted_once(self):
+        for i, session in enumerate(('a-first', 'b-resumed'), 1):
+            (self.proj / f'{session}.jsonl').write_text(_assistant(i) + '\n', encoding='utf-8')
+        run = self._workflow_agent('a-first', 3)
+        linked = self.proj / 'b-resumed' / 'subagents' / 'workflows'
+        linked.mkdir(parents=True)
+        try:
+            (linked / run.name).symlink_to(run, target_is_directory=True)
+        except OSError:
+            self.skipTest('sembolik bağ izni yok')
+        usage.ingest(self.tmp / 'state', projects_dir=self.projects)
+        stats = usage.summary(self.tmp / 'state', days=0, projects_dir=self.projects)
+        self.assertEqual(stats['toplam']['istek'], 3)
+        self.assertEqual({o['session']: o['istek'] for o in stats['oturumlar']}, {'a-first': 2, 'b-resumed': 1})
+
     def test_write_error_in_one_file_does_not_block_the_rest(self):
         # Ayrıştırma geçse de ambar yazımında çıkan veri kaynaklı hata yalnız o dosyayı atlatır.
         (self.proj / 'a-good.jsonl').write_text(_assistant(1) + '\n', encoding='utf-8')
