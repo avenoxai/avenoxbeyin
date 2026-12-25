@@ -116,7 +116,7 @@ class KnowledgeLintTest(unittest.TestCase):
         (self.vault / 'knowledge/a.md').write_text('# A `kod', encoding='utf-8')
         target = self.vault / 'knowledge/MOC.md'
         start, end = linter.MOC_START_MARKER, linter.MOC_END_MARKER
-        inline = f'Dizin `{start}` ile `{end}` arasına yazılır.\n'
+        inline = f'PDF\u2028metni\x0cve dizin `{start}` ile `{end}` arasına yazılır.\n'
         fence = f'```markdown\n{start}\nburası üretilir\n{end}\n```\n'
         header = f'---\nnot: "{start} ile {end} arası"\n---\n'
         for text in (inline, fence, header + '# Harita\n'):
@@ -745,6 +745,33 @@ class KnowledgeLintTest(unittest.TestCase):
         result = linter.lint_vault(self.vault)
         self.assertEqual([link['raw'] for link in result['broken_links']], ['[[script#Install]]'])
         self.assertEqual(result['total_links_count'], 2)
+
+    def test_links_in_comments_and_nested_code_are_ignored(self):
+        (self.vault / 'b.md').write_text('# B\n\n%%\n## Eski\n%%\n\nmetin <!-- ^gizli\n-->\n', encoding='utf-8')
+        for text in ('%%\n[[yok]]\n\n[x](yok.md)\n%%', 'metin <!-- [[yok]] --> son', '- a\n    - b\n\n        ```md\n        [[yok]]\n        ```',
+                     '- ```md\n  [[yok]]\n  ```', '> [!tip] Örnek\n> ```md\n> [[yok]]\n> ```',
+                     '1. a\n  1. b\n    1. c\n       ```md\n       [[yok]]\n       ```',
+                     '- a\n    - b\nsürüyor\n      ```md\n      [[yok]]\n      ```'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    (self.vault / 'a.md').write_bytes(f'{text}\n\n[[b]] [[kayıp]]\n'.replace('\n', newline).encode())
+                    result = linter.lint_vault(self.vault)
+                    self.assertEqual([link['raw'] for link in result['broken_links']], ['[[kayıp]]'])
+        (self.vault / 'a.md').write_text('[[b#Eski]] [[b#^gizli]]\n', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 2)
+
+    def test_links_below_code_and_in_indented_list_text_are_read(self):
+        for text in ('- ```sh\n  x\n  ```\n- [[kayıp]]', '- a\n\n  [[kayıp]]', '- a\n\n    - [[kayıp]]', 'metin\n    [[kayıp]]',
+                     '1. a\n  1. b\n    1. [[kayıp]]', '`%%` [[kayıp]] `%%`', '%% yarım\n\n[[kayıp]]',
+                     '## Kişiler\n\t- [[kayıp]]', '## Kişiler\n\n    * [[kayıp]]',
+                     '1. Kur:\n    ```bash\npip install x\n```\n\n[[kayıp]]', '- ```bash\n  pip\n\n[[kayıp]]\n\n```\nx\n```',
+                     '%% not: güncelle\n[[kayıp]]\n```mermaid\n%% düğüm\n```', '> ```\n> x\n\n[[kayıp]]'):
+            with self.subTest(text=text):
+                self.assertEqual([link['raw'] for link in linter.extract_wikilinks(text)], ['[[kayıp]]'])
+
+    def test_pasted_separators_do_not_shift_the_line_number(self):
+        (self.vault / 'a.md').write_text('Slayttan\x0byapıştırılan\u2028metin\x0c\n[[yok]]\n', encoding='utf-8')
+        self.assertEqual([link['line'] for link in linter.lint_vault(self.vault)['broken_links']], [2])
 
     def test_folder_lint_counts_external_backlinks_and_missing_embeds(self):
         (self.vault / 'knowledge').mkdir()

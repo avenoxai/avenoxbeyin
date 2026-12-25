@@ -37,9 +37,7 @@ HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
 # An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
 CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
-# Obsidian ignores links and headings inside fenced code and inline code spans.
-# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
-FENCE_PATTERN = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
+LINE_END_PATTERN = re.compile(r"\r\n?|\n")
 BLOCK_ID_PATTERN = re.compile(r"(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
@@ -99,18 +97,15 @@ def _blank_inline_code(line):
 
 
 def _lines_outside_code(text, *, blank_inline_code=True):
-    """Yield (line number, line) pairs outside fences, masking inline code by default."""
-    fence = None
-    for line_idx, line in enumerate(text.splitlines(), 1):
-        opener = FENCE_PATTERN.match(line)
-        if fence is not None:
-            if (opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence)
-                    and not line[opener.end():].strip()):
-                fence = None
+    """Yield (line number, line) pairs outside fences, blanking comments and, by default, inline code.
+
+    Lines end where an editor ends them, so a pasted U+2028 or form feed does not shift the numbers.
+    """
+    from beyin_v3_passage import visible_lines
+    for line_idx, line in enumerate(visible_lines(LINE_END_PATTERN.split(text)), 1):
+        if line is None:
             continue
-        if opener:
-            fence = opener.group(1)
-            continue
+        line = line.replace("\0", " ")
         if blank_inline_code:
             line = _blank_inline_code(line)
         yield line_idx, line
@@ -1006,13 +1001,16 @@ def _replace_if_unchanged(path, data, expected):
 def _moc_region(text, body):
     """(start, end) of the only marker pair in a MOC, or None. A marker shown as an example, in code
     or in the front matter, is the user's text and marks nothing."""
+    from beyin_v3_passage import visible_lines
     starts, ends = [], []
-    offsets = [len(text) - len(body)]
-    for line in body.splitlines(keepends=True):
-        offsets.append(offsets[-1] + len(line))
-    for number, line in _lines_outside_code(body):
+    offsets = [len(text) - len(body) + at for at in (0, *(match.end() for match in LINE_END_PATTERN.finditer(body)))]
+    lines = LINE_END_PATTERN.split(body)
+    for offset, line, shown in zip(offsets, lines, visible_lines(lines)):
+        if shown is None:
+            continue
+        line = _blank_inline_code(line)  # the markers are comments, so `shown` holds them blanked
         for marker, found in ((MOC_START_MARKER, starts), (MOC_END_MARKER, ends)):
-            found += [offsets[number - 1] + match.start() for match in re.finditer(re.escape(marker), line)]
+            found += [offset + match.start() for match in re.finditer(re.escape(marker), line)]
     if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
         return None
     return starts[0], ends[0] + len(MOC_END_MARKER)
