@@ -2,13 +2,17 @@
 """The judge of every change to the search: 400 dictated questions over 700 lazy notes, through the installed hook.
 
   python3 bench/search_eval.py build --repo . --work DIR                 install that checkout's vaults
-  python3 bench/search_eval.py run --work DIR [--set open|closed|repo] [--way hook|command]
+  python3 bench/search_eval.py run --work DIR [--set open|closed|repo] [--way hook|command|reworded]
   python3 bench/search_eval.py speed --repo . --work DIR --notes 3000    a new process per question
 
 Notes and questions (bench/search_eval/) were written by hand by two authors who knew no search; everything in them is
 invented. Tune on `open`. `closed`, 40 % of the questions, only ever prints totals: look at it once, at the end, because
 every look makes it worth less. `repo` are the older sets under tests/fixtures/v3. DIR must be a new folder.
 NAME=VALUE arguments go into the environment of the measured program.
+
+`reworded` is the search an agent runs next when the hook brought nothing that fits: rewordings.jsonl holds, for the open
+questions, two wordings by a language model that saw only the question. It gave none where it would not look into the notes,
+and those questions are left out. So judge `paraphrase` there and not by the hook alone.
 
 gold: any one of these notes answers; also: useful too; outdated: holds the old value; answer: strings of the answer.
 Questions without gold need no note, so every note that comes is a useless one.
@@ -112,9 +116,10 @@ class Vault:
         return records, len(text) if records else 0, ms
 
     def ask(self, question, way, run):
-        if way == "command":
+        if way != "hook":
             project = ["--project", question["project"]] if question.get("project") else []
-            out, ms = self.command("context", question["prompt"], "--no-sync", *project, check=False)
+            words = [question["search"][0], "--also", question["search"][1]] if way == "reworded" else [question["prompt"]]
+            out, ms = self.command("context", *words, "--no-sync", *project, check=False)
             records = json.loads(out).get("records", []) if out.strip().startswith("{") else []
             return records, sum(len(r.get("text", "")) for r in records), ms
         session = f"{run}-{question['id']}"
@@ -178,7 +183,7 @@ def main():
     parser.add_argument("--repo", default=HERE.parent)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--set", choices=("open", "closed", "repo"), default="open")
-    parser.add_argument("--way", choices=("hook", "command"), default="hook")
+    parser.add_argument("--way", choices=("hook", "command", "reworded"), default="hook")
     parser.add_argument("--notes", type=int, default=300)
     parser.add_argument("--out", type=Path, help="write one JSON line per question (not for the closed set)")
     args = parser.parse_args()
@@ -206,6 +211,11 @@ def main():
         else:
             vault = Vault(work / "700", extra)
             jobs = [(vault, q) for q in lines("questions.jsonl") if closed(q) == (args.set == "closed")]
+        if args.way == "reworded":
+            if args.set != "open":
+                parser.error("only the open questions have rewordings")
+            found = {r["id"]: r["search"] for r in lines("rewordings.jsonl")}
+            jobs = [(vault, dict(q, search=found[q["id"]])) for vault, q in jobs if q["id"] in found]
 
         def one(job):
             records, chars, ms = job[0].ask(job[1], args.way, run)
