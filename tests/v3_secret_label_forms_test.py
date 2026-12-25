@@ -39,6 +39,14 @@ QUALIFIED_TEXT = (
     'API key (docs): https://example.com/api-keys2', 'Token (GitHub): `GITHUB_TOKEN`', 'Şifre (panel): ${PANEL_PASS2}',
     'Token (toplam): 12.500.000', 'Token (giriş): 48213907', 'Token 1: 48213907', 'token (kısa): 1.250',
     'Şifre (yeni) ' + V, 'Şifreler (yeni): ' + V, 'API key count (prod): ' + V,
+    # A place, a date range, numbers of a usage note and a model describe the field.
+    'Private key (path): ~/.ssh/id_ed25519', 'Private key (konum): /etc/ssl/private/server1.key',
+    'Private key (path): %USERPROFILE%\\.ssh\\id_rsa2', 'Şifre (dosya): C:\\Users\\ahmet\\kasa2026.kdbx',
+    'Şifre (panel): [[hesaplar-2026]]', 'Şifre (panel): [kasa](notlar/kasa-2026.md)',
+    'API key (endpoint): api.openai.com/v1', 'API key (nerede): config/prod2.yaml',
+    'Şifre (geçerlilik): 01.01.2027-01.06.2027', 'Token (giriş/çıkış): 48.213/12.500',
+    'Token (bağlam): 200.000-1.000.000', 'Token (toplam): ~12500000/ay', "Token (toplam): 48.213/12.500'e",
+    'Token (model): claude-opus-4-8', 'API key (model): gpt-6.2-sol', 'Token (model): claude-haiku-4-5-20251001',
     # Code: a call, a type and an index.
     'def create_token(user_id):\n    x509_cert = load(path)', 'def token(self): return2value',
     'apiKey :: ByteString32', 'Enter the token::\n\n    curl8080 --help', 'password[0] = form.password2',
@@ -71,6 +79,11 @@ LOGIN_TEXT = (
     'kullanıcı adı ve şifre: ikisi de Bitwarden içinde duruyor', 'Kullanıcı adı ve şifre: ortak 1Password kasasında',
     'Kullanıcı adı ve şifre: ahmet 24.12.2026 tarihinde değiştirdi', 'Kullanıcı adı / şifre: admin / kısa1',
     'Kullanıcı adı / şifre: bkz. https://example.com/giris2', 'username/password: ${U} / ${DB_PASS2}',
+    # Where the login is kept, or the address it is for.
+    'Kullanıcı adı ve şifre: bkz [[hesaplar-2026]]', 'Kullanıcı adı ve şifre: bkz. notlar/hesaplar-2026.md',
+    'User/password: see docs/setup-v2.md', 'Kullanıcı adı ve şifre: bkz. hesaplar-2026',
+    'Kullanıcı adı / şifre: admin 192.168.1.100', 'Kullanıcı adı ve şifre: modem 192.168.1.1:8080',
+    'Kullanıcı adı ve şifre: panel sunucu2.example.com', 'Kullanıcı adı ve şifre: detay [hesaplar](hesap-2026.md)',
     "Kullanıcı adı / şifre: ahmet / Bitwarden'da", 'Kullanıcı adı ve şifre: panel GitHubActions gizlisinde',
     'Kullanıcı adı / parti: ahmet / ' + V, 'self.authenticated(user, password == sim_auth[12])',
 )
@@ -140,6 +153,10 @@ class SecretLabelFormsTest(unittest.TestCase):
         self.check(QUALIFIED, QUALIFIED_TEXT)
         for form, value in (('Wi-Fi şifresi (misafir): {v}', '12345678'), ('Şifre (panel): {v}', 'Misafir-2024!'),
                             ('Uygulama şifresi (Gmail): {v}', 'qxzvkwptmbrdhjlf'), ('şifre:: {v}', '`' + V + '`'),
+                            # Words and a number may be the password itself; a random part is no path or model.
+                            ('Şifre (yeni): {v}', 'mavi-kedi-2024'), ('Şifre (wifi): {v}', 'kedi.2024.masa'),
+                            ('Token (yedek): {v}', '4821-3907-1122'), ('Şifre (panel): {v}', '/Kx7mQ2v/Lp9'),
+                            ('API key (prod): {v}', 'wJalrXUt/K7MDENG/bPxRfiCY'),
                             ('Token (panel): **Şifre:** {v}', V), ('API key 2: **password:** {v}', V),
                             ('Şifre (panel): `password`: {v}', V), ('token:: **Şifre:** {v}', V)):
             with self.subTest(form=form, value=value):

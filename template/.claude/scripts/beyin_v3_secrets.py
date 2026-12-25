@@ -1312,8 +1312,32 @@ def _is_marked_text(value):
             or _is_template(line.strip('*_~"\'\x60\\')))
 
 
+_DATE = r"[0-9]{1,4}([-./])[0-9]{1,2}\1[0-9]{1,4}"
 _DIGIT_TEXT = re.compile(
-    r"(?i)(?:1password|[0-9]{1,4}([-./])[0-9]{1,2}\1[0-9]{1,4})(?:['\u2019t].{0,20})?")
+    r"(?i)(?:1password|" + _DATE + r"(?:[-\u2013/]" + _DATE.replace(r"\1", r"\2") + r")?)(?:['\u2019t].{0,20})?")
+# Where a login or a key is kept, or the address it is for: a wikilink or a Markdown link, a path
+# from a root, a file by its ending, an IP address, a host with a common ending.
+_POINTER = re.compile(
+    r"(?i)!?\[\[.+|\[[^\[\]]+\]\(.+|(?:~|\.{1,2}|[a-z]:|\$home|%[a-z]+%)[/\\].+|%[a-z]+%\..+|/[a-z]+/.+"
+    r"|[\w./\\-]+\.(?:md|txt|json|ya?ml|toml|ini|conf|cfg|env|key|pem|crt|kdbx?|pdf|docx?|xlsx?|csv|html?|php|py|js|ts|sh)"
+    r"|(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:[:/][0-9]{1,5})?(?:/[\w./-]*)?"
+    r"|(?:[a-z0-9-]+\.)+(?:com|net|org|io|ai|dev|app|co|tr|local|lan|home|internal|cloud)(?::[0-9]{1,5})?(?:/[\w./-]*)?")
+# The same words without a random part: "server1" and "id_ed25519", not "Kx7mQ2vLp9".
+_POINTER_WORD = re.compile(r"(?:[a-z\u00c0-\u024f]+|[A-Z\u00c0-\u024f][a-z\u00c0-\u024f]*|[A-Z]+)?[0-9]{0,8}")
+# What a key or token label with a qualifier describes: numbers of a usage note ("48.213/12.500",
+# "200.000-1.000.000", "~12500000/ay") and the name of a model ("gpt-6.2-sol").
+_GROUPED = r"[0-9]{1,3}(?:[.,][0-9]{3})+(?![0-9])"
+_COUNTS = re.compile(r"[~\u2248%]?(?:" + _GROUPED + r"|[0-9]+(?=/))(?:/[0-9]+(?![.,0-9])|[-\u2013/]" + _GROUPED
+                     + r")*(?:/[a-zçğıöşü]{1,10})?(?:['\u2019][a-zçğıöşü]{1,20})?")
+_KEY_LABEL = re.compile(r"(?i)(?:token|key|anahtar)[^ _-]*\Z")
+_MODEL_WORD = re.compile(r"[a-z]+[0-9]{0,2}|[A-Z][a-z]+[0-9]{0,2}|[0-9]{1,4}[A-Za-z]{0,2}|20[0-9]{6}")
+
+
+def _is_pointer(text):
+    """True when a value names a place (a note, a file, an address) and not a credential."""
+    return (_POINTER.fullmatch(text) is not None
+            and (text.startswith(('[', '!', '~', '.', '$', '%'))
+                 or all(map(_POINTER_WORD.fullmatch, re.split(r"[-_./:\\]", text)))))
 
 
 def _is_described(name, value):
@@ -1321,13 +1345,22 @@ def _is_described(name, value):
 
     Beside the test of _is_marked_text() the value needs a digit, or is a run of 16 or more
     lower-case letters: "Şifre (en az 8 karakter): kullanıcı/yönetici belirler" stays text. A
-    date, the app 1Password and a count beside a bare token label hold digits and stay text.
+    date, the app 1Password and a place hold digits and stay text, and so do a count beside a bare
+    token label and the name of a model beside a key or token label. A password may be made of
+    words and a number too, so its label does not get the last two.
     """
-    text = _own_line(value).strip(_MASK_MARKS)
+    line = _own_line(value)
+    text = line.strip(_MASK_MARKS)
     if not any(map(str.isdigit, text)):
         return re.fullmatch("[a-z]{16,}", text) is None
-    return _DIGIT_TEXT.fullmatch(text) is not None or (
-        text.isdigit() and _BARE_TOKEN_NAME.match(name.strip()) is not None)
+    if _DIGIT_TEXT.fullmatch(text) or _is_pointer(line.strip('.,;:!?*_"\'\x60')) or _is_pointer(text):
+        return True
+    name = name.strip()
+    if _BARE_TOKEN_NAME.match(name) and (text.isdigit() or _COUNTS.fullmatch(line.strip('.,;:!?()*_"\'\x60'))):
+        return True
+    pieces = re.split(r"[-_./:]", text)
+    return (_KEY_LABEL.search(name) is not None and len(pieces) > 1 and any(map(str.isalpha, pieces))
+            and all(map(_MODEL_WORD.fullmatch, pieces)))
 
 
 def _is_login_text(match):
@@ -1338,6 +1371,8 @@ def _is_login_text(match):
     value, gap = match['redact'], match['gap'].strip()
     text = _own_line(value).strip(_MASK_MARKS)
     if _is_marked_text(value) or _EMAIL.fullmatch(text) and '@' not in match['user']:
+        return True
+    if match['user'].strip('.:(').lower() in ('bkz', 'bakınız', 'see'):
         return True
     if not _is_described('', value):
         return False
