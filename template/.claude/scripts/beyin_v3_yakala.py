@@ -14768,14 +14768,18 @@ def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
             raise ValueError('Yerel muzik araci basarisiz; guvenlik bayraklari kaldirilmadi.')
         return bytes(output)
     finally:
+        exceeded.set()
         if process.poll() is None:
             process.kill()
         process.wait(timeout=2)
         if feeder:
             feeder.join(0.5)
         reader.join(0.5)
-        process.stdout.close()
-        if process.stdin is not None:
+        # Do not close a buffered stream while its I/O thread still owns the lock
+        # (for example, a descendant process keeping the inherited pipe FD open).
+        if not reader.is_alive():
+            process.stdout.close()
+        if process.stdin is not None and (feeder is None or not feeder.is_alive()):
             process.stdin.close()
 
 
