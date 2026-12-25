@@ -136,6 +136,17 @@ class LearningReviewTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(receipt_learning(summary), expected)
 
+    def test_yok_with_a_reason_on_its_own_line_is_no_lesson(self):
+        from beyin_v3_learning import receipt_learning
+        for answer in ('Yok, rutin iş.', 'yok; yalnız yazım düzeltmesi', 'yok - rutin', 'YOK, bakım', '**yok, rutin**'):
+            with self.subTest(answer=answer):
+                self.assertEqual(receipt_learning('İş bitti.\nÖğrenilen: ' + answer), ('none', ()))
+        self.assertEqual(receipt_learning('Öğrenilen: Yeni öğrenim yok.'), ('bare_none', ()))
+        for lesson in ('yok, ama kargo cumartesi kapalı', 'Yok sayılan klasör indekse girmiyor.', 'Stok yok, sipariş açma.',
+                       'None, False ve 0 farklı davranıyor.', 'Yeni öğrenim yılı 7 Eylülde'):
+            with self.subTest(lesson=lesson):
+                self.assertEqual(receipt_learning('Öğrenilen: ' + lesson), ('declared', (lesson,)))
+
     def test_school_words_in_the_line_are_no_lesson(self):
         from beyin_v3_learning import receipt_learning
         self.assertEqual(receipt_learning('Haftalık plan hazır. Dersler: matematik, fizik. Öğrenilen: yok (rutin)'),

@@ -46,12 +46,14 @@ _INLINE_LABEL = _pattern(
     r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?:Öğrenilen(?:ler)?|Ogrenilen(?:ler)?|Kal[ıi]c[ıi][ \t]+(?:öğrenim|ogrenim)(?:ler)?|"
     r"Learned|Lessons?[ \t]+learned)[*_]{0,3}:)")
 _NO_LEARNING = _pattern(
-    r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
+    r"(?:(?:(?:kalici|yeni)\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
     r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
 # On a one-line summary the reason or the next sentence follows the answer: "Öğrenilen: yok, rutin iş. Testler geçti."
 # "No. 5" is a number, not that answer.
 _INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s+(?!(?<=\bno\. )\d).*", re.I)
+# On its own line only "yok" with a reason is sure: "None, False and 0 differ" and "yok, ama cuma kapalı" teach something.
+_LINE_NO_LEARNING = _pattern(r"(?:hi[çc]\s+)?yok\s*(?:[,;]|\s[-\u2013\u2014])\s+(?!.*\b(?:ama|ancak|fakat|lakin)\b).*", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
 _OPENING_SOURCE_LIMIT = 8
@@ -92,6 +94,8 @@ def receipt_learning(summary, *, inline=False):
                     continue
             if not content or content.lower().startswith(('<one sentence>', '<tek cümle>')):
                 kinds.add('empty_label')
+            elif not inline and _LINE_NO_LEARNING.fullmatch(content):
+                kinds.add('none')
             elif none := _NO_LEARNING.fullmatch(content):
                 kinds.add('none' if (none[1] or '').strip() else 'bare_none')
             else:

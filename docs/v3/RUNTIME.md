@@ -156,7 +156,7 @@ python3 beyin.py learn --review
 
 Son 7 UTC gününün en yeni 100 receipt'inde, bir kavram notuna bağlanmamış öğrenimleri gösterir. Son eşitlemenin dizinini salt okunur açar; dosyalar değiştiyse önce `sync` çalıştır. Model çağırmaz, not yazmaz, aday defterini değiştirmez.
 
-- `missing_label` "Öğrenilen:" satırı olmayan, `empty_label` satırı boş, `declared` en az bir öğrenim bildiren receipt sayısıdır. `Öğrenilen: yok` bildirim sayılmaz.
+- `missing_label` "Öğrenilen:" satırı olmayan, `empty_label` satırı boş, `declared` en az bir öğrenim bildiren receipt sayısıdır. `Öğrenilen: yok` ve `Öğrenilen: yok, rutin iş` bildirim sayılmaz.
 - `with_concept_ref` bir kavram notuna atıf sayar; notun güncellendiğini veya dersin doğru olduğunu kanıtlamaz. Üretilmiş notlar (`generated: true`) ve `knowledge/index.md` kavram notu sayılmaz.
 - `pending` ayrı madde sayısıdır. `items` en çok 10 maddeyi, önce en çok farklı oturumda tekrarlananları verir. Aynı beyan ve aynı kaynaklar tek maddedir. Aynı beyanla ve kaynaklarla daha yeni bir receipt kavram notu da gösterirse madde düşer.
 - `missing_sources` en yeni 10 etiketsiz receipt'in yoludur. `truncated` bir sınıra takılındığını söyler. Özet metni ve oturum kimlikleri çıktıya girmez.
