@@ -1219,7 +1219,7 @@ def _backup_text(path, matches):
             text = backup.read_bytes().decode('utf-8')
             if matches(text):
                 return text
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, RecursionError):
             continue
     return None
 
@@ -1228,7 +1228,7 @@ def _settings_value(data):
     """What two settings files must share to say the same; an empty `hooks` or event says nothing."""
     hooks = data.get('hooks') if isinstance(data, dict) else None
     if isinstance(hooks, dict):
-        kept = {event: groups for event, groups in hooks.items() if groups}
+        kept = {event: groups for event, groups in hooks.items() if groups != []}
         data = {key: value for key, value in data.items() if key != 'hooks'}
         if kept:
             data['hooks'] = kept
@@ -1766,7 +1766,8 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
             if modified:
                 text = _backup_text(target, lambda raw: _settings_value(json.loads(raw.removeprefix('\ufeff')))
                                     == _settings_value(data))
-                if text is None and not data and not target.is_symlink():
+                if (text is None and not data and not target.is_symlink()
+                        and target.stat().st_nlink == 1 and os.access(target, os.W_OK)):
                     _check_snapshot(target, snapshot)
                     target.unlink()  # install made this file: an existing one has its backup
                 else:

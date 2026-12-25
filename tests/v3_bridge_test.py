@@ -726,6 +726,34 @@ class BridgeTest(unittest.TestCase):
                 bridge.uninstall_bridge(harness, home=self.home)
                 self.assertFalse(target.exists())
 
+    def test_uninstall_keeps_a_group_the_user_switched_off(self):
+        target = bridge.global_hook_path('antigravity', home=self.home)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({'hooks': {'Stop': [{'type': 'command', 'command': 'echo benim'}]}}), encoding='utf-8')
+        bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+        data = json.loads(target.read_text(encoding='utf-8'))
+        data['hooks']['enabled'] = False
+        target.write_text(json.dumps(data), encoding='utf-8')
+        bridge.uninstall_bridge('antigravity', home=self.home)
+        self.assertIs(json.loads(target.read_text(encoding='utf-8'))['hooks']['enabled'], False)
+
+    def test_uninstall_skips_a_backup_it_cannot_read(self):
+        target = bridge.global_hook_path('claude', home=self.home)
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
+        target.with_name('settings.json.zz.bak').write_text('[' * 200000, encoding='utf-8')
+        bridge.uninstall_bridge('claude', home=self.home)
+        self.assertFalse(target.exists())
+
+    @unittest.skipUnless(_supports_file_operation(lambda path: os.link(path, path.with_suffix('.link'))),
+                         'hardlinks unavailable')
+    def test_uninstall_empties_every_link_of_a_file_it_made(self):
+        target = bridge.global_hook_path('claude', home=self.home)
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
+        alias = target.with_suffix('.link')
+        os.link(target, alias)
+        bridge.uninstall_bridge('claude', home=self.home)
+        self.assertEqual(json.loads(alias.read_text(encoding='utf-8')), {})
+
     def test_uninstall_gives_the_users_gemini_md_back(self):
         path = bridge.global_gemini_md_path(home=self.home)
         path.parent.mkdir(parents=True, exist_ok=True)
