@@ -8,6 +8,7 @@ weeks may be the concatenated results of weekly.history() for selected projects.
 """
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from collections import Counter
@@ -117,11 +118,35 @@ def _weeks(weeks, start, end, tz=None):
     return _rates([v[1:] for v in answers.values()], refs, batches=closed, pending_earlier=len(carry))
 
 
+TRIAL_STEP = "Veritabanını yedeğinden geri yükleyin."
+
+
 def _trial(home, start, end, tz=None):
     """Read scalar answer metadata only. No card body, user text or queue operations."""
-    path = weekly._directory(Path(home).absolute()) / "trial.db"
-    if path.is_symlink() or path.resolve(strict=True) != path or not path.is_file() or path.stat().st_nlink != 1:
-        raise ValueError("Geçersiz deney yolu.")
+    try:
+        path = weekly._directory(Path(home).absolute()) / "trial.db"
+    except (OSError, ValueError) as exc:
+        raise weekly.ozet.DosyaHatasi(f"Deney klasörü {Path(home).absolute()} yok, bağlantılı ya da açılamıyor. "
+                                      "Deneyin gerçek klasörünü verin.") from exc
+    if path.is_symlink() or not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+        raise weekly.ozet.DosyaHatasi(f"{path} geçersiz deney yolu, {weekly.ozet.dosya_nedeni(path)}. {TRIAL_STEP}")
+    try:
+        return _trial_metrics(path, start, end, tz)
+    except sqlite3.Error as exc:
+        if "locked" in str(exc):
+            raise weekly.ozet.DosyaHatasi(f"{path} başka bir işlem tarafından kullanılıyor. Biraz sonra yeniden deneyin.") from exc
+        if "unable to open" in str(exc) or "readonly" in str(exc) or not os.access(path, os.R_OK):
+            raise weekly.ozet.DosyaHatasi(f"{path} açılamıyor. Dosyanın ve klasörünün iznini düzeltin.") from exc
+        reason = ("bozuk" if "not a database" in str(exc) or "malformed" in str(exc)
+                  else "beklenen biçimde bir deney veritabanı değil")
+        raise weekly.ozet.DosyaHatasi(f"{path} {reason}. {TRIAL_STEP}") from exc
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        if isinstance(exc, weekly.ozet.DosyaHatasi):
+            raise
+        raise weekly.ozet.DosyaHatasi(f"{path} içindeki deney kaydı okunamadı. {TRIAL_STEP}") from exc
+
+
+def _trial_metrics(path, start, end, tz):
     lo = datetime.combine(start, time.min, tz).timestamp()
     hi = datetime.combine(end + timedelta(days=1), time.min, tz).timestamp()
     answers, outcomes, refs = {}, {}, []
@@ -130,7 +155,7 @@ def _trial(home, start, end, tz=None):
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         if db.execute("SELECT v FROM meta WHERE k='version'").fetchone() != ('"0.3.0"',):
-            raise ValueError("Beklenmeyen deney sürümü.")
+            raise weekly.ozet.DosyaHatasi(f"{path} beklenmeyen bir deney sürümünden. Rüya paketini güncelleyin.")
         total = db.execute("SELECT COUNT(*) FROM cards WHERE created>=? AND created<?", (lo, hi)).fetchone()[0]
         for stamp, key, choice, reason in db.execute("""
                 SELECT at, json_extract(data,'$.id'), json_extract(data,'$.choice'),
@@ -138,7 +163,7 @@ def _trial(home, start, end, tz=None):
                 FROM delivery_log WHERE kind='answer' AND at>=? AND at<? ORDER BY at,rowid
                 """, (lo, hi)):
             if not re.fullmatch(r"[a-f0-9]{16}", str(key)) or choice not in ANSWERS:
-                raise ValueError("Deney karar kaydı doğrulanamadı.")
+                raise weekly.ozet.DosyaHatasi(f"{path} içindeki deney karar kaydı doğrulanamadı. {TRIAL_STEP}")
             answers[key] = (ANSWERS[choice], bool(reason))
             refs.append(f"trial.db/delivery_log · {datetime.fromtimestamp(stamp, tz).date()}")
         for stamp, key, choice in db.execute("""

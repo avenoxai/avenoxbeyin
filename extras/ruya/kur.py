@@ -18,14 +18,35 @@ FLAGS = ("astra", "research", "continuous", "weekly", "monthly", "center",
          "research_jev", "weekly_jev", "expanded_astra", "chat")
 
 
+class DosyaHatasi(ValueError):
+    """Bozuk dosyanın yolu, nedeni ve sonraki adım; içeriği yazılmaz."""
+
+
+def oku(path, adim):
+    """Bir JSON nesnesi; okunamıyorsa dosyayı ve nedenini söyleyen DosyaHatasi."""
+    try:
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, dict):
+            raise TypeError
+        return data
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        sys.path.insert(0, str(HERE))
+        from ozet import dosya_nedeni
+        raise DosyaHatasi(f"{path} {dosya_nedeni(path, exc)}. {adim}") from exc
+
+
+KAYIT_ADIMI = "Beyin kurulumunu bu kasa için yeniden çalıştırın; dosyayı o yazar."
+
+
 def install(vault, apply):
     vault = vault.expanduser().resolve(strict=True)
     targets = [vault/root/"skills/ruya" for root in (".agents", ".claude", ".kiro")]
     target = targets[0]
     if sys.version_info < (3,11):
         raise ValueError("Python 3.11+")
-    if not (vault/"beyin.py").is_file() or not (vault/".beyin-runtime.json").is_file():
-        raise ValueError("V3 kasası gerekli")
+    for name in ("beyin.py", ".beyin-runtime.json"):
+        if not (vault/name).is_file():
+            raise DosyaHatasi(f"V3 kasası gerekli: {vault/name} yok ya da düz bir dosya değil. {KAYIT_ADIMI}")
     sys.path.insert(0, str(HERE))
     import upgrade
     if upgrade.inside(HERE, vault):
@@ -47,10 +68,13 @@ def install(vault, apply):
 
 
 def draft(vault, home):
-    state = Path(json.loads((vault/".beyin-runtime.json").read_bytes())["state"])
-    if not state.is_absolute() or not state.is_dir():
-        raise ValueError("Geçerli V3 durum dizini gerekli")
-    cfg = json.loads((HERE/"settings.example.json").read_bytes())
+    pin = vault/".beyin-runtime.json"
+    saved = oku(pin, KAYIT_ADIMI).get("state")
+    if not isinstance(saved, str) or not Path(saved).is_absolute() or not Path(saved).is_dir():
+        raise DosyaHatasi(f"Geçerli V3 durum dizini gerekli: {pin} içindeki 'state' alanı eksik ya da "
+                          f"var olan bir klasörü göstermiyor. {KAYIT_ADIMI}")
+    state = Path(saved)
+    cfg = oku(HERE/"settings.example.json", "Rüya paketini yeniden kurun.")
     now = datetime.now().astimezone()
     sunday = now.date() + timedelta(days=(6-now.weekday()) % 7)
     month = (now.date().replace(day=28)+timedelta(days=4)).replace(day=1)
@@ -94,6 +118,9 @@ def prepare(apply):
         json.dump(data, out, ensure_ascii=False, indent=2)
 
 
+KIMLIK_ADIMI = "Dosyayı README.md içindeki biçimde yazın."
+
+
 def check(vault, cfg, *, encode=False):
     if cfg.get("version") != VERSION or cfg["vault"] != str(vault):
         raise ValueError("Sürüm veya kasa uyuşmuyor")
@@ -125,13 +152,19 @@ def check(vault, cfg, *, encode=False):
                 raise ValueError("Codex CLI SHA-256")
         identity = Path(cfg["trial"])/"remote-identities.json"
         if identity.resolve() != identity or not identity.is_file():
-            raise ValueError("remote-identities.json")
-        names = json.loads(identity.read_bytes())
+            raise DosyaHatasi(f"{identity} yok ya da bağlantısız, düz bir dosya değil. {KIMLIK_ADIMI}")
+        names = oku(identity, KIMLIK_ADIMI)
         if not all(isinstance(names.get(k), list) for k in ("hard","aliases")):
-            raise ValueError("hard / aliases")
+            raise DosyaHatasi(f"{identity} içindeki 'hard' ve 'aliases' alanları liste olmalı. {KIMLIK_ADIMI}")
     if cfg["weekly_jev"] or cfg["research_jev"]:
         out = subprocess.check_output([sys.executable,"-B",str(vault/"beyin.py"),"jev","status"],cwd=vault)
-        j = json.loads(out)
+        try:
+            j = json.loads(out)
+            if not isinstance(j, dict):
+                raise TypeError
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise DosyaHatasi(f"{vault/'beyin.py'} jev status çıktısı okunamadı, geçerli bir JSON nesnesi değil. "
+                              "Kasada beyin.py doctor çalıştırın.") from exc
         if not (j.get("configured") and j.get("provider")=="typesafe" and
                 j.get("mode") in ("on","shadow") and j.get("features",{}).get("context") is True and
                 not j.get("kill_switch") and j.get("key_present")):
@@ -181,11 +214,21 @@ def main():
     if args.action == "start":
         # Refused before check: its E5 probe takes minutes and needs no answer for a start that cannot happen.
         if not args.apply or not cfg.allowed("research") or not cfg.allowed("astra"):
-            parser.error("start --apply requires research + astra")
+            parser.error("start --apply requires research + astra" + ("" if cfg.SETTINGS else ". " + cfg.missing()))
         import trial
         if (trial.HOME/"trial.db").exists():
             raise FileExistsError("Mevcut araştırma korunuyor. trial.py status")
-    check(vault, cfg.read(), encode=True)
+    values = cfg.read()
+    try:
+        check(vault, values, encode=True)
+    except DosyaHatasi:
+        raise
+    except KeyError as exc:
+        raise DosyaHatasi(f"{cfg.CONFIG} içinde {exc} alanı eksik. Alanı ekleyin.") from exc
+    except (ValueError, TypeError) as exc:
+        if not values:
+            raise DosyaHatasi(cfg.missing()) from exc
+        raise DosyaHatasi(f"{cfg.CONFIG} ayarları kurulumla uyuşmuyor: {exc}. Bu ayarı düzeltin.") from exc
     if args.action == "start":
         trial.init()
         trial.start()
@@ -194,4 +237,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"Alt komut tamamlanamadı (çıkış kodu {exc.returncode}). Yukarıdaki iletiye bakın.")
+    except (OSError, ValueError, RuntimeError) as exc:
+        sys.exit(str(exc))

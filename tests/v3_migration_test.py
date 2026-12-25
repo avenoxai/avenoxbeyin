@@ -33,6 +33,11 @@ class MigrationTest(unittest.TestCase):
         self.state = Path(self.temp.name) / 'state'
         self.m = importlib.import_module('beyin_v3_migrate')
 
+    def migrate(self):
+        """The two steps the installer and updater run around their file writes."""
+        with self.m.migration_guard(self.root, self.state) as plan:
+            return self.m.finalize_migration(self.root, self.state, plan)
+
     def source(self, rel, text):
         p = self.root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -53,8 +58,8 @@ class MigrationTest(unittest.TestCase):
                  self.source('Companion/Core.md', 'Existing persona\n'),
                  self.source('.claude/scripts/.state/compile-state.json', '{"last":"2025-01-01"}')]
         before = {p: p.read_bytes() for p in paths}
-        first = self.m.migrate_v2(self.root, self.state)
-        second = self.m.migrate_v2(self.root, self.state)
+        first = self.migrate()
+        second = self.migrate()
         self.assertEqual(first['cutover_at'], second['cutover_at'])
         self.assertTrue(all(p.read_bytes() == value for p, value in before.items()))
         self.assertTrue((self.state / 'v2-migration.json').exists())
@@ -67,14 +72,14 @@ class MigrationTest(unittest.TestCase):
         shadow.unlink()
         shadow.mkdir()  # a shadow the lock pass would refuse ("not an empty V2 prompt-counter lock") if it looked at it
         (shadow / 'inside').write_text('x')
-        result = self.m.migrate_v2(self.root, self.state)
+        result = self.migrate()
         self.assertFalse(result.get('orphaned_legacy_state'))
         self.assertTrue((self.state / 'v2-migration.json').exists())
 
     def test_inflight_writer_blocks_without_success_receipt(self):
         self.source('.claude/scripts/.state/flush-example.json', '{"status":"inflight"}')
         with self.assertRaisesRegex(RuntimeError, r'flush-example\.json.*reconcile'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertFalse((self.state / 'v2-migration.json').exists())
 
     def test_orphaned_inflight_is_recorded_when_its_writer_lock_is_free(self):
@@ -83,7 +88,7 @@ class MigrationTest(unittest.TestCase):
         record = flush_record()
         sentinel = self.source('.claude/scripts/.state/flush-example.json', record)
         self.source('.claude/scripts/.state/flush-example.lock', '')
-        result = self.m.migrate_v2(self.root, self.state)
+        result = self.migrate()
         self.assertEqual(result['orphaned_legacy_state'], ['.claude/scripts/.state/flush-example.json'])
         self.assertEqual(sentinel.read_bytes(), record.encode('utf-8'))
         self.assertTrue((self.state / 'v2-preserved-state/.claude/scripts/.state/flush-example.json').exists())
@@ -107,7 +112,7 @@ class MigrationTest(unittest.TestCase):
                 self.source('.claude/scripts/.state/flush-example.lock', '')
                 with self.assertRaisesRegex(RuntimeError, r'flush-example\.json; its lock is free here.*60 minutes old.*'
                                                           r'Rerun once it is older.*terminal value such as "fail"'):
-                    self.m.migrate_v2(self.root, self.state)
+                    self.migrate()
                 self.assertFalse((self.state / 'v2-migration.json').exists())
                 self.assertEqual(sentinel.read_bytes(), record.encode('utf-8'))
 
@@ -205,7 +210,7 @@ class MigrationTest(unittest.TestCase):
         lock = self.source('.claude/scripts/.state/flush-example.lock', '0')
         with self.m._legacy_lock(lock):
             with self.assertRaisesRegex(RuntimeError, 'legacy writer lock'):
-                self.m.migrate_v2(self.root, self.state)
+                self.migrate()
         self.assertFalse((self.state / 'v2-migration.json').exists())
 
     def test_inflight_under_another_writers_lock_still_blocks(self):
@@ -214,7 +219,7 @@ class MigrationTest(unittest.TestCase):
         self.source('.claude/scripts/.state/compile-state.json', '{"state":"running"}')
         self.source('.claude/scripts/.state/compile.lock', '')
         with self.assertRaisesRegex(RuntimeError, r'compile-state\.json.*reconcile'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertFalse((self.state / 'v2-migration.json').exists())
 
     def test_only_a_flush_inflight_claim_is_proven_by_its_lock(self):
@@ -233,7 +238,7 @@ class MigrationTest(unittest.TestCase):
                 self.addCleanup(sentinel.unlink, missing_ok=True)
                 self.addCleanup(lock.unlink, missing_ok=True)
                 with self.assertRaisesRegex(RuntimeError, name + r'\.json; verify the prior write completed.*reconcile'):
-                    self.m.migrate_v2(self.root, self.state)
+                    self.migrate()
                 self.assertFalse((self.state / 'v2-migration.json').exists())
                 sentinel.unlink()
                 lock.unlink()
@@ -243,12 +248,12 @@ class MigrationTest(unittest.TestCase):
         # No lock of the same name: nothing is proven, however old the record is.
         self.source('.claude/scripts/.state/flush-example.json', flush_record())
         with self.assertRaisesRegex(RuntimeError, r'verify the prior write completed.*no V2 writer running.*terminal value such as "fail"'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
 
     def test_orphaned_inflight_left_after_cutover_does_not_block_a_later_guard(self):
         # update and recover enter the same guard and take no flags, and a kept V2 flush can
         # die mid-summary long after the cutover.
-        first = self.m.migrate_v2(self.root, self.state)
+        first = self.migrate()
         self.source('.claude/scripts/.state/flush-later.json', flush_record())
         self.source('.claude/scripts/.state/flush-later.lock', '')
         with self.m.migration_guard(self.root, self.state) as plan:
@@ -262,7 +267,7 @@ class MigrationTest(unittest.TestCase):
         lock = self.lock_directory(days=9)
         stamp = lock.lstat().st_mtime_ns
         relative = lock.relative_to(self.root).as_posix()
-        result = self.m.migrate_v2(self.root, self.state)
+        result = self.migrate()
         self.assertEqual(result['stale_legacy_locks'], [relative])
         self.assertEqual(json.loads((self.state / 'v2-migration.json').read_text(encoding='utf-8'))['stale_legacy_locks'], [relative])
         self.assertTrue(lock.is_dir())
@@ -283,7 +288,7 @@ class MigrationTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r'legacy writer lock directory in \.claude/scripts/\.state/prompt_count\.a{64}\.lock'
                                                           r' is less than 8 days old.*so rerun\..*no V2 session is running.*'
                                                           r'remove that empty directory and rerun') as raised:
-                    self.m.migrate_v2(self.root, self.state)
+                    self.migrate()
                 self.assertNotIn(self.temp.name, str(raised.exception))
                 self.assertFalse((self.state / 'v2-migration.json').exists())
                 self.assertTrue(lock.is_dir())
@@ -302,7 +307,7 @@ class MigrationTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r'legacy writer lock in \.claude/scripts/\.state/' + re.escape(name) +
                                                           r' is a directory that is not an empty V2 prompt-counter lock;'
                                                           r' review it locally and move it out of the V2 state directory'):
-                    self.m.migrate_v2(self.root, self.state)
+                    self.migrate()
                 self.assertFalse((self.state / 'v2-migration.json').exists())
                 self.assertTrue(lock.is_dir())
                 if inside:
@@ -316,7 +321,7 @@ class MigrationTest(unittest.TestCase):
         os.mkfifo(fifo)
         with self.assertRaisesRegex(RuntimeError, r'legacy writer lock in \.claude/scripts/\.state/flush-example\.lock'
                                                   r' is not a regular file; review it locally and move it out'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertFalse((self.state / 'v2-migration.json').exists())
 
     def test_lock_symlink_is_refused_with_its_path(self):
@@ -326,7 +331,7 @@ class MigrationTest(unittest.TestCase):
         except OSError:
             self.skipTest('symlink unavailable')
         with self.assertRaisesRegex(RuntimeError, r'legacy writer lock in \.claude/scripts/\.state/flush-example\.lock is a symlink; review it locally'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
 
     def low_open_file_limit(self, locks):
         """locks V2 flush locks under a soft open-file limit of 256, the macOS default; restored after."""
@@ -364,7 +369,7 @@ class MigrationTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r'legacy writer lock in \.claude/scripts/\.state/flush-\d{4}\.lock'
                                                       r' cannot be opened: the open-file limit is too low for the 400 legacy'
                                                       r' writer locks .*ulimit -n 656\) and rerun') as raised:
-                self.m.migrate_v2(self.root, self.state)
+                self.migrate()
         self.assertNotIn('readable and writable', str(raised.exception))
         self.assertNotIn(self.temp.name, str(raised.exception))
         self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE), limit)
@@ -378,7 +383,7 @@ class MigrationTest(unittest.TestCase):
         self.addCleanup(lock.chmod, 0o644)
         with self.assertRaisesRegex(RuntimeError, r'legacy writer lock in \.claude/scripts/\.state/flush-example\.lock cannot be opened'
                                                   r' \(.+\); make it readable and writable for this user, then rerun') as raised:
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertNotIn(self.temp.name, str(raised.exception))
         self.assertFalse((self.state / 'v2-migration.json').exists())
 
@@ -397,7 +402,7 @@ class MigrationTest(unittest.TestCase):
                 legacy.chmod(mode)
                 with self.assertRaisesRegex(RuntimeError, r'legacy writer state directory \.claude/scripts/\.state cannot be read;'
                                                           r' make it readable for this user, then rerun'):
-                    self.m.migrate_v2(self.root, self.state)
+                    self.migrate()
                 self.assertFalse((self.state / 'v2-migration.json').exists())
         # Reading is all the guard needs: a read-only state directory is not an obstacle.
         legacy.chmod(0o755)
@@ -411,12 +416,12 @@ class MigrationTest(unittest.TestCase):
         record.mkdir(parents=True)  # reading it fails on every platform
         with self.assertRaisesRegex(RuntimeError, r'legacy writer state in \.claude/scripts/\.state/flush-example\.json cannot be read'
                                                   r' \(.+\); make it a readable file for this user') as raised:
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertNotIn(self.temp.name, str(raised.exception))
         record.rmdir()
         record.write_bytes(b'{"status": "infl')
         with self.assertRaisesRegex(RuntimeError, r'legacy writer state unreadable in \.claude/scripts/\.state/flush-example\.json; review locally'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertFalse((self.state / 'v2-migration.json').exists())
 
     def test_legacy_lock_is_guarded_but_excluded_from_inventory(self):
@@ -437,19 +442,19 @@ class MigrationTest(unittest.TestCase):
         except OSError:
             self.skipTest('symlink unavailable')
         with self.assertRaisesRegex(RuntimeError, 'symlink'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertFalse((self.state/'v2-preserved-state').exists())
 
     def test_existing_active_legacy_lock_rejected(self):
         lock = self.source('.claude/scripts/.state/compile.lock', '0')
         with self.m._legacy_lock(lock):
             with self.assertRaisesRegex(RuntimeError, 'legacy writer lock'):
-                self.m.migrate_v2(self.root, self.state)
+                self.migrate()
 
     def test_uncut_legacy_runner_prevents_success_watermark(self):
         self.source('.claude/scripts/flush.py', 'print("old writer")\n')
         with self.assertRaisesRegex(RuntimeError, 'runner'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertFalse((self.state/'v2-migration.json').exists())
 
     def test_concurrent_content_edit_blocks_finalize(self):
@@ -465,7 +470,7 @@ class MigrationTest(unittest.TestCase):
         # must not fail because a note changed since the plan was taken (interrupted
         # update, edit, recover).
         p = self.source('Companion/Core.md', 'old')
-        first = self.m.migrate_v2(self.root, self.state)
+        first = self.migrate()
         with self.m.migration_guard(self.root, self.state) as plan:
             self.assertEqual(plan['previous'], first)
             p.write_text('new', encoding='utf-8')
@@ -477,7 +482,7 @@ class MigrationTest(unittest.TestCase):
         from beyin_v3_sync import SyncEngine
         day = self.source('daily/2025-01-01.md', 'Human daily stays exact\n')
         old_receipt = self.source('receipts/old.md', 'Historical receipt must not be recaptured')
-        self.m.migrate_v2(self.root, self.state)
+        self.migrate()
         source = self.source('notes/example.md', 'Synthetic completed artifact')
         engine = SyncEngine(self.root, self.state)
         engine.receipt('new-event', 'Verified synthetic outcome.', ['notes/example.md'], 'codex')
@@ -560,7 +565,7 @@ class MigrationTest(unittest.TestCase):
         self.install_manifest('.claude/scripts/flush.py')
         runner = self.source('.claude/scripts/flush.py', 'print("user owned flush")\n')
         before = runner.read_bytes()
-        result = self.m.migrate_v2(self.root, self.state)
+        result = self.migrate()
         self.assertEqual(result['status'], 'succeeded')
         self.assertEqual(runner.read_bytes(), before)
         self.assertNotIn(b'BEYIN_V3_LEGACY_RETIRED', runner.read_bytes())
@@ -577,7 +582,7 @@ class MigrationTest(unittest.TestCase):
         except OSError:
             self.skipTest('symlink unavailable')
         with self.assertRaisesRegex(RuntimeError, 'symlink'):
-            self.m.migrate_v2(self.root, self.state)
+            self.migrate()
         self.assertFalse((self.state / 'v2-migration.json').exists())
 
     def test_legacy_tags_converted_to_list(self):
@@ -634,7 +639,7 @@ class MigrationTest(unittest.TestCase):
         shutil.copyfile = failing_copyfile
         try:
             with self.assertRaisesRegex(RuntimeError, "Simulated disk full"):
-                self.m.migrate_v2(self.root, self.state)
+                self.migrate()
 
             preserved = self.state / 'v2-preserved-state' / '.claude/scripts/.state'
             self.assertFalse((preserved / 'flush-state.json').exists())

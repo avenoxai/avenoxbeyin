@@ -33,6 +33,7 @@ Teknik sözleşmeler: [Runtime](docs/v3/RUNTIME.md) · [Markdown](docs/v3/MARKDO
 - Refactor öncesinde korunacak davranışı ve kullanım noktalarını belirleyin. Kullanıcıya görünen davranış değişiyorsa testleri ve belgeleri güncelleyin.
 - Hata iddiasını sürüm/commit (`main@<sha>`), yeniden üretim adımları ve **gerçek çıktı** ile destekleyin. Statik analiz veya AI ajanı bulgusu tek başına doğrulama değildir.
 - Davranış düzeltmelerinde, düzeltme olmadan başarısız (`RED`), düzeltmeden sonra başarılı olan regresyon testi beklenir. Teknik olarak mümkün değilse nedenini ve alternatif doğrulamayı PR'da açıklayın; istisnanın kabulü maintainer değerlendirmesindedir.
+- Dosya yazarken, değiştirirken, taşırken veya silerken `beyin_v3_files.py` işlevlerini (`write_file`, `replace_file`, `rename_file`, `remove_file`) kullanın; `tests/v3_file_writes_test.py` başka bir değiştirme veya taşıma yolunu reddeder.
 - Semantik testlerde [sabit fixture ve holdout beklentilerini](docs/v3/SEMANTIC-TEST-CONTRACT.md) yalnızca puanı yükseltmek için değiştirmeyin. Gerçek kullanıcı vault'u yerine sentetik veriler ve geçici dizinler kullanın.
 
 ### Değişikliğin riskine göre inceleme
@@ -47,7 +48,7 @@ Her katkıya aynı ağırlıkta süreç uygulanmaz:
 
 **Geriye dönük uyumluluk:** Mevcut public API/CLI, kullanıcı verisi, yapılandırma, dosya yolu, hook ve paket sözleşmelerini mümkün olduğunca koruyun. Gerçekten uyumsuz bir değişiklik gerekiyorsa etkilenen kullanıcıları, geçiş/migration yolunu, uygun bir deprecation/uyumluluk katmanı ihtiyacını ve geri dönüş sınırlarını önceden açıklayın; iç refactor için gereksiz deprecation başlatmayın. Gerektiğinde önce uyumluluk katmanını, sonra iç taşıma işini ayrı PR'lara bölün.
 
-Kurulu `beyin.py` girişinin `--human` çıktısı pipe veya dosyaya yönlendirildiğinde UTF-8 olarak yazılır; etkileşimli terminalin kodlaması korunur.
+Kurulu `beyin.py` girişinin `--human` çıktısı ile Kapı (`bagla`, `ayir`, `durum`, `kapi`) ve `web` komutlarının metni pipe veya dosyaya yönlendirildiğinde UTF-8 olarak yazılır; etkileşimli terminalin kodlaması korunur.
 
 **Temel V3 kontrolleri** (repo kökünde):
 

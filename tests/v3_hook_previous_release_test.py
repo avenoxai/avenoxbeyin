@@ -10,6 +10,9 @@ The documented exceptions (PARTS.md, invariant 1) are asserted as exactly what t
 where the user moved Beyin's handler or changed its timeout keeps that edit instead of having it
 rebuilt or refused, and the plan gains its new fields while every older field keeps its value. The
 human update preview of a vault that leaves every registration on reads as the previous one did.
+Every Beyin command also carries the guard that ends it quietly once the hook script is gone (a
+renamed vault), and the AGENTS.md block opens with a line that says where the user's own rules go:
+the comparison takes exactly these two off and nothing else.
 """
 import base64
 import importlib.util
@@ -17,6 +20,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -33,9 +37,29 @@ EVENTS = ('SessionStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'PreCompact
 # Plan fields the previous release did not have. Each is documented in PARTS.md.
 NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
 # Runtime modules added since; every plan writes them.
-NEW_MODULES = {'.claude/scripts/beyin_v3_passage_store.py', '.claude/scripts/beyin_v3_rehber.py'}
+NEW_MODULES = {'.claude/scripts/beyin_v3_passage_store.py', '.claude/scripts/beyin_v3_rehber.py',
+               '.claude/scripts/beyin_v3_files.py', '.claude/scripts/beyin_v3_hook_main.py',
+               '.claude/scripts/beyin_v3_patterns.py'}
 GONE_MODULES = {'.claude/scripts/beyin_v3_codex_sources.py'}  # #1255
 RUNNER = '.claude/scripts/beyin_v3_hook.py'
+
+
+KIRO, ROUTER = '.kiro/hooks/beyin-v3.json', 'AGENTS.md'
+GUARD = re.compile(r"^if \(-not \(Test-Path -LiteralPath '.*?' -PathType Leaf\)\) \{ exit 0 \}; ")
+
+
+def without_later_changes(name, raw):
+    """A file of this release without what changed on purpose since: the Claude and Kiro commands do
+    nothing when their script is gone (a moved vault), and the AGENTS.md block has new sentences."""
+    if name in (CLAUDE, KIRO):
+        def encoded(match):
+            script = GUARD.sub('', base64.b64decode(match[2]).decode('utf-16le'), count=1)
+            return match[1] + base64.b64encode(script.encode('utf-16le'))
+        raw = re.sub(rb'"test -f [^"]*? && exec ([^"]*) ; exit 0"', rb'"\1"', raw)
+        return re.sub(rb'( -EncodedCommand )([\w+/=]+)', encoded, raw)
+    if name == ROUTER:
+        return re.sub(rb'(?s)<!-- beyin-v3:start -->.*?<!-- beyin-v3:end -->', b'BLOCK', raw)
+    return raw
 
 
 def previous_release(target):
@@ -122,7 +146,8 @@ class PreviousReleaseTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 self.assertEqual(sorted(new[stage]), sorted(old[stage]))
                 for name in old[stage]:
-                    self.assertEqual(new[stage][name], old[stage][name], name)
+                    self.assertEqual(without_later_changes(name, new[stage][name]),
+                                     without_later_changes(name, old[stage][name]), name)
         self.assertEqual(new['reinstall'][0], old['reinstall'][0])
         # GitHub's Windows runners are elevated, a developer's shell usually is not (#1367).
         self.assertEqual(set(new['plan']) - set(old['plan']) - {'elevated_shell_warning'}, NEW_PLAN_FIELDS)

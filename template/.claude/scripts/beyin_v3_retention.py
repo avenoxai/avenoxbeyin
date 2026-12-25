@@ -29,7 +29,7 @@ command, which also switches the file to incremental auto-vacuum; after that, an
 for every index created by this release, the worker returns a bounded number of
 free pages to the file system.
 
-Stale temp files are removed only in the state root and the hook folders, only
+Stale temp files are removed only in the state root and its own folders, only
 when their names match a temp name this runtime itself writes there, and only when
 they are older than TEMP_MAX_AGE_SECONDS.
 
@@ -88,7 +88,9 @@ AUTO_VACUUM = {0: 'none', 1: 'full', 2: 'incremental'}
 
 # Temp names this runtime writes into the state root: beyin_v3_hook.atomic's
 # "<name>.<uuid4 hex>.tmp", and tempfile.mkstemp/NamedTemporaryFile names
-# (prefix + 8 characters of [a-z0-9_]) of the writers whose targets live there.
+# (prefix + 8 characters of [a-z0-9_]) of the writers whose targets live there. Every writer now goes
+# through beyin_v3_files.write_file (`_WRITE_TEMP`); the other names are what older releases left.
+_WRITE_TEMP = re.compile(r'\.beyin-[a-z0-9_]{8}')
 _ROOT_TEMP = re.compile(
     r'(?:hook-(?:error|health)|passage-warm)\.json\.[0-9a-f]{32}\.tmp'
     r'|\.(?:beyin|beyin-update|index|inbox|hygiene|hermes-platforms|hermes-turns|hermes-local-context|parallel-sessions|scheduled|release|mqueue|context-share)-[a-z0-9_]{8}'
@@ -138,7 +140,7 @@ _SESSION_MARKERS = {
                           EVENT_RETENTION_DAYS * 86400),
 }
 
-_JEV_CACHE_ENTRY = re.compile(r'[0-9a-f]{64}\.json')
+_JEV_CACHE_ENTRY = re.compile(r'[0-9a-f]{64}\.json|\.beyin-[a-z0-9_]{8}')  # a score, or its temporary file
 
 # An event may go when it is not the table's newest row, is old or beyond its
 # record's newest EVENTS_PER_RECORD, and is not the newest event of a current record.
@@ -333,7 +335,14 @@ def stale_temp_files(state, now=None):
     now = time.time() if now is None else now
     state = Path(state)
     found = []
-    for folder, pattern in ((state, _ROOT_TEMP), *((state / name, rule) for name, rule in _FOLDER_TEMP.items())):
+    try:
+        with os.scandir(state) as listing:  # write_file stages beside its target, whichever folder that is
+            folders = {entry.name for entry in listing if entry.is_dir(follow_symlinks=False)}
+    except OSError:
+        folders = set()
+    for name in ('.', *sorted(folders | set(_FOLDER_TEMP))):
+        folder = state / name
+        pattern = _ROOT_TEMP if name == '.' else _FOLDER_TEMP.get(name, _WRITE_TEMP)
         try:
             if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
                 continue
@@ -342,7 +351,7 @@ def stale_temp_files(state, now=None):
         except OSError:
             continue
         for entry in entries:
-            if not pattern.fullmatch(entry.name):
+            if not (pattern.fullmatch(entry.name) or _WRITE_TEMP.fullmatch(entry.name)):
                 continue
             try:
                 info = os.lstat(entry.path)

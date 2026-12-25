@@ -30,11 +30,19 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shlex
 import stat
 import subprocess
 import sys
+try:
+    from beyin_v3_files import remove_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 SETTINGS_FILE = 'devices.json'
 LAST_SYNC_FILE = 'devices-sync-last.json'
@@ -45,6 +53,8 @@ GIT_TIMEOUT = 20
 STASH_PROBE_TIMEOUT = 0.5
 MAX_GITATTRIBUTES_BYTES = 1024 * 1024
 SYNC_TIMEOUT = 60
+TRANSFER_TIMEOUT = 600  # fetch and push move attachments over the user's own line
+TIMED_OUT = 124
 DOC = 'docs/v3/DEVICES.md'
 
 _UNION_RULES = (
@@ -77,17 +87,7 @@ class _BusyLockError(OSError):
 def _atomic(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name('.' + path.name + '.' + secrets.token_hex(4) + '.tmp')
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
+    write_file(path, text.encode('utf-8'))
 
 
 @contextmanager
@@ -319,7 +319,7 @@ def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False, stdin=None):
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
                               timeout=timeout, env=env, input=stdin)
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args, 124, '', 'timeout after ' + str(timeout) + 's')
+        return subprocess.CompletedProcess(args, TIMED_OUT, '', 'timeout after ' + str(timeout) + 's')
 
 
 def _git_facts(vault, *, timeout=GIT_TIMEOUT):
@@ -328,10 +328,15 @@ def _git_facts(vault, *, timeout=GIT_TIMEOUT):
     vault = Path(vault).resolve()
     top = _git(vault, 'rev-parse', '--show-toplevel', timeout=timeout, local_only=True)
     try:
-        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != vault:
+        root = Path(top.stdout.strip()).resolve()
+        # Git answers in the disk's spelling, the vault path may be typed in another letter case or
+        # Unicode form. A repository above the vault has a shorter path and is not the vault's own.
+        if top.returncode != 0 or (root != vault and (len(root.parts) != len(vault.parts)
+                                                      or not os.path.samefile(root, vault))):
             return {'repository': False}
     except OSError:
         return {'repository': False}
+    vault = root  # the git directory below is spelled like this too
     done = _git(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout, local_only=True)
     git_dir = Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
     return {'repository': True,
@@ -763,10 +768,7 @@ def apply(vault, state, options):
     if planned['changes_settings']:
         _atomic(Path(state) / SETTINGS_FILE, json.dumps(planned['settings'], ensure_ascii=False, indent=2) + '\n')
     if planned['settings']['level'] == 'solo':
-        try:
-            (Path(state) / LAST_SYNC_FILE).unlink()
-        except FileNotFoundError:
-            pass
+        remove_file(Path(state) / LAST_SYNC_FILE)
     return {**public_plan(planned), 'status': 'applied' if planned['changes_settings'] else 'unchanged'}
 
 
@@ -906,6 +908,27 @@ def sync_once(vault, state, *, push=False, sync_callback=None):
     return result
 
 
+def _dirty_result(vault, state):
+    """The refusal when the work tree holds uncommitted changes, else None."""
+    status_out = _git(vault, 'status', '--porcelain')
+    if status_out.returncode != 0:
+        raise DevicesError(_short_err(status_out))
+    dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
+    if dirty_lines:
+        result = {
+            'status': 'dirty_worktree',
+            'dirty_files': dirty_lines[:30],
+            'pushed': False,
+            'rebased': False,
+            'recovery_steps': [
+                'Commit or stash local changes before running devices --sync-once.',
+            ],
+        }
+        _write_last_sync(state, result)
+        return result
+    return None
+
+
 def _run_sync_once(vault, state, *, push, sync_callback):
     comp = _computers_readiness(vault)
     if not comp['git_available']:
@@ -932,26 +955,17 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     if not comp['upstream']:
         raise DevicesError('current branch has no upstream; run: ' + _upstream_step(comp['upstream_command']))
 
-    status_out = _git(vault, 'status', '--porcelain')
-    if status_out.returncode != 0:
-        raise DevicesError(_short_err(status_out))
-    dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
-    if dirty_lines:
-        result = {
-            'status': 'dirty_worktree',
-            'dirty_files': dirty_lines[:30],
-            'pushed': False,
-            'rebased': False,
-            'recovery_steps': [
-                'Commit or stash local changes before running devices --sync-once.',
-            ],
-        }
-        _write_last_sync(state, result)
-        return result
+    dirty = _dirty_result(vault, state)
+    if dirty:
+        return dirty
 
     remote_cfg = _git(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
     remote = remote_cfg.stdout.strip() if remote_cfg.returncode == 0 and remote_cfg.stdout.strip() else comp['upstream'].split('/', 1)[0]
-    fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=SYNC_TIMEOUT)
+    fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=TRANSFER_TIMEOUT)
+    if fetched.returncode == TIMED_OUT:
+        # Nothing of a cut fetch is kept, so repeating this command alone would start over each time.
+        raise DevicesError('git fetch did not finish within ' + str(TRANSFER_TIMEOUT) + ' s; no note was changed. '
+                           'On a slow line run `git fetch` in the vault yourself, then devices --sync-once again.')
     if fetched.returncode != 0:
         raise DevicesError('git fetch failed: ' + _short_err(fetched))
 
@@ -1070,10 +1084,12 @@ def _run_sync_once(vault, state, *, push, sync_callback):
         branches = target.stdout.splitlines()
         if target.returncode or len(branches) != 1 or not branches[0].startswith('refs/heads/'):
             raise DevicesError('the upstream must be a single remote branch')
-        pushed_proc = _git(vault, 'push', '--', remote, 'HEAD:' + branches[0], timeout=SYNC_TIMEOUT)
+        pushed_proc = _git(vault, 'push', '--', remote, 'HEAD:' + branches[0], timeout=TRANSFER_TIMEOUT)
         if pushed_proc.returncode != 0:
+            # A push cut at the limit was not refused, and the transfer it started can still finish.
+            timed_out = pushed_proc.returncode == TIMED_OUT
             result = {
-                'status': 'push_rejected',
+                'status': 'push_timeout' if timed_out else 'push_rejected',
                 'ahead_before': ahead_before,
                 'behind_before': behind_before,
                 'ahead_after': ahead_after,
@@ -1083,6 +1099,10 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'sync': sync_summary,
                 'message': _short_err(pushed_proc),
                 'recovery_steps': [
+                    'The remote did not refuse the push; it may still arrive. Wait a little and re-run '
+                    '`beyin.py devices --sync-once --push`: up_to_date means that it arrived.',
+                    'If it did not arrive, run `git push` in the vault yourself; it has no time limit.',
+                ] if timed_out else [
                     'Re-run `beyin.py devices --sync-once --push` to fetch and rebase newer remote commits.',
                 ],
             }

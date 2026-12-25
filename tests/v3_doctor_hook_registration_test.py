@@ -63,14 +63,16 @@ class DoctorHookRegistrationTest(unittest.TestCase):
                           ('antigravity', AGENTS, 'harnesses/antigravity', 'removed')])
         self.assertEqual(report['katman']['degisen_yonetilen'], [])  # one deleted file is one problem, not two
         human = self.run_beyin('doctor', '--human')
-        self.assertIn('Claude Code kanca (hook) kaydı silinmiş: ' + CLAUDE + ' yok;', human)
-        self.assertIn('Codex kanca (hook) kaydı silinmiş: ' + CODEX + ' içinde Beyin kaydı yok;', human)
+        for name in (CLAUDE, CODEX):  # one line each, with the command that puts the entries back
+            lines = [line for line in human.splitlines() if name in line and 'kaydı silinmiş' in line]
+            self.assertEqual(len(lines), 1, human)
+            self.assertIn('beyin.py hook-reconcile', lines[0])
         self.assertIn('--exclude-component harnesses/antigravity', human)
         # The user's own dispatcher may still start Beyin: no certain claim, and its value is named.
         self.assertIn('otomatik bağlam gelmeyebilir, oturumlar izlenmeyebilir', human)
-        self.assertIn('hooks/codex için "replaced"', human)
+        self.assertIn('hooks/codex için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced"', human)
         self.assertNotIn('Her şey yolunda', human)
-        self.assertIn('kanca kaydı yok', next(line for line in human.splitlines() if line.startswith('claude: ')))
+        self.assertIn('kanca kaydı eksik', next(line for line in human.splitlines() if line.startswith('claude: ')))
         # The printed way back: move the two files that are still there, run the installer again.
         for name in (CODEX, AGENTS):
             (self.vault / name).rename(self.vault / (name + '.eski'))

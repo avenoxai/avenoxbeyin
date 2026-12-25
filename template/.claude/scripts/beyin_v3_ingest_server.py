@@ -50,6 +50,12 @@ def _find_inbox_dir(vault: Path) -> Path:
             continue
         if candidate_path.is_dir():
             return candidate_path
+    # Another name ("📥 Gelen Kutusu", "00_INBOX"): the word rule of Yakala and triage. Only a single match is certain.
+    from beyin_v3_yakala_notice import _inbox_name
+    named = [entry for entry in vault.iterdir() if not entry.name.startswith(".") and _inbox_name(entry.name)
+             and entry.is_dir() and entry.resolve() == entry]  # a link or a junction resolves elsewhere
+    if len(named) == 1:
+        return named[0]
     target = vault / "000-Inbox"
     if target.is_symlink():
         raise ValueError("Inbox symlink is not allowed")
@@ -84,10 +90,21 @@ def _clean_yaml_str(value: str) -> str:
 
 
 def _slugify(text: str, max_length: int = 40) -> str:
-    text = unicodedata.normalize('NFKD', text)
+    # NFKD splits the mark off ş, ç, ğ, ö, ü and İ; ı has none, so it is mapped by hand.
+    text = unicodedata.normalize('NFKD', text).replace('ı', 'i')
     text = re.sub(r'[^\w\s-]', '', text).strip().lower()
     text = re.sub(r'[-\s]+', '-', text)
     return text[:max_length].strip('-') or 'not'
+
+
+def _clean_tag(value) -> str:
+    """An Obsidian tag as the client wrote it: letters, digits, _, - and the / of a nested tag.
+
+    Every character YAML could read as syntax is dropped; '' when nothing is left.
+    """
+    text = re.sub(r'\s+', '-', unicodedata.normalize('NFC', str(value)).strip())
+    parts = [part.strip('-') for part in re.sub(r'[^\w/-]', '', text).split('/')]
+    return '/'.join(part for part in parts if part)[:100].strip('-/')
 
 
 def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> tuple[Path, int]:
@@ -130,17 +147,13 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     ]
     if url:
         lines.append(f"url: {_clean_yaml_str(url)}")
-    if tags:
-        if isinstance(tags, list):
+    if isinstance(tags, list):
+        clean_tags = [tag for tag in map(_clean_tag, tags) if tag]
+        if clean_tags:
             lines.append("tags:")
-            for t in tags:
-                clean_tag = _slugify(str(t), max_length=30)
-                if clean_tag:
-                    lines.append(f"  - {clean_tag}")
-        else:
-            clean_tag = _slugify(str(tags), max_length=30)
-            if clean_tag:
-                lines.append(f"tags: [{clean_tag}]")
+            lines.extend(f"  - {tag}" for tag in clean_tags)
+    elif clean_tag := _clean_tag(tags):
+        lines.append(f"tags: [{clean_tag}]")
     lines.append("---\n")
     if title and not titled:
         lines.append(f"# {title}\n")
@@ -466,8 +479,8 @@ class IngestHandler(BaseHTTPRequestHandler):
         if not isinstance(data, (dict, str)):
             self._send_json(400, {"error": "invalid_payload"})
             return
-        if isinstance(data, dict) and not data.keys() & {"text", "title", "url"}:
-            # An object without a field that is saved would become an empty note reported as accepted.
+        if isinstance(data, dict) and not any(str(data.get(key) or "").strip() for key in ("text", "title", "url")):
+            # An object without a filled field that is saved would become an empty note reported as accepted.
             if media_type == "application/json":
                 self._send_json(400, {"error": "missing_fields", "message": "JSON needs text, title or url"})
                 return

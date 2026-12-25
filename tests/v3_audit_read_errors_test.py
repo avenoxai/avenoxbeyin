@@ -90,7 +90,7 @@ class AuditReadErrorsTest(unittest.TestCase):
 
     def test_late_read_error_discards_findings_and_hides_private_exception(self):
         blocked = self.write('knowledge/c.md', self.BODY)
-        original = Path.read_text
+        original = Path.read_bytes
 
         class PrivateCanaryError(OSError):
             pass
@@ -101,7 +101,7 @@ class AuditReadErrorsTest(unittest.TestCase):
             return original(path, *args, **kwargs)
 
         walk = [(str(self.a.parent), [], ['a.md', 'b.md', 'c.md'])]
-        with patch.object(Path, 'read_text', fail), patch.object(audit.os, 'walk', return_value=walk):
+        with patch.object(Path, 'read_bytes', fail), patch.object(audit.os, 'walk', return_value=walk):
             self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)
             self.assert_scan_error()
 
@@ -119,14 +119,14 @@ class AuditReadErrorsTest(unittest.TestCase):
 
     def test_explicit_archive_target_read_error_is_sanitized(self):
         target = self.write('archive/target.md', self.BODY)
-        original = Path.read_text
+        original = Path.read_bytes
 
         def fail(path, *args, **kwargs):
             if path == target:
                 raise OSError('PRIVATE-TARGET-CANARY')
             return original(path, *args, **kwargs)
 
-        with patch.object(Path, 'read_text', fail):
+        with patch.object(Path, 'read_bytes', fail):
             self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)
             self.assert_scan_error('archive/target.md')
 
@@ -148,7 +148,7 @@ class AuditReadErrorsTest(unittest.TestCase):
         self.assertNotIn('PRIVATE-CANARY', json.dumps(report))
 
     def test_default_helpers_keep_best_effort_read_behavior(self):
-        with patch.object(Path, 'read_text', side_effect=OSError('PRIVATE-CANARY')):
+        with patch.object(Path, 'read_bytes', side_effect=OSError('PRIVATE-CANARY')):
             self.assertIsNone(audit._auditable(self.a, 'knowledge/a.md'))
             self.assertEqual(audit.scan_audit_candidates(self.vault), [])
             self.assert_scan_error()

@@ -461,6 +461,29 @@ class BridgeTest(unittest.TestCase):
                 self.invoke(dict(self.payload, session_id=name, **session), harness='claude')
                 self.assertEqual(self.invoke(dict(own, prompt='After compaction'), harness='claude'), {})
 
+    def test_a_held_reminder_marker_never_delays_a_short_hook(self):
+        import beyin_v3_files as files
+        (self.state / 'context-fill').mkdir(parents=True, exist_ok=True)
+        patiently = files._patiently
+
+        def watched(operation, *paths, waits=files.WAITS, recheck=None):
+            if str(paths[-1]).endswith('.pending-context-fill'):
+                seen.append(tuple(waits))
+            return patiently(operation, *paths, waits=waits, recheck=recheck)
+        for event in ('UserPromptSubmit', 'SessionEnd'):
+            seen = []
+            payload = dict(self.payload, hook_event_name=event, prompt='Next task')
+            marker = self.state / 'one.pending-context-fill'
+            marker.write_text('reminder', encoding='utf-8')
+            with self.subTest(event), patch.dict(os.environ, self.env, BEYIN_V3_RECEIPT_REMINDER='context'), \
+                    patch.object(files, '_patiently', watched), \
+                    patch.object(bridge, '_prompt_marker', lambda state, payload, suffix: self.state / ('one' + suffix)), \
+                    patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                bridge.main(['--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
+                             '--project-root', str(self.root / 'Projects')])
+                self.assertEqual(seen, [()])
+
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
@@ -691,7 +714,79 @@ class BridgeTest(unittest.TestCase):
             bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
             bridge.uninstall_bridge('claude', home=self.home)
         self.assertEqual(atomic.call_count, 2)
-        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {})
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'hooks': {}})
+
+    def test_uninstall_gives_the_users_own_bytes_back(self):
+        mine = '{"type": "command", "command": "echo benim"}'
+        texts = {
+            'four spaces': '{\n    "z": 1,\n    "hooks": {"Stop": [{"hooks": [%s]}]},\n    "a": "\\u015fifre"\n}' % mine,
+            'CRLF and BOM': '\ufeff{\r\n\t"n": 1e3,\r\n\t"hooks": {"Stop": []}\r\n}\r\n',
+        }
+        for harness in ('claude', 'codex', 'antigravity'):
+            for label, text in texts.items():
+                with self.subTest(harness=harness, text=label):
+                    target = bridge.global_hook_path(harness, home=self.home)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(text.encode('utf-8'))
+                    for _ in range(2):
+                        bridge.install_bridge(self.vault, self.state, harness, [self.project], home=self.home)
+                    self.assertNotEqual(target.read_bytes(), text.encode('utf-8'))
+                    bridge.uninstall_bridge(harness, home=self.home)
+                    self.assertEqual(target.read_bytes(), text.encode('utf-8'))
+                    # An edit made since wins over the backup.
+                    bridge.install_bridge(self.vault, self.state, harness, [self.project], home=self.home)
+                    data = json.loads(target.read_text(encoding='utf-8-sig'))
+                    data['n'] = True
+                    target.write_text(json.dumps(data), encoding='utf-8')
+                    bridge.uninstall_bridge(harness, home=self.home)
+                    self.assertIs(json.loads(target.read_text(encoding='utf-8-sig'))['n'], True)
+        for harness in ('claude', 'codex', 'antigravity'):
+            with self.subTest(harness=harness, text='no file before'):
+                target = bridge.global_hook_path(harness, home=self.home)
+                for path in target.parent.iterdir():
+                    if path.is_file():
+                        path.unlink()
+                bridge.install_bridge(self.vault, self.state, harness, [self.project], home=self.home)
+                bridge.uninstall_bridge(harness, home=self.home)
+                self.assertFalse(target.exists())
+
+    def test_uninstall_keeps_a_group_the_user_switched_off(self):
+        target = bridge.global_hook_path('antigravity', home=self.home)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({'hooks': {'Stop': [{'type': 'command', 'command': 'echo benim'}]}}), encoding='utf-8')
+        bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+        data = json.loads(target.read_text(encoding='utf-8'))
+        data['hooks']['enabled'] = False
+        target.write_text(json.dumps(data), encoding='utf-8')
+        bridge.uninstall_bridge('antigravity', home=self.home)
+        self.assertIs(json.loads(target.read_text(encoding='utf-8'))['hooks']['enabled'], False)
+
+    def test_uninstall_skips_a_backup_it_cannot_read(self):
+        target = bridge.global_hook_path('claude', home=self.home)
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
+        target.with_name('settings.json.zz.bak').write_text('[' * 200000, encoding='utf-8')
+        bridge.uninstall_bridge('claude', home=self.home)
+        self.assertFalse(target.exists())
+
+    @unittest.skipUnless(_supports_file_operation(lambda path: os.link(path, path.with_suffix('.link'))),
+                         'hardlinks unavailable')
+    def test_uninstall_empties_every_link_of_a_file_it_made(self):
+        target = bridge.global_hook_path('claude', home=self.home)
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
+        alias = target.with_suffix('.link')
+        os.link(target, alias)
+        bridge.uninstall_bridge('claude', home=self.home)
+        self.assertEqual(json.loads(alias.read_text(encoding='utf-8')), {})
+
+    def test_uninstall_gives_the_users_gemini_md_back(self):
+        path = bridge.global_gemini_md_path(home=self.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        original = '\r\n# Kurallarım\r\n\r\nTürkçe yaz.'.encode('utf-8')
+        path.write_bytes(original)
+        bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+        self.assertNotEqual(path.read_bytes(), original)
+        bridge.uninstall_bridge('antigravity', home=self.home)
+        self.assertEqual(path.read_bytes(), original)
 
     @unittest.skipUnless(_supports_file_operation(lambda path: os.link(path, path.with_suffix('.link'))),
                          'hardlinks unavailable')
@@ -1871,6 +1966,8 @@ class BridgeTest(unittest.TestCase):
         cases = [('active', True), ('waiting', True), ('inbox', True),
                  ('Active', True), ('WAITING - tedarikci', True), ('  inbox  ', True),
                  ('INBOX', True), ('İnbox', True), ('I\u0307nbox', True),
+                 ('aktif', True), ('Bekliyor', True), ('BEKLEMEDE - tedarikçi', True),
+                 ('Açık', True), ('ac\u0327ık', True), ('engelli', False), ('pasif', False),
                  ('blocked', False), ('done', False), ('Done - shipped', False),
                  ('İptal', False), ('Tamamlandı', False), ('resolved', False),
                  ('archived', False), ('custom', False), ('inactive', False),
@@ -2605,7 +2702,7 @@ assert bridge['hook_arguments'](command) == paths
         bridge.uninstall_bridge('claude', home=self.home)
         self.assertTrue(target.is_symlink())
         uninstalled_data = json.loads(dotfiles_target.read_text(encoding='utf-8'))
-        self.assertEqual(uninstalled_data, {})
+        self.assertEqual(uninstalled_data, {'hooks': {}})
 
 class WindowsOwnerMetadataTest(unittest.TestCase):
     """An elevated process may own settings.json; the staged copy is owned by this user (#1092)."""

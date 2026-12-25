@@ -334,7 +334,7 @@ function Sync-BeyinV2VaultLayout {
 
 
 # Dot-source with -PreflightOnly to load the functions without running anything.
-# The tests rely on this and so does the SETUP-WINDOWS.md runbook.
+# The tests rely on this and so does the docs/SETUP-WINDOWS-V2.md runbook.
 if ($PreflightOnly) { return }
 
 

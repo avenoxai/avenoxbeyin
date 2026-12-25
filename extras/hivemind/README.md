@@ -96,8 +96,9 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   "senin adınla" diye işaretlenir. Bu etiketler hat baştan okunurken de aynıdır. Deponun geçmişi
   yeniden yazılırsa uyarı saklanır ve bir sonraki `oku` ya da `durum` çıktısında gösterilir.
 - Sık görülen anahtar biçimleri, özel anahtar blokları, içinde parola olan adresler, değeri rakam
-  içeren `token=...`, `"password": "..."` gibi atamalar, `Bearer` başlıkları, kart ve IBAN biçimleri
-  ve 11 haneden uzun sayı dizileri taslak aşamasında reddedilir; değer ekrana yazılmaz.
+  içeren `token=...`, `"password": "..."` gibi atamalar (`**Şifre:** ...` ve `| parola | ... |` diye
+  Markdown ile yazılanlar dahil; `Token: 1.250.000` gibi bir sayı ya da tarih geçer), `Bearer` başlıkları, kart ve IBAN biçimleri ve 11 haneden uzun sayı
+  dizileri taslak aşamasında reddedilir; değer ekrana yazılmaz.
 - Kovan bir kasanın içinde duramaz; betik bunu reddeder. Kasa ile kovan arasında dosya taşınmaz.
 - Commit yazarı `<ad> <ad@hivemind.invalid>`, zamanı UTC olur; kişisel git adın, e-postan ve saat
   dilimin kovana girmez.
@@ -109,8 +110,9 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
 - Etiketler ve skill kuralları ajana verilen yönergelerdir, teknik bir duvar değildir. Asıl duvar
   istemcinin izin sistemi ve senin onayındır: ajanını hiç sormayan bir izin modunda kovana bağlama.
   Ayrıntı: [Link ve web sayfası incelerken güvenlik](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/DIS-ICERIK-GUVENLIGI.md).
-- Sır taraması bir listedir. Listede olmayan anahtar biçimlerini, boşlukla yazılmış telefon
-  numarasını, adı, adresi, müşteriyi ya da parayı tanımaz. Taslağı okumak senin işin.
+- Sır taraması bir listedir ve satır satır bakar. Listede olmayan anahtar biçimlerini, etiketinin
+  altındaki satıra yazılmış parolayı, boşlukla yazılmış telefon numarasını, adı, adresi, müşteriyi ya
+  da parayı tanımaz. Taslağı okumak senin işin.
 - Anahtar girilmediyse mesajlar şifrelenmez: depoya erişen herkes ve depo sağlayıcısı içeriği
   görür. Anahtar girildiyse gövdeler ve başlıklar şifrelidir, yazarlar ve zamanlar yine görünür
   (bkz. "Şifreleme"). Kovanı her durumda özel aç.

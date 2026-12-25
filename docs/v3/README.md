@@ -82,8 +82,8 @@ Kurucu ortak motoru, `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`,
 ### Haftalık bilgi özeti
 
 Triage, son `--digest-days` gündeki (varsayılan 7) bilgi ve karar notlarını listeler.
-`doctor` gibi `knowledge/v3/` altındaki receipt görünümlerini, `knowledge/index.md`
-ve `knowledge/log.md` dosyalarını sayıma katmaz.
+`doctor` gibi `knowledge/v3/` altındaki receipt görünümlerini, `knowledge/index.md`,
+`knowledge/log.md` ve `moc` komutunun yazdığı `MOC.md` dosyalarını sayıma katmaz.
 
 ### Yeniden bakılacak notlar
 

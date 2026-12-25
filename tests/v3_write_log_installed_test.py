@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -448,6 +449,38 @@ class InstalledWriteLogTest(unittest.TestCase):
             tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual(tables, {'log_binding', 'receipt_write_context'})
         self.assertEqual(self.json('session-writes', '--session', 'only-a-receipt')['log'], 'absent')
+
+    def test_a_note_in_a_folder_named_by_finder_is_observed_and_proven_by_its_typed_name(self):
+        # Finder stores ç as c + cedilla (NFD); a client and an agent type the composed letter (NFC).
+        self.create('notes/duz.md', 'plain name', session='plain-s')
+        stored, typed = (unicodedata.normalize(form, 'notes/Bahçe Düzeni/Sulama.md') for form in ('NFD', 'NFC'))
+        (self.vault / stored).parent.mkdir()
+        (self.vault / stored).write_bytes(b'# Sulama\n')
+        if not (self.vault / typed).exists():
+            self.skipTest('on this volume the two forms are different names')
+        self.cli('sync')
+
+        def edit(session, source):
+            (self.vault / source).write_bytes(b'# Sulama\n' + session.encode() + b'\n')
+            self.assertEqual(self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': session, 'cwd': str(self.vault),
+                                                'tool_name': 'Edit', 'tool_input': {'file_path': str(self.vault / source)}}).returncode, 0)
+            self.assertEqual(self.hook('--drain-queue').returncode, 0)
+
+        for number, (path, ref) in enumerate(((typed, typed), (stored, typed), (typed, stored))):
+            session = f'editor-{number}'
+            with self.subTest(path=ascii(path), ref=ascii(ref)):
+                edit(session, path)
+                writes = self.json('session-writes', '--session', session)['writes']
+                self.assertEqual([(row['source'], row['kind']) for row in writes], [(stored, 'editor')])
+                evidence = self.receipt(session, [ref], session)['evidence']
+                self.assertEqual((evidence['status'], evidence['refs']), ('partial', {ref: 'observed'}))
+        # The CLI writes by the typed name too; one such ref no longer hides the evidence of the other.
+        current = hashlib.sha256((self.vault / stored).read_bytes()).hexdigest()
+        self.cli('note-edit', '--file', '-', session='plain-s',
+                 request={'source': typed, 'expected_sha256': current, 'edits': [{'old': '# Sulama', 'new': '# Damla sulama'}]})
+        evidence = self.receipt('both', ['notes/duz.md', typed], 'plain-s')['evidence']
+        self.assertEqual((evidence['status'], evidence['refs']),
+                         ('verified', {'notes/duz.md': 'written', typed: 'written'}))
 
     def test_a_case_variant_editor_path_is_no_observation_rather_than_a_wrong_one(self):
         self.create('notes/İş Planı.md', 'plan body')

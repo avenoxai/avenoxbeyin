@@ -482,6 +482,50 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             self.engine.note_create('Projects/Kitchen/Kurallar.md', 'Rules.\n', {})['status'], 'succeeded')
         self.assertEqual(self.engine.note_create('Work/Notes/a.md', 'Note.\n', {})['status'], 'succeeded')
 
+    def test_note_create_uses_the_stored_spelling_of_a_notes_or_knowledge_folder(self):
+        # On macOS and Windows the note used to land in the existing folder and then be reported missing.
+        for stored in ('knowledge/kavramlar', 'Notes/Saglik'):
+            (self.vault / stored).mkdir(parents=True)
+            (self.vault / stored / 'first.md').write_text('First note.\n', encoding='utf-8', newline='\n')
+        if not (self.vault / 'knowledge/KAVRAMLAR').exists():
+            self.skipTest('case-sensitive volume')
+        self.engine.sync()
+        before = sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*.md'))
+        cases = (('knowledge/Kavramlar/faiz.md', 'knowledge/kavramlar/faiz.md'),
+                 ('notes/saglik/ilac.md', 'Notes/Saglik/ilac.md'))
+        for index, (source, stored) in enumerate(cases):
+            with self.subTest(source=source):
+                key = 'case-%d' % index
+                created = self.engine.note_create(source, 'Compound interest.\n', {}, idempotency_key=key)
+                self.assertEqual((created['status'], created['source']), ('succeeded', stored))
+                self.assertEqual(self.indexed_record(stored)['source'], stored)
+                for retry in (source, stored):
+                    replay = self.engine.note_create(retry, 'Compound interest.\n', {}, idempotency_key=key)
+                    self.assertEqual((replay['source'], replay['sha256']), (stored, created['sha256']))
+                with self.assertRaisesRegex(ValueError, 'source exists'):
+                    self.engine.note_create(source, 'Second body.\n', {})
+        after = sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*.md'))
+        self.assertEqual(after, sorted(before + [stored for _, stored in cases]))
+        self.assert_no_journal()
+
+    def test_note_create_never_opens_a_second_folder_for_a_registered_one(self):
+        # On a disk that keeps letter case apart (the Linux default) another case is another folder.
+        for index, stored in enumerate(('Notes/Proje', 'knowledge/Kavram')):
+            (self.vault / stored).mkdir(parents=True)
+            workspaces.create_workspace(self.vault, 'work-%d' % index, note_roots=[stored])
+        if (self.vault / 'Notes/PROJE').exists():
+            self.skipTest('case-insensitive volume')
+        for stored, typed in (('Notes/Proje', 'Notes/proje'), ('knowledge/Kavram', 'knowledge/kavram')):
+            with self.subTest(typed=typed):
+                with self.assertRaisesRegex(ValueError, stored + "' already exists with another spelling"):
+                    self.engine.note_create(typed + '/k2.md', 'Second folder.\n', {})
+                self.assertFalse((self.vault / typed).exists())
+                self.assertEqual(self.engine.note_create(stored + '/k2.md', 'Note.\n', {})['source'], stored + '/k2.md')
+        # A folder nobody registered keeps its own rules: two spellings are two folders here.
+        (self.vault / 'knowledge/Serbest').mkdir()
+        self.assertEqual(self.engine.note_create('knowledge/serbest/a.md', 'Note.\n', {})['status'], 'succeeded')
+        self.assert_no_journal()
+
     def test_note_create_refuses_symlinked_target_file(self):
         (self.vault / 'projects' / 'kitchen').mkdir(parents=True)
         outside = self.root / 'outside.md'

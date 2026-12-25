@@ -5,7 +5,7 @@ switch and counters stay in state; only an explicit write creates a searchable
 source. Unknown turn origins are deliberately silent. Older Claude Code transcripts are read only
 by the separate, explicitly invoked backfill (beyin_v3_chat_backfill), never from a hook.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 import errno
 import hashlib
@@ -16,12 +16,20 @@ import re
 import stat
 import time
 
+try:
+    from beyin_v3_files import about
+except ImportError:  # not beside this module: an interrupted update
+    about = nullcontext
+
 SETTINGS = 'chat-trace.json'
 SESSIONS = 'chat-trace-sessions'
 MAX_PARAGRAPH = 450
 MAX_NOTE_BYTES = 256_000
 ANTIGRAVITY_META_LIMIT = 65_536
 WRITER_WAIT = 15  # seconds an explicit write waits for another session's write
+# (originator, source) in the session metadata of the interactive Codex terminal. The TUI names itself codex-tui
+# (read in the 0.163.0 and 0.177.0 sources); its source is vscode when it runs through the shared app-server.
+CODEX_TERMINAL = (('codex_cli_rs', 'cli'), ('codex-tui', 'cli'), ('codex-tui', 'vscode'))
 
 
 def _read(path, limit=4096):
@@ -48,13 +56,21 @@ def settings(state):
         return {'enabled': False, 'valid': False}
 
 
+def require_enabled(state, message):
+    current = settings(state)
+    if not current['enabled']:
+        with nullcontext() if current['valid'] else about(Path(state) / SETTINGS):  # off, or damaged
+            raise ValueError(message)
+
+
 def configure(state, enabled):
     from beyin_v3_notes import _unlinked
     from beyin_v3_sync import atomic
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    _unlinked(state / SETTINGS)
-    atomic(state / SETTINGS, json.dumps({'schema': 1, 'enabled': bool(enabled)}) + '\n')
+    with about(state / SETTINGS):
+        _unlinked(state / SETTINGS)
+        atomic(state / SETTINGS, json.dumps({'schema': 1, 'enabled': bool(enabled)}) + '\n')
     return settings(state)
 
 
@@ -136,6 +152,33 @@ def _antigravity_human_transcript(value):
         return False
 
 
+def codex_meta(payload):
+    """The session metadata of the file Codex names in this payload; {} when missing, unreadable or another session's.
+
+    Codex 0.163.0 does not include originator in UserPromptSubmit JSON. Read only
+    the bounded first metadata line; no message body or transcript is retained.
+    """
+    try:
+        from beyin_v3_notes import _unlinked
+        raw = payload.get('transcript_path')
+        if not isinstance(raw, str) or not Path(raw).is_absolute() or not raw.endswith('.jsonl'):
+            return {}
+        path = Path(raw)
+        _unlinked(path)
+        if not stat.S_ISREG(path.stat().st_mode):
+            return {}
+        with path.open('rb') as source:
+            line = source.readline(65_537)
+        if len(line) > 65_536:
+            return {}
+        record = json.loads(line)
+        meta = record.get('payload', {})
+        return meta if (record.get('type') == 'session_meta' and isinstance(meta, dict)
+                        and meta.get('id') == payload.get('session_id')) else {}
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return {}
+
+
 def human_turn(harness, payload):
     """Conservative pilot policy; these signals are not a client-wide identity API."""
     if not _human_content(payload):
@@ -155,28 +198,8 @@ def human_turn(harness, payload):
         return _antigravity_human_transcript(payload.get('transcriptPath'))
     if harness != 'codex' or payload.get('originator') == 'codex_exec' or payload.get('agent_id'):
         return False
-    # Codex 0.163.0 does not include originator in UserPromptSubmit JSON. Read only
-    # the bounded first metadata line; no message body or transcript is retained.
-    try:
-        from beyin_v3_notes import _unlinked
-        raw = payload.get('transcript_path')
-        if not isinstance(raw, str) or not Path(raw).is_absolute() or not raw.endswith('.jsonl'):
-            return False
-        path = Path(raw)
-        _unlinked(path)
-        if not stat.S_ISREG(path.stat().st_mode):
-            return False
-        with path.open('rb') as source:
-            line = source.readline(65_537)
-        if len(line) > 65_536:
-            return False
-        record = json.loads(line)
-        meta = record.get('payload', {})
-        return (record.get('type') == 'session_meta' and isinstance(meta, dict)
-                and meta.get('id') == payload.get('session_id')
-                and meta.get('originator') == 'codex_cli_rs' and meta.get('source') == 'cli')
-    except (OSError, ValueError, AttributeError):
-        return False
+    meta = codex_meta(payload)
+    return (meta.get('originator'), meta.get('source')) in CODEX_TERMINAL
 
 
 @contextmanager
@@ -223,7 +246,8 @@ def _marker(folder, harness, session, now):
         raise ValueError('use the 24-character Receipt session value and its harness')
     path = folder / (harness + '-' + session + '.json')
     try:
-        value = _read(path)
+        with about(path):
+            value = _read(path)
         if (not isinstance(value, dict) or value.get('schema') != 1
                 or any(type(value.get(k)) is not int or not 0 <= value[k] <= 1_000_000
                        for k in ('turns', 'covered', 'notices', 'next_due'))
@@ -232,7 +256,8 @@ def _marker(folder, harness, session, now):
                 or not 0 <= value['since'] <= now
                 or type(value.get('suppressed')) is not bool
                 or not isinstance(value.get('last_event'), str)):
-            raise ValueError('invalid chat trace counter; remove this session marker to reset')
+            with about(path):
+                raise ValueError('invalid chat trace counter; remove this session marker to reset')
     except FileNotFoundError:
         value = {'schema': 1, 'turns': 0, 'covered': 0, 'notices': 0, 'next_due': 2,
                  'since': now, 'suppressed': False, 'last_event': ''}
@@ -332,8 +357,7 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
     ledger entry and the note can never be separated by another process taking the lock between them.
     A unified checkpoint pins its original journal date across retries using a content key.
     """
-    if not settings(state)['enabled']:
-        raise ValueError('chat trace is off; explicitly enable it before writing')
+    require_enabled(state, 'chat trace is off; explicitly enable it before writing')
     if not isinstance(text, str) or len(text) > 4096 or not text.strip():
         raise ValueError('supply a short nonempty summary, never a transcript')
     current = datetime.now().astimezone().date()

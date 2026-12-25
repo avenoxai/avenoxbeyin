@@ -9,7 +9,6 @@ import sys
 import time
 from collections import Counter
 from contextlib import closing
-from datetime import timedelta
 from pathlib import Path
 
 from trial import VERSION, WEEK, interval_seconds, slot_key, db, get, local

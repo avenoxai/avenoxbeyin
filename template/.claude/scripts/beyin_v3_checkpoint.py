@@ -7,20 +7,26 @@ Standard library only.
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import re
 import stat
-import unicodedata
 from pathlib import Path
+import unicodedata
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, item_line_fence, thread_section
-from beyin_v3_compact import (ITEM, LINE, _archive_history, _close_fence, _open_fence, archive_directory, blocks,
-                              compact as companion_compact)
+from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _close_fence, _open_fence, archive_directory,
+                              blocks, compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
 import beyin_v3_chat_trace
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
@@ -41,7 +47,7 @@ def goal_setting(state, setting=None):
         except FileExistsError:
             pass
     if setting == 'off':
-        path.unlink(missing_ok=True)
+        remove_file(path)
     try:
         entry = path.lstat()
     except FileNotFoundError:
@@ -213,11 +219,12 @@ def _line_headings(content, level):
 
 def _left_open(text):
     """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
-    opened, in_item = None, item_line_fence()
-    for line in text.splitlines():
+    opened, lines = None, text.splitlines()
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
         mark = FENCE.match(line)
         if not opened:
-            opened = None if in_item(line) else mark
+            opened = None if in_item(index) else mark
         elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
             opened = None
     return opened[0] if opened else ""
@@ -286,7 +293,9 @@ def _prepare_card(content, card, session, now):
     if span := _card_span(content, owner, session):
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
-        return content[:span[0]] + card_text + content[span[1]:], owner, marker, end, "replace"
+        live = content[span[0]:span[1]]
+        kept = _edited_card(live[:live.rindex(end)], session, owner, (span[2], revision), newline)
+        return content[:span[0]] + card_text + kept + content[span[1]:], owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     starts = _line_headings(content, 2)
     start = starts[0] if starts else len(content)
@@ -295,6 +304,24 @@ def _prepare_card(content, card, session, now):
         preamble += newline if preamble.endswith(newline) else newline * 2
     updated = preamble + card_text + (newline + content[start:] if starts else "")
     return updated, owner, marker, end, "prepend"
+
+
+def _edited_card(card, session, owner, revisions, newline):
+    """The live card (up to its end mark) to keep when a person edited it, or '' when nobody did.
+
+    Its mark holds the hash of the text the agent wrote. A card that no longer matches also holds a
+    person's words, so it stays below its replacement under a mark of its own, which no session owns."""
+    heading, _, body = card.partition("\n")
+    label = re.match(r"## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · (.*) · \S+ <!-- beyin-checkpoint:", heading)
+    live = _step_key(session, "card", label[1] if label else heading,
+                     body.replace("\r\n", "\n").replace("\r", "\n").strip())
+    if live in revisions:
+        return ""
+    if fence := _left_open(card):  # a code block typed without its end would take the cards below as well
+        card += fence + newline
+    kept = re.sub(rf"beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->\r?\n",
+                  lambda _: f"beyin-checkpoint:{live}:{live} -->{newline}{REPLACED_CARD}{newline}", card, count=1)
+    return newline + kept + f"<!-- /beyin-checkpoint:{live} -->" + newline
 
 
 def _leads_file(content, owner):
@@ -411,12 +438,19 @@ def _heading_line(content, starts, heading):
         (line for line in lines if unicodedata.normalize("NFC", line) == same), asked)
 
 
+def _keeps_lines(old, new):
+    """True when new holds every line of old in the same order: the edit only added lines between them."""
+    rest = iter(new.split("\n"))
+    return all(line in rest for line in old.split("\n"))
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
     applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$",
                              content, re.MULTILINE))
     markers = []
+    original, not_written = content, []
     replayed = False
     placed = {}  # topic -> the step this call wrote last, so its steps keep their order
     for item in threads:
@@ -425,16 +459,33 @@ def _prepare_threads(content, threads, session):
             old = old.replace("\r\n", "\n").replace("\r", "\n")
             new = new.replace("\r\n", "\n").replace("\r", "\n")
             key = _step_key(session, "thread-replace", old, new)
-            if key in applied:
+            anchor, result = old.replace("\n", newline), new.replace("\n", newline)
+            # The mark says this session made this edit once. The same request is a retry while its
+            # result is in the file; with the old text back and the result gone it is a new edit. That needs
+            # the topic's heading in the old text: without it the text may be another topic's by now.
+            # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
+            adds = old in new or _keeps_lines(old, new)
+            if key in applied and (adds or content.count(anchor) != 1 or result in content
+                                   or not re.search(r"^### ", old, re.MULTILINE)):
                 replayed = True
+                # Like a next step below: what is not in the file is named, unless this very request changed it.
+                others = [(other.get("old") or "", other.get("new") or "") for other in threads if other is not item]
+                if adds:
+                    named = any(line.strip() and line not in old.split("\n") and line not in content
+                                and not any(line in text for text, _ in others) for line in new.split("\n"))
+                elif result not in content:
+                    named = not any(text and (text in new or new in text) for text, _ in others)
+                else:  # the old text is back, but the result stands elsewhere: a retry cannot be told apart
+                    named = anchor in content and not any(old in text for _, text in others)
+                if named:
+                    not_written.append(new)
                 continue
             if old == new:
                 continue
-            anchor = old.replace("\n", newline)
             start = content.find(anchor)
             if start < 0 or content.find(anchor, start + 1) >= 0:
                 raise NoteConflict("Threads edit anchor must occur exactly once")
-            content = content.replace(anchor, new.replace("\n", newline), 1)
+            content = content.replace(anchor, result, 1)
         else:
             heading = (item.get("heading") or "").strip()
             next_step = (item.get("next_step") or "").strip()
@@ -443,12 +494,19 @@ def _prepare_threads(content, threads, session):
             if heading.splitlines() != [heading] or next_step.splitlines() != [next_step]:
                 raise ValueError("Threads heading and next step must each be one line")
             key = _step_key(session, "thread-next-step", heading, next_step)
-            if key in applied:
-                replayed = True
-                continue
             starts = _line_headings(content, 3)
             pattern = re.compile(re.escape(_heading_line(content, starts, heading)) + r"[ \t]*(?:\r?\n|\Z)")
             matches = [match for start in starts if (match := pattern.match(content, start))]
+            if key in applied:
+                replayed = True
+                # A step that was done and removed, or reworded since, is not added back. The caller
+                # hears of it, unless this very request reworded it. The same step may stand in another topic.
+                topic = "".join(content[match.end():min((pos for pos in starts if pos >= match.end()), default=None)]
+                                for match in matches) if matches else content
+                if (f"- {next_step}" not in topic.splitlines()
+                        and not any(next_step in (other.get("old") or "") for other in threads)):
+                    not_written.append(next_step)
+                continue
             if len(matches) > 1:
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
@@ -513,11 +571,12 @@ def _prepare_threads(content, threads, session):
                     separator = "" if not content or content.endswith(newline * 2) else (
                         newline if content.endswith(newline) else newline * 2)
                     content += separator + block
-        applied.add(key)
-        markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
+        if key not in applied:
+            applied.add(key)
+            markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
 
     if not markers:
-        return None, replayed
+        return None if content == original else content, replayed, not_written
     # Commit the keys and their edits together. A crash after replacement can be
     # recognized without a second file or a state directory shared across clients.
     # Keep the keys in the preamble so archiving a closed thread cannot move them.
@@ -529,7 +588,7 @@ def _prepare_threads(content, threads, session):
     elif body.startswith("\ufeff"):
         start += 1
     content = content[:start] + newline.join(markers) + newline + content[start:]
-    return content, replayed
+    return content, replayed, not_written
 
 
 def _changed_topics(content, threads):
@@ -556,11 +615,11 @@ def _update_threads(sync, source, threads, session, seen):
     previous = note_read(sync, source)
     content = previous["content"] or ""
     seen.append(_changed_topics(content, threads))
-    updated, replayed = _prepare_threads(content, threads, session)
+    updated, replayed, not_written = _prepare_threads(content, threads, session)
     if updated is None:
-        return _confirm_replayed_note(sync, source, previous) if replayed else "unchanged"
+        return _confirm_replayed_note(sync, source, previous) if replayed else "unchanged", not_written
     _unchanged_since(seen, "The topic in Threads that this step changes")
-    return _update_note(sync, source, previous, updated)
+    return _update_note(sync, source, previous, updated), not_written
 
 
 def _learning_source(sync, source):
@@ -614,6 +673,71 @@ def _empty_step(name, data):
     if name == "learn":
         return not any(given(item, "candidate") for item in data)
     return not any((item.get("old") and item.get("new")) or given(item, "heading", "next_step") for item in data)
+
+
+def _cited_sources(request):
+    """The vault paths the request names: the receipt's refs and the source of each learning."""
+    receipt, learn = request.get("receipt"), request.get("learn")
+    refs = receipt.get("refs") if isinstance(receipt, dict) else None
+    named = [*(refs if isinstance(refs, list) else ()),
+             *(item.get("source") for item in (learn if isinstance(learn, list) else ()) if isinstance(item, dict))]
+    return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
+
+
+def _ref_paths(vault, ref):
+    """The files a reference can mean. Its receipt step takes the exact path only, but the card is plain
+    text, so `[[notes/x]]`, `notes/x.md#heading` and another Unicode form of the name count here too."""
+    link = re.fullmatch(r"!?\[\[([^\]|#]+)[^\]]*\]\]", ref)
+    plain = link[1].strip() if link else ref
+    names = [plain, plain.partition("#")[0].strip()]
+    names += [name + ".md" for name in names if name and not name.casefold().endswith(".md")]
+    names = [unicodedata.normalize(form, name) for name in names if name for form in ("NFC", "NFD")]
+    found = [vault / name for name in dict.fromkeys(names) if (vault / name).is_file()]
+    if not found and link and "/" not in plain:  # Obsidian's short link: the name alone, in any folder
+        wanted = {unicodedata.normalize("NFC", name).casefold() for name in names}
+        for folder, folders, files in os.walk(vault):
+            folders[:] = [name for name in folders if not name.startswith(".")]
+            found += [Path(folder) / name for name in files if unicodedata.normalize("NFC", name).casefold() in wanted]
+    return [vault / ref, *found]
+
+
+def _withheld_refs(vault, state, refs):
+    """The sources whose receipt stays withheld for privacy: a note the header keeps private or may
+    want to, and anything in a sensitive folder or one the user keeps out of the index."""
+    if not refs:
+        return []
+    from beyin_v3_hygiene import sensitive_source
+    from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
+    from beyin_v3_source_paths import EXCLUDED_DIRS
+    from beyin_v3_sync import raw_header_hides
+    names, report = exclusions(state, vault)
+    names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+    withheld = []
+    for ref in refs:
+        try:
+            paths = _ref_paths(vault, ref)
+        except (OSError, ValueError):
+            continue
+        for path in paths:
+            try:
+                path = path.resolve()
+                source = path.relative_to(vault).as_posix()
+                hidden = sensitive_source(source) or path_excluded(source, names, root_names)
+                if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
+                    hidden = raw_header_hides(path.read_bytes())
+            except (OSError, ValueError):  # missing, or outside the vault: its own step says so
+                continue
+            if hidden:
+                withheld.append(ref)
+                break
+    return withheld
+
+
+def _private_text(kind, refs, seen="opens in every session"):
+    return {"status": "needs_attention", "refs": refs, "message": (
+        f"The {kind} was not written: this request cites a private or excluded note, and the {kind} is "
+        f"plain text that {seen}. Take what that note says out of the {kind}, then send the {kind} "
+        "again in a request that does not cite it.")}
 
 
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
@@ -670,10 +794,16 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     request = {name: value for name, value in request.items() if name not in empty}
     requested = any(request.get(name) for name in (*_STEP_NEEDS, "receipt", "chat_trace"))
 
+    # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
+    # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
+    private_refs = (_withheld_refs(vault, state, _cited_sources(request))
+                    if request.get("card") or request.get("threads") or request.get("chat_trace") else [])
+
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
     preview_overrides = {}
     previous_card_archived = False
+    not_written = []
 
     # 1. Last-Session card update
     card_data = request.get("card")
@@ -695,7 +825,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
         lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
         card_data = dict(card_data, body='\n'.join(lines) + '\n' + (card_data.get('body') or ''))
-    if card_data:
+    if card_data and private_refs:
+        steps["card"] = _private_text("card", private_refs)
+    elif card_data:
         if dry_run:
             steps["card"] = "planned"
             if companion_dir is not None:
@@ -724,17 +856,25 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     protected_owners.add(written_owner)
             except Exception as exc:
                 steps["card"] = {"status": "error", "message": str(exc)}
+                # The filter reads the whole file. A clean card must not be blamed for what is in there already.
+                if str(exc).startswith("secret_filter rejected") and not sync._protect(
+                        f"{card_data.get('label') or card_data.get('title')}\n{card_data.get('body')}")[1]:
+                    steps["card"] = {"status": "needs_attention", "message": (
+                        "The card was not written: Last-Session.md already holds a password or key, and this file "
+                        "opens in every session. Ask the user to take it out of that file, then send the same card again.")}
 
     # 2. Threads update
     threads_data = request.get("threads")
-    if threads_data:
+    if threads_data and private_refs:
+        steps["threads"] = _private_text("next step", private_refs)
+    elif threads_data:
         if dry_run:
             steps["threads"] = "planned"
             if companion_dir is not None:
                 try:
                     threads_path = companion_dir / "Threads.md"
                     content = _read_plain_note(threads_path, vault)
-                    updated, _ = _prepare_threads(content, threads_data, session)
+                    updated, _, not_written = _prepare_threads(content, threads_data, session)
                     if updated is not None and updated != content:
                         preview_overrides["Threads.md"] = updated
                 except HiddenThread as exc:
@@ -744,7 +884,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         else:
             try:
                 threads_rel = (companion_dir / "Threads.md").relative_to(vault).as_posix()
-                steps["threads"] = _fresh_read(_update_threads, sync, threads_rel, threads_data, session)
+                steps["threads"], not_written = _fresh_read(_update_threads, sync, threads_rel, threads_data, session)
             except HiddenThread as exc:
                 steps["threads"] = _hidden_thread(exc)
             except Exception as exc:
@@ -852,7 +992,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # 6. Chat trace
     chat_trace_data = request.get("chat_trace")
-    if chat_trace_data:
+    if chat_trace_data and private_refs:
+        steps["chat_trace"] = _private_text("chat trace", private_refs, "every search can find")
+    elif chat_trace_data:
         if dry_run:
             steps["chat_trace"] = "planned"
         else:
@@ -885,6 +1027,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         response["message"] = "Nothing of this session was saved: give a card, threads, learn, receipt or chat_trace."
     if previous_card_archived:
         response["previous_card_archived"] = True
+    if not_written:
+        response["threads_not_written"] = not_written
     if review is not None:
         response["goal"] = review
     if evidence is not None:

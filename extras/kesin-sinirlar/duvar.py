@@ -26,7 +26,8 @@ GUARDS = {
 }
 ISARET = re.compile(r'<!--[ \t]*beyin-guard:([^<>]*)-->')
 # Satır başındaki ```kod``` satır içi koddur: backtick çitin devamında backtick bulunmaz (#1713).
-CIT = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)')
+# Çit liste işaretinin satırında açılabilir (1. ```bash), orada kapanmaz. ~~~eski~~~ üstü çizili yazıdır.
+CIT = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(`{3,}(?=[^`]*$)|~{3,}(?!~|.*~~))(.*)')
 KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat .cmd .go .rs .java .kt .c .cc .cpp '
                 '.h .hpp .cs .rb .php .lua .swift .ipynb'.split())
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
@@ -52,17 +53,26 @@ YAMA_YOLU = re.compile(r'^\*\*\* (?:Add File|Update File|Move to):(?!.*\n\*\*\* 
 
 
 def isaretler(metin):
-    """(satır no, ad) listesi. Kod bloğundaki örnekler sayılmaz."""
-    sonuc, blok = [], ''
+    """(satır no, ad) listesi. Kod bloğundaki örnekler sayılmaz; kapanmamış blok hiçbir işareti gizlemez."""
+    sonuc, blok, girinti, bekleyen = [], '', 0, []
     for no, satir in enumerate(metin.splitlines(), 1):
         cit = CIT.match(satir)
-        if cit and not blok:
-            blok = cit.group(1)
-        elif cit and cit.group(1).startswith(blok) and not cit.group(2).strip():  # en az açılış kadar uzun
-            blok = ''
-        elif not blok:
-            sonuc += [(no, ad.strip()) for ad in ISARET.findall(satir)]
-    return sonuc
+        adlar = [(no, ad.strip()) for ad in ISARET.findall(satir)]
+        if blok and satir.lstrip().startswith(blok) and not satir.strip().strip(blok[0]):  # en az açılış kadar uzun
+            blok, bekleyen = '', []
+            continue
+        dolu = satir.expandtabs(4)
+        if blok and dolu.strip() and len(dolu) - len(dolu.lstrip()) < girinti:  # liste maddesi bitti, blok da
+            sonuc += bekleyen
+            blok, bekleyen = '', []
+        if blok:
+            bekleyen += adlar
+        elif cit:
+            blok = cit.group(2)
+            girinti = len(cit.group(1).expandtabs(4)) if cit.group(1).strip() else 0
+        else:
+            sonuc += adlar
+    return sonuc + bekleyen
 
 
 def kural_metni(yol):
@@ -80,6 +90,7 @@ def parcala(komut, powershell=False):
     kacis = '`' if powershell else '\\'
     blok = powershell and powershell != 'cmd'  # cmd'de süslü parantez sözcüğün parçasıdır: HEAD@{1}
     olaylar, sozcukler, sozcuk, tirnak, yaz = [], [], None, None, False
+    dis, desen = [], 0  # açık parantezlerin kapanışı ve dıştaki komutun durumu; açık case sayısı
     i, n = 0, len(komut)
 
     def bitir_sozcuk():
@@ -93,12 +104,19 @@ def parcala(komut, powershell=False):
         sozcuk = None
 
     def bitir_komut():
-        nonlocal sozcukler, yaz
+        nonlocal sozcukler, yaz, desen
         bitir_sozcuk()
         yaz = False
         if sozcukler:
             olaylar.append(('komut', sozcukler))
+            ilk = soy(sozcukler)[:1]
+            desen = max(0, desen + (ilk == ['case']) - (ilk == ['esac']))
         sozcukler = []
+
+    def disa_don():
+        nonlocal sozcukler, sozcuk, yaz, desen
+        olaylar.append((')',))
+        _, sozcukler, sozcuk, yaz, desen = dis.pop()
 
     while i < n:
         h = komut[i]
@@ -135,21 +153,33 @@ def parcala(komut, powershell=False):
                 yaz = True
         elif h == '&' and i + 1 < n and komut[i + 1] == '>':  # &> dosya
             bitir_sozcuk()
-        elif h in '()':
-            if h == '(' and sozcuk == '$':
-                sozcuk = None
+        elif h == '(' or (h == '`' and not powershell and not (dis and dis[-1][0] == h)):
+            # $(...) ve `...` dıştaki komutun sözcüğüdür, komut kapanıştan sonra sürer: git push origin $(...) --force.
+            # PowerShell'de argüman $ olmadan da yazılır: git push origin (git branch --show-current) --force
+            if h == '`' or (sozcuk or '').endswith('$') or powershell and 'git' in map(program, soy(sozcukler[:9], powershell)[:1]):
+                sozcuk = (sozcuk or '').removesuffix('$') + '$'
+            else:
+                bitir_komut()
+            olaylar.append(('(',))
+            dis.append((')' if h == '(' else h, sozcukler, sozcuk, yaz, desen))
+            sozcukler, sozcuk, yaz, desen = [], None, False, 0
+        elif h == ')' or (h == '`' and not powershell):
             bitir_komut()
-            olaylar.append((h,))
+            if dis and dis[-1][0] == h and not (desen and h == ')'):  # case içindeki 'desen)' bir şey kapatmaz
+                disa_don()
         elif blok and h == '{' and (sozcuk or '').endswith('$') and '}' in komut[i:]:  # ${ad} değişkendir
             son = komut.index('}', i)
             sozcuk += komut[i:son + 1]
             i = son
-        elif h in ';|&\n' or (h == '`' and not powershell) or (blok and h in '{}'):  # try {git push -f}
+        elif h in ';|&\n' or (blok and h in '{}'):  # try {git push -f}
             bitir_komut()
         else:
             sozcuk = (sozcuk or '') + h
         i += 1
     bitir_komut()
+    while dis:  # kapanmayan $( dıştaki komutu yutmasın
+        disa_don()
+        bitir_komut()
     return olaylar
 
 
@@ -158,8 +188,8 @@ def program(sozcuk):
 
 
 def soy(sozcukler, powershell=False):
-    """Baştaki değişken atamalarını ve sudo, env, then gibi sarmalayıcıları atar."""
-    if powershell and sozcukler[0][:1] in ('$', '['):  # $x = git push, [string[]]$x+=git push, $a, $b = git push
+    """Baştaki değişken atamalarını, sudo, env, then gibi sarmalayıcıları ve env $(cat .env) git ... içindeki $(...)'ı atar."""
+    if powershell and sozcukler and sozcukler[0][:1] in ('$', '['):  # $x = git push, [string[]]$x+=git push, $a, $b = git push
         k = next((k for k, s in enumerate(sozcukler) if '=' in s), None)
         if k is not None:
             deger = sozcukler[k].split('=', 1)[1]
@@ -171,7 +201,7 @@ def soy(sozcukler, powershell=False):
             sarmal = program(sozcuk)
         elif sarmal and sozcuk.startswith('-'):
             i += sozcuk in SARMAL[sarmal].split()
-        elif not (re.match(r'\w+=', sozcuk) or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
+        elif not (re.match(r'\w+=', sozcuk) or not sozcuk.strip('$') or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
             break
         i += 1
     return sozcukler[i:]
@@ -372,8 +402,29 @@ def karar(olay, acik, kasa, serbest=(), powershell=False):
     return None
 
 
+class DosyaHatasi(Exception):
+    pass
+
+
+def kurallari_oku(yol):
+    try:
+        return kural_metni(yol)
+    except OSError as hata:
+        if os.path.islink(yol) and not os.path.exists(yol):
+            neden = 'olmayan bir dosyaya bağlantı. Bağlantıyı düzelt.'
+        elif os.path.isdir(yol):
+            neden = 'bir dosya değil, klasör. --kurallar ile Kurallar.md dosyasının yolunu ver.'
+        elif isinstance(hata, FileNotFoundError):
+            neden = 'bulunamadı. --kurallar yolunu düzelt.'
+        elif isinstance(hata, PermissionError):
+            neden = 'için okuma izni yok. Dosyanın iznini düzelt.'
+        else:
+            neden = f'okunamadı ({type(hata).__name__}). Diski ve yolu denetle.'
+        raise DosyaHatasi(f'{yol} {neden}') from None
+
+
 def kanca(args):
-    acik = {ad for _, ad in isaretler(kural_metni(args.kurallar))} & GUARDS.keys()
+    acik = {ad for _, ad in isaretler(kurallari_oku(args.kurallar))} & GUARDS.keys()
     if 'no-code-in-vault' in acik and not args.kasa:
         raise ValueError('no-code-in-vault için --kasa gerekli')
     neden = karar(json.loads(sys.stdin.buffer.read().decode('utf-8-sig')), acik, args.kasa, args.serbest,
@@ -390,7 +441,7 @@ def kanca(args):
 
 
 def durum(args):
-    bulunan = isaretler(kural_metni(args.kurallar))
+    bulunan = isaretler(kurallari_oku(args.kurallar))
     for ad, aciklama in GUARDS.items():
         satirlar = ', '.join(str(no) for no, a in bulunan if a == ad)
         print(f'{ad}: ' + (f'işaretli (satır {satirlar})' if satirlar else 'işaret yok, yalnız metin') + f' - {aciklama}')
@@ -422,6 +473,9 @@ def main(argv=None):
         return args.islev(args)
     except SystemExit as cikis:  # argparse hatası 2 döner; Claude Code bunu engel sayardı
         return 1 if cikis.code else 0
+    except DosyaHatasi as hata:
+        print(f'kesin-sinirlar: denetlenemedi. {hata}', file=sys.stderr)
+        return 1
     except Exception as hata:
         print(f'kesin-sinirlar: denetlenemedi ({type(hata).__name__}: {hata})', file=sys.stderr)
         return 1

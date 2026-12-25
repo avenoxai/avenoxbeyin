@@ -79,6 +79,7 @@ alan öbür kaynaklara geri döner.
 Konu ve devir kartı sınırları bulunurken kod çiti yalnız aynı işaretle, en az açılış
 uzunluğunda ve ardından yalnız boşluk varsa kapanır. İşaretten sonra örnek metin bulunan
 satır çiti kapatmaz; içindeki başlıklar yeni konu veya eski devir kartı sayılmaz.
+`checkpoint` kartı kendi bitiş işaretine kadar tek karttır; gövdesindeki `##` başlıkları onu bölmez.
 
 `Threads.md` içindeki `###` başlıklarının her biri kısa görünümde korunur. `**Status:**` /
 `**Durum:**` ile `**Next step:**` / `**Sonraki adım:**` paragrafları varsa bunlar, devam
@@ -95,6 +96,7 @@ sığamayacak kadar küçük bütçelerde bütün başlıkların görünmesi gar
 Bu seçim anlamsal bir özet değildir; etiketsiz veya farklı ifadeli bir sonraki adımı
 bulacağı garanti edilmez. Kısa görünüm ayrıntı ve etiketsiz adımlar için kaynağa yönlendirir.
 Kapalı konular ve kod çitlerindeki örnek başlıklar bu görünümün parçası değildir.
+`checkpoint`'in tekrar denemeyi tanımak için dosyaya yazdığı görünmez işaretler açılışa girmez.
 Kod çitlerinin içindeki örnek durum/sonraki adım alanları ve bekleyen iş cümleleri de kısa
 görünüme alınmaz; alan yetip tam konu kartı gösterildiğinde kod örnekleri aynen korunur.
 Kısa görünüm de sığmadığında bütün başlıklar korunur; alan dosyadaki sırayla konulara en az
@@ -320,6 +322,8 @@ Düzeltme dört parçadır:
   ve her konu başlığının en yeni kaydı yerinde kalır. Threads'te `## Active`/`## Aktif`/`## Açık`
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
   `## Beklemede` bölümünden de hiçbir satır taşınmaz (#1284).
+  Bir konunun içinde tarihi komutun çalıştığı günden sonra olan kayıt (son tarih, planlanan adım) eski
+  sayılmaz ve taşınmaz; eski kayıtlar taşındıktan sonra dosya yine sığmazsa yeniden yazma istenir.
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
   `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. `Arşiv` yoksa ve companion klasöründe `Arsiv` ya da
   `Archive` klasörlerinden yalnız biri varsa (büyük/küçük harf fark etmez) o klasör kullanılır (#1269). `arşiv` ya da `ARŞİV` diye yazılmış klasör de `Arşiv` sayılır. İkisi ya da `Arşiv` ile biri birlikte varsa `Arşiv`

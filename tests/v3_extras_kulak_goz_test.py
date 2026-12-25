@@ -1,5 +1,6 @@
 """extras/kulak-goz: optional agy listen/watch pack. No network, no real agy; ffmpeg tests skip without it."""
 import argparse
+import errno
 import importlib.util
 import io
 import json
@@ -15,6 +16,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import wave
+
+from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "extras/kulak-goz"
@@ -128,8 +131,7 @@ class TimeAndDrawingTest(unittest.TestCase):
         self.assertEqual(len(frames), 3)
         self.assertTrue(all(len(f) == 96 * 54 * 3 for f in frames))
         self.assertNotEqual(frames[0], frames[1])  # 0:59 then 1:00
-        canvas = kg.Tuval(96, 54, taban=frames[0])
-        lit = sum(1 for y in range(54) for x in range(96) if canvas.piksel(x, y) == kg.SAAT_YAZI)
+        lit = sum(tuple(frames[0][i:i + 3]) == kg.SAAT_YAZI for i in range(0, len(frames[0]), 3))
         self.assertGreater(lit, 50)
         with self.assertRaises(ValueError):
             kg.Tuval(10, 10).yazi("Q", 0, 0, 1, (255, 255, 255))
@@ -613,6 +615,103 @@ class CheckCommandTest(unittest.TestCase):
                                         capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
                 self.assertIn(expected, (result.stdout + result.stderr).decode("utf-8"))
 
+    def main_error(self, *args):
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = kg.main([str(a) for a in args])
+        self.assertEqual(code, 1)
+        self.assertNotIn("gizli-metin", err.getvalue())
+        return err.getvalue()
+
+    DEEP = '{"a":' * 60000 + "1" + "}" * 60000
+
+    def test_broken_text_and_findings_files_are_named_with_a_next_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, good = Path(tmp) / "x.txt", Path(tmp) / "iyi.txt"
+            good.write_text("ne var?", encoding="utf-8")
+            path.write_bytes("gizli-metin ş".encode("cp1254"))
+            for args in (["--istek", path], ["--istek", good, "--tarz", path]):
+                self.assertIn(f"okunamadı: {path}: UTF-8 değil. Dosyayı UTF-8", self.main_error("izle", "v.mp4", "--kuru", *args))
+            for data, reason in ((b"", "boş."), (b'{"a":\n"gizli-metin', "geçerli JSON değil (satır 2)."),
+                                 (b'["gizli-metin"]', "beklenen biçimde değil."), (self.DEEP.encode(), "çok derin"),
+                                 (b'{"bulgular": [{"an_sn": "gizli-metin"}]}', "beklenen biçimde değil."), (None, "klasör.")):
+                with self.subTest(reason):
+                    if data is None:
+                        path.unlink(); path.mkdir()
+                    else:
+                        path.write_bytes(data)
+                    message = self.main_error("kare", "v.mp4", "--bulgular", path)
+                    self.assertIn(f"Bulgu dosyası okunamadı: {path}: ", message)
+                    self.assertIn(reason, message)
+
+    def test_a_broken_saved_plan_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            video, plan = tmp / "v.mp4", tmp / "is/video/plan.json"
+            video.write_bytes(b"x")
+            plan.parent.mkdir(parents=True)
+            with patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
+                    patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "ses": True, "sure": 3.0, "sure_duzeltildi": False, "sure_tahmini": False}):
+                plan.write_text('["gizli-metin"]', encoding="utf-8")
+                self.assertIn(f"{plan}: beklenen biçimde değil. Dosyayı sil", self.main_error("hazirla", video, "--is", tmp / "is"))
+                plan.unlink()
+                plan.mkdir()
+                self.assertIn(f"{plan}: bir dosya değil, klasör.", self.main_error("hazirla", video, "--is", tmp / "is"))
+
+    def test_a_reused_plan_or_saved_answer_is_blamed_only_for_its_own_fault(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
+                patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "ses": True, "sure": 3.0, "bicim": None, "sure_duzeltildi": False,
+                                                                   "sure_tahmini": False}), \
+                patch.object(kg, "motor_gerekli", return_value="agy"), \
+                patch.object(kg, "tek_cagri", side_effect=AssertionError("ücretli çağrı")):
+            tmp = Path(tmp).resolve()
+            video, folder = tmp / "v.mp4", tmp / "is/video"
+            video.write_bytes(b"x")
+            folder.mkdir(parents=True)
+            (folder / "dilim-01.mp4").write_bytes(b"x")
+            info, plan = video.stat(), folder / "plan.json"
+            part = {"no": 1, "dosya": "dilim-01.mp4", "baslangic": 0.0, "bitis": 3.0, "boyut": 1}
+            good = {"tur": "video", "kaynak": str(video), "sure": 3.0, "saatli": False, "dilimler": [part],
+                    "imza": {"kaynak": str(video), "boyut": info.st_size, "degisim": info.st_mtime_ns, "ayar": kg.AYAR_VIDEO}}
+            args = ("izle", video, "--is", tmp / "is", "--motor", "agy")
+            plan.write_text(json.dumps(good), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out), self.assertRaisesRegex(AssertionError, "ücretli"):
+                kg.main([str(a) for a in args])
+            answer = next(folder.glob("izle-*")) / "cevap-01.json"
+            answer.write_text('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": {"input_tokens": "5"}}',
+                              encoding="utf-8")
+            with redirect_stdout(out), redirect_stderr(out):
+                code = kg.main([str(a) for a in args])
+            self.assertFalse(code, out.getvalue())  # a number written as text is still a usable saved answer
+            for text in ('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": {"input_tokens": "x"}}',
+                         '{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": [1]}',
+                         '{"durum": "tamam", "yanit": "{\\"findings\\": []}", "ihlal": "gizli-metin"}', "[]", self.DEEP):
+                answer.write_text(text, encoding="utf-8")
+                message = self.main_error(*args)
+                self.assertIn(f"Kayıtlı cevap okunamadı: {answer}", message)
+                self.assertNotIn(" sil", message)
+                self.assertEqual(answer.read_text(encoding="utf-8"), text)
+            for text in (json.dumps({k: v for k, v in good.items() if k != "saatli"}),
+                         json.dumps({**good, "dilimler": [{k: v for k, v in part.items() if k != "baslangic"}]}), self.DEEP):
+                plan.write_text(text, encoding="utf-8")
+                message = self.main_error(*args)
+                self.assertIn(f"Dilim planı okunamadı: {plan}", message)
+                self.assertNotIn(str(answer), message)
+                self.assertEqual(plan.read_text(encoding="utf-8"), text)
+
+    def test_a_full_temp_disk_and_a_closed_folder_are_named_instead_of_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp).resolve() / "v.mp4"
+            video.write_bytes(b"x")
+            full = OSError(errno.ENOSPC, "No space", str(video))
+            with patch.object(kg, "motor_gerekli", return_value="agy"), patch.object(kg.shutil, "copyfile", side_effect=full):
+                message = self.main_error("sor", video, "ne var?", "--motor", "agy")
+            self.assertIn("Geçici diskte yer aç", message)
+            self.assertNotIn(str(video), message)
+            message = str(kg.dosya_hatasi("Dilim planı", Path(tmp) / "yok/plan.json", PermissionError()))
+            self.assertIn(f"Klasörün iznini düzelt: {Path(tmp) / 'yok'}", message)
+
     def test_missing_agy_through_main_prints_turkish_error(self):
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
@@ -736,6 +835,39 @@ class FfmpegTest(unittest.TestCase):
                 code = kg.main(["kare", str(tmp / "v.mp4"), "2", "--is", str(tmp / "kareler")])
         self.assertEqual(code, 1)
         self.assertIn("HATA: Eski kare silinemedi", err.getvalue())
+
+    def test_frames_go_to_the_work_folder_not_the_current_one(self):
+        # The skill runs the command from the vault root; full frames of an unpublished video must not land there.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            vault, home, video = tmp / "kasa", tmp / "ev", tmp / "taslak video.mp4"
+            vault.mkdir()
+            home.mkdir()
+            code, out = kg.calistir([kg.arac("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                                     "testsrc=s=160x120:r=5:d=4", "-c:v", "mpeg4", str(video)])
+            self.assertEqual(code, 0, out)
+
+            def run(*extra):
+                done = subprocess.run([sys.executable, str(PACK / "kulak_goz.py"), "kare", str(video), "0:02", "--json", *extra],
+                                      cwd=vault, capture_output=True, text=True, encoding="utf-8", timeout=120,
+                                      stdin=subprocess.DEVNULL,
+                                      env=inherited_env(HOME=str(home), USERPROFILE=str(home),
+                                                        PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return Path(json.loads(done.stdout)[0]["dosya"]).resolve()
+
+            frame = run()
+            self.assertEqual(list(vault.iterdir()), [])
+            self.assertTrue(frame.is_file())
+            self.assertEqual((frame.parent.name, frame.parents[2]), ("kareler", home / "kulak-goz-is"))
+            self.assertEqual(run("--is", str(tmp / "secilen")).parent, tmp / "secilen")
+            self.assertEqual(run("--is=~/secilen").parent, home / "secilen")  # the shell leaves this ~ as it is
+            self.assertEqual(list(vault.iterdir()), [])
+
+    def test_work_folder_name_for_a_file_name_that_is_not_utf8(self):
+        # Linux hands such a name over with surrogates; "kare" worked with it before it used the work folder.
+        folder = kg.varsayilan_is_klasoru("/kayit/ta\udce7lak.mp4")
+        self.assertRegex(folder.name, r"^ta-lak-[0-9a-f]{8}$")
 
     def test_ask_rejects_unsupported_or_large_files(self):
         with tempfile.TemporaryDirectory() as tmp:

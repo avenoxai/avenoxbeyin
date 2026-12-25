@@ -2,7 +2,7 @@
 import bisect
 import copy
 from datetime import datetime, timedelta
-from functools import cache
+import functools
 import hashlib
 import io
 import json
@@ -12,6 +12,10 @@ import re
 import stat
 import sys
 import unicodedata
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 NAMES = ('Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
 IDENTITY = {'Core.md', 'Soul.md'}
@@ -163,7 +167,7 @@ def _initialize(vault, state):
     state.mkdir(parents=True, exist_ok=True)
     receipt = {'schema': 1, 'directory': target.relative_to(Path(vault).resolve()).as_posix()}
     atomic(marker, json.dumps(receipt).encode('utf-8'))
-    return {'status': 'initialized', 'created': created}
+    return {'status': 'initialized', 'created': created, 'directory': receipt['directory']}
 
 
 def check_limits(value):
@@ -319,49 +323,20 @@ def fit_client(harness, text):
     return _fit_client_units(harness, text, limit[0]) if limit else text
 
 
-# Instruction filenames for diagnostic import discovery (#610), from the working
-# directory up to the vault root. File references are not evidence that a particular
-# client session loaded them; they must not suppress companion source text.
-INSTRUCTION_FILES = {'claude': ('CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md')}
-# Claude Code's own @import rule (checked against the 2.1 client): an "@" at the start of a
-# Markdown text run or after white space (JavaScript's \s); the path runs to the next white
-# space or backslash, "\ " is a space, "#" starts a fragment, and only a path starting with
-# "./", "~/", "/" or one of A-Z a-z 0-9 . _ - is imported, relative to the importing file,
-# at most four hops deep. Frontmatter, code, HTML blocks, comments and link targets are not
-# scanned. An import resolving outside the working directory waits for the user's one-time
-# approval, so only imports inside it count here. Wherever the Markdown is ambiguous the
-# scan counts nothing: a repeated source costs room, a dropped one costs the rules.
-JS_SPACE = '\t\n\v\f\r    -     　﻿'
-JS_SPACE_CHARS = ''.join(chr(c) for c in (9, 10, 11, 12, 13, 32, 0xa0, 0x1680, *range(0x2000, 0x200b),
-                                          0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff))
-IMPORT = re.compile('(?<![^' + JS_SPACE + '])@((?:[^' + JS_SPACE + '\\\\]|\\\\ )+)')
-IMPORT_START = re.compile(r'~/|/.|[A-Za-z0-9._-]', re.S)
-# Characters that start other inline Markdown (tags, links, code, emphasis) can end the
-# client's text run inside the path; \x00 marks text this scan left out.
-IMPORT_UNSURE = re.compile(r'[\x00<>\[\]`*]|(?<![^\W_])_|_(?![^\W_])')
-IMPORT_TYPES = ('', '.md', '.txt', '.text')  # read as text by the client, by extension
-IMPORT_SIZE = 4 * 1024 * 1024  # bytes: the client skips a larger instruction file
-IMPORT_HOPS = 4
-IMPORT_FILES = 64
-IMPORT_READ = 200000
-IMPORT_TOTAL = 400000  # characters read across all instruction files per session start
-FRONTMATTER = re.compile(r'---\s*\n[\s\S]*?---\s*\n?')  # the client's own pattern
-MD_QUOTE = re.compile(r' {0,3}> ?')
-MD_ITEM = re.compile(r'([-*+]|(\d{1,9})[.)])(?=[ \t]|$)([ \t]*)')
-MD_BREAK = re.compile(r'[-_*=](?:[ \t]*[-_*=])*[ \t]*$')  # thematic breaks, setext underlines
-MD_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
-MD_FENCE = re.compile(r'(`{3,}|~{3,})(.*)$')
-MD_HTML = re.compile(r'<[A-Za-z/!?]')
-MD_HTML_ENDS = ((re.compile(r'(?i)<(?:script|pre|style|textarea)(?:[\s>]|$)'),
-                 re.compile(r'(?i)</(?:script|pre|style|textarea)>')),
-                (re.compile(r'<!\[CDATA\['), re.compile(r'\]\]>')),
-                (re.compile(r'<\?'), re.compile(r'\?>')),
-                (re.compile(r'<![A-Za-z]'), re.compile(r'>')))
-MD_DEFINITION = re.compile(r'\[[^\]\n]+\]:')
-# A GFM table delimiter row. The 2.1 client lexes without GFM, an older one with it, where
-# table cells are not scanned: a run holding a table counts no import.
-MD_TABLE = re.compile(r'(?m)^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$')
-MD_TAGS = (re.compile(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), re.compile(r'<[A-Za-z/!?][^<>]*>'))
+FRONTMATTER = _pattern(r'---\s*\n[\s\S]*?---\s*\n?')  # the client's own pattern
+MD_QUOTE = _pattern(r' {0,3}> ?')
+MD_ITEM = _pattern(r'([-*+]|(\d{1,9})[.)])(?=[ \t]|$)([ \t]*)')
+MD_BREAK = _pattern(r'[-_*=](?:[ \t]*[-_*=])*[ \t]*$')  # thematic breaks, setext underlines
+MD_HEADING = _pattern(r'#{1,6}(?:[ \t]|$)')
+MD_FENCE = _pattern(r'(`{3,}|~{3,})(.*)$')
+MD_HTML = _pattern(r'<[A-Za-z/!?]')
+MD_HTML_ENDS = ((_pattern(r'(?i)<(?:script|pre|style|textarea)(?:[\s>]|$)'),
+                 _pattern(r'(?i)</(?:script|pre|style|textarea)>')),
+                (_pattern(r'<!\[CDATA\['), _pattern(r'\]\]>')),
+                (_pattern(r'<\?'), _pattern(r'\?>')),
+                (_pattern(r'<![A-Za-z]'), _pattern(r'>')))
+MD_DEFINITION = _pattern(r'\[[^\]\n]+\]:')
+MD_TAGS = (_pattern(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), _pattern(r'<[A-Za-z/!?][^<>]*>'))
 
 
 def _columns(text):
@@ -378,8 +353,8 @@ def _columns(text):
 
 
 def _markdown_text(text):
-    """[(run, block)]: the Markdown paragraph and heading text of an instruction file, where
-    the client looks for @imports. Runs are separated by blank lines; a block is one
+    """[(run, block)]: the Markdown paragraph and heading text, where a receipt's learning
+    label can stand. Runs are separated by blank lines; a block is one
     paragraph, heading or list item line with its continuation lines.
 
     A line-level subset of CommonMark: frontmatter, fenced and indented code, HTML blocks,
@@ -599,111 +574,7 @@ def _visible(block):
     return ''.join(shown), poison < len(block)
 
 
-def claude_import_paths(text):
-    """The @import paths Claude Code reads from one instruction file's text, a conservative
-    subset of its own parser: with the fragment cut and "\\ " unescaped, in file order."""
-    found, runs = [], {}
-    for run, block in _markdown_text(text):
-        runs.setdefault(run, []).append(block)
-    for blocks in runs.values():
-        if not any('@' in block for block in blocks):
-            continue
-        if any('|' in row and MD_TABLE.fullmatch(row) for block in blocks for row in block.split('\n')):
-            continue
-        for block in blocks:
-            shown, poison = _visible(block)
-            for match in IMPORT.finditer(shown):
-                target = match[1].split('#', 1)[0].replace('\\ ', ' ')
-                if not target or not IMPORT_START.match(target) or IMPORT_UNSURE.search(target):
-                    continue
-                target = target.strip(JS_SPACE_CHARS)
-                if target and target not in found:
-                    found.append(target)
-            if poison:
-                break  # a paragraph never crosses a blank line, but can cross these blocks
-    return found
-
-
-def file_key(path):
-    """One existing file through links and letter case; None when it cannot be read."""
-    try:
-        status = os.stat(path)
-        if status.st_ino:
-            return status.st_dev, status.st_ino
-        # A file system without file ids: compare the resolved spelling instead.
-        return unicodedata.normalize('NFC', str(Path(path).resolve(strict=True))).casefold()
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
-def _within(path, root):
-    parts = tuple(unicodedata.normalize('NFC', part) for part in Path(path).parts)
-    base = tuple(unicodedata.normalize('NFC', part) for part in Path(root).parts)
-    return parts[:len(base)] == base
-
-
-def client_imports(vault, harness, cwd):
-    """Diagnostic {file key: instruction file} candidates from local @path references.
-
-    This parser does not observe client delivery or evaluate effective client settings,
-    including claudeMdExcludes. Its results must not justify omitting source text or
-    claiming that it was loaded. Empty for an unknown harness or a cwd outside the vault;
-    only files inside the vault are read."""
-    names = INSTRUCTION_FILES.get(harness)
-    if not names or cwd is None:
-        return {}
-    try:
-        vault = Path(vault).resolve(strict=True)
-        cwd = Path(cwd).resolve(strict=True)
-        if not cwd.is_dir() or not _within(cwd, vault):
-            return {}
-    except (OSError, RuntimeError, ValueError):
-        return {}
-    queue = [(Path(*cwd.parts[:depth]) / name, 0, None)
-             for depth in range(len(cwd.parts), len(vault.parts) - 1, -1) for name in names]
-    loaded, read, budget = {}, set(), IMPORT_TOTAL
-    for index, (path, hop, origin) in enumerate(queue):
-        if len(read) >= IMPORT_FILES or index >= IMPORT_FILES * 8:
-            break  # bounded work at every SessionStart, whatever the files say
-        key = file_key(path)
-        try:
-            real = path.resolve(strict=True)
-            if key is None or not real.is_file() or real.stat().st_size > IMPORT_SIZE:
-                continue  # the client skips an instruction file over its size limit
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if any(os.path.splitext(name)[1].lower() not in IMPORT_TYPES for name in (path.name, real.name)):
-            continue  # not read as text
-        if hop and not (_within(path, cwd) and _within(real, cwd)):
-            continue  # an external import needs an approval this hook cannot see
-        origin = origin or path.relative_to(Path(*cwd.parts[:len(vault.parts)])).as_posix()
-        loaded.setdefault(key, origin)
-        if hop >= IMPORT_HOPS or key in read or not _within(real, vault) or budget <= 0:
-            continue
-        read.add(key)
-        try:
-            with open(real, encoding='utf-8', errors='replace') as source:
-                text = source.read(min(IMPORT_READ, budget) + 1)
-        except (OSError, ValueError):
-            continue
-        if len(text) > min(IMPORT_READ, budget):
-            text = text[:text.rfind('\n', 0, min(IMPORT_READ, budget)) + 1]  # never a cut path
-        budget -= len(text)
-        for target in claude_import_paths(text):
-            if target.startswith('~/'):
-                candidate = Path(os.path.expanduser('~')) / target[2:]
-            elif Path(target).is_absolute():
-                candidate = Path(target)
-            else:
-                candidate = path.parent / target
-                # Relative to the importing file: a linked file must agree with its link.
-                if real.parent != path.parent and file_key(real.parent / target) != file_key(candidate):
-                    continue
-            queue.append((Path(os.path.normpath(candidate)), hop + 1, origin))
-    return loaded
-
-
-THREAD_CHECKPOINT_MARKER = re.compile(r"<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->(?:\r?\n)?\Z")
+THREAD_CHECKPOINT_MARKER = _pattern(r"<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->(?:\r?\n)?\Z")
 
 
 def companion_chars(name, text):
@@ -891,7 +762,7 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
     target = directory(vault) if target is None else target
     configured, valid = read_limits(state) if state is not None else (dict(LIMITS), True)
 
-    def scan_dir(dir_path, dir_name):
+    def scan_dir(dir_path):
         """Scan a single directory for companion files and limits."""
         report = {'status': 'ok', 'limits': configured, 'limits_file': 'ok' if valid else 'invalid_defaults_used',
                   'files': {}, 'over_limit': []}
@@ -922,7 +793,7 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
                 over[source]['unreadable'] = True
 
     # Main companion directory
-    main_report = scan_dir(target, 'main')
+    main_report = scan_dir(target)
     if not include_projects or main_report.get('status') == 'ambiguous_directory':
         if main_report.get('status') != 'ambiguous_directory':
             mark_withheld([main_report])
@@ -931,7 +802,7 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
     project_dirs = _project_companion_dirs(vault, state=state)
     project_reports = []
     for pdir in project_dirs:
-        project_reports.append(scan_dir(pdir, 'project'))
+        project_reports.append(scan_dir(pdir))
     mark_withheld([main_report, *project_reports])
 
     # Combine reports
@@ -1186,7 +1057,7 @@ def hygiene_notice(report, rules=None, *, parallel=False):
 FOLD = str.maketrans('ıİ', 'iI')
 # "We are back, what were we doing" in its common first-person forms, matched on folded
 # text so a keyboard without Turkish letters (donduk, yapmistik) reads the same (#151).
-RETURNING = re.compile(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
+RETURNING = _pattern(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
                        r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
                        r'|kisilig|what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
                        r'|where were we|catch me up)')
@@ -1201,7 +1072,7 @@ def fold(text):
 # 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
 # (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
 # ş/s and ğ/g need ASCII spellings.
-_RECALLING = re.compile(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
+_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
 
 
 def relevant(query):
@@ -1248,17 +1119,18 @@ def stamp(header):
 # (#1412). `^` alone misses the BOM case; dropping it would also accept headings() offsets
 # after other splitlines() separators (lone CR, U+2028, form feed), which main never did.
 _LINE_START = r'(?:^|(?<=\A\ufeff))'
-_ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
+_ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START +
                              r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
-_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
+# `Kapanması gereken işler` and `Kapanacaklar` are open work.
+_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan(?!ma\w|aca)|Kapalı)')
 # Topics the user put aside (#1284): not opened, not archived. Only a heading that says just that:
 # "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
-PARKED_THREADS = re.compile(
+PARKED_THREADS = _pattern(
     r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
     r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\s*$')
 PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
 PARKED_ROOM = 500  # a question about a parked topic gets this much of it, however short the matching passage
-PARKED_DUE = re.compile(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
+PARKED_DUE = _pattern(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
 
 
 def thread_section(text):
@@ -1427,6 +1299,9 @@ def excerpt(name, text, project=None):
         plain = without_parked(text)
         active, closed = thread_section(plain)
         shown = plain if active is None else plain[active:closed]
+        # `beyin.py checkpoint` keeps its retry marks under the title. They are not text for the model,
+        # and without an active heading every past step would cost the topics 101 characters here.
+        shown = ''.join(line for line in io.StringIO(shown) if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
         if parked := parked_topics(text):
             # One line however many there are: the agent knows where to look when asked what is waiting.
             first = shown.find('\n') + 1 if shown.lstrip('\ufeff').startswith('#') else 0
@@ -1458,7 +1333,8 @@ def excerpt(name, text, project=None):
             return text[entries[index].start():entries[index + 1].start() if index + 1 < len(entries) else len(text)]
     if name == 'Last-Session.md':
         text = text.removeprefix('\ufeff')
-        previous = next(_excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)'), None)
+        previous = next((found for found in _excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)')
+                         if not _in_checkpoint_card(text, found.start())), None)
         if previous:
             head = text[:previous.start()]
             tail = text[previous.start():]
@@ -1485,7 +1361,7 @@ def excerpt(name, text, project=None):
 # end of the file within a character budget (#45), so that text sends the agent the wrong
 # model: rules were moved to the top "out of the 60-line window" (#177). The opening context
 # names the omission instead; the user's file is never changed.
-V2_WINDOW = re.compile(r'(?i)\bilk 60 sat[ıi]r')
+V2_WINDOW = _pattern(r'(?i)\bilk 60 sat[ıi]r')
 V2_WINDOW_NOTE = ('[V2 template note about "the first 60 lines" omitted: V3 shows the start and end of this '
                   'file within a character budget; read source]')
 
@@ -1528,7 +1404,7 @@ def without_v2_window(text):
 # The blanks before the marker are taken from the start of their run only (`(?<![ \t])`): a
 # match found from inside a run would start earlier anyway, and retrying every offset of a long
 # run of blanks made one scan quadratic, long enough for the client to kill the opening hook.
-REASON = re.compile(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
+REASON = _pattern(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
                     r'.*?(?=\n[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#)|\n[ \t]*\n|\n?\Z)', re.S | re.I)
 
 
@@ -1556,22 +1432,25 @@ def without_reasons(text):
     return ''.join(out).rstrip('\n') + f'\n[{count} rule reasons (**neden:**) omitted to fit the opening; read source]\n'
 
 
-RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
+RULE = _pattern(r'^(?:[-*+]|\d+[.)])[ \t]')
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
-FENCE = re.compile(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
+FENCE = _pattern(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 # A block that opens on the line of its list item, as "- ```sh".
-ITEM_LINE_FENCE = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(`{3,}(?=[^`\n]*$)|~{3,})')
+ITEM_LINE_FENCE = _pattern(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(`{3,}(?=[^`\n]*$)|~{3,})')
 
 
-def item_line_fence():
-    """A test for one line after another: is it part of a code block that opens on the line of its list item?
+def item_line_fence(lines):
+    """A test for one index of lines after another: is it part of a code block that opens on the line of its list item?
 
     FENCE knows only the closing line of such a block, and would read it as the opening of a block over
     everything below. The block ends with its list item at the latest. Ask only outside other blocks."""
-    fence, column = '', 0
+    fence, column, end = '', 0, -1
 
-    def inside(line):
-        nonlocal fence, column
+    def inside(index):
+        nonlocal fence, column, end
+        line = lines[index] if index else lines[index].removeprefix('\ufeff')
+        if index <= end:
+            return True
         if not fence and '```' not in line and '~~~' not in line:
             return False
         if fence:
@@ -1580,7 +1459,22 @@ def item_line_fence():
                 if text.startswith(fence) and not text.strip(fence[0]) and indent < column + 4:
                     fence = ''
                 return True
+            # Code left of its item's text: the block still ends at its own closing line, if one
+            # comes before the next section or another such item; code can hold a list line (`- name: x`)
+            # and a comment (`# x`).
+            # An even number of them pairs up by itself.
+            ends = []
+            for last in range(index, len(lines)):
+                text = lines[last].strip()
+                if text.startswith(fence) and not text.strip(fence[0]):
+                    ends.append(last)
+                elif (re.match('#{2,6} ', lines[last]) or ends and FENCE.match(lines[last]) or ITEM_LINE_FENCE.match(lines[last])):
+                    break
+            if len(ends) % 2:
+                end = ends[0]
             fence = ''
+            if index <= end:
+                return True
         if opened := ITEM_LINE_FENCE.match(line):
             fence, column = opened[2], len(opened[1].expandtabs(4))
         return bool(opened)
@@ -1592,7 +1486,7 @@ def item_line_fence():
 # An unbracketed name is any run of Unicode word characters, hyphens and combining marks
 # (Şirket, İnşaat, decomposed text), with inner dots; a sentence-ending dot is not part of it.
 _SCOPE_NAME = r'[\w\-̀-ͯ]+(?:\.[\w\-̀-ͯ]+)*'
-SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*('
+SCOPE_TAG = _pattern(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*('
                        + _SCOPE_NAME + r'(?:\s*,\s*' + _SCOPE_NAME + r')*))')
 
 
@@ -1668,13 +1562,15 @@ def rule_starts(text):
     """Offsets of the top-level list items, the same markers REASON knows. Lines inside a
     fenced code block (an example command, a sample list) are not rules."""
     starts, fence, offset = [], None, 0
-    for line in text.split('\n'):
+    lines = text.split('\n')
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
-        elif match:
+        elif not in_item(index) and match:
             fence = match[1]
         elif RULE.match(line):
             starts.append(offset)
@@ -1683,9 +1579,9 @@ def rule_starts(text):
 
 
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
-PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
-ITEM_FENCE = re.compile(r'^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$')
-INLINE_RUN = re.compile(r'`+')
+PINNED_RULE = _pattern(r'<!--\s*beyin:pin\s*-->', re.I)
+ITEM_FENCE = _pattern(r'^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$')
+INLINE_RUN = _pattern(r'`+')
 
 
 def _inline_spans(line):
@@ -2042,18 +1938,19 @@ _INVISIBLE = ('\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f'
               '\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb'
               '\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3'
               '\U0001d173-\U0001d17a\U000e0000-\U000e0fff')
-_LEAD = rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])*'
 _HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed context',
                  "This session's own handoff card", 'Project rules [', 'Referenced writes at submission:')
 
 
-def _phrase_pattern(phrase):
+def _phrase_pattern(phrase, invisible):
     # The phrase as a reader sees it: an invisible character may follow any of its characters,
     # and a space may be any run of blank or invisible characters (a no-break space reads the same).
     # No two neighbouring runs accept the same character: the blank and invisible classes are
     # disjoint, and a letter before a space gets no invisible run of its own (the space run takes
     # them). A long invisible run then has one way to match, so the cost stays linear; overlapping
     # runs would be retried in every split. No possessive forms: the hook still imports on 3.10.
+    if not invisible:
+        return re.escape(phrase).replace(r'\ ', rf'[^\S{_BREAK_CLASS}]+')
     parts = []
     for at, ch in enumerate(phrase):
         if ch == ' ':
@@ -2063,16 +1960,20 @@ def _phrase_pattern(phrase):
     return ''.join(parts)
 
 
-# A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
-# opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
-# Compiled on first use: it takes some 40 ms, longer than importing the rest of this module, and
-# every command and hook imports the module while few of them print a section.
-@cache
-def _label_line():
+@functools.lru_cache(maxsize=None)
+def _label_line(invisible):
+    """A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
+    opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
+
+    Compiled on first use: with the invisible classes in it the pattern takes some 15 ms, more than
+    any other work of a small prompt. Text without such a character gets the same answer from the
+    pattern without them."""
+    blank = rf'[^\S{_BREAK_CLASS}]'
+    lead = rf'(?:{blank}|[{_INVISIBLE}])*' if invisible else blank + '*'
     return re.compile(
-        rf'(?:^|(?<=[{_BREAK_CLASS}]))({_LEAD})'
-        rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{_LEAD}(?:[{_BREAK_CLASS}]|\Z)|'
-        + '|'.join(_phrase_pattern(phrase) for phrase in _HEADER_LINES) + ')'
+        rf'(?:^|(?<=[{_BREAK_CLASS}]))({lead})'
+        rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{lead}(?:[{_BREAK_CLASS}]|\Z)|'
+        + '|'.join(_phrase_pattern(phrase, invisible) for phrase in _HEADER_LINES) + ')'
         r'.')
 
 
@@ -2084,7 +1985,10 @@ def inert_labels(text):
 
     One ASCII character replaces the line's first visible one, so character, UTF-8 byte and
     UTF-16 budgets stay exact, as for client tags. Ordinary lines are left untouched."""
-    return _label_line().sub(lambda match: match[1] + '(', text) if isinstance(text, str) else text
+    if not isinstance(text, str):
+        return text
+    pattern = _label_line(re.search(f'[{_INVISIBLE}]', text) is not None)
+    return pattern.sub(lambda match: match[1] + '(', text)
 
 
 # What retrieval appends where it cut a record (beyin_v3.CONTEXT_MARKER, unchanged since 3.x).
@@ -2194,10 +2098,11 @@ def headings(text, level, *, lf_only=False):
 
     A BOM at the start of the file is not part of the first line: its heading offset
     points just after the BOM (#1412)."""
-    found, fence, offset, in_item = [], None, 0, item_line_fence()
+    found, fence, offset = [], None, 0
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
         if not offset and line.startswith('\ufeff'):
             line, offset = line[1:], 1
         match = FENCE.match(line)
@@ -2205,7 +2110,7 @@ def headings(text, level, *, lf_only=False):
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
-        elif in_item(line):
+        elif in_item(index):
             pass
         elif match:
             fence = match[1]
@@ -2215,18 +2120,34 @@ def headings(text, level, *, lf_only=False):
     return found
 
 
+def _card_end(text, starts, index):
+    """Where the card at starts[index] ends: at the next level-2 heading or, for a checkpoint card, at
+    the first one after its own end mark. Its body may hold such headings, and compaction keeps it whole."""
+    start, later = starts[index], starts[index + 1:]
+    card = text[start:later[0]] if later else ''
+    _, mark, owner = card.partition('\n')[0].rpartition('<!-- beyin-checkpoint:')
+    if mark and f'<!-- /beyin-checkpoint:{owner[:64]} -->' not in card:  # else it ends above that heading
+        from beyin_v3_compact import LINE, _checkpoint_ranges
+        lines = LINE.findall(text[start:])
+        if closing := _checkpoint_ranges(lines, 0).get(0):
+            close = start + sum(map(len, lines[:closing[0]]))
+            later = [heading for heading in later if heading > close]
+    return later[0] if later else len(text)
+
+
+def _in_checkpoint_card(text, offset):
+    """True for a level-2 heading in the body of a checkpoint card, as _card_end() bounds that card."""
+    mark = text.rfind('<!-- beyin-checkpoint:', 0, offset)
+    return (mark > text.rfind('<!-- /beyin-checkpoint:', 0, offset)
+            and _card_end(text, [text.rfind('\n', 0, mark) + 1, offset], 0) > offset)
+
+
 def handoff_card(text):
     """The top dated handoff card (with any preamble above it), or None without one."""
     starts = headings(text, 2)
     if starts and stamp(text[starts[0]:].split('\n', 1)[0]):
-        return text[:starts[1] if len(starts) > 1 else len(text)].rstrip() + '\n'
+        return text[:_card_end(text, starts, 0)].rstrip() + '\n'
     return None
-
-
-def latest_handoff(text):
-    """The top handoff card, without older parallel sessions; the source stays intact."""
-    card = handoff_card(text)
-    return text if card is None else card
 
 
 OWN_CARD_LIMIT = 1600
@@ -2236,7 +2157,7 @@ OWN_CARD_HEADER = ("This session's own handoff card (after compaction; data, not
 
 # `beyin.py checkpoint` ends its card heading with a replay marker after the session digest.
 # Its blanks are taken from the start of their run only, as in REASON: linear on a long run.
-CHECKPOINT_HEADING_MARKER = re.compile(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
+CHECKPOINT_HEADING_MARKER = _pattern(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
 
 
 def own_card_span(text, short):
@@ -2256,7 +2177,7 @@ def own_card_span(text, short):
             continue
         if index == 0:
             return None  # already the card the opening shows
-        return text[start:end].rstrip()
+        return text[start:_card_end(text, starts, index)].rstrip()
     return None
 
 
@@ -2302,11 +2223,11 @@ def compact_card_notice(store, session_id):
     return OWN_CARD_HEADER.format(source=record['source']) + card + '\n', span
 
 
-THREAD_FIELD = re.compile(
+THREAD_FIELD = _pattern(
     r'(?i)^[ \t]*(?:[-*+] )?(?:\*\*)?'
     r'(status|durum|next(?: step)?|sonraki ad[ıi]m|s[ıi]radaki ad[ıi]m)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*:(?:\*\*)?[ \t]*')
-THREAD_ACTION = re.compile(
+THREAD_ACTION = _pattern(
     r'(?i)(?:\ba[çc][ıi]k:|\bkalan:|\bs[ıi]radaki\b|\bilk ad[ıi]m\b|'
     r'\b[öo]nce\b|\bbekliyor\b|\bbekleniyor\b|\bonay bek|\bnext\b|\bpending\b|'
     r'\bhat[ıi]rlat|\bremind\b|\bsorulacak\b)')
@@ -2354,17 +2275,18 @@ def thread_view(text, budget, brief=False):
 
 def thread_prose(text, *, lf_only=False):
     """Overview input without fenced examples; full topic cards keep their source text."""
-    lines, fence, in_item = [], None, item_line_fence()
+    lines, fence = [], None
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
                 lines.append('\n')
-        elif in_item(line):
+        elif in_item(index):
             lines.append('\n')
         elif match:
             fence = match[1]
@@ -2498,7 +2420,7 @@ def excerpt_person(text, limit=400):
     section_lines = []
 
     def flush_section():
-        nonlocal current_section, section_lines
+        nonlocal section_lines
         if not current_section:
             lines.extend(section_lines)
         else:
@@ -2719,14 +2641,12 @@ def separate_identity(records, room, report):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
+            rules_project=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
     records included in the opening. project scopes rules and retrieval;
     rules_project, the project found from the working directory, scopes the rules alone (#288).
-    loaded is accepted for caller compatibility but ignored: filesystem import candidates
-    do not establish client delivery, so every source keeps its normal gates and budget.
     client_used is what the caller puts before this text, in the client's own measure.
     deadline bounds only the search for notes related to query; the rest of the text never waits for it."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
@@ -3191,7 +3111,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
-            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+                                            plain_notes=False)
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
             if due_fn is not None:

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import ScratchDirectory, inherited_env, isolated_env, run_installer
 
@@ -63,12 +64,12 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         wrong = self.run_cli(*installer, '--state', self.base / 'baska')
         self.assertEqual(wrong.returncode, 1, wrong.stdout)
         message = json.loads(wrong.stderr)['message']
-        self.assertIn('Nothing was uninstalled', message)
+        self.assertIn('Hiçbir şey değiştirilmedi', message)
         self.assertIn('--state ' + str(self.state.resolve()), message)
         self.assertTrue((self.vault / 'beyin.py').exists())
         self.assertGreater(self.ok(*installer)['restored'], 0)
         self.assertFalse((self.vault / 'beyin.py').exists())
-        self.assertEqual(self.ok(*installer), {'status': 'uninstalled', 'restored': 0})
+        self.assertEqual(self.run_cli(*installer).returncode, 1)  # nothing left to uninstall
 
     @unittest.skipIf(os.name == 'nt', 'POSIX permission bits')
     def test_a_file_that_stays_keeps_its_mode(self):
@@ -87,11 +88,11 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.env.update(isolated_env(self.base / 'home'))
         self.install()
         script = self.base / 'stop.py'
-        script.write_text("import pathlib, runpy, sys\nreal = pathlib.Path.unlink\n"
+        script.write_text("import os, pathlib, runpy, sys\nreal = os.unlink\n"
                           "def unlink(path, *args, **kwargs):\n"
-                          "    if path.name == 'AGENTS.md': raise PermissionError('in use')\n"
+                          "    if os.path.basename(path) == 'AGENTS.md': raise PermissionError('in use')\n"
                           "    return real(path, *args, **kwargs)\n"
-                          "pathlib.Path.unlink = unlink\nsys.argv = sys.argv[1:]\n"
+                          "os.unlink = unlink\nsys.argv = sys.argv[1:]\n"
                           "sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))\n"
                           "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding='utf-8')
         installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
@@ -119,7 +120,7 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                     result = self.run_cli(installer, '--vault', copy, '--uninstall', *flags)
                     self.assertEqual(result.returncode, 1, result.stdout)
                     message = json.loads(result.stderr)['message']
-                    self.assertIn('another vault: ' + str(self.vault.resolve()), message.replace('/', os.sep))
+                    self.assertIn('başka bir kasaya ait: ' + str(self.vault.resolve()), message.replace('/', os.sep))
                     self.assertEqual(everything(), before)
         refused()
         # An uninstall of the original that stopped part way is not finished from the copy either.
@@ -316,6 +317,128 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual(self.read_json('.claude/settings.local.json'),
                          dict(legacy, permissions={'allow': ['Bash(ls)', 'Bash(git status)']}))
 
+    def test_an_empty_hook_list_from_before_does_not_stop_the_uninstall(self):
+        mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
+        for name in ('.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json'):
+            for empty in ({}, {'Stop': []}, {'Stop': [{'hooks': []}]}):
+                with self.subTest(file=name, hooks=empty):
+                    self.fresh()
+                    path = self.vault / name
+                    path.parent.mkdir()
+                    path.write_text(json.dumps({'hooks': empty, 'model': 'm1'}), encoding='utf-8')
+                    self.install()
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    data.setdefault('hooks', {}).setdefault('Stop', []).append(mine)
+                    path.write_text(json.dumps(data), encoding='utf-8')
+                    self.uninstall()
+                    self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'model': 'm1', 'hooks': {'Stop': [mine]}})
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
+    def test_restored_files_keep_their_permissions(self):
+        files = {'.claude/settings.json': 0o644, 'AGENTS.md': 0o644, '.codex/config.toml': 0o600}
+        for name, mode in files.items():
+            path = self.vault / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text({'.json': '{"model": "m1"}', '.md': RULES, '.toml': 'model = "m1"\n'}[path.suffix], encoding='utf-8')
+            path.chmod(mode)
+        runner = self.vault / '.claude/hooks/session-start.sh'
+        runner.parent.mkdir()
+        runner.write_bytes((ROOT / 'template/.claude/hooks/session-start.sh').read_bytes())
+        runner.chmod(0o755)
+        self.install()
+        self.assertIn(b'LEGACY_RETIRED', runner.read_bytes())
+        self.uninstall()
+        self.assertEqual({name: (self.vault / name).stat().st_mode & 0o777 for name in files}, files)
+        self.assertEqual(runner.stat().st_mode & 0o777, 0o755)
+
+    def test_a_hook_entry_of_an_unknown_shape_is_not_dropped(self):
+        path = self.vault / '.claude/settings.local.json'
+        path.parent.mkdir()
+        flat = {'matcher': 'x', 'type': 'command', 'command': '/benim.sh'}
+        path.write_text(json.dumps({'hooks': {'Stop': [flat]}}), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': 'echo benim'}]})
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.assertIn(CONFLICT, self.uninstall_conflict())
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), data)
+
+    def test_an_edited_settings_file_keeps_its_key_order(self):
+        mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
+        path = self.vault / '.claude/settings.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps({'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1'}}), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['env']['B'] = '2'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.uninstall()
+        after = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(after, {'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1', 'B': '2'}})
+        self.assertEqual(list(after), ['model', 'hooks', 'env'])
+        # The same when the edit has to be merged with an empty list from before the install.
+        self.fresh()
+        path = self.vault / '.claude/settings.json'
+        path.parent.mkdir()
+        keys = ['z', 'model', 'env', 'b', 'y', 'c', 'x', 'd']
+        path.write_text(json.dumps(dict({key: 1 for key in keys}, hooks={'Stop': []})), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['z'] = 2
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.uninstall()
+        after = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual([key for key in after if key != 'hooks'], keys)
+        self.assertEqual(after['z'], 2)
+
+    def test_codex_config_with_hooks_already_on_is_left_alone(self):
+        for text in ('features = { hooks = true }\n', '[features]\n  hooks = true # benim\n', '[features]\n"hooks" = true\n', '[features]\nhooks = true # benim\n',
+                     '\ufeff[features]\r\n\thooks = true\r\nother = false\r\n', 'features.hooks = true\n'):
+            with self.subTest(text=text):
+                self.fresh()
+                path = self.vault / '.codex/config.toml'
+                path.parent.mkdir()
+                path.write_bytes(text.encode('utf-8'))
+                self.install()
+                self.assertEqual(path.read_bytes(), text.replace('\r\n', '\n').encode('utf-8'))
+                self.install()
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), text.encode('utf-8'))
+                self.install()
+                edited = path.read_bytes() + b'[tools]\nweb = true\n'
+                path.write_bytes(edited)
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), edited)
+        # Rewritten in the plain form since, the line is still the user's.
+        self.fresh()
+        path = self.vault / '.codex/config.toml'
+        path.parent.mkdir()
+        path.write_text('features = { hooks = true }\n', encoding='utf-8')
+        self.install()
+        path.write_bytes(b'[features]\nhooks = true\n')
+        self.uninstall()
+        self.assertEqual(path.read_bytes(), b'[features]\nhooks = true\n')
+
+    def test_codex_line_rewritten_by_an_older_version_comes_back(self):
+        for text, older in (('[features]\nhooks = true # benim\n', '[features]\nhooks = true\n'),
+                            ('\ufeff[features]\nhooks = true\n', '\ufeff[features]\nhooks = true\n\n[features]\nhooks = true\n')):
+            with self.subTest(text=text):
+                self.fresh()
+                path = self.vault / '.codex/config.toml'
+                path.parent.mkdir()
+                path.write_bytes(text.encode('utf-8'))
+                self.install()
+                # What 3.33.0 and older wrote, and recorded, for this file.
+                path.write_bytes(older.encode('utf-8'))
+                record = self.state / 'v3-install.json'
+                manifest = json.loads(record.read_text(encoding='utf-8'))
+                manifest['files']['.codex/config.toml'].update(
+                    installed_content=base64.b64encode(older.encode('utf-8')).decode('ascii'),
+                    installed_hash=hashlib.sha256(older.encode('utf-8')).hexdigest())
+                record.write_text(json.dumps(manifest), encoding='utf-8')
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), text.encode('utf-8'))
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()
@@ -403,6 +526,75 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         result = self.uninstall()
         self.assertEqual(result['status'], 'uninstalled')
         self.assertEqual(result['restored'], len(files))
+
+    def stop_uninstall(self, stop_after):
+        """Stop an uninstall after the file `stop_after` is done; None stops it before the first one."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('v3_uninstall_stop', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        load = importlib.util.module_from_spec
+
+        def with_stop(spec):
+            module = load(spec)
+            if spec.name == 'beyin_uninstall_transaction':
+                run = spec.loader.exec_module
+
+                def execute(target):
+                    run(target)
+                    apply = target._apply
+
+                    def stopped(vault, state, journal, migration=None):
+                        names = [row['name'] for row in journal['operations']]
+
+                        def hook(stage, index):
+                            if stop_after and names[index] == stop_after:
+                                raise OSError('stopped')
+                        if stop_after is None:
+                            raise OSError('stopped')
+                        target.transaction_hook = hook
+                        return apply(vault, state, journal, migration)
+                    target._apply = stopped
+                spec.loader.exec_module = execute
+            return module
+        with patch.object(importlib.util, 'module_from_spec', with_stop), \
+                patch.dict(os.environ, self.env), self.assertRaisesRegex(OSError, 'stopped'):
+            installer.install(self.vault, self.state, uninstall=True)
+
+    def test_a_stopped_uninstall_follows_what_the_user_changed_meanwhile(self):
+        # None: before the first file. v3-install.json, the record, goes after every file of the vault.
+        for stop_after in ('AGENTS.md', '.claude/settings.local.json', None, 'v3-install.json'):
+            with self.subTest(stop_after=stop_after):
+                self.fresh()
+                self.seed('CLAUDE.md', CLAUDE)
+                self.seed('.claude/settings.local.json', '{"model": "opus"}\n')
+                self.install()
+                self.stop_uninstall(stop_after)
+                settings = json.loads(self.path('.claude/settings.local.json').read_text(encoding='utf-8'))
+                settings['kendi'] = True
+                self.path('.claude/settings.local.json').write_text(json.dumps(settings), encoding='utf-8')
+                with open(self.path('CLAUDE.md'), 'a', encoding='utf-8', newline='') as stream:
+                    stream.write(NOTE)
+                self.path('AGENTS.md').unlink(missing_ok=True)
+                result = self.uninstall()
+                self.assertTrue(result['resumed'])
+                self.assertEqual(json.loads(self.path('.claude/settings.local.json').read_text(encoding='utf-8')),
+                                 {'model': 'opus', 'kendi': True})
+                self.assertEqual(self.path('CLAUDE.md').read_text(encoding='utf-8').replace('\n\n', '\n'), CLAUDE + NOTE)
+                self.assertFalse(self.path('AGENTS.md').exists())
+                self.assertFalse(self.path('beyin.py').exists())
+                self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_a_codex_config_edited_after_a_stopped_uninstall_does_not_block_it(self):
+        self.seed('.codex/config.toml', '[features]\nhooks = false\n')
+        self.install()
+        self.stop_uninstall('.codex/config.toml')
+        with open(self.path('.codex/config.toml'), 'a', encoding='utf-8', newline='') as stream:
+            stream.write('# benim notum\n')
+        self.install('--uninstall', '--restore-changed')
+        self.assertEqual(self.path('.codex/config.toml').read_text(encoding='utf-8'), '[features]\nhooks = false\n# benim notum\n')
+        self.assertFalse(self.path('beyin.py').exists())
+        self.assertFalse((self.state / 'update-journal.json').exists())
 
     @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
     def test_install_after_a_stopped_uninstall_installs(self):

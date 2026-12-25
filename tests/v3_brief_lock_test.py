@@ -16,12 +16,9 @@ import beyin_v3_dedupe
 import beyin_v3_hygiene
 import beyin_v3_preferences
 import beyin_v3_releases
+import beyin_v3_update
 import beyin_v3_workspaces
 import beyin_v3_yakala
-
-spec = importlib.util.spec_from_file_location('v3_brief_lock_install', ROOT / 'scripts/install_v3.py')
-install = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(install)
 
 
 class BrieflyLockedTargetTest(unittest.TestCase):
@@ -32,8 +29,8 @@ class BrieflyLockedTargetTest(unittest.TestCase):
         state.mkdir()
         return {
             'card': (root / 'card.md', lambda: beyin_v3_yakala._atomic_text(root / 'card.md', 'x')),
-            'yakala bytes': (root / 'a.bin', lambda: beyin_v3_yakala._atomic_bytes(root / 'a.bin', b'x')),
-            'install': (root / 'b.bin', lambda: install.atomic(root / 'b.bin', b'x')),
+            'yakala bytes': (root / 'a.bin', lambda: beyin_v3_yakala.write_file(root / 'a.bin', b'x')),
+            'install': (root / 'b.bin', lambda: beyin_v3_update.atomic(root / 'b.bin', b'x')),  # what the installer uses
             'preferences': (beyin_v3_preferences.preferences_path(root),
                             lambda: beyin_v3_preferences.save(root, {}, 'normal')),
             'daily layout': (beyin_v3_preferences._daily_layout_path(root),
@@ -68,18 +65,6 @@ class BrieflyLockedTargetTest(unittest.TestCase):
                         write()
                     finally:
                         timer.join()
-
-    def test_an_older_preferences_module_beside_the_writers_still_saves(self):
-        """An interrupted update or a synced vault can leave a preferences module without replace_file."""
-        self.addCleanup(setattr, beyin_v3_preferences, 'replace_file', beyin_v3_preferences.replace_file)
-        del beyin_v3_preferences.replace_file
-        with tempfile.TemporaryDirectory() as temporary:
-            writers = self.writers(Path(temporary))
-            for name in ('hygiene', 'inbox', 'dedupe', 'release state', 'workspaces'):
-                with self.subTest(writer=name):
-                    path, write = writers[name]
-                    write()
-                    self.assertTrue(path.exists())
 
     def test_the_hotkey_copy_keeps_the_original_refusal(self):
         """`yakala kur` copies beyin_v3_yakala.py alone; that copy has no beyin_v3_sync to wait with (#501)."""

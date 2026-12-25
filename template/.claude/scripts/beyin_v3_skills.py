@@ -8,6 +8,10 @@ import stat
 import tempfile
 import time
 import uuid
+try:
+    from beyin_v3_files import rename_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import rename as rename_file
 
 
 def _real(path):
@@ -285,7 +289,7 @@ def _relocate_parked(skills_root, vault):
             destination = _backup_root(skills_root, vault) / entry.name
             if destination.exists() or destination.is_symlink():
                 continue
-            entry.rename(destination)
+            rename_file(entry, destination)
             moved.append(entry.name)
         except ValueError:
             refused.append(entry.name)
@@ -308,11 +312,11 @@ def _copy(source, target, expected, vault, source_root=None, cache=None):
             if target.is_symlink() or _tree(target, vault, cache, True) != expected:
                 raise ValueError('skill changed concurrently')
             backup = backup_root / ('.v3-backup-' + target.name + '-' + uuid.uuid4().hex)
-            target.rename(backup)  # Preserved reversible original, never discarded.
-            try: stage.rename(target)
+            rename_file(target, backup)  # Preserved reversible original, never discarded.
+            try: rename_file(stage, target)
             except BaseException:
-                backup.rename(target);raise
-        else: stage.rename(target)
+                rename_file(backup, target);raise
+        else: rename_file(stage, target)
     finally:
         if cache is not None:cache.forget(target)
         if stage.exists():shutil.rmtree(stage)
@@ -324,6 +328,28 @@ def _entry_identity(path):
     except FileNotFoundError:
         return None
     return entry.st_dev, entry.st_ino
+
+
+def _dead(link):
+    try:
+        link.stat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _drop_dead_links(roots, names):
+    """Unlink the mirrors sync wrote for a recorded skill whose folder is gone.
+
+    Counted as a copy, such a link kept a skill deleted everywhere else in conflict and its name taken.
+    It holds no content; a link of any other form, or one whose target cannot be looked up, stays."""
+    for link in (root / name for root in roots[1:] for name in names):
+        try:
+            target = os.readlink(link).replace('\\', '/')
+            if target in ['../../' + side + '/skills/' + link.name for side in ('.agents', '.claude', '.kiro')] and _dead(link):
+                link.unlink()
+        except (OSError, ValueError):
+            continue  # most often there is no link here
 
 
 def _state_in_vault(state, vault):
@@ -366,6 +392,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                 except (ValueError,OSError):pass
         db.execute('BEGIN IMMEDIATE')
         cache.begin()
+        _drop_dead_links(roots,[name for name, in db.execute('SELECT name FROM skills')])
         if skill_import is not None:
             source,name=skill_import
             for root,harness in zip(roots,('.agents','.claude','.kiro')):
@@ -446,8 +473,9 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                         try:target.symlink_to(os.path.relpath(source,target.parent),target_is_directory=True)
                         except OSError:_copy(source,target,None,vault,cache=cache)
                     else:_copy(source,target,current,vault,cache=cache)
-                if h:
-                    db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h;result['synced'].append(name)
+                if h!=previous:  # an unchanged row would cost every sync a commit and its disk flushes
+                    db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h
+                result['synced'].append(name)
             except SkillTooLarge:
                 # Left as it is, never read whole or copied; the reason stays visible.
                 result['unmanaged'].append(name);result.setdefault('too_large',[]).append(name)

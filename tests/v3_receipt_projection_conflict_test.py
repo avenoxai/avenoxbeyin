@@ -351,19 +351,17 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         self.assertTrue(any('NC-7319' in r.get('text', '') for r in ctx_data.get('records', [])))
 
     def test_true_source_conflicts_still_block_queue_drain(self):
-        """Adversarial check: genuine source note conflicts (duplicate ID) still block queue drain."""
-        (self.vault / 'notes/duplicate_a.md').write_text(
+        """Adversarial check: a genuine source note conflict (an id another writer owns) still blocks queue drain."""
+        (self.vault / 'notes/owner.md').write_text('# Owner\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.store.ingest({'id': 'collision-id', 'text': 'Another writer.', 'source': 'notes/owner.md'})
+        (self.vault / 'notes/collision.md').write_text(
             '---\nid: collision-id\nkind: fact\nvisibility: internal\n---\n# Note A\n',
             encoding='utf-8',
         )
-        (self.vault / 'notes/duplicate_b.md').write_text(
-            '---\nid: collision-id\nkind: fact\nvisibility: internal\n---\n# Note B\n',
-            encoding='utf-8',
-        )
-        engine = SyncEngine(self.vault, self.state)
         sync_res = engine.sync()
         self.assertEqual(sync_res['status'], 'conflict')
-        self.assertTrue(any('duplicate source id' in c.get('reason', '') for c in sync_res['conflicts']))
+        self.assertEqual([c['reason'] for c in sync_res['conflicts']], ['id already owned by another record'])
 
         from beyin_v3_hook import enqueue_event, drain_queue
         enqueue_event(self.vault, self.state, {'hook_event_name': 'SessionStart', 'session_id': 'conflict'}, 'codex')
@@ -374,6 +372,15 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         self.assertEqual(result['failed'], 1)
         self.assertEqual(len(list((self.state / 'hook-queue').glob('*.json'))), 1)
 
+
+    def test_a_copied_note_does_not_block_queue_drain(self):
+        for name in ('a', 'b'):
+            (self.vault / f'notes/duplicate_{name}.md').write_text(
+                f'---\nid: collision-id\nkind: fact\nvisibility: internal\n---\n# Note {name}\n', encoding='utf-8')
+        from beyin_v3_hook import enqueue_event, drain_queue
+        enqueue_event(self.vault, self.state, {'hook_event_name': 'SessionStart', 'session_id': 'copy'}, 'codex')
+        result = drain_queue(self.vault, self.state)
+        self.assertEqual((result['processed'], result['failed'], result['pending']), (1, 0, 0))
 
     def test_view_classification_requires_both_known_path_and_reason(self):
         self.assertFalse(is_receipt_view_conflict({'source': 'daily/v3/user.md', 'reason': 'manual receipt view edit preserved'}))
@@ -474,12 +481,12 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
             'receipts/' + hashlib.sha256(b'seed').hexdigest() + '.md'
         ]}), encoding='utf-8')
-        unlink = Path.unlink
+        unlink = os.unlink
         def deny(path, *args, **kwargs):
-            if path == view:
+            if Path(path) == view:
                 raise PermissionError('User view cannot be removed')
             return unlink(path, *args, **kwargs)
-        with patch.object(Path, 'unlink', deny):
+        with patch('os.unlink', deny):
             result = engine.sync(recover_views=True)
         self.assertEqual(result['status'], 'degraded')
         self.assertTrue(any(w.get('kind') == 'receipt_view' for w in result['warnings']))

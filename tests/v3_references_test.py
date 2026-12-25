@@ -67,6 +67,14 @@ class ReferencesTest(unittest.TestCase):
             '~~~', '[[Başka Örnek]]', '~~~', '[[Gerçek Kırık]]', '']))
         self.assertEqual(self.dead(), [('.claude/skills/ornek/SKILL.md', 9, 'Gerçek Kırık')])
 
+    def test_code_in_callouts_and_list_items_is_not_a_link(self):
+        self.write('AGENTS.md', '\n'.join([
+            '> [!example]', '> ```md', '> [[Kutudaki Örnek]]', '> ```', '',
+            '- ```md', '  [[Maddedeki Örnek]]', '  ```', '', '\u2028[[Gerçek Kırık]]', '']))
+        self.assertEqual(self.dead(), [('AGENTS.md', 10, 'Gerçek Kırık')])
+        self.write('AGENTS.md', '1. Kur:\n    ```bash\npip install x\n```\n\n[[Gerçek Kırık]]\n')
+        self.assertEqual(self.dead(), [('AGENTS.md', 6, 'Gerçek Kırık')])
+
     def test_links_resolve_like_obsidian_on_every_file_system(self):
         self.write(unicodedata.normalize('NFD', 'notlar/Kaşık Ğöz.md'), 'x')
         self.write('Notlar2/v3.2 Plan.md', 'x')

@@ -118,7 +118,7 @@ class SourcePathTest(unittest.TestCase):
             original, touched = engine._source_identity, []
 
             def change_during_identity(path):
-                if path == note and not touched:
+                if Path(path) == note and not touched:
                     touched.append(True)
                     # Use a new file id: Windows ctime denotes creation time.
                     replacement = note.with_suffix(".tmp")

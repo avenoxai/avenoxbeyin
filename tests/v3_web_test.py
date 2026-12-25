@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import unicodedata
+import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -30,7 +31,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import beyin_v3_web as web  # noqa: E402
 import beyin_v3_web_ui as ui  # noqa: E402
-from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install, isolated_env  # noqa: E402
+from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env  # noqa: E402
 
 CLI = web.load_cli()
 PRIVATE_NOTE = 'PRIVNOTE7731'
@@ -376,6 +377,54 @@ class WebPrivacyTest(WebFixture):
             self.assertGreaterEqual(links['kirik'], 1)
 
 
+    def test_inventory_lists_skills_whose_header_only_the_client_can_read(self):
+        from beyin_v3_web_inventory import inventory, preview
+        listed = {'katlanan': 'description: >\n  Birinci satır.\n\n  İkinci: satır.',
+                  'harfi-harfine': 'description: |-\n  Birinci satır.\n  # başlık',
+                  'devam-satiri': 'description: Uzun açıklama\n  devam ediyor\nvisibility: internal',
+                  'ipucu': 'description: x\nargument-hint: [pr] [öncelik]',
+                  'kancali': 'description: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: ./x.sh'}
+        withheld = {'gizli-blok': 'description: >\n  Metin.\nvisibility: private',
+                    'ozel-bayrak': 'description: |\n  Metin.\nPrivate: true',
+                    'guvensiz': 'trust: untrusted\ndescription: Metin\n  devam',
+                    'ic-gizli': 'description:\n  visibility: private',
+                    'ic-guvensiz': 'description: >\n  Metin.\n  untrusted: true',
+                    'girintili-cizgi': 'description: |\n  Metin\n  ---\nvisibility: private',
+                    'bilinmeyen': 'description: >\n  Metin.\nnot: >\n  gizli', 'kapanmamis': None, 'fatura-takip': 'description: x'}
+        for name, header in {**listed, **withheld}.items():
+            closing = '' if header is None else '\n---'
+            self.write(f'.claude/skills/{name}/SKILL.md', f'---\nname: {name}\n{header or "description: >"}{closing}\n# Gövde {name}\n')
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        vault = self.vault.resolve()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            result = inventory(vault, self.state)
+            texts = {name: preview(vault, self.state, str(vault / '.claude/skills' / name / 'SKILL.md'))
+                     for name in (*listed, *withheld)}
+        names = {row['ad'] for row in result['kategoriler']['Skill’ler'] if row['grup'] == 'Kasa'}
+        self.assertEqual(names, set(listed))
+        self.assertEqual(result['gizlenen'], len(withheld))  # a number, never a name
+        self.assertNotIn('gizli-blok', json.dumps(result))
+        self.assertEqual(texts, {**{name: f'# Gövde {name}\n' for name in listed}, **dict.fromkeys(withheld)})
+
+    def test_inventory_withholds_a_kasa_class_folder_not_a_file_name_and_counts_a_file_once(self):
+        from beyin_v3_web_inventory import inventory
+        listed = {'Alt ajanlar': 'agents/fatura-takip.md', 'Komutlar': 'commands/sifre-yenile.md', 'Kurallar': 'rules/musteri.md'}
+        for path in listed.values():
+            self.write('.claude/' + path, '# Gövde\n')
+        self.write('.claude/skills/fatura-takip/SKILL.md', '# Gövde\n')
+        self.write('🔮 850-Companion/Kurallar.md', '---\nvisibility: private\n---\nGizli\n')  # memory layer and rule
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            result = inventory(self.vault.resolve(), self.state)
+        names = {category: [row['ad'] for row in result['kategoriler'][category]] for category in (*listed, 'Skill’ler')}
+        self.assertEqual(names, {**{category: [Path(path).name] for category, path in listed.items()}, 'Skill’ler': []})
+        self.assertEqual(result['gizlenen'], 2)
+        # The page and the guide say the same: the folder's name counts.
+        self.assertIn('adı kasa sınıfı (fatura, şifre, müşteri gibi) bir klasörde', ui.APP_JS)
+        self.assertIn('`.claude/agents/fatura-takip.md` listelenir', (ROOT / 'docs/v3/WEB.md').read_text(encoding='utf-8'))
+
     def test_private_untrusted_and_kasa_class_content_is_never_served(self):
         cookie, csrf = self.login()
         self.assertIn('notes/gizli.md', self.ids)  # the private rows really are in the index
@@ -660,6 +709,26 @@ class WebWriteTest(WebFixture):
                                       {'id': 'el-turkce', 'revizyon': 1, 'durum': 'active'})
         self.assertEqual(response.status, 200, body)
         self.assertEqual(json.loads(body)['gorev']['durum'], 'active')
+
+    def test_the_status_of_a_task_file_without_id_or_revision_can_change_here(self):
+        for name, fields in (('hicbiri', ''), ('yalniz-id', 'id: el-id\n'), ('yalniz-revision', 'revision: 1\n')):
+            self.write(f'tasks/{name}.md', f'---\n{fields}kind: task\ntitle: {name}\nstatus: active\n---\nKira.\n')
+        self.core.run('sync')
+        cookie, csrf = self.login()
+        headers = self.write_headers(cookie, csrf)
+        tasks = {g['kaynak']: g for g in self.get_json('/api/gorevler', cookie)[1]['gorevler']}
+        for name in ('hicbiri', 'yalniz-id', 'yalniz-revision'):
+            with self.subTest(name=name):
+                source = f'tasks/{name}.md'
+                response, body = self.request('POST', '/api/gorev/durum', headers, {
+                    'id': tasks[source]['id'], 'revizyon': tasks[source]['revizyon'], 'durum': 'done'})
+                self.assertEqual((response.status, json.loads(body)['gorev']['durum']), (200, 'done'), body)
+                self.assertRegex((self.vault / source).read_text(encoding='utf-8'), r'(?s)done.*Kira\.')
+        # A real conflict keeps the core's own message.
+        response, body = self.request('POST', '/api/gorev/durum', headers, {'id': 'acik-gorev', 'revizyon': 7, 'durum': 'done'})
+        self.assertEqual((response.status, json.loads(body)['mesaj']), (
+            409, 'revision conflict: the current revision is 1. Reread the task, then use the current revision as '
+                 'expected_revision'))
 
     def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
         # Started from a Claude Code Bash tool, the server inherits that session's id (#212).
@@ -1204,7 +1273,7 @@ class WebInstalledEntryTest(unittest.TestCase):
             self.assertEqual(json.loads(run.stdout), {'durum': 'calismiyor', 'eski_kayit': False})
 
     def test_installed_web_commands_work_through_a_legacy_code_page_pipe(self):
-        # The entry leaves a piped stdout alone; on Windows it is cp1252 there, which has no ı or ş.
+        # A piped stdout is cp1252 on an English Windows, which has no ı or ş: the entry writes UTF-8 there.
         with ScratchDirectory() as temp:
             root = Path(temp)
             vault, state = root / 'vault', root / 'state'
@@ -1218,21 +1287,21 @@ class WebInstalledEntryTest(unittest.TestCase):
 
             def run(*argv):
                 done = subprocess.run(command + list(argv), cwd=vault, env=env, capture_output=True, timeout=60)
-                return done.returncode, done.stdout.decode('cp1252'), done.stderr.decode('cp1252', 'replace')
+                return done.returncode, done.stdout.decode('utf-8'), done.stderr.decode('utf-8')
 
-            self.assertEqual(run('durum')[:2], (0, 'Web görünümü çal??m?yor.' + os.linesep))
+            self.assertEqual(run('durum')[:2], (0, 'Web görünümü çalışmıyor.' + os.linesep))
             server = subprocess.Popen(command + ['ac', '--no-browser'], cwd=vault, env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.addCleanup(lambda: server.poll() is None and server.kill())
             deadline = time.monotonic() + 30
             while not (web.read_running(state) and web.alive(web.read_running(state))):
                 if server.poll() is not None:
-                    self.fail(server.communicate()[1].decode('cp1252', 'replace'))
+                    self.fail(server.communicate()[1].decode('utf-8', 'replace'))
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.1)
             code, output, error = run('durum')
             self.assertEqual(code, 0, error)
-            self.assertTrue(output.startswith('Web görünümü çal???yor: http://127.0.0.1:'), output)
+            self.assertTrue(output.startswith('Web görünümü çalışıyor: http://127.0.0.1:'), output)
             # Explicit JSON is the opt-in manual bootstrap. It must remain usable and one-use.
             code, manual, error = run('ac', '--no-browser', '--json')
             self.assertEqual(code, 0, error)
@@ -1253,15 +1322,15 @@ class WebInstalledEntryTest(unittest.TestCase):
             self.assertNotIn('token=', manual_help)
             self.assertEqual(run('durdur')[:2], (0, 'Web görünümü durduruldu.' + os.linesep))
             output, error = server.communicate(timeout=30)
-            self.assertEqual(server.returncode, 0, error.decode('cp1252', 'replace'))
-            lines = output.decode('cp1252', 'replace').splitlines()
-            self.assertEqual(lines[0], 'Beyin web görünümü aç?ld? (yaln?z bu bilgisayar).')
+            self.assertEqual(server.returncode, 0, error.decode('utf-8', 'replace'))
+            lines = output.decode('utf-8').splitlines()
+            self.assertEqual(lines[0], 'Beyin web görünümü açıldı (yalnız bu bilgisayar).')
             # Line 1 should mention the URL but NOT the launch token (single-use, not shown in terminal)
             self.assertIn('http://127.0.0.1:', lines[1])
             self.assertNotIn('token=', lines[1])
-            self.assertNotIn('Taray?c?da aç?l?yor', lines[1])
-            self.assertIn('beyin.py web ac --no-browser --json', output.decode('cp1252', 'replace'))
-            self.assertEqual(lines[-1], 'Web görünümü kapand?.')
+            self.assertNotIn('Tarayıcıda açılıyor', lines[1])
+            self.assertIn('beyin.py web ac --no-browser --json', output.decode('utf-8'))
+            self.assertEqual(lines[-1], 'Web görünümü kapandı.')
             self.assertIsNone(web.read_running(state))
             # JSON stays ASCII under the legacy code page, Turkish messages included.
             with contextlib.closing(socket.socket()) as taken:
@@ -1445,6 +1514,22 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
+    def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
+        words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for number, word in enumerate(reversed(words)):
+                metadata = {'id': f'g{number}', 'kind': 'task', 'title': word, 'revision': 1, 'status': 'active',
+                            'due_at': '2026-12-25'}
+                (vault / 'tasks' / f'g{number}.md').write_text(
+                    '---\n' + json.dumps(metadata) + '\n---\nSynthetic task.\n', encoding='utf-8', newline='\n')
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                self.assertEqual([row['baslik'] for row in core.tasks()['gorevler']], words)
+
 
 class WebTitleTest(unittest.TestCase):
     def test_a_tag_line_is_not_the_title(self):
@@ -1486,6 +1571,15 @@ class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_board_and_cockpit_show_every_task_the_server_sends(self):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=NODE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_the_page_says_what_it_withholds_and_why(self):
+        script = Path(__file__).with_name('v3_web_withheld_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=NODE_TIMEOUT,

@@ -70,6 +70,19 @@ class ReceiptForgetTest(unittest.TestCase):
         self.assertEqual(self.command('receipt-forget', '--hash', self.digest, '--apply', vault=other)['source_removed'], True)
         self.assertEqual((other / 'note.md').read_text(), 'Existing local note')
 
+    def test_the_kept_journal_of_a_receipt_goes_with_it(self):
+        journal = self.state / 'markdown-journal'
+        kept = {name: journal / (name + '.diverged') for name in ('forgotten', 'other', 'note', 'broken')}
+        for name, key in (('forgotten', self.key), ('other', 'another-id')):
+            kept[name].write_text(json.dumps({'kind': 'receipt', 'source': 'receipts/x.md', 'content': self.secret,
+                                              'event': {'event_id': key, 'summary': self.secret}}), encoding='utf-8')
+        kept['note'].write_text(json.dumps({'kind': 'note', 'source': 'note.md', 'content': 'x'}), encoding='utf-8')
+        kept['broken'].write_text('{', encoding='utf-8')
+        self.command('sync')
+        self.assertTrue(all(path.exists() for path in kept.values()))
+        self.command('receipt-forget', '--event-id', self.key, '--apply')
+        self.assertEqual([name for name, path in kept.items() if path.exists()], ['other', 'note', 'broken'])
+
     def test_missing_source_and_git_local_history(self):
         git = shutil.which('git')
         self.assertIsNotNone(git, 'Git is required for the local history fixture')

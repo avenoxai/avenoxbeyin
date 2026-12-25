@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -209,10 +210,10 @@ except Exception as exc:
     result = {'error': type(exc).__name__, 'write_occurred': getattr(exc, 'write_occurred', False)}
 print(json.dumps(result))
 '''
-        original_unlink = Path.unlink
+        original_unlink = os.unlink
         child_results = []
         def unlink(file, *args, **kwargs):
-            if file == entry:
+            if Path(file) == entry:
                 # sync has committed, but has not removed the completed intent.
                 # Let a real writer finish its entire attempt in this exact gap.
                 self.assertTrue(entry.exists())
@@ -227,7 +228,7 @@ print(json.dumps(result))
                 self.assertEqual(child.returncode, 0, child.stderr)
                 child_results.append(json.loads(child.stdout))
             return original_unlink(file, *args, **kwargs)
-        with patch.object(Path, 'unlink', unlink):
+        with patch.object(os, 'unlink', unlink):
             self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(child_results, [{'error': 'NoteConflict', 'write_occurred': False}])
         self.assertIn(b'pending creation', path.read_bytes())
@@ -316,7 +317,7 @@ print(json.dumps(result))
         self.track_view(source)
         with self.alias_lookup({'DAILY': 'daily'}), \
                 patch.object(self.engine, 'sync') as refresh, \
-                patch.object(sync, '_safe_replace', wraps=sync._safe_replace) as replace:
+                patch.object(os, 'replace', wraps=os.replace) as replace:
             for requested in (source, 'DAILY/2026-10-19.md'):
                 with self.subTest(source=requested):
                     with self.assertRaisesRegex(ValueError, 'managed source'):
@@ -383,13 +384,13 @@ print(json.dumps(result))
     def test_view_claim_while_preparing_write_is_rechecked_before_replace(self):
         source = 'daily/2026-10-19.md'
         path = self.write(source)
-        original = notes.tempfile.mkstemp
+        original = tempfile.mkstemp
         def prepare(*args, **kwargs):
             self.track_view(source)
             return original(*args, **kwargs)
-        with patch.object(notes.tempfile, 'mkstemp', side_effect=prepare), \
+        with patch.object(tempfile, 'mkstemp', side_effect=prepare), \
                 patch.object(self.engine, 'sync') as refresh, \
-                patch.object(sync, '_safe_replace', wraps=sync._safe_replace) as replace:
+                patch.object(os, 'replace', wraps=os.replace) as replace:
             with self.assertRaisesRegex(ValueError, 'managed source'):
                 self.engine.note_edit(self.request(source))
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
@@ -401,7 +402,7 @@ print(json.dumps(result))
         path = self.write()
         with patch.object(self.engine.store, '_connect', side_effect=sqlite3.OperationalError('disk full')), \
                 patch.object(self.engine, 'sync') as refresh, \
-                patch.object(sync, '_safe_replace', wraps=sync._safe_replace) as replace:
+                patch.object(os, 'replace', wraps=os.replace) as replace:
             with self.assertRaises(sqlite3.OperationalError):
                 self.engine.note_edit(self.request())
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
@@ -413,7 +414,7 @@ print(json.dumps(result))
             with self.subTest(stage=stage):
                 path = self.write()
                 replaced = []
-                original_replace, original_path = sync._safe_replace, notes.source_path
+                original_replace, original_path = os.replace, notes.source_path
                 original_exists = notes.os.path.exists
                 def replace(src, dst):
                     original_replace(src, dst)
@@ -427,7 +428,7 @@ print(json.dumps(result))
                     if replaced and stage == 'temporary-cleanup' and '.beyin-note-' in str(value):
                         raise OSError('temporary directory unreadable')
                     return original_exists(value)
-                with patch.object(sync, '_safe_replace', side_effect=replace), \
+                with patch.object(os, 'replace', side_effect=replace), \
                         patch.object(notes, 'source_path', side_effect=source_path), \
                         patch.object(notes.os.path, 'exists', side_effect=exists), \
                         patch.object(self.engine, '_write_diagnostics', side_effect=OSError('diagnostics failed')):
@@ -440,7 +441,7 @@ print(json.dumps(result))
     def test_parent_fsync_happens_between_replace_and_indexing(self):
         path = self.write()
         events = []
-        original_fsync, original_replace, original_sync = os.fsync, sync._safe_replace, self.engine.sync
+        original_fsync, original_replace, original_sync = os.fsync, os.replace, self.engine.sync
         def fsync(fd):
             if stat.S_ISDIR(os.fstat(fd).st_mode):
                 events.append('directory')
@@ -453,7 +454,7 @@ print(json.dumps(result))
             events.append('sync')
             return original_sync()
         with patch.object(os, 'fsync', side_effect=fsync), \
-                patch.object(sync, '_safe_replace', side_effect=replace), \
+                patch.object(os, 'replace', side_effect=replace), \
                 patch.object(self.engine, 'sync', side_effect=refresh):
             self.engine.note_edit(self.request())
         self.assertIn('directory', events)

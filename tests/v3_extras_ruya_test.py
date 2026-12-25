@@ -127,6 +127,89 @@ class RuyaPackTest(unittest.TestCase):
         self.assertIn("2027-01-01T01:00", [row["ts"] for row in json.loads(
             Path(info["yol"]).with_name(".ruya-kosu").read_text(encoding="utf-8"))["jev_kayitlari"]])
 
+    # --- broken files ---
+
+    def refused(self, name, *args):
+        result = self.run_script(name, *args, ok=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("GIZLI-METIN", result.stderr)
+        return result.stderr
+
+    def test_a_broken_trace_or_run_marker_is_named_not_a_traceback(self):
+        info = self.summary("-home-u-kasa", "--since", SINCE)
+        marker = Path(info["yol"]).parent / ".ruya-kosu"
+        good = marker.read_text(encoding="utf-8")
+        deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+        for text, reason in ((deep, "çok derin iç içe"), ("", "boş"), ('{"a": 1,\n"GIZLI-METIN', "satır 2"),
+                             (json.dumps({**json.loads(good), "proje": ["GIZLI-METIN"]}), "beklenen biçimde değil")):
+            marker.write_text(text, encoding="utf-8")
+            # Cancelling reads only the folder identity, so wrong run fields never stop it.
+            for command in ("--kapat",) if "beklenen" in reason else ("--kapat", "--temizle"):
+                with self.subTest(reason=reason, command=command):
+                    error = self.refused("ozet.py", command, info["yol"])
+                    self.assertIn(str(marker), error)
+                    self.assertIn(reason, error)
+                    self.assertNotIn(" sil", error)  # nobody proved the folder is this run's
+        marker.write_text(json.dumps({**json.loads(good), "klasor_kimlik": [1, 2]}), encoding="utf-8")
+        error = self.refused("ozet.py", "--temizle", info["yol"])
+        self.assertIn(f"bu klasörde oluşturulmamış, dokunulmadı: {marker.parent}", error)
+        self.assertNotIn(" sil", error)
+        marker.write_text(good, encoding="utf-8")
+        self.run_script("ozet.py", "--kapat", info["yol"])
+        trace = next((self.ruya / "durum").glob("*.json"))
+        for change, reason in ((None, "çok derin iç içe"), ({"schema": 99}, "daha yeni bir Rüya sürümünden"),
+                               ({"zaman": "GIZLI-METIN"}, "biçimi bozuk")):
+            value = json.loads(trace.read_text(encoding="utf-8")) if change else None
+            before = trace.read_text(encoding="utf-8")
+            trace.write_text(json.dumps({**value, **change}) if change else deep, encoding="utf-8")
+            error = self.refused("ozet.py", "--proje=-home-u-kasa", "--ruya", str(self.ruya),
+                                 "--projects-dir", str(self.projects))
+            self.assertIn(str(trace), error)
+            self.assertIn(reason, error)
+            trace.write_text(before, encoding="utf-8")
+
+    def test_a_transcript_row_that_cannot_be_placed_stops_the_summary_by_line(self):
+        path = self.projects / "-home-u-kasa" / "aaaaaaaa1111.jsonl"
+        good = path.read_text(encoding="utf-8") + "{bozuk\n"  # a half-written line is still skipped
+        number = len(good.splitlines()) + 1
+        row = lambda stamp, content="GIZLI-METIN": json.dumps(
+            {"type": "user", "timestamp": stamp, "message": {"content": content}})
+        for line in (row(5), row("dün"), row("2026-02-01T10:00:00"), '["GIZLI-METIN"]',
+                     row("2026-02-01T10:00:00Z", [{"type": "text", "text": 7}]),
+                     '{"a":' * 100_000 + "1" + "}" * 100_000):
+            with self.subTest(line=line[:60]):
+                path.write_text(good + line + "\n", encoding="utf-8")
+                error = self.refused("ozet.py", "--proje=-home-u-kasa", "--ruya", str(self.ruya),
+                                     "--projects-dir", str(self.projects), "--since", SINCE)
+                self.assertIn(f"{path} dökümünün {number}. satırı", error)
+        path.write_text(good, encoding="utf-8")
+        text = Path(self.summary("-home-u-kasa", "--since", SINCE)["yol"]).read_text(encoding="utf-8")
+        self.assertIn("Bundan sonra kısa yaz.", text)
+
+    def test_broken_measurement_files_are_named(self):
+        rows, report = self.base / "sonuc.jsonl", self.base / "rapor.md"
+        report.write_text("(aaaaaaaa, 2026-02-01 10:00)", encoding="utf-8")
+        good = json.dumps({"oturum": "aaaaaaaa", "ts": "2026-02-01T10:00", "metin": "x", "noul": 0.9}) + "\n"
+        for data, reason in ((good.encode() + b'{"metin": "GIZLI-METIN', "satır 2"),
+                             (good.encode() + b'{"noul": ' + b"7" * 5000 + b"}", "satır 2"),
+                             ('{"metin": "GIZLI-METIN ş"}'.encode("cp1254"), "UTF-8 değil"),
+                             (b'["GIZLI-METIN"]', "beklenen biçimde değil"), (None, "klasör")):
+            with self.subTest(reason=reason):
+                rows.unlink(missing_ok=True)
+                rows.mkdir() if data is None else rows.write_bytes(data)
+                error = self.refused("jev_onele.py", "--olc", str(rows), "--rapor", str(report))
+                self.assertIn(str(rows), error)
+                self.assertIn(reason, error)
+        rows.rmdir()
+        rows.write_text(good, encoding="utf-8")
+        report.write_bytes("GIZLI-METIN ş".encode("cp1254"))
+        self.assertIn(f"{report} UTF-8 değil", self.refused("jev_onele.py", "--olc", str(rows), "--rapor", str(report)))
+        if links_supported():  # a link is read here, so it is never the reason
+            link = self.base / "bag.md"
+            link.symlink_to(report)
+            self.assertIn(f"{link} UTF-8 değil", self.refused("jev_onele.py", "--olc", str(rows), "--rapor", str(link)))
+
     # --- import and project choice ---
 
     def test_pack_imports_as_skill(self):
@@ -262,6 +345,15 @@ class RuyaPackTest(unittest.TestCase):
         text = Path(nxt["yol"]).read_text(encoding="utf-8")
         self.assertIn("YENI MESAJ", text)
         self.assertNotIn("Bundan sonra kısa yaz.", text)
+
+    def test_hyphenated_names_are_not_masked_as_a_key(self):
+        key = "sk-" + "a1B2" * 4
+        write_session(self.projects / "-home-u-kasa", "aaaaaaaa1111", "task-management-dashboard.md ve disk-temizligi-nasil-yapilir",
+                      f"anahtar {key} ve ad_{key} ve satır\\n{key}ABCD", hour=11)
+        text = Path(self.summary("-home-u-kasa", "--since", SINCE)["yol"]).read_text(encoding="utf-8")
+        self.assertIn("task-management-dashboard.md ve disk-temizligi-nasil-yapilir", text)
+        self.assertIn("anahtar ", text)
+        self.assertNotIn(key, text)
 
     def test_late_assistant_reply_kept_only_in_a_real_user_session(self):
         folder = self.projects / "-home-u-kasa"

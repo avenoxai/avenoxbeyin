@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'template/.claude/scripts'))
@@ -735,6 +736,17 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
         self.assertNotIn('Synth3tic', redact('_authToken=${NPM_TOKEN}Synth3ticValue99xyz', self.state)[0])
+
+    def test_an_old_mask_hides_no_neighbour(self):
+        value = 'Xy7kL9amN2pQ'
+        words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
+        for text in ('docker login token: "[REDACTED]" -p %s', '**şifre**:\n%s,token: [REDACTED]', '<password>token: [REDACTED],%s</password>',
+                     'DB=%s_password=[REDACTED]', '**şifre**:\n%s;mnemonic: ' + words, '**token:** `password: [REDACTED],%s`'):
+            with self.subTest(text=text):
+                self.assertNotIn(value, redact(text % value, self.state)[0])
+        for text in ('{"parola": "[REDACTED]"}', "{'parola': '[REDACTED]'}", '{\\"parola\\": \\"[REDACTED]\\"}', 'github_token: [REDACTED]\nşifre: "[REDACTED]"', 'API_KEY=[REDACTED]'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
 
     def test_api_key_authorization_preserves_prose(self):
         prose = 'Authorization: API-Key credentials are required.'
@@ -1520,6 +1532,67 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn(token, content)
         self.assertIn('atlas', content)
 
+    def test_a_word_list_in_a_note_header_is_not_a_recovery_phrase(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'music art garden history school travel science sport kitchen coffee family winter river city'.split()
+        keys = 'müzik sanat bahçe tarih okul gezi bilim spor mutfak kahve aile kış nehir şehir'.split()
+        for name, metadata in (('harita', {'kelimeler': dict(zip(keys, words))}),
+                               ('satirlar', {'kelimeler': [{key: word} for key, word in zip(keys, words)]}),
+                               ('seviye', {'words': [{'word': word, 'level': n % 3 + 1} for n, word in enumerate(words)]}),
+                               ('puan', {'tags': words[:7], 'yil': 2024, 'puan': 4, 'konular': words[7:]}),
+                               ('etiketler', {'tags': words[:7], 'yil': 2024, 'aliases': words[7:]})):
+            with self.subTest(name=name):
+                result = self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata=metadata)
+                self.assertEqual(result['secrets_redacted'], 0)
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if word not in content], [])
+
+    def test_a_numbered_phrase_in_a_note_header_is_masked_in_any_order(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        rows = [{'no': no + 1, 'kelime': words[no]} for half in range(6) for no in (half, half + 6)]
+        for name, header in (('kart', {'puanlar': list(range(1, 13)), 'kart': rows}),
+                             ('dolgu', {'kart': [{**row, 'no': f'{row["no"]:04d}'} for row in rows]}),
+                             ('anahtar', {'kart': {f'kart2_{row["no"]}': {'kelime': row['kelime']} for row in rows}})):
+            with self.subTest(name):
+                self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata=header)
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if f'"{word}"' in content], [])
+
+    def test_a_phrase_laid_out_in_columns_in_a_note_header_is_masked(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        for name, card in (('iki', [[words[n], words[n + 6]] for n in range(6)]),
+                           ('uc', [[words[n], words[n + 4], words[n + 8]] for n in range(4)]),
+                           ('yan', [{'sol': words[n], 'sag': words[n + 6]} for n in range(6)])):
+            with self.subTest(name):
+                self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata={'type': 'note', 'kart': card, 'proje': 'home'})
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if f'"{word}"' in content], [])
+
+    def test_a_receipt_an_earlier_release_stored_can_be_sent_again(self):
+        self.engine.note_create('notes/el.md', 'Gövde.')
+        summary = 'npm ayarı //registry.npmjs.org/:_authToken=Zq7Xw9Kt2Lm4Pq8R yapıldı'
+        links = ['https://ornek.example/x?_csrfToken=Zq7Xw9Kt2Lm4Pq8R']
+        send = lambda text, links, id='eski': self.engine.receipt(id, text, ['notes/el.md'], 'claude', links=links)
+        # Neither rule existed there: the text and the address were stored as given.
+        with patch.object(SyncEngine, '_links', lambda self, links, stored=False: links):
+            send(summary, links)
+        save(self.vault, {'secret_filter': True})
+        stored = {path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}
+        self.assertEqual(send(summary, links)['secrets_redacted'], 0)
+        self.assertEqual({path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}, stored)
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            send(summary + ' başka', links)
+        with self.assertRaisesRegex(ValueError, 'link contains a secret'):
+            send('temiz', links, 'yeni')
+        # The person deleted the file: nothing brings the secret back.
+        for path in stored:
+            path.unlink()
+        with self.assertRaises(ValueError):
+            send(summary, links)
+        self.assertEqual(list((self.vault / 'receipts').glob('*.md')), [])
+
     def test_field_name_that_completes_a_secret_and_note_source_are_redacted(self):
         save(self.vault, {'secret_filter': True})
         value = 'Xy7kL9am2pQ4zR8w'
@@ -1548,6 +1621,30 @@ class SecretFilterTest(unittest.TestCase):
         self.assertIn('Yeni satır.', path.read_text(encoding='utf-8'))
         with self.assertRaises(ValueError):
             edit('Yeni satır.', 'parola: Synth3ticValue77')
+
+    def test_a_masked_value_with_marks_around_it_is_not_masked_again(self):
+        save(self.vault, {'secret_filter': True})
+        for index, line in enumerate(('Şifre: [REDACTED].', '(şifre: [REDACTED])', 'Şifre: **[REDACTED]**',
+                                      'Şifre: `[REDACTED]`…', 'api_key=[REDACTED]!')):
+            with self.subTest(line=line):
+                self.assertEqual(redact(line, self.state), (line, 0))
+                source = f'notes/maskeli-{index}.md'
+                self.engine.note_create(source, line + '\nEski satır.\n')
+                self.engine.note_edit({'source': source, 'edits': [{'old': 'Eski', 'new': 'Yeni'}],
+                                       'expected_sha256': self.engine.note_read(source)['sha256']})
+                self.assertIn(line + '\nYeni satır.', (self.vault / source).read_text(encoding='utf-8'))
+        # What is glued to the mask, or fills a field on a line written with an escaped break, is masked.
+        for text in ('Şifre: [REDACTED]Synth3ticValue99', 'Şifre: Synth3ticValue99[REDACTED]',
+                     'Şifre: [REDACTED].Synth3ticValue99', '"şifre: [REDACTED]\\nparola:Synth3ticValue99"'):
+            with self.subTest(text=text):
+                shown, count = redact(text, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn('Synth3ticValue99', shown)
+        chain = 'password:[REDACTED]\\n' * 300
+        self.assertEqual(redact(chain, self.state), (chain, 0))
+        started = time.monotonic()
+        redact(chain * 40, self.state)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_completion_criterion_is_redacted_like_other_free_text_metadata(self):
         save(self.vault, {'secret_filter': True})

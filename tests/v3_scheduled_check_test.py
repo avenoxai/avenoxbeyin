@@ -77,7 +77,7 @@ class CliTest(unittest.TestCase):
         ran = self.cli('scheduled-check')
         self.assertEqual(ran.returncode, 4, ran.stdout + ran.stderr)
         record = json.loads(ran.stdout)
-        self.assertEqual((record['status'], record['issues']), ('needs_attention', {'sync_conflict': 1}))
+        self.assertEqual((record['status'], record['issues']), ('needs_attention', {'sync_degraded': 2}))
         typo = self.cli('scheduled-check', '--notfy')
         self.assertEqual(typo.returncode, 2, 'argparse owns 2; it must never mean "needs attention"')
         self.assertEqual(json.loads((self.state / 'scheduled-check.json').read_text(encoding='utf-8'))['finished_at'],
@@ -450,7 +450,7 @@ class InstalledTest(unittest.TestCase):
         self.assertIn('kontrol gerektiren bir sorun var', ran.stdout + ran.stderr)
         self.assertIn('oturumunun acilisinda da tek satir', ran.stdout + ran.stderr)
         self.assertNotIn('tamamlanamadi', ran.stdout + ran.stderr)
-        self.assertIn('kullaniciya soyle: Beyin: sync cakismasi (1)', self.session_start())
+        self.assertIn('kullaniciya soyle: Beyin: sync uyarisi (2)', self.session_start())
         self.assertNotIn('Zamanlanmis denetim', self.session_start())
         again = self.scheduled_check()
         self.assertEqual(again.returncode, 4)
@@ -476,7 +476,7 @@ class InstalledTest(unittest.TestCase):
                                 text=True, encoding='utf-8', env=self.env, cwd=self.vault, timeout=300)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertEqual(json.loads(doctor.stdout)['scheduled_check']['status'], 'needs_attention')
-        self.assertIn('kullaniciya soyle: Beyin: sync cakismasi (1)', self.session_start())
+        self.assertIn('kullaniciya soyle: Beyin: sync uyarisi (2)', self.session_start())
 
 
 THREADS = """# Threads

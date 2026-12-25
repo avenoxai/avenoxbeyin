@@ -38,8 +38,13 @@ import json
 import os
 from pathlib import Path
 import stat
-import tempfile
 import time
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 SETTINGS_FILE = 'context-dedupe.json'
 DELIVERY_DIR = 'session-delivery'
@@ -112,25 +117,7 @@ def save_settings(state, enabled):
     path = Path(state) / SETTINGS_FILE
     folder = path.parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    data = {'schema': 1, 'enabled': enabled}
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=folder, delete=False) as handle:
-            temporary = handle.name
-            os.chmod(temporary, 0o600)
-            json.dump(data, handle)
-            handle.write('\n')
-        try:
-            from beyin_v3_preferences import replace_file
-        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
-            replace_file = os.replace
-        replace_file(temporary, path)
-    finally:
-        if temporary and os.path.exists(temporary):
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+    write_file(path, (json.dumps({'schema': 1, 'enabled': enabled}) + '\n').encode('utf-8'), mode=0o600)
 
 
 def is_enabled(state):
@@ -383,7 +370,6 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         payload['notice'] = notice
     if learning or delivered_learning:
         payload['learning'] = True
-    temporary = None
     try:
         parent = path.parent
         files = []
@@ -404,20 +390,9 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         files.sort(key=lambda item: item[0], reverse=True)
         for _, candidate in files[MAX_SESSIONS - 1:]:
             candidate.unlink(missing_ok=True)
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=parent, delete=False) as handle:
-            temporary = handle.name
-            os.chmod(temporary, 0o600)
-            json.dump(payload, handle)
-            handle.write('\n')
-        os.replace(temporary, path)
+        write_file(path, (json.dumps(payload) + '\n').encode('utf-8'), mode=0o600, durable=False)
     except (OSError, ValueError):
         pass
-    finally:
-        if temporary and os.path.exists(temporary):
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
 
 
 def reset_session(state, harness, session):

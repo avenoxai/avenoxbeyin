@@ -57,6 +57,8 @@ class HermesLocalContextTest(unittest.TestCase):
     def test_register_records_digest_from_import_even_if_file_changed(self):
         path = self.vault / 'beyin_v3_hermes.py'
         path.write_bytes(Path(self.module.__file__).read_bytes())
+        for name in ('beyin_v3_files.py', 'beyin_v3_update.py'):  # it writes through its neighbours
+            path.with_name(name).write_bytes(Path(self.module.__file__).with_name(name).read_bytes())
         module = load(path, 'hermes_before_update')
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         path.write_bytes(b'# updated')

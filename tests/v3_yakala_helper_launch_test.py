@@ -191,6 +191,22 @@ class HelperLaunchTest(unittest.TestCase):
         self.assertNotIn('EKILMIS ARAC', raw)
         self.assertEqual([marker for marker in markers if marker.exists()], [])
 
+    def test_xpdf_is_asked_for_utf8_so_turkish_letters_survive(self):
+        """Git for Windows puts Xpdf's pdftotext on PATH: it writes Latin1 unless `-enc` names UTF-8."""
+        text = 'Kira sözleşmesi: ığdır şubesi, İSTANBUL, ödeme günü ayın üçü'
+        real = self.root / 'araclar'
+        make_tool(real, 'pdftotext', 'import sys\nargv = sys.argv[1:]\n'
+                                     'code = argv[argv.index("-enc") + 1] if "-enc" in argv[:-2] else "Latin1"\n'
+                                     'assert argv[-1] == "-" and argv[-2].endswith(".pdf"), argv\n'
+                                     'sys.stdout.buffer.write(%a.encode(code, "ignore"))\n' % text)
+        source = self.root / 'sozlesme.pdf'
+        source.write_bytes(b'%PDF-1.4\n%%EOF\n')
+        cid = yakala.capture(self.vault, files=[source])['id']
+        with patch.dict(os.environ, {'PATH': str(real)}):
+            entry = yakala.process(self.vault, [cid])['kartlar'][0]
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'), entry)
+        self.assertIn(text, (self.vault / entry['ham']).read_text(encoding='utf-8'))
+
     def test_pdf_text_is_cut_at_a_budget_and_the_card_says_so(self):
         real = self.root / 'araclar'
         make_tool(real, 'pdftotext', 'import sys\nline = "Sayfa metni tekrar ediyor. " * 3 + "\\n"\n'
