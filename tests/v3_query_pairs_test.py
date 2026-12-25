@@ -119,6 +119,25 @@ class QueryPairsTest(unittest.TestCase):
             self.assertEqual(report['cases'], len(self.variants['variants']))
             self.assertEqual(report['variants_digest'], hashlib.sha256(data).hexdigest())
 
+    def test_read_fixture_accepts_bom_and_sha256sum_sidecar(self):
+        import evaluate_v3_search as search
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / 'fixture.json'
+            data = BOM_UTF8 + FIXTURE.read_bytes()
+            fixture.write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            fixture.with_suffix('.sha256').write_bytes(
+                BOM_UTF8 + f'{digest}  fixture.json\n'.encode('utf-8')
+            )
+            loaded, actual = search.read_fixture(fixture)
+            self.assertEqual(actual, digest)
+            self.assertEqual(len(loaded['cases']), len(self.fixture['cases']))
+            fixture.with_suffix('.sha256').write_bytes(
+                BOM_UTF8 + f'{"0" * 64}  fixture.json\n'.encode('utf-8')
+            )
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                search.read_fixture(fixture)
+
 
 if __name__ == '__main__':
     unittest.main()
