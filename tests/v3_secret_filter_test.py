@@ -807,7 +807,9 @@ class SecretFilterTest(unittest.TestCase):
                      'sqlcmd -S s -U sa -Path', '& "%ssqlcmd.exe" -S s -U sa -Profile' % base,
                      'osql.exe -S s -U sa -Program', 'bcp db.dbo.t out f.txt -S s -U sa -Path',
                      'sqlcmd.exe -Ssrv -Usa -Path', 'mysql.exe -perm -u root', 'mysql.exe -P 3306 -perm',
-                     '& "%ssqlcmd.exe" -Path -U sa' % base, 'sshpass.exe -perm ssh a@b'):
+                     '& "%ssqlcmd.exe" -Path -U sa' % base, 'sshpass.exe -perm ssh a@b',
+                     'ls -la && mysql.exe -perm -u root', 'Get-Date; mysql.exe -perm app', 'docker-compose up | mysql.exe -perm',
+                     'find . -name x\nmysql.exe -perm app'):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state)[1], 1)
         for text in ('find . -name "mysql.exe" -type f -print', 'Get-ChildItem -Filter "sqlcmd.exe" -Recurse -Path C:\\'):
