@@ -134,25 +134,6 @@ def dosya_hatasi(ne, yol, hata):
     return Hata(f"{ne} okunamadı: {yol}: {neden}")
 
 
-def _atomik_yaz(yol, metin):
-    """Dosyayı aynı klasörde geçici dosyaya yazıp os.replace ile değiştirir."""
-    yol = Path(yol)
-    yol.parent.mkdir(parents=True, exist_ok=True)
-    fd, gecici = tempfile.mkstemp(prefix=f".{yol.name}.", suffix=".tmp", dir=yol.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as akis:
-            akis.write(metin)
-            akis.flush()
-            os.fsync(akis.fileno())
-        os.replace(gecici, yol)
-    except BaseException:
-        try:
-            os.unlink(gecici)
-        except OSError:
-            pass
-        raise
-
-
 def metin_oku(ne, yol):
     try:
         return Path(yol).read_text(encoding="utf-8-sig")
@@ -807,7 +788,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     plan = {"surum": 1, "tur": tur, "kaynak": str(kaynak), "sure": round(sure, 3),
             "saatli": tur == "ses" or bool(ayar.get("saat")), "ayar": ayar, "imza": imza,
             "dilimler": dilimler, "olusturma": datetime.now().isoformat(timespec="seconds")}
-    _atomik_yaz(plan_yolu, json.dumps(plan, ensure_ascii=False, indent=1))
+    plan_yolu.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     plan["klasor"] = str(klasor)
     return plan
 
@@ -1559,7 +1540,7 @@ def incele(komut, args):
                           f"cevap-{dilim['no']:02d}", args.zaman_asimi, **ek)
         if kayit.get("kota"):
             dur.set()
-        _atomik_yaz(yol, json.dumps(kayit, ensure_ascii=False, indent=1))
+        yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
         with kilit:
             print(f"  dilim {dilim['no']}: {kayit['durum']}" + (" (IHLAL)" if kayit["ihlal"] else ""), flush=True)
         return dilim, kayit, False
@@ -1594,8 +1575,8 @@ def incele(komut, args):
     rapor = {"surum": 1, "kaynak": plan["kaynak"], "tur": tur, "istek": istek_adi, "model": model,
              "motor": motor, "dil": args.dil, "tarz": bool(tarz), "olusturma": datetime.now().isoformat(timespec="seconds"),
              "token": token, "dilimler": dilim_raporu, "bulgular": birlestir(tum)}
-    _atomik_yaz(sonuc_kok / "bulgular.json", json.dumps(rapor, ensure_ascii=False, indent=1))
-    _atomik_yaz(sonuc_kok / "bulgular.md", bulgular_md(rapor))
+    (sonuc_kok / "bulgular.json").write_text(json.dumps(rapor, ensure_ascii=False, indent=1), encoding="utf-8")
+    (sonuc_kok / "bulgular.md").write_text(bulgular_md(rapor), encoding="utf-8")
     basarisiz = [d for d in dilim_raporu if d["durum"] != "tamam"]
     print(f"{len(rapor['bulgular'])} bulgu, yaklaşık {token} token. Rapor: {sonuc_kok / 'bulgular.md'}")
     for d in basarisiz:
