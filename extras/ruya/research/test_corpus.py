@@ -264,6 +264,20 @@ class TestCorpus(unittest.TestCase):
         self.assertIn("Vana kapalı kalır.", sent)
         self.assertIn("Depo kodu 0090", sent)
 
+    def test_an_index_from_before_the_phone_fix_drops_the_number_without_touching_the_note(self):
+        from unittest.mock import patch
+        import corpus
+        before = corpus.re.compile(corpus.PERSONAL.pattern.replace(r"(?:(?:\+|\b00)90|\b0)", r"\b(?:\+90|0)"))
+        self.assertNotEqual(before.pattern, corpus.PERSONAL.pattern)
+        self.note("knowledge/Usta.md", "Bahçe ustasına +90 532 123 45 67 üzerinden ulaşılır.\n\nVana kapalı kalır.")
+        stored = lambda: " ".join(row["body"] for row in self.corpus.db.execute("SELECT body FROM remote_terms"))
+        with patch.object(corpus, "PERSONAL", before), patch.object(corpus, "INDEX_POLICY", 12):
+            self.corpus.refresh()
+        self.assertIn("532", stored())
+        self.corpus.refresh()
+        self.assertNotIn("532", stored())
+        self.assertIn("vana", stored())
+
     def test_access_and_finance_not_in_labels_terms_or_remote_body(self):
         self.note("tasks/Mixed.md", "# Maaşım 45200 lira oldu.\n\nGüvenilir komşu metni.\n\n"
                   "Bu ay maaşım 45200 lira oldu.\n\n## Erişim kodum 594823\n\n"
