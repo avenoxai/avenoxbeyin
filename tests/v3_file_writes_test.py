@@ -528,6 +528,25 @@ def token_counts(state, vault, busy):
     return state / 'token-counts.json'
 
 
+@place()
+def jev_audit_settings(state, vault, busy):
+    import beyin_v3_jev as module
+    module.save_audit_config(state, {'a': 1})
+    busy()
+    module.save_audit_config(state, {'a': 2})
+    return module._audit_config_path(state)
+
+
+@place()
+def jev_call_log(state, vault, busy):
+    import beyin_v3_jev_client as module
+    log = vault / 'jev-calls.jsonl'
+    log.write_bytes(b'{"at": 1}\n' * (module.LOG_LIMIT // 10 + 2))
+    busy()
+    module.log_event(vault, {'event': 'sentetik'})
+    return log
+
+
 class PlacesTest(Folder):
     """Every place above still writes when another program holds its file for a moment."""
 

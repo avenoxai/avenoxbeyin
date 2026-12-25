@@ -45,7 +45,7 @@ class RegistryTest(unittest.TestCase):
         client.set_mode(self.state, 'on')
         with patch.object(os, 'replace', wraps=os.replace) as replace:
             client.set_mode(self.state, 'off')
-        self.assertEqual(replace.call_args.args[1], self.state / 'jev.json')
+        self.assertEqual(Path(replace.call_args.args[1]), self.state / 'jev.json')
         self.assertEqual(client.load_config(self.state)['mode'], 'off')
         before = (self.state / 'jev.json').read_bytes()
         with patch.object(os, 'replace', side_effect=PermissionError(13, 'busy')), self.assertRaises(PermissionError):

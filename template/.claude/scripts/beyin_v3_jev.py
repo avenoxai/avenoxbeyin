@@ -7,10 +7,15 @@ from pathlib import Path, PurePosixPath
 import queue
 import re
 import stat
-import tempfile
 import threading
 import time
 
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
 from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
@@ -53,12 +58,7 @@ def load_audit_config(state_dir):
 def save_audit_config(state_dir, config):
     path = _audit_config_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as handle:
-        os.chmod(handle.name, 0o600)
-        json.dump(config, handle, ensure_ascii=False)
-        temporary = handle.name
-    os.replace(temporary, path)
-    os.chmod(path, 0o600)
+    write_file(path, json.dumps(config, ensure_ascii=False).encode('utf-8'), mode=0o600)
 
 
 def _write_audit_log(state_dir, entry):
