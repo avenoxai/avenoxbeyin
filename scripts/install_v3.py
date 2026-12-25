@@ -2048,6 +2048,8 @@ On an empty local context search, use a configured note-language hint to retry w
             if planned[name] is not None: restored.append(name)
         elif item and current is None and restore_deleted and name not in USER_REGION_FILES:
             restored.append(name)  # no usable copy in the record, but nothing in it was the user's either
+            # Backed up as the bytes put back here: as "absent", a later rollback would delete the file again.
+            if planned[name] is not None: seen[name] = deleted[path] = planned[name]
         elif item and not already and (current is None or current_hash != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
