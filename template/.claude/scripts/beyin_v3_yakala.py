@@ -1486,7 +1486,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
         for card in sorted(cards(vault, folder=folder), key=lambda card: card['meta'].get('url') != url):
             if card['meta'].get('url') and canonical(card['meta']['url']) == key:
                 body = card['body'].rstrip()
-                addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + (why or '_(not yok)_')
+                addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + why
                 if text:
                     addition += '\n\n' + _quote(text)
                 kept = (_stored_list(card['meta'].get('ek_urller')), _stored_list(card['meta'].get('ek_urller_yerel')))
@@ -1542,7 +1542,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
             'url': url, 'yakalandi': stamp.isoformat(timespec='seconds'), 'arac': tool, 'uygulama': app,
             'visibility': 'private' if (kind in ('mail', 'metin', 'dosya') or text or files or local_urls or
                                        any(kind_of(value) == 'mail' for value in extra_urls)) else 'internal'}
-    body = ['# ' + _first_line(title, 160), '', '## Neden', '', why or '_(not yok)_']
+    body = ['# ' + _first_line(title, 160), '', '## Neden', '', why]
     if url:
         body += ['', '## Kaynak', '', url]
     if extra_urls:
@@ -3553,7 +3553,7 @@ def finish(vault, card_id, sources=(), summary=None, state=None):
             _safe_vault_file(vault, source)
             links.append('- [[' + source.removesuffix('.md') + ']]')
         meta.update(durum='islendi', islendi=now().isoformat(timespec='seconds'))
-        addition = '\n\n## Islendi\n\n' + ((summary.strip() + '\n\n') if summary else '') + '\n'.join(links or ['_(bilgi notu yok)_'])
+        addition = '\n\n## Islendi\n\n' + ((summary.strip() + '\n\n') if summary else '') + '\n'.join(links)
         write_card(card['path'], meta, body + addition)
         return {'status': 'islendi', 'id': card['id'], 'bilgi': sources}
 
