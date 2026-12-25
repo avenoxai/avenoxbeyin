@@ -32,7 +32,7 @@ def hook_choices():
     def is_harness_argument(node):
         return (isinstance(node, ast.keyword) and node.arg == 'choices' and isinstance(node.value, ast.Tuple)
                 and {'kiro', 'omp'} <= set(ast.literal_eval(node.value)))
-    return literal_tuple(SCRIPTS / 'beyin_v3_hook.py', is_harness_argument)
+    return literal_tuple(SCRIPTS / 'beyin_v3_hook_main.py', is_harness_argument)
 
 
 def receipt_choices():
