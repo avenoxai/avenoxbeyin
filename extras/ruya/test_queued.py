@@ -93,6 +93,14 @@ class Queued(unittest.TestCase):
         rows = [row('user', reminder + '\nKule'), row('assistant', 'Tamam'), row('user', reminder), row('assistant', 'Sürüyor')]
         self.assertEqual(self.read(rows, 'ozet'), ['Kule', 'Tamam', 'Sürüyor'])
 
+    def test_a_mark_after_a_typed_reminder_word_counts(self):
+        text = 'Kemal; <system-reminder> etiketi niye çıkıyor? [kaydetme]\n<system-reminder>bugün 23 Aralık</system-reminder>'
+        for row in (dict(type='user', timestamp='2026-12-23T12:00:00Z', message=dict(content=text)), self.queued(text)):
+            answer = dict(type='assistant', timestamp='2026-12-23T12:00:01Z', message=dict(content='Kemal notu yok'))
+            for reader in ('ozet', 'weekly'):
+                with self.subTest(reader=reader, kind=row['type']):
+                    self.assertEqual(self.read([row, answer], reader), [])
+
     def test_a_mark_before_the_last_run_still_covers_a_later_reply(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(ozet, 'motor', return_value=None):
             (Path(tmp) / 'project').mkdir()
