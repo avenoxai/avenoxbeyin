@@ -603,6 +603,42 @@ class SourceSyncTest(unittest.TestCase):
         self.engine.sync()
         self.assertEqual(self.records()[0]['revision'], 3)
 
+    def test_task_update_accepts_a_hand_written_note_without_revision_or_id(self):
+        body = 'Nebula calibration by hand.\n'
+        for name, front in (('no-revision', 'id: hand-task\nkind: task\nstatus: active\n'),
+                            ('no-id', 'kind: task\nstatus: active\n')):
+            with self.subTest(name=name):
+                path = self.vault / 'tasks' / (name + '.md')
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('---\n' + front + '---\n' + body, encoding='utf-8', newline='\n')
+                self.engine.sync()
+                with self.engine.store._connect() as db:
+                    record = next(item for item in (json.loads(row[0]) for row in db.execute('SELECT payload FROM records'))
+                                  if item['source'] == 'tasks/' + name + '.md')
+                self.assertEqual(record['revision'], 1)
+                updated = self.engine.update_task(record['id'], 1, {'status': 'waiting'})
+                self.assertEqual((updated['id'], updated['revision'], updated['status']), (record['id'], 2, 'waiting'))
+                text = path.read_text(encoding='utf-8')
+                self.assertTrue(text.endswith('---\n' + body))
+                with self.assertRaises(self.module.RevisionConflict):
+                    self.engine.update_task(record['id'], 1, {'status': 'done'})
+                self.assertEqual(path.read_text(encoding='utf-8'), text)
+                # A hand edit is still protected: the old revision no longer fits.
+                path.write_text(text + 'Bir satır daha.\n', encoding='utf-8', newline='\n')
+                self.engine.sync()
+                with self.assertRaises(self.module.RevisionConflict):
+                    self.engine.update_task(record['id'], 2, {'status': 'done'})
+                self.assertEqual(self.engine.update_task(record['id'], 3, {'status': 'done'})['revision'], 4)
+
+    def test_task_update_of_a_task_not_indexed_yet_names_the_step(self):
+        self.write()
+        with self.assertRaises(KeyError) as raised:  # the error name of the CLI's JSON stays
+            self.engine.update_task('nebula-task', 1, {'status': 'waiting'})
+        self.assertIn('nebula-task', str(raised.exception))
+        self.assertIn('beyin.py sync', str(raised.exception))
+        self.engine.sync()
+        self.assertEqual(self.engine.update_task('nebula-task', 1, {'status': 'waiting'})['revision'], 2)
+
     def test_unsupported_metadata_reports_degraded_not_succeeded(self):
         source = self.vault / 'unsupported.md'
         source.write_text('---\nid: unsupported\nfacts:\n  owner:\n    name: Synthetic Reviewer\n---\nNebula calibration metadata fixture.\n', encoding='utf-8')

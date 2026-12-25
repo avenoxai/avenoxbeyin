@@ -2272,7 +2272,8 @@ class SyncEngine:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT payload FROM records WHERE id=?', (id,)).fetchone()
             if not row:
-                raise KeyError(id)
+                raise KeyError('no indexed task has the id ' + str(id) + '; run beyin.py sync and retry, '
+                               'and if it is still missing compare the id with the one in the task note')
             record = json.loads(row[0])
             if record.get('kind') != 'task':
                 raise ValueError('explicit task source required')
@@ -2285,7 +2286,9 @@ class SyncEngine:
             if _hash(raw) != record['source_sha256']:
                 raise RevisionConflict('source changed; sync and reread')
             metadata, body = parse(raw.decode('utf-8'))
-            if metadata.get('id') != id or type(metadata.get('revision')) is not int or metadata['revision'] > expected_revision:
+            # A hand-written note may leave out both: sync indexes it with an id made from its path and revision 1.
+            revision = metadata.get('revision', 1)
+            if metadata.get('id', record['id']) != id or type(revision) is not int or revision > expected_revision:
                 raise RevisionConflict('source revision conflict')
             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
             # Evidence is judged when it is linked: every ref when this update closes a strict task
@@ -2308,11 +2311,11 @@ class SyncEngine:
                                      'omit it or pass the stored value, or change it in a separate update first')
             # A task that never opted in keeps unrelated updates, even with a same-named legacy field.
             if metadata.get('completion_contract') is not None or COMPLETION_FIELDS & set(changes):
-                issue = self._completion_issue(metadata, record['source'], linked)
+                issue = self._completion_issue(dict(metadata, id=id), record['source'], linked)
                 if issue:
                     raise ValueError(issue)
                 self._canonical_refs(metadata)
-            self.store._validate(dict(metadata, source=record['source'], text=body))
+            self.store._validate(dict(metadata, id=id, source=record['source'], text=body))
             intended = render(metadata, body)
             self._intent(record['source'], record['source_sha256'], intended, 'task')
         result = self.sync()
