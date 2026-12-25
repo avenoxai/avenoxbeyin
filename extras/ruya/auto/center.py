@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import unicodedata
 
 import delivery
 from ruya_settings import VERSION as RELEASE, allowed, cleared
@@ -190,7 +191,7 @@ def _review_groups(entries):
 
 def _overlap_reason(item, hits, encoder):
     markers = ("artık","durdur","iptal","redded","istisna","yasak","geçersiz","değişti")
-    found = [term for term in markers if any(term in line.casefold() for _,(_,line,_) in hits)]
+    found = [term for term in markers if any(term in unicodedata.normalize("NFC", line).casefold() for _,(_,line,_) in hits)]
     source = " / ".join(found[:3]) or "ortak başlık veya kaynak adı"
     reason = "overlap"
     if encoder is not None:
