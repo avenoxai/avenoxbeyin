@@ -284,6 +284,17 @@ class TableTextTest(unittest.TestCase):
         with patch.object(yakala, '_fetch_html', return_value=self.PAGE):
             self.assertEqual(self.rows(yakala.via_stdlib('https://kaynak.example/sayfa')), self.ROWS)
 
+    def test_an_aspnet_page_wrapped_in_one_form_is_still_read(self):
+        state = '<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="x" />'
+        body = '<div><p>' + 'Duyuru metni. ' * 30 + '</p></div><script>var gizli = 1;</script>'
+        page = '<html><title>T</title><body><form method="post" id="aspnetForm">%s%s</form></body></html>'
+        with patch.object(yakala, '_fetch_html', return_value=page % (state, body)):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertIn('Duyuru metni.', text or '')
+        self.assertNotIn('gizli', text)
+        with patch.object(yakala, '_fetch_html', return_value=page % ('', body)):
+            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # another form stays out
+
     def test_cells_and_rows_stay_apart_for_the_agent_bridge(self):
         fetched = {'url': 'https://kaynak.example/sayfa', 'body': self.PAGE.encode('utf-8'), 'bytes': len(self.PAGE),
                    'sha256': '0' * 64, 'content_type': 'text/html; charset=utf-8'}
