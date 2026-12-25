@@ -237,6 +237,15 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertEqual(duvar.isaretler(f'~~~\n```\n{isaret}\n~~~\n{isaret}\n'), [(5, 'git-destructive')])
         # Satır içi kodla başlayan satır blok açmaz, altındaki işaret çalışır.
         self.assertEqual(duvar.isaretler(f'```npm test``` ile doğrula\n{isaret}\n'), [(2, 'git-destructive')])
+        # Liste işaretinin satırında açılan blok kendi sonunda biter, sonraki işaret çalışır.
+        self.assertEqual(duvar.isaretler(f'1. ```bash\n   {isaret}\n   ```\n- Zorla push yok. {isaret}\n'), [(4, 'git-destructive')])
+        self.assertEqual(duvar.isaretler(f'```\n- ```\n{isaret}\n```\n{isaret}\n'), [(5, 'git-destructive')])
+        # Blok liste maddesiyle birlikte biter. Kapanmamış blok ve üstü çizili yazı hiçbir duvarı kapatmaz.
+        for once in ('- Örnek:\n- ```\n- git push\n- ```\n', '1. ```bash\n   git push --force\n2. Sonraki adım\n\n## Kurallar\n',
+                     '- ```\n', '- ~~~Eski kural~~~ kalktı\n', '- [ ] ```bash\n  git push\n  ```\n', '```bash\ngit push\n- ```\n'):
+            with self.subTest(once=once):
+                self.assertEqual(duvar.isaretler(f'{once}- Zorla push yok. {isaret}\n'),
+                                 [(once.count('\n') + 1, 'git-destructive')])
 
     def test_a_broken_marker_does_not_stall_every_tool_call(self):
         for satir in ('<!-- beyin-guard:' + ' ' * 3000, '<!-- beyin-guard:' + ' x' * 3000, '<!-- beyin-guard: ' * 3000):

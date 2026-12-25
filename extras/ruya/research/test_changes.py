@@ -30,6 +30,14 @@ class Changes(unittest.TestCase):
         self.assertTrue(self.f.call())
 
 
+    def test_a_comment_in_code_does_not_hide_the_heading_above_it(self):
+        (self.f.v/'new.md').write_text('## İptal edilenler\n\n```sh\n# kur\n```\n\nFener eski usulde.\n',encoding='utf8')
+        self.assertFalse(self.f.call())
+    def test_a_condition_above_a_code_block_changes_the_evidence_below_it(self):
+        from freshness import anchor
+        lines=['---','# yorum','title: Sera','---','# Sera','','```sh','# kur','```','','Vana kapalı kalsın.']
+        self.assertEqual(anchor(lines,11,11),anchor(['---','title: Sera','# baska','---',*lines[4:]],11,11))
+        self.assertNotEqual(anchor(lines,11,11),anchor([*lines[:5],'Yalnız kışın geçerli.',*lines[5:]],12,12))
     def test_direct_rule_after_disclaimer(self):
         with self.idx.open('a',encoding='utf8') as w:w.write('Bu da eskisini geçersiz kılmaz. Fener yasak.\n')
         self.assertFalse(self.f.call())

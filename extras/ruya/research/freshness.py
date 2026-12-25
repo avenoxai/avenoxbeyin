@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from corpus import physical_lines
-from delivery import (_ruya3_changed, _ruya3_conflict, _ruya3_guard, _ruya3_inventory,
+from delivery import (_ruya3_changed, _ruya3_conflict, _ruya3_guard, _ruya3_headings, _ruya3_inventory,
                       _ruya3_policy, _ruya3_read, _ruya3_text)
 
 
@@ -18,6 +18,7 @@ def _fingerprint(value):
 def _sections(lines):
     """Blank lines and a frontmatter modification date do not change a section."""
     headings, title, section = [], (), []
+    marks = {number + 1: depth for number, depth, _ in _ruya3_headings(lines)}
     header = bool(lines and lines[0].strip() == "---")
     for number, raw in enumerate(lines, 1):
         text = raw.strip()
@@ -28,11 +29,10 @@ def _sections(lines):
                 header = False
             elif re.fullmatch(r"modified:\s*\d{4}-\d\d-\d\d", text):
                 continue
-        mark = re.match(r"^(#{1,6})\s+", text)
-        if mark:
+        if number in marks:
             if section:
                 yield title, section
-            depth = len(mark[1])
+            depth = marks[number]
             while headings and headings[-1][0] >= depth:
                 headings.pop()
             headings.append((depth, text))

@@ -487,6 +487,17 @@ raise SystemExit(int(os.environ.get("BEYIN_TEST_EXIT", "0")))
         )
         self.assertIn("warn:summary-preamble-trimmed", health["warnings"])
 
+    def test_a_code_example_in_the_summary_is_not_an_extra_section(self) -> None:
+        example = VALID_SUMMARY.replace("- Öğrenilen.", "- Kurulum:\n```bash\n# önce\nnpm ci\n```")
+        self.assertEqual(FLUSH.normalize_summary(example), (example, False))
+        wrapped = f"```markdown\n{VALID_SUMMARY}\n```"
+        self.assertIsNotNone(FLUSH.normalize_summary(wrapped)[0])
+        started = time.perf_counter()
+        FLUSH.normalize_summary(VALID_SUMMARY + "\n```a" * 40000 + "\n# x")
+        self.assertLess(time.perf_counter() - started, 2.0)
+        for extra in ("## Ek\nmetin", "```bash\n## Ek\nkapanmadı"):
+            self.assertEqual(FLUSH.normalize_summary(f"{VALID_SUMMARY}\n{extra}"), (None, False))
+
     def test_schema_mismatch_retries_once_then_appends(self) -> None:
         transcript = self._write_transcript([("user", "kalıcı karar")])
         hook = self._write_hook("schema-retry-session", transcript)
@@ -1062,6 +1073,27 @@ class GrafKontrolTest(unittest.TestCase):
         )
         _, broken, _ = GRAF.tara(self.vault)
         self.assertEqual(broken, [])
+
+    def test_percent_signs_in_code_do_not_hide_real_links(self) -> None:
+        # A mermaid comment starts with "%%"; two of them hid every link between the diagrams.
+        self.write(
+            "hub.md",
+            "```mermaid\n%% akış\n```\n[[yok-1]] `%%`\n```mermaid\n%% akış\n```\n[[yok-2]] `%%`\n",
+        )
+        _, broken, _ = GRAF.tara(self.vault)
+        self.assertEqual([target for _, target in broken], ["yok-1", "yok-2"])
+
+    def test_html_comments_and_code_in_callouts_and_items_create_no_edges(self) -> None:
+        self.write(
+            "hub.md",
+            "<!--\n[[yorum]]\n-->\n\n> [!tip]\n> ```md\n> [[kutu]]\n> ```\n\n- ```md\n  [[madde]]\n  ```\n\n"
+            "[[yok-1]]\n\n> ```\n> [[açık kalan]]\n\n[[yok-2]] <!-- açık [[yok-3]]\n",
+        )
+        _, broken, _ = GRAF.tara(self.vault)
+        self.assertEqual([target for _, target in broken], ["yok-1", "yok-2", "yok-3"])
+        self.write("hub.md", "- ```bash\n  pip\n\n[[yok-4]]\n\n- ```bash\npip\n\n```\n[[yok-5]]\n")
+        _, broken, _ = GRAF.tara(self.vault)
+        self.assertEqual([target for _, target in broken], ["yok-4", "yok-5"])
 
     def test_attachment_casefold_and_relative_targets_resolve(self) -> None:
         self.write(

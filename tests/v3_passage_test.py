@@ -105,6 +105,55 @@ class SplitTest(unittest.TestCase):
             # The heading path keeps the first HEAD_TITLE_CHARS characters of each title.
             self.assertEqual(spans[0][0], ('a' + gap + 'b')[:passage.HEAD_TITLE_CHARS].rstrip())
 
+    def test_a_fence_in_a_list_item_or_callout_does_not_hide_the_headings_below(self):
+        for block in ('- ```bash\n  # kur\n\n  npm i\n  ```', '1. ```bash\n   # kur\n   ```', '- a\n  - ```\n    x\n    ```',
+                      '- ```bash\n  npm i\n```', '- ```bash\n  kapanmadı', '> ```\n> kapanmadı', '> - ```\n>   # x\n>   ```',
+                      '- a\n\t- b\n\n\t\t```\n\t\t# x\n\t\t```', '```\n    ```\n# x\n```', '```\n> ```\n# x\n```'):
+            with self.subTest(block=block):
+                text = f'# Not\n\n{block}\n\n## Teslimat\n\nCuma günü.\n'
+                heads = [head for head, _, _ in passage.split_blocks(text)]
+                self.assertEqual((set(heads[:-1]), heads[-1]), ({'Not'}, 'Not > Teslimat'))
+
+    def test_a_comment_holds_no_heading(self):
+        for comment in ('%%\n## Eski plan\n\n## Daha eski\n%%', '<!--\n## Eski plan\n\n```\n-->', '%% ```\n## x %%'):
+            with self.subTest(comment=comment):
+                text = f'# Bütçe\r\n\r\n{comment}\r\n\r\nKira 100 lira.\r\n\r\n## Sonra\r\n\r\nson'
+                self.assertEqual([(head, text[a:b]) for head, a, b in passage.split_blocks(text)][-2:],
+                                 [('Bütçe', 'Kira 100 lira.'), ('Bütçe > Sonra', 'son')])
+        # Not a comment: never closed, a mark in code, a mark in a sentence of another paragraph.
+        for line in ('%%', '<!-- yarım', '`%%`\n\n`%%`', '```mermaid\n%% not\n```\n\n%50%% kaldı', 'a %% b\n\n## Orta\n\nx %% y'):
+            with self.subTest(line=line):
+                self.assertEqual(passage.split_blocks(f'{line}\n\n## Sonra\n\nson\n')[-1][0], 'Sonra')
+
+    def test_an_unclosed_comment_does_not_end_on_a_mark_in_a_diagram(self):
+        for opener, mark in (('%% not: şemayı güncelle', '%% düğüm'), ('<!-- sonra bak', 'A-->B')):
+            for diagram in (f'```mermaid\n{mark}\n```', f'- ```mermaid\n  {mark}\n  ```', f'> ```mermaid\n> {mark}\n> ```'):
+                with self.subTest(opener=opener, diagram=diagram):
+                    text = f'{opener}\n## Kira\n\nEkim.\n\n{diagram}\n\n## Kararlar\n\nson'
+                    self.assertEqual([head for head, _, _ in passage.split_blocks(text)], ['', 'Kira', 'Kira', 'Kararlar'])
+        # Outside code two such lines do make a comment, as in Obsidian.
+        self.assertEqual(passage.visible_lines(['%% a', '# b', '%% c', 'd']).__next__(), '\0' * 4)
+        self.assertEqual(passage.split_blocks('%% a\n# b\n%% c\n\nd')[-1][0], '')
+
+    def test_an_unclosed_comment_does_not_end_on_the_next_whole_comment(self):
+        for opener, whole in (('%% yarın toparla', '%%özel: borç%%'), ('<!-- yarın toparla', '<!-- borç -->')):
+            with self.subTest(opener=opener):
+                text = f'{opener}\n\n### Kira\n\nimza\n\n### Vergi\n\narandı {whole}\n\n### Okul\n\nson'
+                self.assertEqual([head for head, _, _ in passage.split_blocks(text)], ['', 'Kira', 'Vergi', 'Okul'])
+
+    def test_a_byte_order_mark_does_not_hide_the_first_heading(self):
+        text = '\ufeff# Bütçe\n\nKira.\n'
+        self.assertEqual([(head, text[a:b]) for head, a, b in passage.split_blocks(text)], [('Bütçe', 'Kira.')])
+
+    def test_marks_on_long_lines_and_in_long_notes_are_linear(self):
+        for text in ('<!-- ' * 60000, '<!--x-->' * 60000 + '%%', '`%%` ' * 60000, '- ' * 60000, '>' * 60000 + '```\n' + '>' * 60000,
+                     '- ```\n' * 30000, 'a <!--\n\n' * 30000, '<!--\n```\n-->x\n```\n' * 15000,
+                     'a <!-- b\n' * 30000, '- ```\nx\n\n' * 30000, ' ' * 60000 + '>\n'):
+            with self.subTest(text=text[:8]):
+                started = time.perf_counter()
+                passage.split_blocks(text)
+                self.assertLess(time.perf_counter() - started, 2.0)
+
     def test_oversized_text_without_spaces_preserves_overlap_and_does_not_loop(self):
         text = "a" * 49 + " " + "b" * 150
         spans = passage._windows(text, 0, len(text), 100, 20)

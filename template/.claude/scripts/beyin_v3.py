@@ -409,7 +409,8 @@ def agent_sync_warnings(warnings):
     A privacy_refused warning names a note sync refused because its visibility or trust value
     could not be applied (`visibility: gizli`, a nested `visibility:`), or one whose unreadable
     header says private: the user most likely meant to hide it. It stays in the list, counted
-    and actionable, without its path.
+    and actionable, without its path. So does the notice about a file sync copy ("Not 2.md") that
+    says private.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
@@ -2601,9 +2602,9 @@ class MemoryStore:
                 return []
         elif "private" not in allowed:
             try:  # sync dropped the note but its file stands: the header it cannot read may say private
-                from beyin_v3_sync import _header_says_private
+                from beyin_v3_sync import _note_says_private
                 source = self.vault_root / self._source(boundary.get("source"))
-                if _header_says_private(source.read_text(encoding="utf-8", errors="replace")):
+                if _note_says_private(source, refused=True):
                     return []
             except (ImportError, ValueError, OSError, TypeError):
                 pass  # a removed source keeps its audit trail

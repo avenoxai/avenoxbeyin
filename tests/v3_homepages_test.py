@@ -84,6 +84,40 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(before, {p:p.read_bytes() for p in before})
         self.assertEqual(stats, {p:p.stat().st_mtime_ns for p in before})
 
+    def test_a_pasted_link_reaches_the_source_as_typed(self):
+        link = 'https://example.com/ilan?id=7&region=tr&copy=2'
+        self.home_edit('-->12 Kasım<!--', '-->' + link + ' &amp; harita<!--')
+        self.cli('sync')
+        self.assertEqual(self.values()['gorusme'], link + ' & harita')
+        self.assert_replay()
+
+    def test_yaml_front_matter_keeps_the_persons_comments_and_order(self):
+        header = ('---\nid: aksam\nproject: kariyer  # iş arama\ntags: [iş, "a b"]\nfacts:\n'
+                  "  adres: 'Eski adres'  # taşınacaklar\n  gorusme: 12 Kasım  # saati sor\n---\n")
+        # The body shows the same front matter as an example, so the header is no unique anchor.
+        body = 'Özgün davet.\n\n```\n' + header + '```\n'
+        source = self.vault / 'notes/aksam.md'
+        source.write_bytes(('\ufeff' + header + body).replace('\n', '\r\n').encode('utf-8'))
+        self.cli('sync')
+        self.home_edit('-->12 Kasım<!--', '-->15 Kasım: 10\'da "ofis" # 2<!--')
+        self.assertEqual(self.cli('sync')['workspace_homepages']['warnings'], [])
+        expected = header.replace('gorusme: 12 Kasım ', 'gorusme: "15 Kasım: 10\'da \\"ofis\\" # 2" ')
+        self.assertEqual(source.read_bytes().decode('utf-8'), ('\ufeff' + expected + body).replace('\n', '\r\n'))
+        self.assertEqual(self.values()['gorusme'], '15 Kasım: 10\'da "ofis" # 2')
+        self.assert_replay()
+
+    def test_an_existing_yaml_page_keeps_its_front_matter_lines(self):
+        page = self.vault / 'notes/Plan.md'
+        text = '---\nproject: kariyer  # iş arama\ntitle: Planım\naliases:\n  - plan\n---\nGiriş.\n'
+        page.write_bytes(text.encode('utf-8'))
+        request = Path(self.tmp.name) / 'attach.json'
+        request.write_text(json.dumps(dict(source='notes/Plan.md',
+            expected_sha256=hashlib.sha256(text.encode('utf-8')).hexdigest(), selections=[dict(source='notes/aksam.md',
+                fields=[dict(field='facts.gorusme', label='Tarih', editable=True)])])), encoding='utf-8')
+        self.cli('homepage-create', '--file', str(request))
+        self.assertTrue(page.read_text(encoding='utf-8').startswith(
+            text.replace('  - plan\n', '  - plan\nworkspace_homepage: true\n') + '\n## Seçilen bilgiler\n'))
+
     def test_a_source_that_became_a_link_is_judged_where_it_ends(self):
         probe = self.vault.parent / 'link-probe'
         try:

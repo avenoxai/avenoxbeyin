@@ -1332,11 +1332,11 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                         if not values:  # a hand-edited list that held only local or broken values
                             if key in card['meta']:
                                 card['meta'].pop(key)
-                                body = re.sub(r'^## ' + name + r'\s*$.*?(?=^## |\Z)', '', body, count=1, flags=re.M | re.S).rstrip()
+                                body = _update_links(body, name, values, kept[0] + kept[1]).rstrip()
                             continue
                         card['meta'][key] = values
                         if _section(body, name):
-                            body = _without_section(body, name, links)
+                            body = _update_links(body, name, values, kept[0] + kept[1])
                         else:
                             addition += '\n\n## ' + name + '\n\n' + links
                 copied = _capture_files(vault, folder, files)
@@ -2675,8 +2675,70 @@ def _clipper_text(vault, card, clipped):
     return intro + '\n\n' + rest, _CLIPPER_LEGACY_NOTE
 
 
-def _without_section(body, name, replacement):
-    return re.sub(r'^## ' + name + r'\s*$.*?(?=^## |\Z)', '## ' + name + '\n\n' + replacement + '\n\n', body, count=1, flags=re.M | re.S)
+_LIST_ITEM = re.compile(r'\s*(?:[-*+]|\d{1,9}[.)])\s')
+
+
+def _holds_link(line, link):
+    """Whether a list item is this link however the person wrote it: `- [ad](url)`, `* url`, `- url: not`.
+    The whole address counts, so a longer one that only starts the same is another link."""
+    if not _LIST_ITEM.match(line):
+        return False
+    first = re.search(r'https?://', line, re.I)
+    starts = [first.start()] if first else []
+    starts += [found.end() for found in re.finditer(r'\]\(<?', line)]
+    return any(line.startswith(link, at) and re.match(r'[:,.;!?*_]*(?:[\s)>\]]|$)', line[at + len(link):]) for at in starts)
+
+
+def _list_blocks(lines):
+    """(start, end) of each outer list item with what belongs to it: the lines below it up to a blank one,
+    and an indented block after that. Stops at the first subheading; returns the blocks and that index."""
+    blocks, start, level, fence = [], None, 0, None
+    for index, line in enumerate([*lines, '#']):
+        mark = re.match(r'\s*(```+|~~~+)', line)
+        if fence:
+            if mark and mark[1].startswith(fence) and index < len(lines):
+                fence = None
+            if index < len(lines):
+                continue
+        if not line.strip():
+            continue
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        heading = index == len(lines) or re.match(r' {0,3}#{1,6}\s', line)
+        item = _LIST_ITEM.match(line)
+        if start is not None and (heading or indent <= level and (item or not lines[index - 1].strip())):
+            end = index
+            while not lines[end - 1].strip():
+                end -= 1
+            blocks.append((start, end))
+            start = None
+        if heading:
+            return blocks, index
+        if item and start is None:
+            start, level = index, indent
+        if mark:
+            fence = mark[1]
+
+
+def _update_links(body, name, links, old):
+    """Bring a card's link section to `links`; every other line in it is the person's and stays."""
+    def section(match):
+        lines = match[1].strip().split('\n')
+        # A link taken off the list loses its bare line, but not one that carries the person's note.
+        gone = {start for start, end in _list_blocks(lines)[0] if end == start + 1 and lines[start][:2] == '- '
+                and lines[start][2:] in old and lines[start][2:] not in links}
+        lines = [line for index, line in enumerate(lines) if index not in gone and (links or line != LOCAL_LINKS_NOTE)]
+        missing = ['- ' + link for link in links if not any(_holds_link(line, link) for line in lines)]
+        blocks, after = _list_blocks(lines)
+        ends = [end for start, end in blocks if any(
+            _LIST_ITEM.match(line) and re.search(r'https?://', line, re.I) for line in lines[start:end])]
+        if ends:
+            after = ends[-1]
+        elif missing and any(line.strip() for line in lines):
+            missing = [''] * bool(after) + missing + [''] * (after < len(lines))
+        lines[after:after] = missing
+        text = '\n'.join(lines).strip()
+        return '## ' + name + '\n\n' + text + '\n\n' if text else ''
+    return re.sub(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', section, body, count=1, flags=re.M | re.S)
 
 
 def _without_clipper_section(body, replacement):
@@ -11917,6 +11979,8 @@ def _agent_journal_entry(vault, journal, job, terminal, stamp, marker):
 
 def _agent_insert_journal(before, entry):
     """Prepend below frontmatter/title, keeping existing bytes and line endings."""
+    if before.startswith(b'\xef\xbb\xbf'):  # an editor's BOM stays first, above the frontmatter
+        return before[:3] + _agent_insert_journal(before[3:], entry)
     newline = b'\r\n' if b'\r\n' in before else b'\n'
     block = entry.encode('utf-8').replace(b'\n', newline)
     lines = before.splitlines(keepends=True)

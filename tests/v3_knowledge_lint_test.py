@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -110,6 +111,46 @@ class KnowledgeLintTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'pair'):
                     linter.generate_moc(self.vault)
                 self.assertEqual(target.read_bytes(), before)
+
+    def test_moc_markers_shown_as_an_example_are_not_the_block(self):
+        (self.vault / 'knowledge').mkdir()
+        (self.vault / 'knowledge/a.md').write_text('# A `kod', encoding='utf-8')
+        target = self.vault / 'knowledge/MOC.md'
+        start, end = linter.MOC_START_MARKER, linter.MOC_END_MARKER
+        inline = f'PDF\u2028metni\x0cve dizin `{start}` ile `{end}` arasına yazılır.\n'
+        fence = f'```markdown\n{start}\nburası üretilir\n{end}\n```\n'
+        header = f'---\nnot: "{start} ile {end} arası"\n---\n'
+        for text in (inline, fence, header + '# Harita\n'):
+            with self.subTest(text=text, block=False):
+                target.write_bytes(text.encode('utf-8'))
+                with self.assertRaisesRegex(ValueError, 'pair'):
+                    linter.generate_moc(self.vault)
+                self.assertEqual(target.read_bytes(), text.encode('utf-8'))
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    before = (text + '\n').replace('\n', newline).encode('utf-8')
+                    after = (newline + inline + fence).replace('\r\n', '\n').replace('\n', newline).encode('utf-8')
+                    target.write_bytes(before + (start + newline + 'eski' + newline + end).encode('utf-8') + after)
+                    linter.generate_moc(self.vault)
+                    data = target.read_bytes()
+                    self.assertTrue(data.startswith(before) and data.endswith(after), data)
+                    self.assertIn(b'knowledge/a.md', data)
+                    self.assertEqual(linter.generate_moc(self.vault)['status'], 'unchanged')
+
+    def test_moc_orders_equal_titles_the_same_on_every_disk(self):
+        target = self._owned_moc()
+        for name in ('toplanti-1', 'toplanti-2', 'toplanti-3'):
+            (self.vault / f'knowledge/{name}.md').write_text('# Toplantı', encoding='utf-8')
+        walk = os.walk
+        written = []
+        for reverse in (False, True):
+            def ordered(*args, **kwargs):
+                for root, dirs, files in walk(*args, **kwargs):
+                    yield root, dirs, sorted(files, reverse=reverse)
+            with patch.object(linter.os, 'walk', ordered):
+                linter.generate_moc(self.vault)
+            written.append(target.read_text(encoding='utf-8'))
+        self.assertEqual(*written)
 
     def test_moc_without_changes_does_not_touch_the_file(self):
         target = self._owned_moc()
@@ -705,6 +746,47 @@ class KnowledgeLintTest(unittest.TestCase):
         result = linter.lint_vault(self.vault)
         self.assertEqual([link['raw'] for link in result['broken_links']], ['[[script#Install]]'])
         self.assertEqual(result['total_links_count'], 2)
+
+    def test_links_in_comments_and_nested_code_are_ignored(self):
+        (self.vault / 'b.md').write_text('# B\n\n%%\n## Eski\n%%\n\nmetin <!-- ^gizli\n-->\n', encoding='utf-8')
+        for text in ('%%\n[[yok]]\n\n[x](yok.md)\n%%', 'metin <!-- [[yok]] --> son', '- a\n    - b\n\n        ```md\n        [[yok]]\n        ```',
+                     '- ```md\n  [[yok]]\n  ```', '> [!tip] Örnek\n> ```md\n> [[yok]]\n> ```',
+                     '1. a\n  1. b\n    1. c\n       ```md\n       [[yok]]\n       ```',
+                     '- a\n    - b\nsürüyor\n      ```md\n      [[yok]]\n      ```'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    (self.vault / 'a.md').write_bytes(f'{text}\n\n[[b]] [[kayıp]]\n'.replace('\n', newline).encode())
+                    result = linter.lint_vault(self.vault)
+                    self.assertEqual([link['raw'] for link in result['broken_links']], ['[[kayıp]]'])
+        (self.vault / 'a.md').write_text('[[b#Eski]] [[b#^gizli]]\n', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 2)
+
+    def test_links_below_code_and_in_indented_list_text_are_read(self):
+        for text in ('- ```sh\n  x\n  ```\n- [[kayıp]]', '- a\n\n  [[kayıp]]', '- a\n\n    - [[kayıp]]', 'metin\n    [[kayıp]]',
+                     '1. a\n  1. b\n    1. [[kayıp]]', '`%%` [[kayıp]] `%%`', '%% yarım\n\n[[kayıp]]',
+                     '## Kişiler\n\t- [[kayıp]]', '## Kişiler\n\n    * [[kayıp]]',
+                     '1. Kur:\n    ```bash\npip install x\n```\n\n[[kayıp]]', '- ```bash\n  pip\n\n[[kayıp]]\n\n```\nx\n```',
+                     '%% not: güncelle\n[[kayıp]]\n```mermaid\n%% düğüm\n```', '> ```\n> x\n\n[[kayıp]]'):
+            with self.subTest(text=text):
+                self.assertEqual([link['raw'] for link in linter.extract_wikilinks(text)], ['[[kayıp]]'])
+
+    def test_heading_links_are_compared_as_obsidian_writes_them(self):
+        # A link cannot hold ":" or "#": picking "Toplantı: bütçe" in Obsidian writes [[b#Toplantı bütçe]].
+        (self.vault / 'b.md').write_text(
+            '# Toplantı: bütçe\n## C# ve F#\n## C#\n## `config` dosyası ##\n## **Önemli** <!-- kart -->\n## C:\\Temp notları\n'
+            '# Kararlar\n## Kira\n### Ocak\n# Sonra\n## ???\n', encoding='utf-8')
+        good = ('[[b#Toplantı bütçe]] [[b#Toplantı: bütçe]] [[b#C ve F]] [[b#C# ve F#]] [[b#C#]] [[b#config dosyası]] '
+                '[[b#`config` dosyası]] [[b#Önemli]] [[b#**önemli**]] [[b#???]] [[b#C Temp notları]] '
+                '[[b#Kararlar#Kira]] [[b#Kararlar#Ocak]] [[b#Kararlar#Kira#Ocak\\|x]] [t](b.md#Toplantı%20bütçe)')
+        (self.vault / 'a.md').write_text(unicodedata.normalize('NFD', good), encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links'], [])
+        bad = '[[b#Toplantı]] [[b#toplantı-bütçe]] [[b#Sonra#Kira]] [[b#Kira#Kararlar]] [[b#Kararlar#Yok]] [[b#!!]]'
+        (self.vault / 'a.md').write_text(bad, encoding='utf-8')
+        self.assertEqual(' '.join(link['raw'] for link in linter.lint_vault(self.vault)['broken_links']), bad)
+
+    def test_pasted_separators_do_not_shift_the_line_number(self):
+        (self.vault / 'a.md').write_text('Slayttan\x0byapıştırılan\u2028metin\x0c\n[[yok]]\n', encoding='utf-8')
+        self.assertEqual([link['line'] for link in linter.lint_vault(self.vault)['broken_links']], [2])
 
     def test_folder_lint_counts_external_backlinks_and_missing_embeds(self):
         (self.vault / 'knowledge').mkdir()

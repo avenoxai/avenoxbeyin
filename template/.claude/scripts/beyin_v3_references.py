@@ -3,7 +3,6 @@
 Reads files only: no model call, no network, no write. Code (fenced blocks and inline spans) is
 skipped so examples in skills never count, and a link that leaves the vault is not ours to judge.
 """
-from heapq import merge
 import os
 from pathlib import Path
 import re
@@ -11,10 +10,6 @@ import stat
 import unicodedata
 from urllib.parse import unquote
 
-# A fence closes only on a run of the same character at least as long; an unclosed one runs to the end.
-# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
-FENCE_START = re.compile(r'^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})(?:(?<=~)[^\n]*|[^`\n]*)\n', re.MULTILINE)
-FENCE = re.compile(FENCE_START.pattern + r'.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)', re.MULTILINE | re.DOTALL)
 # A masked comment can occur within a Markdown label, but must not splice a link or target.
 # No class runs over the next candidate's opener ('[' in a label, '<' in <...>): a line of them stays linear.
 WIKI = re.compile(r'!?\[\[([^\[\]\n\x00]+)\]\]')
@@ -99,48 +94,11 @@ def _note_index(vault):
     return keys
 
 
-def _comment_candidates(text, opener, closer):
-    """Yield each complete comment candidate, keeping the closing search forward-only."""
-    start, close = text.find(opener), -1
-    while start != -1:
-        after_opener = start + len(opener)
-        if close < after_opener:
-            close = text.find(closer, after_opener)
-            if close == -1:
-                return
-        yield start, close + len(closer), True
-        start = text.find(opener, after_opener)
-
-
 def _blank_code(text):
-    """Blank code and comments while keeping every newline, so line numbers stay true."""
-    from beyin_v3_lint import _inline_code_candidates
-
-    def inline_candidates():
-        offset = 0
-        for line in text.split('\n'):
-            for start, stop in _inline_code_candidates(line):
-                yield offset + start, offset + stop, False
-            offset += len(line) + 1
-
-    # A fence wins at the same opening offset as an inline span. Find its end only if selected.
-    fences = ((match.start(), match.start(), True) for match in FENCE_START.finditer(text))
-    candidates = merge(fences, inline_candidates(), _comment_candidates(text, '<!--', '-->'),
-                       _comment_candidates(text, '%%', '%%'))
-    parts, kept = [], 0
-    for start, stop, is_comment in candidates:
-        if start < kept:
-            continue
-        if start == stop:
-            stop = FENCE.match(text, start).end()
-            blank = '\n' * text.count('\n', start, stop)
-        elif is_comment:
-            blank = '\n' * text.count('\n', start, stop) or '\x00'
-        else:
-            blank = ' ' * (stop - start)
-        parts.extend((text[kept:start], blank))
-        kept = stop
-    return ''.join(parts) + text[kept:]
+    """Blank code and comments while keeping every line, so line numbers stay true."""
+    from beyin_v3_lint import _blank_inline_code
+    from beyin_v3_passage import visible_lines
+    return '\n'.join('' if line is None else _blank_inline_code(line) for line in visible_lines(text.split('\n')))
 
 
 def _inside(vault, path):
@@ -258,7 +216,7 @@ def check(vault):
     dead, index = [], None
     for source in files:
         text = _blank_code(source.read_text(encoding='utf-8-sig'))
-        for number, line in enumerate(text.splitlines(), 1):
+        for number, line in enumerate(text.split('\n'), 1):
             wikis, links = list(WIKI.finditer(line)), list(LINK.finditer(line))
             if (wikis or links) and index is None:
                 index = _note_index(vault)

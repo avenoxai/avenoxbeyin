@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from copy import copy
 from datetime import date, datetime
+from functools import lru_cache
 import os
 from pathlib import Path
 import re
@@ -25,8 +26,9 @@ for directory in (V3, ROOT/"ruya"):
     if str(directory) not in sys.path:
         sys.path.append(str(directory))
 
-from corpus import (Corpus, Permissions, ACCESS_RISK, OPT_OUT, PERSONAL, PERSONAL_TOPIC, block_ranges,
-                    is_alias)
+from corpus import (Corpus, Permissions, ACCESS_RISK, OPT_OUT, PERSONAL, PERSONAL_TOPIC, PRIVATE_TAGS, HEADING,
+                    block_ranges, is_alias, visible)
+from delivery import _ruya3_headings
 from tools_read import ToolsRead
 import weekly
 import task_audit
@@ -103,8 +105,9 @@ class _Index(Corpus):
         spans = block_ranges(lines, row["body_start"])
         if self.expanded and row["area"] == "companion":
             # Threads and live rules often have several separately dated rows per block.
+            titles = _titles(tuple(lines))
             spans = (("", i, i+1, 0, None) for i in range(row["body_start"],len(lines))
-                     if lines[i].strip() and not lines[i].startswith("#"))
+                     if lines[i].strip() and i not in titles)
         for _, start, end, offset, stop in spans:
             if stop is not None:
                 continue  # don't send partial long lines
@@ -190,20 +193,55 @@ def _date(value):
     return date.fromisoformat(value)
 
 
+@lru_cache(maxsize=16)
+def _titles(lines):
+    """The heading lines. A line that starts with a #tag is text, and so is a # comment in code."""
+    # `##2026-12-15` has no space, but nobody means anything else with it.
+    return ({number for number, _, _ in _ruya3_headings(lines)}
+            | {number for number, line in enumerate(lines) if re.match(r"#{2,6}\d{4}-\d\d-\d\d\b", line)})
+
+
+# What people write on a line they keep to themselves, beside the tags that keep a whole note here.
+# `#blocked` in a line is the state of a task, not a wish to hide it.
+LOCAL_TAGS = PRIVATE_TAGS - {"blocked"} | {"ozel", "aile", "embargo", "mahrem", "sir", "confidential"}
+TAG = re.compile(r"(?<!\w)#([\w/-]+)")
+
+
+@lru_cache(maxsize=16)
+def _tagged(lines, fold):
+    """The lines with a private #tag, and whether one of them holds nothing but tags."""
+    found = {number: line for number, line in enumerate(lines) if "#" in line and LOCAL_TAGS & {
+        fold(part) for tag in TAG.findall(unicodedata.normalize("NFKC", line)) for part in tag.split("/")}}
+    return found, any(not TAG.sub("", unicodedata.normalize("NFKC", line)).strip(" \t,;>*+-") for line in found.values())
+
+
+def _local_only(index, lines, start, end):
+    """A private #tag keeps its paragraph here, and on a line of its own the whole note."""
+    found, whole = _tagged(tuple(lines), index.policy.sensitive_fold)
+    if whole or not found:
+        return whole
+    while start > 0 and lines[start-1].strip():
+        start -= 1
+    while end < len(lines) and lines[end].strip():
+        end += 1
+    return any(start <= number < end for number in found)
+
+
 DATE_PREFIX = re.compile(r"^\s*(?:#+\s*|[-*]\s+)?\**(\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b")
 
 
 def _evidence_date(index, session, doc, packet):
     if index.expanded and doc["area"] == "companion":
         lines = session[2][doc["id"]]
+        titles = _titles(tuple(lines))
         for i in range(packet["start"]-1,doc["body_start"]-1,-1):
-            if i != packet["start"]-1 and not lines[i].startswith("#"):
+            if i != packet["start"]-1 and i not in titles:
                 continue
             hit = DATE_PREFIX.search(lines[i])
             if hit:
                 value = hit[1]
                 return "-".join(reversed(value.split("."))) if "." in value else value
-            if lines[i].startswith("#"):
+            if i in titles:
                 break
     return doc["date"]
 
@@ -218,8 +256,9 @@ def _evidence(index, session, doc, packet):
         return None
     text = _clean(index, session[4], packet["text"])
     if (not text or len(text) < 12 or
-            not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines())
-            or weekly._mask(" ".join(text.splitlines())) != " ".join(text.splitlines())):
+            not any(visible(line).strip() and not HEADING.match(line) for line in text.splitlines())
+            or weekly._mask(" ".join(text.splitlines())) != " ".join(text.splitlines())
+            or _local_only(index, session[2][doc["id"]], packet["start"]-1, packet["end"])):
         return None
     parts = doc["path"].split("/")
     # Never conflate unrelated daily or reference sources into one project.

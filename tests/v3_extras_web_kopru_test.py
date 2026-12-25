@@ -176,6 +176,20 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertIn("YENI", written)
                 self.assertNotIn("ESKI", written)
 
+    def test_ozet_ends_at_a_decomposed_heading_and_still_refuses_what_the_core_refuses(self):
+        comp = self.vault / "🔮 850-Companion"
+        text = "# Son oturum\n\n## 2026-12-10 · Demo\nYeni karar.\n\n## Önceki oturumlar\nEski kart.\n"
+        (comp / "Last-Session.md").write_text(unicodedata.normalize("NFD", text), encoding="utf-8")
+        # The core refuses a decomposed property name that says private, so such a note stays here.
+        (comp / "Kurallar.md").write_text(unicodedata.normalize("NFD", "---\nözel: evet\n---\n# Kurallar\nUnreadable.\n"),
+                                          encoding="utf-8")
+        out = self.base / "OZET.md"
+        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+        content = out.read_text(encoding="utf-8")
+        self.assertIn("Yeni karar.", content)
+        self.assertNotIn("Eski kart.", content)
+        self.assertNotIn("Unreadable.", content)
+
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
         (self.vault / "tasks" / "kurulum.md").write_text(
@@ -590,6 +604,64 @@ class WebKopruPackTest(unittest.TestCase):
                            ["Tarih: teslim 5 Ocak"], "Sipariş ver")])
         # Two notes in one block are still rejected: the second must not end up under the first one's project.
         self.assertEqual(self._notes_in(head + "- tarih: 2026-12-25\n- proje: Depo\n- ozet:\n- Raf alındı\n"), [])
+
+    def test_field_names_written_in_turkish_or_bold_are_read(self):
+        want = [("2026-12-24", "Sera", "karar", "Vana seçimi", ["İki teklif alındı", "Tarih: 5 Ocak"], ["B teklifi"], "Sipariş ver", "Bütçe")]
+        plain = ("tarih: 2026-12-24\nproje: Sera\ntür: karar\nbaşlık: Vana seçimi\nözet:\n- İki teklif alındı\n- Tarih: 5 Ocak\n"
+                 "kararlar:\n- B teklifi\nsonraki adım: Sipariş ver\nilgili not: Bütçe\n")
+        fields = r"(?m)^(tarih|proje|tür|başlık|özet|kararlar|sonraki adım|ilgili not):"
+        for name, block in (("turkish", plain), ("capital", re.sub(fields, lambda m: m[0].replace("i", "İ", 1)
+                                                                      if m[0][0] == "i" else m[0].capitalize(), plain)),
+                            ("bold", re.sub(fields, r"**\1:**", plain)), ("bullets", plain.replace("- ", "• ")),
+                            ("one line", " ".join(plain.replace("- Tarih: 5 Ocak", "- Tarihi 5 Ocak").split("\n")))):
+            with self.subTest(name=name):
+                self.assertEqual([(n["tarih"], n["proje"], n["tur"], n["baslik"], [i.replace("Tarihi", "Tarih:") for i in n["ozet"]],
+                                   n["kararlar"], n["sonraki_adim"], n["ilgili_not"]) for n in self._notes_in(block)], want)
+        # Where the field stands as asked, the same words in a list are an item of it.
+        found = self._notes_in("- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- Sonraki adım: ölçüm\n- sonraki_adim: Sipariş ver\n")
+        self.assertEqual([(n["ozet"], n["sonraki_adim"]) for n in found], [(["Sonraki adım: ölçüm"], "Sipariş ver")])
+        found = self._notes_in("**Tarih: 2026-12-24**\n**Başlık: Vana**\n**Özet: iyi**\n")
+        self.assertEqual([(n["tarih"], n["baslik"], n["ozet"]) for n in found], [("2026-12-24", "Vana", ["iyi"])])
+
+    def test_words_of_the_text_that_look_like_another_spelling_of_a_field_stay_text(self):
+        head = "tarih: 2026-12-24\nproje: Sera\ntur: karar\nbaslik: Vana\n"
+        want = dict(tarih="2026-12-24", proje="Sera", tur="karar", baslik="Vana", kaynak="gelen.md", trust="untrusted")
+        turkish = "Tarih: 2026-12-24\nProje: Sera\nTür: karar\nBaşlık: Vana\nÖzet:\nSayfa düzenlendi.\nBaşlık: büyük olsun.\nKararlar:\n- x\n"
+        for block, fields in (
+                (head + "ozet:\nToplantı yapıldı.\nSonraki adım: vana.\nkararlar:\n- x\nSonraki adım: sipariş\n",
+                 dict(ozet=["Toplantı yapıldı. Sonraki adım: vana."], kararlar=["x Sonraki adım: sipariş"])),
+                (turkish, dict(ozet=["Sayfa düzenlendi. Başlık: büyük olsun."], kararlar=["x"])),
+                ("- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- Tür: domates seçildi\n- Başlık: kısa olsun\n- kararlar:\n- x\n",
+                 dict(tur=None, baslik=None, ozet=["Tür: domates seçildi", "Başlık: kısa olsun"], kararlar=["x"])),
+                ("tarih: 2026-12-24 proje: Sera baslik: Vana ozet: Bakılan tür: domates ve biber kararlar: - x",
+                 dict(tur=None, ozet=["Bakılan tür: domates ve biber"], kararlar=["x"])),
+                *((f"tarih: 2026-12-24{end}proje: Sera, tür: cam{end}baslik: Yeni özet: kısa{end}kararlar: - x{end}",
+                   dict(proje="Sera, tür: cam", tur=None, baslik="Yeni özet: kısa", kararlar=["x"])) for end in " \n"),
+                ("biçimini anlatayım.\nBaşlık: kısa yaz.\nÖzet: iki cümle yaz.\n", None)):
+            with self.subTest(block=block):
+                wanted = [] if fields is None else [{k: v for k, v in {**want, **fields}.items() if v is not None}]
+                self.assertEqual([{**n, "kaynak": "gelen.md"} for n in self._notes_in(block)], wanted)
+
+    def test_a_block_given_again_after_a_cut_off_answer_is_read(self):
+        found = self._notes_in("tarih: 2026-12-24\nproje: Sera\nozet:\n- İki tek\n\nYanıt kesildi, yeniden:\n\n"
+                               "[BEYIN-NOTU]\ntarih: 2026-12-24\nproje: Sera\nozet:\n- İki teklif alındı\n")
+        self.assertEqual([(n["proje"], n["ozet"]) for n in found], [("Sera", ["İki teklif alındı"])])
+        # A line of the text that only begins with the mark cuts nothing off.
+        for head in ("tarih: 2026-12-24\nproje: Sera\ntur: karar\nbaslik: Şablon\n", "tarih: 2026-12-24\nproje: Sera\n"):
+            found = self._notes_in(head + "ozet:\n- Şablon düzeltildi\n[BEYIN-NOTU] bloğu artık tek satır olabilir.\nkararlar:\n- a\n")
+            self.assertEqual([(n["proje"], n["ozet"], n["kararlar"]) for n in found],
+                             [("Sera", ["Şablon düzeltildi [BEYIN-NOTU] bloğu artık tek satır olabilir."], ["a"])])
+
+    def test_a_block_inside_a_list_step_or_a_quote_is_read(self):
+        lines = ("[BEYIN-NOTU]", "tarih: 2026-12-24", "proje: Sera", "ozet:", "- İki teklif - biri pahalı", "- Proje: ikinci aşama",
+                 "sonraki_adim: Sipariş ver", "[/BEYIN-NOTU]")
+        source = self.base / "icerde.md"
+        for mark in ("   ", "> "):
+            with self.subTest(mark=mark):
+                source.write_text("1. Kopyala:\n\n" + "".join(mark + line + "\n" for line in lines), encoding="utf-8")
+                found = json.loads(self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json").stdout)["notes"]
+                self.assertEqual([(n["tarih"], n["proje"], n["ozet"], n["sonraki_adim"]) for n in found],
+                                 [("2026-12-24", "Sera", ["İki teklif - biri pahalı", "Proje: ikinci aşama"], "Sipariş ver")])
 
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"

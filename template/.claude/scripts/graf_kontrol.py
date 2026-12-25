@@ -40,7 +40,7 @@ YETIM_MUAF_YOL = {
 # A nested "[" starts the next candidate, so a long run of brackets is scanned in linear time.
 WIKILINK = re.compile(r"\[\[([^\[\]]+)\]\]")
 OBSIDIAN_COMMENT = re.compile(r"%%.*?%%", re.DOTALL)
-OPEN_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+OPEN_FENCE = re.compile(r"^([ \t]*(?:>[ \t>]*)?(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$")
 KIRP = 10
 
 
@@ -114,24 +114,35 @@ def _strip_inline_code(line: str) -> str:
 
 def _wikilink_metni(text: str) -> str:
     """Remove regions where Obsidian does not create graph edges."""
-    text = OBSIDIAN_COMMENT.sub("", text)
     kept: list[str] = []
     fence_character: str | None = None
     fence_length = 0
+    quoted = False
+    column = 0  # where the text of the list item that holds the fence starts
+    blank = False
     # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
     for line in text.split("\n"):
+        if quoted and not line.lstrip().startswith(">"):
+            fence_character, quoted = None, False  # the callout is over, and its code with it
+        if column and blank and line.strip() and not line[:column].isspace():
+            if not re.match(r"[ \t]*[`~]{3,}[ \t]*$", line):
+                fence_character, column = None, 0  # the same for a list item
+        blank = not line.strip()
         match = OPEN_FENCE.match(line)
         if match:
-            marker, trailing = match.groups()
+            prefix, marker, trailing = match.groups()
             character = marker[0]
             if fence_character is None:
                 if character == "~" or "`" not in trailing:
                     fence_character = character
                     fence_length = len(marker)
+                    quoted = ">" in prefix
+                    column = len(prefix) if prefix.strip(" \t") and not quoted else 0
                     continue
             elif (
                 character == fence_character
                 and len(marker) >= fence_length
+                and quoted == (">" in prefix)
                 and not trailing.strip(" \t")
             ):
                 fence_character = None
@@ -139,7 +150,13 @@ def _wikilink_metni(text: str) -> str:
                 continue
         if fence_character is None:
             kept.append(line)
-    return "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
+    # Comments last: a mermaid "%%" line or a "%%" in inline code opens none.
+    text = "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
+    first, *rest = OBSIDIAN_COMMENT.sub("", text).split("<!--")
+    for part in rest:
+        comment, closed, after = part.partition("-->")
+        first += after if closed else "<!--" + comment
+    return first
 
 
 def _hedef(raw: str) -> str:

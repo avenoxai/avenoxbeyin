@@ -439,6 +439,17 @@ class AgentJournalTest(StorageFiles):
         self.assertEqual(text.count(b'<!-- yakala-ajan:'), 2)
         self.assertIn('visibility: "internal"', yakala._agent_read_note(journal))
 
+    def test_bom_stays_above_the_frontmatter(self):
+        journal = self.write(self.journal_job())
+        before = b'\xef\xbb\xbf' + journal.read_bytes()
+        journal.write_bytes(before)
+        self.write(self.journal_job())
+        text = journal.read_bytes()
+        split = before.index(b'- 2026-10-20')
+        self.assertTrue(text.startswith(before[:split]), text[:200])
+        self.assertTrue(text.endswith(before[split:]))
+        self.assertIn('visibility: "internal"', yakala._agent_read_note(journal))
+
     def test_new_job_in_new_month_creates_separate_journal(self):
         job = self.journal_job()
         october = self.write(job)

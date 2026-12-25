@@ -574,19 +574,13 @@ def _threads_source(vault, state):
 
 
 def _unfenced_thread_lines(lines):
-    """Yield thread source lines outside fenced examples, with strict closers."""
-    from beyin_v3_compact import FENCE
-    fence = None
-    for line in lines:
-        if fence:
-            if re.fullmatch(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*', line):
-                fence = None
-            continue
-        opened = FENCE.match(line)
-        if opened and not (opened[1][0] == '`' and '`' in line[opened.end():]):
-            fence = opened[1]
-            continue
-        yield line
+    """Yield thread source lines outside fenced examples and comments, as every other reader sees them."""
+    from beyin_v3_passage import visible_lines
+    for line in visible_lines(list(lines)):
+        if line and '\0' in line:
+            line = line.replace('\0', '').rstrip() or None
+        if line is not None:
+            yield line
 
 
 def _heading_title(lines, level=6):
@@ -636,12 +630,13 @@ def _bullet_topics(lines):
 def _thread_bullet_topics(lines):
     """Parse each active container separately so dates cannot cross headings."""
     active, section = True, []
+    from beyin_v3_passage import _heading
     for line in lines:
-        heading = re.match(r'^(#{1,6})[ \t]+(\S.*?)[ \t]*$', line)
-        if heading and len(heading[1]) <= 2:
+        heading = _heading(line) if line.startswith('#') else None  # an indented one is text of its item
+        if heading and heading[1] and heading[0] <= 2:  # "##" alone names no section
             yield from _bullet_topics(section)
             section = []
-            level, label = len(heading[1]), heading[2]
+            level, label = heading
             words = fold(label).split()
             word = words[0] if words else ''
             active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
@@ -656,6 +651,7 @@ def _thread_topics(text):
     in active containers, excluding fenced examples/history.
     """
     from beyin_v3_compact import _frontmatter_end
+    from beyin_v3_passage import _heading
     lines = text.splitlines()
     unfenced = list(_unfenced_thread_lines(lines[_frontmatter_end(lines):]))
 
@@ -663,12 +659,12 @@ def _thread_topics(text):
     hash_topics = []
     active, title, body = True, None, []
     for line in unfenced:
-        heading = re.match(r'^(#{1,6})[ \t]+(\S.*?)[ \t]*$', line)
-        if heading and len(heading[1]) <= 3:
+        heading = _heading(line) if line.startswith('#') else None  # an indented one is text of its item
+        if heading and heading[1] and heading[0] <= 3:  # "##" alone names no section
             if title is not None:
                 hash_topics.append((title, '\n'.join(body)))
             title, body = None, []
-            level, label = len(heading[1]), heading[2]
+            level, label = heading
             if level < 3:
                 words = fold(label).split()
                 word = words[0] if words else ''
@@ -892,7 +888,9 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         if eligible(rules_file):
             try:
                 text = rules_file.read_text(encoding='utf-8-sig')
-                info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
+                from beyin_v3_compact import _frontmatter_end
+                lines = text.splitlines()
+                info['rules_count'] = sum(1 for line in _unfenced_thread_lines(lines[_frontmatter_end(lines):]) if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
             except (OSError, UnicodeDecodeError):
                 unreadable.add(rules_file.name)
 
