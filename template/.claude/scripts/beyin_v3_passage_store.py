@@ -41,7 +41,7 @@ SHARDS = 1024  # rows a group's words are spread over
 BLOCK_BITS = 10  # a passage number is document << BLOCK_BITS | passage (beyin_v3_passage.MAX_PASSAGES)
 BLOCK_MASK = (1 << BLOCK_BITS) - 1
 MAX_DOCUMENTS = 1 << (32 - BLOCK_BITS)
-STEP = 512  # documents per write transaction of a prompt: what a killed or stopped one can lose
+STEP = 1024  # documents per write transaction of a prompt: about a second of tokenising. A stopped one can lose them
 WAIT = 1.0  # seconds to wait for another process's commit, or for its readers before our own
 _SCHEMA = """
     CREATE TABLE head(id INTEGER PRIMARY KEY, format TEXT NOT NULL, total INTEGER NOT NULL);

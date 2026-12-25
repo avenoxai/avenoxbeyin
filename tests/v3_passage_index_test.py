@@ -184,6 +184,16 @@ class SameNotesTest(IndexCase):
             self.assertEqual(rows('in batches', (added[::-1], ())), expected)
             self.assertEqual(rows('with changes', (added[:25], ()), (added[25:], added[3:20]), (added[3:20], ())), expected)
 
+    def test_a_prompt_past_its_time_keeps_a_second_of_work(self):
+        # A second tokenises 750 to 1,800 notes. Half of it was thrown away, so 3,000 notes needed more prompts than 3.34.0.
+        state = self.root / 'late'
+        state.mkdir()
+        entry = [(0, 0, 6, 'zirkon', '')]
+        added = [(number.to_bytes(32, 'big'), b'', entry) for number in range(1100)]
+        self.assertIs(index_store.save(state, 'f', 'missing', added, until=time.monotonic() - 1), False)
+        snapshot, _status = index_store.read(state, 'f')
+        self.assertEqual(len(snapshot.docs), 1024)
+
     def test_an_index_of_another_python_is_not_used(self):
         self.fill(3)
         self.ask('zirkon')

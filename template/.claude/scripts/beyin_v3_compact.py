@@ -941,7 +941,8 @@ def _decision_block(lines, index, line, moved, dated=False):
                 or DECISION.match(line) or OPEN_ITEM.match(line)):
             break
         bullet = ITEM.match(body)
-        if len(line) - len(line.lstrip(' \t')) <= column and (
+        wrapped = not blank and block[-1].rstrip().endswith(',') and _wraps(block[-1], line)
+        if not wrapped and len(line) - len(line.lstrip(' \t')) <= column and (
                 listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip())
                 or dated and LEADING.match(unicodedata.normalize('NFC', body))):
             break
@@ -972,7 +973,7 @@ def _following_open_list(lines, start, moved):
         if index not in moved:
             break
         line = lines[index].rstrip('\r\n')
-        body = line.lstrip(' ')
+        body = line.lstrip(' \t')
         if fence:
             if _close_fence(body, fence):
                 fence = None
@@ -982,7 +983,7 @@ def _following_open_list(lines, start, moved):
         if in_item(line):
             nested = True
             continue
-        column = len(line) - len(body)
+        column = len(line[:len(line) - len(body)].expandtabs(4))
         if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
             fence, child = _open_fence(body), ITEM.match(body)
             if fence:
@@ -1071,7 +1072,10 @@ def open_items(text, moved_lines, now):
         if moment and moment[0] >= first:
             item = match[1]
             if item is not None:
-                found.append((heading, _open_text(lines, index, item, moved)))
+                item = _open_text(lines, index, item, moved)
+                found.append((heading, item))
+                if _done(item) and re.match(r' {0,3}\*\*', line):  # the list below a finished value can still be open
+                    found.extend((heading, below) for below in _following_open_list(lines, index + 1, moved) if '[ ]' in below)
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     found = [(heading, _one_line(item)) for heading, item in found]
@@ -1273,13 +1277,15 @@ def _os_reason(exc):
 
 
 def _current_bytes(path):
-    """The file's bytes for a re-read; None when it is gone or another program holds it.
+    """The file's bytes for a re-read; None when it is absent, False when another program holds it.
 
-    Neither is the text this move was planned from, so the caller reports a conflict to retry."""
+    False equals no text and no absent file, so the caller reports a conflict to retry."""
     try:
         return path.read_bytes()
-    except (FileNotFoundError, PermissionError):
+    except FileNotFoundError:
         return None
+    except PermissionError:
+        return False
 
 
 def _undo(path, previous, written):

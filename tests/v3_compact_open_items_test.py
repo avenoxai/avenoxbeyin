@@ -415,6 +415,23 @@ class OpenItemNoiseTest(unittest.TestCase):
         for left_in_archive in ('DONE_', 'OPEN_NESTED'):
             self.assertNotIn(left_in_archive, threads)
 
+    def test_a_list_indented_with_tabs_is_read_like_one_with_spaces(self):
+        report, threads = self.carry('**Açık:**', '- [x] fatura kesildi.', '\t- [ ] CHILD ödemeyi takip et.',
+                                     '- [ ] FIRST taslağı gönder.', '\t- NESTED ayrıntı', '- [ ] SECOND kapağı seç.')
+        self.assertEqual(report['open_items_carried'], 3)
+        self.assertIn('- Açık: [x] fatura kesildi. [ ] CHILD ödemeyi takip et. (kart:', threads)
+        self.assertIn('- Açık: [ ] FIRST taslağı gönder. (kart:', threads)
+        self.assertIn('- Açık: [ ] SECOND kapağı seç. (kart:', threads)
+        self.assertNotIn('NESTED', threads)
+
+    def test_open_boxes_below_a_finished_value_are_still_carried(self):
+        report, threads = self.carry('**Açık:** [x] fatura kesildi.', '- [ ] BELOW ödemeyi takip et.',
+                                     '- [x] DONE makbuzu yaz.', '- PLAIN not')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: [ ] BELOW ödemeyi takip et. (kart:', threads)
+        for left_in_archive in ('DONE', 'PLAIN', 'fatura'):
+            self.assertNotIn(left_in_archive, threads)
+
     def test_card_fields_after_a_blank_line_are_not_open_work(self):
         report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
                                      '* * *', '- Sonraki kartın maddesi.')
@@ -535,6 +552,13 @@ class OpenItemNoiseTest(unittest.TestCase):
                 ledger = self.directory / 'Kararlar.md'
                 self.assertTrue(ledger.read_text(encoding='utf-8').endswith(expected))
                 ledger.unlink()
+
+    def test_a_listed_decision_keeps_the_line_it_wraps_onto(self):
+        text = card(23, 10, 'b0000002', '**Karar:**', '- Postgres,', 've Redis.', '- Yedek pazar günü.', 'Sonra çıktık.')
+        lines = compact_module.LINE.findall(text)
+        found = compact_module.decisions(text, range(len(lines)), checkpoint_cards=True)
+        self.assertEqual([decision for _, decision in found],
+                         ['**Karar:**\n- Postgres,\nve Redis.\n- Yedek pazar günü.'])
 
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):

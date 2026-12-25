@@ -226,6 +226,32 @@ class HeldFileTest(Base):
                 self.assertFalse(self.archive.exists(), 'the undone move leaves no archive behind')
                 self.assertEqual(result['files']['Threads.md']['status'], 'compacted')
 
+    def test_an_archive_that_appears_and_is_held_is_never_replaced(self):
+        # A sync client brings the other computer's archive while this one is planning, and still holds it.
+        self.write(self.last, cards(PRIVATE))
+        self.write(self.threads, PRIVATE + THREADS)
+        before, other = self.last.read_bytes(), PRIVATE + 'BASKA_BILGISAYAR\n'
+        history, real, held = compact_module._archive_history, Path.read_bytes, []
+
+        def arrives(*args, **kwargs):
+            result = history(*args, **kwargs)
+            self.write(self.archive, other)
+            return result
+
+        def read_bytes(path):
+            if path == self.archive and path.exists() and not held:
+                held.append(path)
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real(path)
+
+        with mock.patch.object(compact_module, '_archive_history', arrives), \
+                mock.patch.object(Path, 'read_bytes', read_bytes):
+            result = self.compact()
+        self.assertEqual(len(held), 1)
+        self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
+        self.assertEqual(self.archive.read_bytes(), other.encode('utf-8'))
+        self.assertEqual(self.last.read_bytes(), before)
+
     def test_a_refused_backup_is_not_reported_as_written(self):
         self.write(self.last, PRIVATE + '# Son oturum\n\nTek uzun metin.\n' + FILLER * 40 + '\n')
         real = compact_module._write
