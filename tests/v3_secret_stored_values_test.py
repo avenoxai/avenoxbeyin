@@ -59,6 +59,22 @@ class StoredValueTest(unittest.TestCase):
         text = self.masked({'facts': {'mnemonic': list(words)}})
         self.assertEqual([word for word in ' '.join(words).split() if word in text], [])
 
+    def test_a_receipt_accepted_with_a_token_like_link_still_syncs(self):
+        # 3.33.0 did not read `_csrfToken=` as a secret. The receipt cannot be edited, so it must not
+        # keep every sync degraded, or be missing from the index of the next device.
+        link = 'https://example.com/sayfa?_csrfToken=Zq7Xw9Kt2Lm4'
+        source = self.vault / self.engine.receipt('olay-1', 'Sayfa incelendi.', ['notes/n.md'], 'claude',
+                                                  links=['https://example.com/sayfa'])['source']
+        source.write_text(source.read_text(encoding='utf-8').replace('https://example.com/sayfa', link), encoding='utf-8')
+        other = SyncEngine(self.vault, self.state.with_name('ikinci-cihaz'))
+        for _ in range(2):
+            result = other.sync()
+            self.assertEqual((result['status'], result['warnings']), ('succeeded', []))
+        with other.store._connect() as db:
+            self.assertEqual([json.loads(row[0])['links'] for row in db.execute('SELECT payload FROM receipts')], [[link]])
+        with self.assertRaisesRegex(ValueError, 'link contains a secret'):  # a new one is still refused
+            self.engine.receipt('olay-2', 'Sayfa incelendi.', ['notes/n.md'], 'claude', links=[link])
+
 
 if __name__ == '__main__':
     unittest.main()
