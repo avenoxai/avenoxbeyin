@@ -1,41 +1,80 @@
-# OpenCode harness
+# OpenCode
 
-OpenCode has no hook JSON. It loads project plugins from `.opencode/plugins/*.js` when it starts in that directory, so the installer writes one managed file, `.opencode/plugins/beyin-v3.js`, from `template/.claude/scripts/beyin_v3_opencode.py`. There is no link or enable step: open OpenCode in the vault. Rollback and uninstall remove the plugin like every other managed file.
+OpenCode'u vault klasöründe aç. Kurucu `.opencode/plugins/beyin-v3.js` dosyasını yazmıştır ve
+OpenCode bu klasörde onu kendisi yükler; ayrıca bağlama veya etkinleştirme adımı yoktur.
 
-The plugin derives the vault from its own location and the runtime directory from `.beyin-runtime.json`. Only the interpreter is pinned at install time; `BEYIN_PYTHON` overrides it. Every event runs `beyin_v3_hook.py --harness opencode` with a 6 second bound (20 seconds on Windows). A missing interpreter, timeout, non-zero exit or invalid output returns no context and never fails the OpenCode turn. A vault without a valid runtime file registers no hooks.
+OpenCode 1.3.4 ve sonrası ile 2.x aynı dosyayı kullanır. Daha eski bir sürüm eklentiyi yüklerken
+hata verir: OpenCode'u güncelle, yönetilen dosyayı düzenleme (`beyin.py update` değiştirilmiş
+yönetilen dosyada durur).
 
-The plugin labels the project from the session directory and sends it as the hook payload's `cwd`: `session.location.directory` from `ctx.session.get` in 2.x (2.0.18 and 2.2.6 have no top-level `session.directory`), `session.directory` from `client.session.get` in 1.x. When the session cannot be read it uses the folder the plugin instance was loaded for, `ctx.location.directory` in 2.x or the factory's `directory` in 1.x. It must not fall back to the process directory: the 2.x background service runs in the home directory and serves sessions from several folders, so the process directory would attribute every session to the same project.
+## Çalıştığını kontrol et
 
-## Outside the vault (optional global bridge)
+1. Vault'a özel veri içermeyen bir deneme notu yaz ve `python3 beyin.py sync` çalıştır
+   (Windows'ta `py -3 beyin.py sync`).
+2. OpenCode'da yeni oturum aç, nottaki bilgiyi dosya okumadan sor.
+3. Yanıt gelmezse `python3 beyin.py doctor` ve `python3 beyin.py context "<konu>" --harness opencode`
+   çıktısına bak.
 
-OpenCode also loads plugins from `~/.config/opencode/plugins/` (`$XDG_CONFIG_HOME/opencode/plugins`) in every directory it serves. After a vault install, the [global bridge](GLOBAL-BRIDGE.md) can add the managed `beyin-v3-bridge.js` there:
+Ajan işin sonunda kaydı `python3 beyin.py receipt --harness opencode ...` ile yazar.
+
+## Başka projelerden kullanma (isteğe bağlı)
 
 ```sh
 python3 "/tam/yol/Beynim/beyin.py" bridge --harness opencode --project-root "/tam/yol/Projelerim" --install
 ```
 
-The bridge plugin forwards only `SessionStart`, `Stop`, `PreCompact` and `SessionEnd` to `beyin_v3_bridge.py`, stays silent inside a vault and outside the chosen project roots, sends nothing for a session whose folder it cannot read (the bridge also ignores an OpenCode event without `cwd`), and injects the same scoped startup text as the Claude, Codex and Antigravity bridges. The plugin module is the same for every install. The interpreter, the bridge command and the project roots are in the managed `beyin-v3-bridge.json` one folder up (`~/.config/opencode/beyin-v3-bridge.json`), which the plugin reads on every event: a running OpenCode 2.2.6 service kept serving the module it had imported after the plugin file was rewritten in place, so the roots must not live in the module. A reinstall that narrows the roots, or `--uninstall`, applies from the next event without a restart. `--uninstall` removes only these two managed files; a user-owned file at either path is never replaced or deleted. `--print-config` prints both paths and contents without writing.
+Köprü iki dosya yazar (`XDG_CONFIG_HOME` varsa `~/.config` yerine o dizin kullanılır):
 
-The vault plugin and the global bridge plugin can be loaded at the same time. The bridge answers `{}` for a vault-owned directory, so a vault session queues its events once, through the local plugin.
+- `~/.config/opencode/plugins/beyin-v3-bridge.js`: eklenti; her kurulumda aynıdır.
+- `~/.config/opencode/beyin-v3-bridge.json`: Python yolu, köprü komutu ve proje kökleri. Eklenti
+  bunu her olayda yeniden okur; bu yüzden kökleri daraltmak veya `--uninstall`, OpenCode'u yeniden
+  başlatmadan bir sonraki olayda geçerli olur.
 
-## Supported versions
+`--print-config` iki yolu ve içeriği yazmadan gösterir. `--uninstall` yalnız bu iki dosyayı kaldırır;
+aynı yolda sana ait bir dosya varsa değiştirilmez ve silinmez.
 
-One plugin file serves both plugin APIs. OpenCode 2.x reads the default export `{ id: "beyin-v3", setup }`; OpenCode 1.x from 1.3.4 on reads `server` from the same default export, which is the `BeyinV3` factory that is also exported by name. Releases before 1.3.4 call every export as a function and report a load error for the default object; update OpenCode instead of editing the managed plugin, because `beyin.py update` stops on a changed managed file.
+Köprü yalnız `SessionStart`, `Stop`, `PreCompact` ve `SessionEnd` olaylarını iletir. Vault içinde,
+seçilen köklerin dışında ve klasörü okunamayan oturumda sessiz kalır; bu yüzden vault eklentisiyle
+birlikte kurulu olması olayları iki kez kaydetmez. Verdiği metnin kapsamı ve eski sürüme dönüş:
+[genel köprü](GLOBAL-BRIDGE.md).
 
-## Lifecycle mapping (OpenCode 1.x)
+## Eklenti ne yapar
 
-The first `chat.message` of a session is `SessionStart`; later ones are `UserPromptSubmit` with the non-synthetic text parts as `prompt`. A prompt longer than 100,000 characters is sent clipped to its head, so the payload always fits the hook's 1,000,000-character read limit; an opt-out tag after the cut is kept. Only a real hook answer is kept as the session's `SessionStart` context: after a failed call (missing interpreter, timeout, unreadable answer) the next message asks for `SessionStart` again without the prompt and then sends its own `UserPromptSubmit`, for at most three `SessionStart` calls per session. `session.idle` is `Stop`, `session.deleted` is `SessionEnd`, `experimental.session.compacting` is `PreCompact`, and `tool.execute.after` for edit, write and patch tools is `PostToolUse`.
+| Beyin olayı | OpenCode 1.x | OpenCode 2.x |
+| --- | --- | --- |
+| `SessionStart` (oturumun ilk istemi) ve `UserPromptSubmit` (sonrakiler) | `chat.message` | `session` hook'u `prompt` |
+| Bağlamın modele verilmesi | `experimental.chat.system.transform` | `session` hook'u `context` |
+| `PostToolUse` (`edit`, `write`, `patch`, `apply_patch`, `multiedit`) | `tool.execute.after` | `tool` hook'u `execute.after`, hata yoksa |
+| `Stop` | `session.idle` | `session.execution.succeeded`, `failed` veya `interrupted`; istem başına bir kez |
+| `PreCompact` | `experimental.session.compacting` | `session` hook'u `compaction` |
+| `SessionEnd` | `session.deleted` | `session.deleted` veya servis durunca ya da eklenti yeniden yüklenince |
 
-`experimental.chat.system.transform` is the only request-time injection channel. The `SessionStart` context is sent with every request of that session and the latest `UserPromptSubmit` context with its own turn, which matches what Claude keeps in its transcript. The adapter returns the Claude and Codex `hookSpecificOutput.additionalContext` shape for `opencode`; retrieval output is byte-equal to Claude for the same query.
+- Açılış bağlamı oturumun her isteğine, son istemin bağlamı kendi turuna eklenir. Açılış çağrısı
+  başarısız olursa sonraki istemlerde yinelenir; toplam en çok üç deneme yapılır.
+- 100.000 karakterden uzun istemin yalnız başı aramaya gönderilir. Kesilen bölümdeki `[kaydetme]`
+  işareti yine geçerlidir.
+- Proje adı oturumun kendi klasöründen alınır, OpenCode servisinin çalıştığı klasörden değil.
+- Her olay `beyin_v3_hook.py --harness opencode` komutunu en çok 6 saniye (Windows'ta 20) bekler.
+  Python bulunamaz, süre dolar veya çıktı bozuk olursa bağlam eklenmez; OpenCode turu bozulmaz.
+- Python yolu kurulumda dosyaya yazılır, `BEYIN_PYTHON` onu değiştirir. Vault dosyanın yerinden,
+  state klasörü `.beyin-runtime.json` dosyasından bulunur; dosya geçersizse eklenti hiçbir olaya
+  bağlanmaz.
+- OpenCode 2.x kabuğu `OPENCODE_SESSION_ID` verir (2.6.7'de görüldü). Buradan çalışan `note-create`, `note-edit`,
+  `homepage-create`, `task-create` ve `task-update` o oturumun yazımı sayılır; `--session` verilmeyen
+  `receipt` ve `feedback` de aynı kimliği kullanır. Ortamda başka bir istemcinin oturum kimliği de
+  varsa yazım kaydedilmez, `feedback` `--session` ister. OpenCode 1.19.6 bu kimliği vermez: orada `receipt` için
+  bağlamda gelen değeri `--session` ile yaz; not ve görev yazımları bir oturuma bağlanmaz.
+- `rollback` ve `uninstall` dosyayı diğer yönetilen dosyalar gibi geri alır.
+  `preferences --exclude-component adapters/opencode`, sonraki kurulum veya güncellemede onu kaldırır.
 
-## Lifecycle mapping (OpenCode 2.x)
+## Sınırlar
 
-`setup(ctx)` registers the same events on the context: the first `ctx.session.hook("prompt")` of a session is `SessionStart`, later ones are `UserPromptSubmit` with `prompt.text`; `ctx.session.hook("context")` pushes the same contexts as `{ type: "text", text }` system parts; `ctx.tool.hook("execute.after")` for the same write tools is `PostToolUse` unless the call failed; `ctx.session.hook("compaction")` is `PreCompact`. `ctx.event.subscribe` delivers `session.execution.succeeded`, `failed` or `interrupted` at the end of a turn (2.0.18 no longer emits `session.idle`); the first of these after a prompt is `Stop`, so each prompted turn gets exactly one. The session id is `event.data.sessionID`.
-
-OpenCode 2.x loads plugins in the background service (`opencode serve --service`), which keeps running after the TUI or `opencode run` exits, so there is no client-exit moment. `SessionEnd` is sent once per session, on `session.deleted` or from the cleanup `setup` returns, which runs when the service stops (`opencode service stop`, SIGTERM) or reloads the plugin. A killed service sends no `SessionEnd`; `Stop` still covers every turn. Without a running service, `opencode run` serves the session from its own short-lived server and stops it right after the turn: a `Stop` still being reported can be cut by that SIGTERM, and the `SessionEnd` from the cleanup records the same receipt checkpoint.
-
-Sub-agent sessions (`parentID` set, for example the `task` tool on 1.x or `subagent` on 2.x; 2.x reads it with `ctx.session.get({ sessionID })`) are ignored. They never submit receipts, so their checkpoints would only report false receipt gaps. Agents running in OpenCode submit receipts with `--harness opencode`. The shell tool of OpenCode 2.x exports `OPENCODE_SESSION_ID` (checked in 2.6.7), so `note-create`, `note-edit`, `homepage-create`, `task-create` and `task-update` run from it are recorded in the write log as that session's, and a receipt without `--session` takes the same key. OpenCode 1.19.6 does not export it: there a receipt needs `--session` with the value from the injected context, and such writes are not recorded for a session. A shell that also carries another client's session ID records no write, because the writer is unknown. `feedback` without `--session` uses this ID too, and asks for `--session` when another client's ID is also present.
-
-## Validation boundary
-
-`tests/v3_opencode_test.py` installs a synthetic vault, imports the generated plugin in Node with a fake OpenCode 1.x client and a fake 2.x `setup` context, and drives every mapped hook and event; the Node cases skip when `node` is absent. One real OpenCode 1.18.25 session in a temporary synthetic vault returned a canary fact from injected context with tool use prohibited by the prompt, and the queue acknowledged `SessionStart` and `Stop` with no hook error. For #133 the same plugin ran in real OpenCode 1.17.18 and 2.0.18 sessions in temporary synthetic vaults against a local mock OpenAI-compatible model: 1.17.18 queued the same events and injected the same system context as the previous plugin, and 2.0.18 reached `observed_metadata` for all six events in `beyin.py doctor`, with the context in the model request and none in a sub-agent request. For #592 real OpenCode 2.0.18 and 2.2.6 services (isolated HOME, local mock model) showed that the session folder is `session.location.directory` and the plugin folder `ctx.location.directory`, while the service runs in the home directory; with the global bridge installed, 2.2.6 injected the bridge text and queued `SessionStart` and `Stop` under the session folder in a chosen project root, nothing outside the roots, and a vault session once through the vault plugin. Uninstalling the bridge file unloaded it from the running 2.2.6 service, which sent `SessionEnd`; installing it again took effect without a restart, but rewriting the loaded file with narrower roots kept the old module and roots until a restart, which is why the roots are read from the settings file. OpenCode 1.19.5 read `session.directory`, loaded the same global file and queued `SessionStart` and `Stop`. This does not establish OpenCode Desktop or web delivery.
+- Eksik receipt hatırlatması OpenCode'a iletilmez; receipt'i ajan kendisi yazmalıdır.
+- Alt ajan oturumları (`parentID` taşıyanlar) yok sayılır.
+- 2.x eklentiyi TUI kapandıktan sonra da çalışan arka plan servisinde yükler. `SessionEnd` bu yüzden
+  pencereyi kapatınca değil, oturum silinince veya servis durunca gelir (`opencode service stop`).
+  Zorla öldürülen servis `SessionEnd` göndermez. Servis yokken `opencode run` hemen kapandığından son
+  `Stop` yarıda kalabilir; kapanıştaki `SessionEnd` aynı kaydı tutar.
+- `tests/v3_opencode_test.py` üretilen eklentiyi Node içinde sahte 1.x ve 2.x nesneleriyle çalıştırır.
+  Gerçek oturumlar 1.17.18, 1.18.25, 1.19.5, 1.19.6, 2.0.18, 2.2.6 ve 2.6.7 ile denendi. OpenCode Desktop ve web
+  denenmedi.

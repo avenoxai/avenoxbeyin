@@ -1,45 +1,31 @@
-# Tarihsel V2 rehberi
+# V2 rehberi (eski sürüm)
 
-Bu belge V2 davranışını anlatır. Yeni kurulum ve V3 geçişi için [güncel README](../README.md) kullanılır. Buradaki arka plan model derleyicisi V3 varsayılanı değildir. Eski bağlantılar kendi dönemlerinin kurulumuna aittir.
+> **Güncel sürüm V3'tür.** Yeni kurulum ve V2'den geçiş için [README](../README.md) ve
+> [SETUP-V3.md](../SETUP-V3.md) kullanılır; V3'e geçişte neyin korunduğu
+> [geçiş rehberinde](v3/MIGRATION.md) yazar. Bu sayfa, elinde V1 ya da V2 kasası olanlar için V2'nin
+> (son sürümü 2.3.0) nasıl çalıştığını anlatır.
 
-# 🧠 avenoxbeyin v2.3: hatırlamayı unutmayan ikinci beyin
+V2, [Obsidian](https://obsidian.md) ile Claude Code, Codex veya Google Antigravity üstünde çalışan
+yerel bir Markdown kasasıdır. Hafıza modelin hatırlamasına bırakılmaz: oturum kapanınca bir kanca
+konuşmayı özetleyip `daily/` altına yazar, akşam bir derleyici bu günlükleri `knowledge/` altında
+makalelere çevirir. İndeks sonraki oturumda bağlama girer.
 
-> **V3 kurulumu üzerinde çalışılıyor.** Mevcut Codex, Claude Code veya Antigravity ajanına
-> “Bu repodaki [SETUP-V3.md](../SETUP-V3.md) dosyasını takip ederek vault'umu kur” diyebilirsin.
-> Python dışında ek paket, servis veya Mem0 hesabı gerekmez. Platform doğrulama durumu
-> [burada](v3/PLATFORM-TESTS.md) açıkça listelenir.
+V3'ten en önemli farkı budur: V3'te arka planda model çağıran özetleyici ve derleyici yoktur.
 
+## Kurulum yolları
 
-[Obsidian](https://obsidian.md) + Claude Code, Codex veya Google Antigravity üstünde çalışan,
-açık kaynak bir **ikinci beyin**. Yerel bir Markdown vault, kalıcı hafıza, sıfır bağımlılık,
-sıfır ekstra ücret. Dosya yönetmezsin, konuşursun.
+Ajanın izleyeceği V2 tarifi [`docs/beyin-v2.md`](beyin-v2.md) dosyasındadır. Ajanına şunu yapıştır:
 
-**v1'in tezi devamlılıktı: oturum açılınca geçen oturum bağlama giriyordu.** İşe yarıyordu ama tek
-bir kırılgan varsayıma dayanıyordu: modelin oturum biterken hafıza dosyalarını güncellemeyi
-hatırlaması. Hatırlamadığı her seferde o gün kayboluyordu. **v2'nin tezi şu: hafıza rica değil,
-mekanizmadır.** Artık oturum kapanışını bir kanca yakalıyor, konuşmayı arka planda özetleyip
-`daily/` altına günlük log olarak yazıyor, akşamları günde bir kez bir derleyici o logları
-`knowledge/` altında birbirine bağlanan makalelere dönüştürüyor. Ertesi sabah bu bilgi tabanının
-indeksi kendiliğinden bağlama giriyor. Kimsenin bir şey yazmayı hatırlaması gerekmiyor.
-
-Video izlemene gerek yok, kurulum videosu da yok. Aşağıdaki tek satırı yapıştır, kurulumu Claude
-Code'un kendisi yapar.
-
----
-
-## Hızlı başlangıç
-
-Terminalde `claude` çalıştır ve şunu yapıştır:
-
-```
-Read https://avenox.io/beyin.md and follow it exactly to build my second brain.
+```text
+Read docs/beyin-v2.md in https://github.com/avenoxai/avenoxbeyin and follow it exactly.
 ```
 
-Bu tek satırlık giriş önce platformu ayırır: macOS/Linux mevcut `SETUP.md` yolunda kalır, yerel
-Windows `docs/SETUP-WINDOWS-V2.md` + PowerShell kurucusuna geçer, WSL ise tamamen aynı Linux dağıtımı
-içinde kalan POSIX yolunu kullanır. Böylece Windows'ta Bash/macOS komutları çalıştırılmaz.
+Bu tek satırlık giriş önce platformu ayırır:
+macOS/Linux `SETUP.md` yolunda kalır, yerel
+Windows `docs/SETUP-WINDOWS-V2.md` ve PowerShell kurucusuna geçer, WSL ise tamamen aynı Linux dağıtımı
+içindeki POSIX yolunu kullanır. Yerel Windows'ta Bash komutları çalıştırılmaz.
 
-Ya da macOS, Linux veya WSL'de repoyu doğrudan klonla, üç komut:
+Tarifi macOS, Linux veya WSL'de repoyu doğrudan klonlayarak da başlatabilirsin:
 
 ```bash
 git clone https://github.com/avenoxai/avenoxbeyin.git
@@ -47,226 +33,98 @@ cd avenoxbeyin
 claude "Read SETUP.md and follow it exactly to set up my second brain from this template."
 ```
 
-Claude birkaç soru sorar (adın, ne iş yaptığın, AI ortağının adı), vault'u kurar, kancaları bağlar,
-masaüstüne 🧠 ikonlu bir kısayol koyar.
+- **Codex:** Aynı klasörde `codex` açıp `SETUP.md` dosyasını uygulat. İlk açılışta proje kancalarını
+  `/hooks` ekranından senin onaylaman gerekir.
+- **Google Antigravity:** `agy -p "Read SETUP-ANTIGRAVITY.md and follow it exactly to set up my second brain."`
+- **Yerel Windows:** `claude "Read docs/SETUP-WINDOWS-V2.md and follow it exactly to set up my second brain."`
+  Kurucu PowerShell 7, Python 3, Git ve model CLI'ını çalıştırarak denetler; biri eksikse diske
+  hiçbir şey yazmaz. V1 veya V2 kasası yükseltmez, WSL'den taşımaz. Ayrıntı:
+  [`docs/WINDOWS-PORT.md`](WINDOWS-PORT.md).
 
-Codex kullanıyorsan bu POSIX yolda aynı repoda `codex` açıp `SETUP.md` dosyasını
-uygulatabilirsin. Kurulum
-`AGENTS.md`, `.agents/skills` ve mutlak yollu `.codex/hooks.json` üretir. İlk açılışta Codex'in
-`/hooks` ekranından proje kancalarını onaylaman gerekir; güven hash'leri kullanıcı adına
-değiştirilmez. Claude Code ve Codex aynı router, skill ve kanca kodunu okur; iki ayrı kopya yoktur.
+Üç istemci de aynı motoru (`.claude/scripts`) ve kancaları kullanır.
 
-Google Antigravity kullanıyorsan:
+## V1, 2.0, 2.1 veya 2.2 kasasını 2.3'e yükseltme
+
+Yalnız macOS, Linux ve WSL'de. `SETUP.md` mevcut kasayı bulur ve işi `scripts/upgrade.sh` betiğine
+bırakır. V3 damgalı kasayı bu betik reddeder.
 
 ```bash
-git clone https://github.com/avenoxai/avenoxbeyin.git
-cd avenoxbeyin
-agy -p "Read SETUP-ANTIGRAVITY.md and follow it exactly to set up my second brain."
+bash scripts/upgrade.sh --vault /tam/yol/kasa --stage check      # yalnız plan, hiçbir şey değişmez
+bash scripts/upgrade.sh --vault /tam/yol/kasa --stage apply      # check'in istediği onay bayraklarıyla
+bash scripts/upgrade.sh --vault /tam/yol/kasa --stage finalize   # denetler, commit atar, sürümü yazar
 ```
 
-Antigravity adaptörü de aynı `.claude/scripts` motorunu kullanır; `flush.py`, `compile.py` veya
-skill'lerin ikinci kopyasını oluşturmaz. Doğrudan Gemini API anahtarı istemez.
+- **Korunanlar:** hafıza dosyaların, Dashboard, `CLAUDE.md` ve notların.
+- **Üzerine yazılanlar:** `.claude/hooks` altındaki beyin kancaları, `.claude/scripts` altındaki
+  motor dosyaları ve `beyin-doktor` ile `gecmis-import` skill'leri. Bunları değiştirdiysen eski
+  halleri ilk anlık görüntüdedir.
+- **Anlık görüntü:** Betik önce git commit'i alır, git yoksa `~/.avenoxbeyin-yedek` altına doğrulanmış
+  kopya koyar. Alamazsa durur.
+- **Klasör adı onayı:** Hafıza klasörü `🔮 850-Companion` olmak zorundadır. Adı farklıysa
+  (`🔮 850-Echo` gibi) `--confirm-rename` ister; içerik değişmez.
+- **Kanca onayı:** `.claude/settings.local.json` içinde V1 kancaları varsa olaylar iki kez
+  tetiklenmesin diye silmek için `--confirm-local-hooks` ister. Dosyanın 0600 izinli yedeği kasa
+  dışına yazılır, diğer ayarların kalır.
+- **Yer tutucular:** `apply` sonunda `{{...}}` kalan dosyaları listeler. `finalize` bunlar doldurulmadan geçmez.
+- Onay vermezsen yükseltme başlamaz. Bir denetim geçilmezse `.beyin-version` yazılmaz.
+- **Git'e girmiş sırlar:** `settings.local.json` veya `.env` daha önce commit edildiyse betik izlemeyi
+  bırakır, dosya diskte kalır. Ama sır git geçmişinde durur: anahtarı sağlayıcıda iptal edip yenile.
 
-### Yerel Windows (WSL değil)
-
-Yerel Windows için ayrı bir kurulum yolu vardır:
-
-```powershell
-git clone https://github.com/avenoxai/avenoxbeyin.git
-cd avenoxbeyin
-claude "Read docs/SETUP-WINDOWS-V2.md and follow it exactly to set up my second brain."
-```
-
-Gereksinimler kurulumdan önce **çalıştırılarak** denetlenir (PowerShell 7,
-Python 3, Git, Claude Code) ve biri bile eksikse **diske hiçbir şey yazılmaz**.
-
-Ne yapıldığı, hangi Windows tuzaklarının ölçüldüğü ve nelerin iddia edilmediği:
-[`docs/WINDOWS-PORT.md`](WINDOWS-PORT.md).
-
-Kapsam dışı: v1 → v2 yükseltme, WSL'den taşınma, PowerShell 5.1 ile çalıştırma.
-macOS ve Linux yolları değişmedi.
-
-### Zaten v1, v2.0, v2.1 veya v2.2 beynin varsa
-
-Aynı komut yeter. `SETUP.md` önce mevcut bir beyin arar, bulursa yükseltme moduna geçer ve işi
-tek bir script'e devreder: `scripts/upgrade.sh`. Yükseltme **sadece ekler**: mevcut hafıza
-dosyalarına, Dashboard'a, notlarına dokunulmaz. `daily/`, `knowledge/`, scriptler ve skill'ler
-eklenir, dört kanca dosyası yenisiyle değiştirilir, `settings.json` kanca kaydı tekrar tekrar
-çalıştırılabilecek şekilde birleştirilir.
-
-Üç şeyi peşinen bilmen iyi olur:
-
-- **Hafıza klasörünün adı `🔮 850-Companion` olmak zorunda.** Kancalar ve scriptler bu sabit yolu
-  okuyor. Klasörün adı ortağının adıysa (`🔮 850-Echo` gibi) script bunu `git mv` ile değiştirmeyi
-  teklif eder. İçerik hiç değişmez, sadece klasör adı değişir. Hayır dersen yükseltme hiç
-  başlamaz ve vault'a v2 damgası vurulmaz; yarım kurulmuş bir v2'den dürüst bir v1 iyidir.
-- **İlk iş git anlık görüntüsü.** Alınamazsa yükseltme durur, devam etmez. Geri dönüş her zaman
-  açık.
-- **Sürüm damgası en sona yazılır.** Kancalar, scriptler, placeholder'lar, kanca sayısı ve
-  `.gitignore` koruması tek tek doğrulandıktan sonra. Bir kapı bile geçilmezse `.beyin-version`
-  yazılmaz.
-
----
-
-## v1/v2.0/v2.1/v2.2 → v2.3
-
-| | v1 | v2 |
-| --- | --- | --- |
-| Günlük hafıza | model hatırlarsa yazar | oturum kapanışında **otomatik** yazılır |
-| Kanca sayısı | 3 | 4 (`PreCompact` eklendi) |
-| Compaction | konuşma sıkıştırılınca kaybolur | sıkıştırma öncesi yakalanır |
-| Bilgi tabanı | yok | `knowledge/` altında derlenmiş, birbirine bağlı makaleler |
-| Oturum başı bağlam | son oturum + threadler | + kurallar, son journal, bilgi indeksi, bugünün logu |
-| Kalıcı kurallar | yok | `Kurallar.md`, "bunu böyle yapma" dediğinde oraya yazılır |
-| Sağlık kontrolü | yok | `beyin doktor` skill'i, tek tabloda tanı |
-| Eski geçmiş | yok | `geçmiş import`: ChatGPT, Claude, Gemini dışa aktarımları |
-| Yükseltme | yok | yerinde, ekleme yapan, tekrar çalıştırılabilir |
-| Bağımlılık | bash | bash + python3 (ikisi de sistemde var) |
-
----
-
-## Mimari
+## Nasıl çalışır
 
 ```
-   oturum biter                    konuşma sıkışmak üzere
-   (SessionEnd)                         (PreCompact)
-        |                                    |
-        v                                    v
-  session-end.sh                       pre-compact.sh
-        |                                    |
-        +------------------+-----------------+
-                           v
-                       flush.py           (claude -p veya agy -p)
-                  transkripti okur, Türkçe özet çıkarır
-                           v
-                 daily/YYYY-MM-DD.md      <-- makine yazar, sen değil
-                           |
-        (saat 18'den sonra, günde bir kez, değişen log varsa)
-                           v
-                      compile.py          (claude -p veya agy -p)
-                           v
-   knowledge/concepts/*.md + knowledge/connections/*.md + knowledge/index.md
-                           |
-                           v
-                   session-start.sh
-        indeksi + bugünün logunu + hafızayı bir sonraki oturuma enjekte eder
+oturum biter (SessionEnd) / konuşma sıkışacak (PreCompact)
+        v
+flush.py       konuşmanın son bölümünü modele özetletir  ->  daily/YYYY-MM-DD.md
+        v
+compile.py     değişen günlükleri modele derletir        ->  knowledge/
+        v
+session-start.sh   hafıza, kurallar, indeks ve son günlüğü sonraki oturuma verir
 ```
 
-Yazma tarafı makineye ait, ilişki katmanı sana ait: ortağın hâlâ `Last-Session.md` ve `Threads.md`
-dosyalarını kendi eliyle günceller. Makine katmanı onun yerine geçmez, altını doldurur.
+- **Derleme zamanı:** Saat 18'den sonra, günlüğe yeni özet yazan her oturum kapanışında başlar.
+  Oturum açılışında da başlar: 18'den önce yalnız derlenmemiş önceki günler, 18'den sonra bugünün
+  değişen günlüğü için de. Tek çalışmada en çok üç günlük işler.
+- **Gizlilik:** Özet ve derleme metni kullandığın modele gider (`claude -p` veya `agy -p`). Notların
+  kendi diskindedir.
+- **Maliyet:** Ek API anahtarı veya faturası yoktur; çağrılar mevcut Claude Code veya Antigravity
+  hesabının kotasından düşer.
+- **Senin tarafın:** `Last-Session.md` ve `Threads.md` dosyalarını yine ajanın kendisi günceller.
+- **Eski geçmiş:** `geçmiş import` skill'i ChatGPT, Claude ve Gemini dışa aktarımlarını `daily/`
+  altına çevirir.
 
-## Ne alıyorsun
+Kasanın klasörleri `beyin-v2.md` içindeki [PHASE 2](beyin-v2.md#phase-2-create-the-vault-skeleton)
+bölümünde listelenir. Kod reposu ve medya dosyalarını kasadan ayrı tutma:
+[`docs/PROJECT-WORKFLOW.md`](PROJECT-WORKFLOW.md).
 
-```
-{Ad}OS/
-├── 📥 000-Inbox/Dump/        # ham yakalama
-├── 🎯 100-Command-Center/    # Dashboard
-├── 🏰 300-Projects/          # proje başına bir klasör
-├── 🧠 500-Knowledge/         # insanın yazdığı notlar
-├── 🛠️ 600-Arsenal/           # araçlar, kişiler, kaynaklar
-├── 🔮 850-Companion/         # ortağın kalıcı hafızası (+ Kurallar.md)
-├── daily/                    # makine yazar: günlük loglar
-├── knowledge/                # makine derler: makaleler + bağlantılar + indeks
-├── 📦 900-Archive/
-├── 📋 Templates/
-└── .claude/                  # kancalar, scriptler, skill'ler (süreklilik motoru)
-```
+## Gereksinimler ve platformlar
 
-- **İsmini sen koyduğun bir AI ortağı.** Varsayılan dili Türkçe.
-- **Süreklilik motoru.** Dört sıfır bağımlılıklı kanca, her açılışta hafızayı bağlama koyar, her
-  kapanışta oturumu diske yazar.
-- **Dosya tabanlı hafıza.** API anahtarı yok, ücretli servis yok, her şey senin diskinde.
-- **Yerel hafıza varsayılandır.** Mem0 hesabı veya API anahtarı gerekmez. Üçüncü parti
-  hafıza servisleri yalnız açık tercihle eklenir; temel sistem bunlara bağlı değildir.
-- **Tek tık başlatıcı.** macOS'ta masaüstünde 🧠 ikonlu bir uygulama vault'u anında açar. Linux'ta
-  yerine bir `.desktop` kısayolu yazılır (test edilmedi).
+Claude Code veya Antigravity CLI, Obsidian ve Python 3. Python olmadan günlük ve derleme çalışmaz.
 
-## Maliyet, dürüst hâliyle
-
-Ekstra API faturası yok; arka plan özetleyici ve derleyici kullandığın Claude Code veya
-Antigravity hesabının mevcut kotasından küçük bir pay kullanır.
-
-## Gereksinimler
-
-Zorunlu, her platformda: [Claude Code](https://claude.com/claude-code) **veya** Google
-Antigravity CLI, [Obsidian](https://obsidian.md) ve Python 3 (macOS/Linux'ta `python3`; yerel Windows'ta çalışan
-`python` veya `python3`). Python opsiyonel değil: günlük log da gece derlemesi de onun üstünde
-çalışır.
-
-| Platform | Durum | Ne çalışır, ne çalışmaz |
-| --- | --- | --- |
-| macOS | **test edildi** | hepsi: kancalar, `daily/`, `knowledge/`, 🧠 masaüstü kısayolu |
-| Linux | **test edilmedi** | kurulum `uname` ile dallanır: Homebrew, Obsidian cask ve macOS `.app` adımları atlanır, yerine XDG `.desktop` kısayolu yazılır. Vault, kancalar ve scriptler taşınabilir yazıldı ama gerçek bir Linux masaüstünde doğrulanmadı. Denersen sorun aç. |
-| Windows | WSL, **veya** yerel Windows | Tek satırlık `beyin.md` girişi iki yolu ayırır. Yerel Windows için [`SETUP-WINDOWS-V2.md`](SETUP-WINDOWS-V2.md). WSL'de motor ve vault aynı Linux dağıtımında, Linux dosya sisteminde kalır; Windows Obsidian ile karma çalışma doğrulanmış sayılmaz. Bkz. [`docs/WINDOWS-PORT.md`](WINDOWS-PORT.md). |
-
-Masaüstü kısayolu macOS'ta `osacompile` ve AppKit kullanır, ikisi de Linux'ta yoktur. Vault'un
-kendisi düz Markdown, yani her yerde açılır; kurulum akışının tamamı için doğrulanmış tek platform
-şu an macOS.
-
-Kod reposu, video dosyaları ve `🏰 300-Projects/` arasındaki sınır için
-[`docs/PROJECT-WORKFLOW.md`](PROJECT-WORKFLOW.md) rehberine bak. OpenCode'un mevcut destek
-sınırı da orada açıkça yazıyor.
+| Platform | Durum |
+| --- | --- |
+| macOS | Kurulum ve masaüstü kısayolu denendi |
+| Linux | Motor ve kancalar CI'da test edilir. `.desktop` kısayolu gerçek bir masaüstünde doğrulanmadı |
+| WSL | Kasa ve motor aynı dağıtımın Linux dosya sisteminde kalmalı. Windows'taki Obsidian ile karma kullanım doğrulanmadı |
+| Yerel Windows | Ayrı PowerShell kurucusu, CI'da test edilir. Canlı bir Codex oturumu doğrulanmadı |
 
 ## Bir şey ters giderse
 
-Vault klasöründe kullandığın agent'ı açıp `beyin doktor` yaz. Kancalar, scriptler, python3, model CLI,
-günlük log tazeliği, son derleme durumu, iCloud çakışma dosyaları ve git durumu tek tabloda gelir,
-her kırmızı satırın altında düzeltme komutu yazar.
+Kasa klasöründe ajanını açıp `beyin doktor` yaz. Kancaları, betikleri, model CLI'ını, günlüklerin
+tazeliğini, son derlemeyi, iCloud çakışmalarını ve git durumunu tek tabloda gösterir; kırmızı
+satırlar için düzeltme yazar.
 
----
+## Kaynak ve lisans
 
-## Credits
-
-Bilgi derleme mimarisi Andrej Karpathy'nin LLM bilgi tabanı desenine dayanır:
-https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
-
-Geri kalanı [Avenox](https://avenox.lol) günlük kullandığı sistemden, kişisel veriden arındırılıp
-herkes için genelleştirilerek çıkarıldı.
-
-## Lisans
-
-MIT, [LICENSE](../LICENSE) dosyasına bak. PR'lar açık.
-
----
+Bilgi derleme düzeni Andrej Karpathy'nin
+[LLM bilgi tabanı desenine](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)
+dayanır. Lisans: MIT, [LICENSE](../LICENSE).
 
 ## In English (short version)
 
-**avenoxbeyin** is an open-source AI second brain: an Obsidian vault driven by Claude Code,
-Codex, or Google Antigravity, with
-memory that survives across sessions. v1 gave you continuity but depended on the model remembering
-to write its memory files. v2's thesis is that **memory must be a mechanism, not a discipline**: a
-`SessionEnd` and a `PreCompact` hook flush every conversation into `daily/` logs automatically via
-a small background Haiku call, and once a day a Sonnet compile pass turns those logs into linked
-articles under `knowledge/`. The next session starts with that knowledge index already in context.
-
-On macOS, Linux, or WSL, install with `git clone https://github.com/avenoxai/avenoxbeyin.git && cd
-avenoxbeyin && claude "Read SETUP.md and follow it exactly to set up my second brain from this
-template."` Codex can follow the same `SETUP.md`; its project hooks are rendered with absolute
-paths and require one-time approval in `/hooks`. On native Windows, use the same clone but ask
-Claude Code to read `docs/SETUP-WINDOWS-V2.md`; do not run the Bash installer. Already running v1 or v2.0?
-The same command detects it and hands the work to one committed script, `scripts/upgrade.sh`:
-additive only, your memory files are never touched, the settings merge is idempotent, and it takes
-a **verified** git snapshot before it changes anything. Two things it will ask you about, and stop
-for if you say no: renaming the memory folder to the fixed `🔮 850-Companion` path (a `git mv`, the
-contents never move), and removing v1 hook wiring left behind in `settings.local.json` so hooks
-stop firing twice. The `.beyin-version` stamp is the last write of all, only after every gate
-passes.
-
-Platform honesty: macOS is the tested POSIX path. The installer branches on `uname` and writes an
-XDG `.desktop` launcher instead of a macOS app on Linux, but that path has not been verified on a
-real Linux desktop. Native Windows has its own PowerShell installer and CI suite; the generated
-Codex wiring is regression-tested, but a live native-Windows Codex session has not yet been
-claimed as verified.
-
-No extra API bill: the engine uses your existing Claude Code or Antigravity login through
-`claude -p` or `agy -p`. No direct model API keys are required. Knowledge-compilation architecture credit:
-Andrej Karpathy's LLM knowledge base pattern,
-https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f. MIT licensed.
-
-## V3 foundation preview
-
-V3 geliştirme temeli [docs/v3/QUICKSTART.md](v3/QUICKSTART.md) altında ayrı ve isteğe bağlıdır.
-Yerel SQLite ile kaynak referanslı arama, görev revizyonları ve sonuç kayıtları sunar;
-Mem0 veya model çağrısı gerekmez. Bu önizleme mevcut V2 hook/installer akışını otomatik
-olarak değiştirmez. Doğruluk senaryoları ve ölçüm sınırları:
-[SEMANTIC-TEST-CONTRACT.md](v3/SEMANTIC-TEST-CONTRACT.md).
+This page describes the legacy V2. For a new install or an upgrade to the current V3, start at the
+[README](../README.md). V2 hooks summarize each session into `daily/` through your existing Claude
+Code or Antigravity login, and an evening pass compiles those logs into `knowledge/`. On macOS,
+Linux or WSL the agent follows `SETUP.md`; `scripts/upgrade.sh` takes a V1, 2.0, 2.1 or 2.2 vault to
+2.3.0. On native Windows it follows `docs/SETUP-WINDOWS-V2.md` instead (clean install only); do not run the
+Bash installer or `upgrade.sh` there.

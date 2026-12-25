@@ -1,47 +1,45 @@
-# SONUC: docs/v3, files A to M
+# Sonuç: belgeler, 2. bölüm (`docs/v3` N-Z ve `docs/*.md`)
 
-## What changed
-- All 21 files of `docs/v3` from `BACKUP.md` to `MULTI-MACHINE.md`: 431,103 to 179,675 bytes, 5,054 to 2,892 lines. Only docs; no code, no test.
-- One commit per file. `MULTI-MACHINE`, `BACKUP`, `DEVICES`, `GLOBAL-BRIDGE` and `KAPI` have a second commit with review corrections: take both.
-- Each file was checked by running its commands in synthetic vaults, then attacked by an independent subagent.
-- Examples of false text that is now right: the CRLF repair recipe did nothing; `git pull` stops or deletes files when only one machine untracks them; the same `event_id` on two machines is a conflict, not silent; skill import does copy hooks and plugins; `chat-trace write` does not filter secrets; the archive preview makes no backup.
-- Links and anchors used by other files, tests and the product are kept (checked by script: 0 broken).
+## Ne değişti
+- 33 dosya, 734.794 bayttan 339.815 bayta indi (%54 az). Kod, test ve `template/` değişmedi.
+- Büyükler (bayt): YAKALA 143.377 > 44.509, PREFERENCES 115.073 > 47.359, RUNTIME 94.779 > 44.943, PARTS 41.167 > 25.946, QUICKSTART 37.216 > 19.317, UPDATE 34.944 > 21.907.
+- Silinen 9 geçmiş belgesi (59.177 bayt): `docs/` içinde FINDINGS-A, FINDINGS-B, FINDINGS-UPGRADE-DEADEND, GATE-REVIEW-SECURITY, SPEC-V2; `docs/v3/` içinde PRODUCTIZATION-PLAN, SERAI-PATTERNS, public-architecture, parity-and-migration.
+- Düzelen önemli yanlışlar: `rollback` tam kaldırma değildir; onarımdan ya da state taşımadan sonra `rollback` riski; yerel ZIP'in özeti denetlenmez; elle verilen oturum kimliği receipt'e olduğu gibi yazılabilir; `.presence/` vault'a yazılır; aynı sürümde `update` bekleyen kararları uygulamaz; Yakala kısayol tuşları ve `--kisayol-yok`; Web Clipper kartları Hatırla'da çıkmaz.
+- Her sonucu ayrı bir ajan bozmaya çalıştı; doğrulanan bulgular işlendi. Dosya başına bir commit var; YAKALA, UPDATE, QUICKSTART ve PREFERENCES önce kaybolmasın diye gönderildi, denetim düzeltmeleri ikinci commit'tir.
 
-## Left out, and why
-- Measurement stories, issue histories, SHA lists, tables of rejected alternatives, refactor records, V2/V3 comparisons: history, not needed by users or contributors.
-- Text that another page already has: replaced by a link.
+## Testler
+- Tam koşu (531 modül, belgeler yazılırken): 529 geçti, 2 kaldı. İkisi değişmemiş taban kopyasında da kalıyor (hata 1 ve 2).
+- Son halde belgelerle ilgili 30 modül: hepsi geçti. Tam koşu son halde tekrarlanmadı.
+- Bağlantı denetimi: bu işten gelen kırık yok; kalan 5 sonuç örnek yol ya da eski sürüm notu.
 
-## Left for the maintainer
-No edit was refused, and no pushed commit depends on a missing change. Outside this task's files, `docs/v3/YAKALA.md:1250` promises a SHA-256 list that is gone:
-```diff
--  Ayrıntı ve SHA-256 listesi [araştırma notunda](CODEX-APPLY-PATCH.md).
-+  Ayrıntı: [Codex okuma sınırı](CODEX-APPLY-PATCH.md).
-```
+## Bulunan hatalar (düzeltilmedi)
+1. `tests/v3_uninstall_user_text_test.py:366`: sahte `sqlite3` içinde `DatabaseError` yok, `beyin_v3_update.py:361` onu kullanıyor.
+2. `tests/v3_extras_kapak_codex_sandbox_test.py` (`test_a_signal_while_the_run_winds_down...`): `uret.py` erken bitiyor; nedeni araştırılmadı, root ile koşuldu.
+3. **Veri:** hiç güncellenmemiş vault'ta kurucu silinen dosyaları onarınca `rollback` onları yeniden siler, `beyin.py` çalışmaz.
+4. **Veri:** state taşındıktan sonra `rollback`, `.beyin-runtime.json` yolunu eski klasöre döndürür; `sync` orada sessizce boş veritabanı kurar.
+5. `install_v3.py --uninstall`, özel state verilmezse `uninstalled, restored: 0` ve çıkış 0 der, hiçbir şey kaldırmaz (`:1438`, `:1449`).
+6. İlk kurulumu geri alan `rollback`, `~/.local/bin/beyin` komutunu bırakır; `--uninstall` kaldırır (`:1517`).
+7. Değiştirilip hariç tutulan skill geri alınınca kurulum `Unmanaged file conflict` ile durur.
+8. Doctor bekleyen parça kararı için "güncelle" der, ama aynı sürümde `update` `noop` döner (`beyin_v3_update.py:987`, `:1016`).
+9. Doctor silinen istemci kanca kaydını bildirmez; JSON `status` bozuk `.beyin-exclusions.json` dosyasını saymaz; ilk `sync` öncesi `companion_opening` ValueError verir.
+10. `agents_block` hariçken açılış yine "Use AGENTS.md" der (`beyin_v3_companion.py:2643`, `:3149`).
+11. `revision` alanı olmayan görev 1 olarak indekslenir, `task-update` 1 ile hep RevisionConflict verir (`beyin_v3_sync.py:2273`). `sync` edilmemiş görevde yalnız `KeyError` çıkar.
+12. `checkpoint` `{}` ya da bilinmeyen alanla `succeeded` döner.
+13. `note-usage.sqlite3` (CLI receipt'i kurarsa), `learning-state.jsonl` ve kilidi, `session-goal.enabled`, `receipt-notice.enabled` 0600 yerine 0644 (klasör 0700).
+14. `receipt_evidence_snapshot` yalnız yeni receipt'te, 30 günü geçen oturum hedefleri yalnız yeni hedefte temizlenir.
+15. İndeks kilitliyken `state-compact` yaklaşık 10 sn sonra `database is locked` verir, `busy` demez.
+16. Ana sayfanın salt okunur hücresi, kaynak da değiştiyse güncel değerle onarılamaz (`reconcile`, `beyin_v3_homepages.py`).
+17. `scan_knowledge_digest` okunamayan dosyaları sessizce atlar; `evaluate_v3_search.py --modes foo` traceback verir (`:181`).
+18. Yakala: Linux'ta önerilen `kisayol 'cmd+"'` geçersiz; `yakala --help` içinde üç komut `==SUPPRESS==`; `kaldir` AudD anahtarını ve kopya kaydını söylemeden bırakır; Hatırla'nın önerdiği `context --no-sync` yeni vault'ta çalışmaz (`beyin_v3_hatirla.py:58`).
+19. V2: SETUP.md MODE A PHASE 2 içindeki `ln -s`, `.agents/skills/skills` kırık bağını üretir; "günde bir derleme" sınırı işlemiyor; `_run_claude` yazma yolunu sınırlamıyor (yalnız okundu).
+20. SETUP-WINDOWS.md:25 ve skill.beyin-doktor.windows.md:352, V3 yolu varken "Windows yükseltmesi yok" der.
 
-## Bugs found (none fixed). R = reproduced by the main session, S = reported by a subagent
-1. R: `özel: evet`, `tags: [özel]`, `hassas: true`, `kişisel: true`, `secret: true` and nested `metadata: private: true` do not hide a note, and `sync` does not warn (`beyin_v3.py:64`).
-2. R: receipts checked out as CRLF lose the external-work reason (`beyin_v3_projections.py:565` splits on `\n\n`). S: `sync` then writes `*.private-*.json` files that hide the summaries on every machine, also after the line endings are repaired.
-3. S: `[kaydetme]` is lost when chat trace is off and Antigravity starts with `PreInvocation`, or `BEYIN_V3_NO_RECEIPT_REMINDER=1` is set; a later trace is written.
-4. S: a second machine's first install treats synced receipts as V2 history; they never reach `daily/v3` (`beyin_v3_migrate.py:237`).
-5. R: `aliases: tek-kelime` (not a list) is not searched (`beyin_v3.py:3378`).
-6. S: `updated_at: 20.12.2026` ranks low without a warning, `updated:` accepts it (`beyin_v3.py:2451`).
-7. S: `doctor` advises `sync` for pending session events, but `sync` does not drain them (`scripts/beyin_entry.py:1694`).
-8. S: `ingest-server --host ::1` fails; an empty capture creates an empty note; the banner on 127.0.0.1 without a token reads like LAN exposure.
-9. S: `preferences --hermes-attended-platform cli` succeeds but the plugin ignores it; `hermes_without_terminal` also counts local sessions (perhaps intended).
-10. S: `recap` says "private or untrusted source" when the cited note was deleted.
-11. S: Jev: `status --human` prints "Anahtar: yok" while off with a key set; a saved TypeSafe `base_url` is not shown; `jev-auto-context.log` is never trimmed; `on --provider typesafe --base-url` gives a Laya error; `jev off` does not stop the manual Rüya pre-filter.
-12. R: `skill-import --plan` shows no finding for `.claude-plugin/plugin.json` or a command line in `SKILL.md`.
-13. S: small: `kapi` mixes English reasons into Turkish messages; Antigravity `--install` lists 2 events but writes 4 handlers.
+## Dışarıda bırakılan
+- A-M dosyaları (öbür oturum), alt klasörler, kanıt JSON'ları (tarihli ölçüm) ve THIRD-PARTY-JEV.txt (lisans).
+- Birleştirirken bak: README, `local-runtime-architecture`, BASELINE ve `issue-validation` dosyalarına bağlanır; öbür oturum silerse bağlar kırılır.
 
-## Tests
-- Final docs: 35 modules that read or cover them, 961 tests, pass (some skipped); those touching the last corrections were run again.
-- Unchanged base, full run: 531 modules, 2 fail, also when run alone: `v3_extras_kapak_codex_sandbox_test` (`test_a_signal_while_the_run_winds_down...`) and `v3_uninstall_user_text_test` (its `SimpleNamespace` stub has no `DatabaseError`).
-- S: `v3_yakala_codex_boundary_test.py:253` fails with Codex 0.180.0 (new wording); the read boundary holds.
-- The full suite was not run again on the final docs.
-
-## Not checked
-- Real Windows, macOS, phones, Tailscale, iCloud, Syncthing; Python versions other than 3.13.
-- Live sessions of Claude Code, Codex, Antigravity, Kiro, Hermes, DSH, OpenCode, Pi; the Kapı confirmation window.
-- Live Jev, Laya and other provider calls, prices, latency. Kiro and Antigravity official docs (blocked by the network).
-- Claims about old releases and dated live tests: kept from release notes, evidence files or the earlier text.
-- Review corrections were checked by the main session, not by a second reviewer.
+## Denenmeyen
+- Windows, macOS, gerçek istemci ve modeller, ücretli servisler, tarayıcı, Yakala ve Hatırla pencereleri; yalnız kod ve testle karşılaştırıldı.
+- GitHub'dan canlı güncelleme (ağ 403), 3.32.0 öncesine dönüş, `scheduled-check` 1/3/4 kodları, PREFERENCES içindeki gerçek vault ölçümleri (eski metinden).
+- İzin penceresinde kalan üç birleşik komut bırakıldı. Kapsamlarının çoğunu denetçiler ayrı komutlarla denedi; Mac kısayol tuş listesi kodda yeniden okunmadı.
+- Test kabında `/hk.py` adlı boş bir artık dosya kaldı; depoda değil.
