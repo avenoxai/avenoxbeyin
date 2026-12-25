@@ -2149,7 +2149,8 @@ On an empty local context search, use a configured note-language hint to retry w
         found_other_hooks = other_hooks(hook_views, next_manifest["commands"], kept)
         # The updater that applies this plan may be an older release that sets these modes as
         # they are. Ask for no group or other bit an existing file does not already have, the
-        # same rule the current updater applies; a new file keeps its planned mode.
+        # same rule the current updater applies; a new file keeps its planned mode. Nor for a write
+        # bit on a file the user locked: an older updater that recovers a stopped update sets it.
         for name, content in planned.items() if os.name != "nt" else ():
             try:
                 info = (vault / name).lstat()
@@ -2158,6 +2159,8 @@ On an empty local context search, use a configured note-language hint to retry w
             if content is not None and stat.S_ISREG(info.st_mode):
                 wanted = modes.get(name, 0o644)
                 kept = (wanted & ~0o077) | (wanted & stat.S_IMODE(info.st_mode) & 0o077)
+                if not info.st_mode & stat.S_IWUSR:
+                    kept &= ~0o222
                 if kept != wanted:
                     modes[name] = kept
         plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,

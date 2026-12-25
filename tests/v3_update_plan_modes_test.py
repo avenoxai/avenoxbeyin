@@ -6,6 +6,7 @@ must therefore keep an existing file's group and other bits, the same rule the c
 applies in `_apply`, or the update into a new release turns a private 0600 config into 0644.
 """
 import importlib.util
+import json
 import os
 from pathlib import Path
 import stat
@@ -96,6 +97,28 @@ class UpdatePlanModesTest(unittest.TestCase):
         self.assertEqual(updater.rollback(self.vault, self.state)['status'], 'rolled_back')
         for name, value in before.items():
             self.assertEqual(oct(mode(self.vault / name)), oct(value), f'{name} after rollback')
+
+    def test_released_updater_recovers_a_locked_file_as_locked(self):
+        self.install()
+        name = '.claude/scripts/beyin_v3.py'  # the release changes it
+        locked = self.vault / name
+        locked.chmod(0o444)
+        updater = released_updater()
+        package = self.base / 'release.zip'
+        package.write_bytes(changed_runtime_release())
+        journal = self.state / 'update-journal.json'
+
+        def stop(phase, index=None):
+            if json.loads(journal.read_text(encoding='utf-8'))['operations'][index]['name'] == name:
+                raise OSError('Synthetic interruption')
+        with mock.patch.object(updater, 'transaction_hook', side_effect=stop):
+            with self.assertRaises(OSError):
+                updater.update(self.vault, self.state, package)
+        locked.chmod(0o600)  # killed right after the replacement, before any mode was set
+        self.assertEqual(updater.recover(self.vault, self.state)['status'], 'recovered')
+        self.assertEqual(oct(mode(locked)), oct(0o444))
+        self.assertEqual(updater.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual(oct(mode(locked)), oct(0o444))
 
     def test_plan_caps_existing_files_like_the_current_updater(self):
         self.install()
