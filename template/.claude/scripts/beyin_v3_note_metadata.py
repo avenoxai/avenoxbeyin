@@ -94,8 +94,7 @@ def _snapshot(path):
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if (not stat.S_ISREG(info.st_mode) or not _single_link(info) or
-            getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+    if not stat.S_ISREG(info.st_mode) or not _single_link(info) or getattr(info, 'st_reparse_tag', 0):
         raise OSError('note replacement requires a single-link regular file')
     return info
 

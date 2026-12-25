@@ -114,7 +114,7 @@ def _receipt_source(engine, path, name, ident, payload):
     info = _stat(path)
     if info is None:
         return None
-    if not _file(info) or info.st_nlink != 1:
+    if not _file(info) or info.st_nlink > 1:
         raise PreviewError('Source must be one ordinary, unaliased file')
     from beyin_v3_sync import render_receipt
     from beyin_v3 import _receipt_lf
@@ -151,7 +151,7 @@ def _remove_checked(path, expected, pending):
     parked = pending / 'source'
     replace_file(path, parked)
     info = parked.lstat()
-    if not _file(info) or info.st_nlink != 1 or hashlib.sha256(parked.read_bytes()).digest() != expected:
+    if not _file(info) or info.st_nlink > 1 or hashlib.sha256(parked.read_bytes()).digest() != expected:
         # Never replace a newer file. Leave an unresolved version for the owner.
         try:
             if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links

@@ -106,7 +106,8 @@ def _ruya3_inventory(vault):
                 if f.name.startswith('.') or f.name in ('node_modules','__pycache__'):continue
                 if not prefix and f.name.casefold() in ('🌙 860-ruya','860-ruya'):continue
                 info=f.stat(follow_symlinks=False)
-                if stat.S_ISLNK(info.st_mode) or getattr(info,'st_file_attributes',0)&1024:continue
+                # Links only: here a file that OneDrive manages has a tag too, without the link bit.
+                if stat.S_ISLNK(info.st_mode) or getattr(info,'st_reparse_tag',0)&0x20000000:continue
                 if stat.S_ISDIR(info.st_mode):
                     if not os.path.exists(os.path.join(f.path,'.git')):walk(f.path,prefix+f.name+'/')
                 elif f.name.lower().endswith(('.md','.markdown','.txt','.canvas')):
@@ -122,7 +123,7 @@ def _ruya3_read(vault,rel):
     p=vault/rel
     if p.resolve()!=p or vault not in p.parents:raise ValueError('unsafe path')
     info=p.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>32*1024**2:raise ValueError('unsafe file')
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink>1 or info.st_size>32*1024**2:raise ValueError('unsafe file')
     raw=p.read_bytes()
     if info.st_mtime_ns!=p.stat().st_mtime_ns or len(raw)!=info.st_size:raise ValueError('changed')
     return raw

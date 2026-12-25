@@ -350,7 +350,7 @@ def _gitattributes_text(path):
     # block on a pipe, even if the directory entry changes during the check.
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_GITATTRIBUTES_BYTES
-            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            or getattr(info, 'st_reparse_tag', 0)):
         raise OSError('not a bounded regular file')
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
     with os.fdopen(os.open(path, flags), 'rb') as handle:

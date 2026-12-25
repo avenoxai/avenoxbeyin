@@ -118,8 +118,7 @@ def _tail(raw):
         return None
     try:
         info = path.lstat()
-        reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
-        if not stat.S_ISREG(info.st_mode) or (getattr(info, 'st_file_attributes', 0) & reparse):
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
             return None
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
         fd = os.open(path, flags)

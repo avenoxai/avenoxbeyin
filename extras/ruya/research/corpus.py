@@ -120,7 +120,7 @@ def list_strings(value):
 
 
 def is_alias(info):
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
 
 
 def area_for(rel):
@@ -439,7 +439,7 @@ class Exclusions:
             path = Path(str(location)+suffix)
             if os.path.lexists(path):
                 info = path.lstat()
-                if is_alias(info) or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+                if is_alias(info) or info.st_nlink > 1 or not stat.S_ISREG(info.st_mode):
                     raise ValueError("unsafe history file")
         current = {(sha(t.split()[0].encode()),len(t.split()),sha(t.encode())) for t in self.center}
         uri = location.as_uri() + ("?mode=rwc" if save else "?mode=ro")
@@ -988,7 +988,7 @@ class Permissions:
         title = meta.get("title") or meta.get("baslik") or next(
             (name for _, _, name in _ruya3_headings(text.splitlines()) if name), Path(rel).stem)
         found = Note(stamp, len(raw) == info.st_size and max(info.st_mtime_ns, info.st_ctime_ns) < started - 2 * 10**9,
-                     sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)), info.st_nlink == 1, str(title))
+                     sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)), info.st_nlink < 2, str(title))
         _NOTES[str(path)] = found
         return found
 
@@ -1114,7 +1114,7 @@ class Permissions:
             if is_alias(parent.lstat()):
                 raise ValueError("alias")
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
             raise ValueError("noncanonical_file")
         with path.open("rb") as stream:
             start_info = os.fstat(stream.fileno())

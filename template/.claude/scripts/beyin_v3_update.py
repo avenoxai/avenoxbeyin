@@ -441,10 +441,9 @@ def locked(vault, state):
 
 
 def _is_link(path):
-    """A symlink, junction or other reparse point: a name that can lead out of its directory."""
+    """A symlink or junction: a name that can lead out of its directory (not a file OneDrive manages)."""
     info = os.lstat(path)
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
 
 
 def _contained(root, path):

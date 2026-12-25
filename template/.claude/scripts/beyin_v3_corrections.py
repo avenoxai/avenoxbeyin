@@ -211,7 +211,7 @@ def unsaved_sessions(vault, state, current=None, now=None):
             continue
         harness, session = match.groups()
         try:
-            info = entry.stat(follow_symlinks=False)
+            info = os.lstat(entry.path)  # entry.stat() also has a cloud file's tag
             if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info):
                 continue
             value = _read(entry.path)

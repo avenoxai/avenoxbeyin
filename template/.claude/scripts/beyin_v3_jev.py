@@ -359,7 +359,7 @@ def remote_policy_status(vault_root):
     listings = {}
 
     def listing(folder):
-        # (key, is folder, is file) per child, once per folder. A link or other reparse point is
+        # (key, is folder, is file) per child, once per folder. A link or junction is
         # neither: sync never indexes a note under such a spelling and the gate matches entries
         # against indexed sources without resolving them, so such an entry keeps nothing local.
         if folder not in listings:
@@ -371,7 +371,8 @@ def remote_policy_status(vault_root):
                             info = entry.stat(follow_symlinks=False)
                         except OSError:
                             continue
-                        plain = not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+                        # Links only: here a file that OneDrive manages has a tag too, without the link bit.
+                        plain = not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) & 0x20000000
                         children.append((_policy_key(entry.name), plain and stat.S_ISDIR(info.st_mode),
                                          plain and stat.S_ISREG(info.st_mode), entry.path))
             except OSError:

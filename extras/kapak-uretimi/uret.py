@@ -1314,8 +1314,7 @@ def ajan_ciktisi(path):
         return None, 'yok'
     except OSError as exc:
         return None, f'okunamadı ({type(exc).__name__})'
-    yeniden_ayristirma = getattr(st, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
-    if not stat.S_ISREG(st.st_mode) or yeniden_ayristirma:
+    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
         return None, 'düz bir dosya değil (bağlantı, klasör ya da özel dosya)'
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
     try:

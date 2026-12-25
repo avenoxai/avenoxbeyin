@@ -731,7 +731,7 @@ def _restore_inputs(engine, row):
     _refuse_tracked_view(engine, source)
     current = _checked_bytes(path, row['before'])
     _human(current.decode())
-    if path.stat().st_nlink != 1:
+    if path.stat().st_nlink > 1:
         raise ValueError('cannot safely restore a note with multiple hard links')
     if row['action'] == 'archive':
         return current, None

@@ -13101,9 +13101,8 @@ def _agent_disk_parts(root, parts):
 
 
 def _agent_reparse(path):
-    """Junctions are reparse points too; is_symlink() alone misses them on Windows."""
-    info = Path(path).lstat()
-    return stat.S_ISLNK(info.st_mode) or bool((getattr(info, 'st_file_attributes', 0) or 0) & 0x400)
+    """Junctions are links too; is_symlink() alone misses them on Windows."""
+    return _is_link(Path(path).lstat())
 
 
 def _agent_parts(value):
