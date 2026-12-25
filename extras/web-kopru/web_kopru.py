@@ -51,7 +51,7 @@ IO_REPARSE_TAG_SYMLINK = 0xA000000C
 
 # Çekirdeğin kapanış sözcükleri. Kod bloğuna bakılmaz: kapanmamış ya da listede açılmış bir çit başlığı gizler
 # ve kapanan konular dışarı çıkardı. Bloktaki örnek başlıkta erken kesmek zararsız yöndür.
-CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan(?!ma(?:s[ıi] gerek|m[ıi]ş|yan)|aca)|Kapalı)")
+CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan(?!ma\w|aca)|Kapalı)")
 PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Previous|Önceki|Onceki)")
 
 
