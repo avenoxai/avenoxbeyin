@@ -2055,9 +2055,10 @@ def _main(argv=None):
             print(quiet); return 0
         from beyin_v3_preferences import read
         settings = read(vault)
-        if not settings['auto_sync']:
+        if not settings['auto_sync'] and not opt_out and event != NEXT_PROMPT_EVENT:
             print(quiet); return 0
-        if args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation') and marker is not None:
+        if (settings['auto_sync'] and args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation')
+                and marker is not None):
             # Only now, once this conversation is one the bridge serves (an allowed project, no
             # skip or no-memory, sync on), does it leave the once-per-conversation marker.
             try:
@@ -2082,6 +2083,13 @@ def _main(argv=None):
                 grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
+        if not settings['auto_sync']:
+            # As in the vault's own hook: nothing runs, but [kaydetme] is still kept for chat trace.
+            from beyin_v3_hook import receipt_reminder
+            if opt_out:
+                payload.update(prompt=payload['lastUserInput'])
+            receipt_reminder(payload, state, args.harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
+            print(quiet); return 0
         if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
             from beyin_v3_writelog import remember_bridged
             remember_bridged(state, args.harness, original_session, payload['session_id'])
