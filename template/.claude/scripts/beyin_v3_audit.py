@@ -346,6 +346,15 @@ def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
     return len(val_a & val_b) / min(len(val_a), len(val_b)) < threshold
 
 
+def _capture_url(meta: dict) -> str | None:
+    """The page a Yakala card records, or None. The page's own text stays outside the card, in .ham."""
+    if fold(str(meta.get('tur') or '')) != 'yakala':
+        return None
+    from beyin_v3_yakala import canonical  # as capture compares them: http, www or youtu.be is the same page
+    # A shared link gets another ?igsh= or ?utm_ each time: such a pair keeps the ordinary rule.
+    return canonical(str(meta.get('url') or '').strip()).partition('?')[0] or None
+
+
 def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     explicit_title = str(meta.get('title') or '').strip()
     if not explicit_title:
@@ -379,6 +388,7 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         'title': title,
         'tokens': body_tokens | title_tokens,
         'template': template,
+        'capture_url': _capture_url(meta),
         # `durum` stands in for a missing status, as the core reads it.
         'status': str(_status_value(meta) or '').lower().strip(),
         'created_ts': created_ts,
@@ -595,6 +605,9 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
         )
     else:
         return None
+    if a.get('capture_url') and b.get('capture_url') and a['capture_url'] != b['capture_url']:
+        # Two Yakala cards record two sources; what they share is the card's own form.
+        return _TEMPLATE_PAIR
     if _template_only_overlap(a, b, threshold):
         # Sibling cards that only crossed the gate via shared headings and field labels describe
         # different records; skip both overlap noise and false cross-entity status flips (#953).

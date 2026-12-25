@@ -29,17 +29,26 @@ LEARNING_LOCK_FILE = "learning-state.lock"
 _LEARNING_LABEL = re.compile(
     r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
     r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$", re.I)
+# Agents often write the whole summary on one line. There the label counts only as a new
+# sentence, "... geçti. Öğrenilen: ...", so "machine learning: ..." stays prose,
+# and so do school words, "Plan hazır. Ders: matematik, 10:00": those labels need their own line.
+_INLINE_LABEL = re.compile(
+    r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?:Öğrenilen(?:ler)?|Ogrenilen(?:ler)?|Kal[ıi]c[ıi][ \t]+(?:öğrenim|ogrenim)(?:ler)?|"
+    r"Learned|Lessons?[ \t]+learned)[*_]{0,3}:)")
 _NO_LEARNING = re.compile(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
     r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
+# On a one-line summary the reason or the next sentence follows the answer: "Öğrenilen: yok, rutin iş. Testler geçti."
+# "No. 5" is a number, not that answer.
+_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s+(?!(?<=\bno\. )\d).*", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
 _OPENING_SOURCE_LIMIT = 8
 _OPENING_SOURCE_BYTES = 64 * 1024
 
 
-def receipt_learning(summary):
+def receipt_learning(summary, *, inline=False):
     """Return (classification, declared lines). Empty headings never borrow the next line.
 
     Keep original case and punctuation in the transient identity. Turkish I, İ, i and ı
@@ -66,6 +75,11 @@ def receipt_learning(summary):
             # or a template into a lesson. Keep the original for exact grouping.
             content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
             content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
+            if inline and (alone := _INLINE_NO_LEARNING.fullmatch(content)):
+                content = alone[1]
+                if alone['end'] not in '.!':
+                    kinds.add('none')  # the reason stands after a comma or a dash instead of in brackets
+                    continue
             if not content or content.lower().startswith(('<one sentence>', '<tek cümle>')):
                 kinds.add('empty_label')
             elif none := _NO_LEARNING.fullmatch(content):
@@ -74,6 +88,8 @@ def receipt_learning(summary):
                 lessons.append(original)
     if lessons:
         return 'declared', tuple(lessons)
+    if not kinds and (split := _INLINE_LABEL.sub('\n', summary)) != summary:
+        return receipt_learning(split, inline=True)  # A split label starts a line, so this happens once.
     kind = next((name for name in ('bare_none', 'none', 'empty_label') if name in kinds), 'missing_label')
     return kind, ()
 

@@ -302,7 +302,8 @@ class CommitAndFilesTest(unittest.TestCase):
             t.start()
         barrier.wait()
         for t in threads:
-            t.join(5)
+            t.join(30)
+            self.assertFalse(t.is_alive(), 'a capture is still running')
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 2)
         self.assertEqual(len(y.cards(self.vault, self.state)), 1)

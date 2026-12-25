@@ -92,6 +92,34 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertEqual(ids[0], 'task-a')
         self.assertIn('task-z', ids)
 
+    def test_opening_shows_the_longest_overdue_task_first(self):
+        # An untouched task has the oldest updated_at: sorted by it, the longest overdue one was cut.
+        today = '2026-10-21'
+        for rid, due, updated in (('kargo', '2026-10-21', '2026-10-21T08:00:00Z'),
+                                  ('dis', '2026-10-21', '2026-10-20T08:00:00Z'),
+                                  ('kasko', '2026-10-16T09:00:00+03:00', '2026-09-02T08:00:00Z'),
+                                  ('vergi', '2026-09-26', '2026-09-01T08:00:00Z')):
+            self.record(rid, source=f'tasks/{rid}.md', kind='task', due_at=due, updated_at=updated)
+        self.record('yeni-not', updated_at='2026-10-21T09:00:00Z')
+        self.record('eski-not', updated_at='2026-10-01T09:00:00Z')
+        order = [r['id'] for r in self.store.snapshot_context(limit=6, today=today)['records']]
+        self.assertEqual(order, ['vergi', 'dis', 'kargo', 'kasko', 'yeni-not', 'eski-not'])
+        self.assertEqual(order[:4], [r['id'] for r in self.store.due_tasks_context(today=today)['records']])
+
+    def test_forgotten_tasks_do_not_hide_what_is_due_today(self):
+        # Oldest first alone filled a small opening with the same two forgotten tasks every day.
+        today = '2026-10-21'
+        for index in range(5):
+            self.record(f'eski-{index}', source=f'tasks/eski-{index}.md', kind='task', due_at=f'2026-0{index + 1}-10',
+                        text='Unutulan iş. ' * 40)
+        self.record('disci', source='tasks/disci.md', kind='task', due_at=today, text='Dişçi randevusu. ' * 40)
+        for call in (self.store.snapshot_context, self.store.due_tasks_context):
+            with self.subTest(call=call.__name__):
+                shown = [r['id'] for r in call(budget_chars=1500, today=today)['records']]
+                self.assertEqual(shown[:2], ['eski-0', 'disci'])
+                self.assertEqual([r['id'] for r in call(limit=6, budget_chars=6000, today=today)['records']],
+                                 ['eski-0', 'disci', 'eski-4', 'eski-3', 'eski-2', 'eski-1'])
+
     def test_scoped_and_automatic_queries_rank_relevance_before_due_date(self):
         import beyin_v3_passage as passage
         self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')
