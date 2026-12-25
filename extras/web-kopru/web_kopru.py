@@ -705,6 +705,17 @@ def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
     return text[: m.start()].strip() if m else text.strip()
 
 
+def _retired_sources(vault: Path, core: dict[str, ModuleType], state_dir: Path) -> frozenset[str]:
+    """Notes another note replaces with `supersedes`, as `recap` leaves them out. Only the index knows them."""
+    try:
+        store = core["beyin_v3"].MemoryStore(state_dir, vault, read_only=True, busy_timeout=2)
+        records = store._records()
+        retired = store._superseded_ids(records)
+        return frozenset(str(r.get("source")) for r in records if r.get("id") in retired)
+    except Exception:  # no index on this machine, a locked or an older one: the note's own status decides
+        return frozenset()
+
+
 def _collect_open_tasks(
     vault: Path,
     policy: dict[str, list[str]] | None,
@@ -719,10 +730,11 @@ def _collect_open_tasks(
     if _is_link_or_junction(tasks_dir) or not tasks_dir.is_dir():
         return []
     entries: list[tuple[float, Path]] = []
-    try:
-        children = list(tasks_dir.iterdir())
-    except OSError:
-        return []
+    children: list[Path] = []
+    for root, dirs, names in os.walk(tasks_dir):  # tasks/<alan>/gorev.md is a task too, as in the core
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not _is_link_or_junction(Path(root) / d)]
+        children += [Path(root) / name for name in names]
+    retired = _retired_sources(vault, core, state_dir)
     for p in children:
         if not p.name.lower().endswith(".md"):
             continue
@@ -750,7 +762,8 @@ def _collect_open_tasks(
         if body is None or rec is None:
             continue
         status_word = core["beyin_v3"]._status_word(rec)
-        if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES | core["beyin_v3"].RETIRED_STATUSES:
+        if (status_word in core["beyin_v3"].CLOSED_TASK_STATUSES | core["beyin_v3"].RETIRED_STATUSES
+                or p.relative_to(vault).as_posix() in retired):
             included.pop()
             continue
         # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a
