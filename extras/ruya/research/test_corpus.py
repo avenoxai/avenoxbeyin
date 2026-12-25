@@ -48,6 +48,32 @@ class TestCorpus(unittest.TestCase):
     def key(self, name):
         return self.corpus.search(name, 4)[0]
 
+    def test_code_marks_never_move_later_paragraphs_into_the_wrong_section(self):
+        for name, code in (("Satirici", "```npm test``` ile dene"),
+                           ("Dortlu", "````md\n```\n# Ornek\n```\n````"),
+                           ("Tilde", "~~~text\n```\n# Ornek\n~~~~"),
+                           ("Olagan", "```sh\n# Ornek\n```")):
+            with self.subTest(name=name):
+                self.note(f"knowledge/{name}.md", f"# Kurulum\n{code}\n\n# Sera\nVana{name} kapalı.\n")
+                self.corpus.refresh()
+                self.assertEqual(self.corpus.get_chunk(self.key(f"Vana{name}").id).section, "Sera")
+                sections = {r[0] for r in self.corpus.db.execute(
+                    "SELECT section FROM fragments JOIN docs ON docs.id=doc_id WHERE path=?", (f"knowledge/{name}.md",))}
+                self.assertEqual(sections, {"Kurulum", "Sera"})
+
+    def test_an_index_from_before_the_section_fix_is_read_again_without_touching_the_note(self):
+        from unittest.mock import patch
+        import corpus
+        def old_ranges(lines, body_start):  # 3.33.0: one line of ```code``` left every later heading unread
+            yield "Kurulum", body_start, 2, 0, None
+            yield "Kurulum", 3, len(lines), 0, None
+        self.note("knowledge/Eski.md", "# Kurulum\n```npm test``` ile dene\n\n# Sera\nVanaeski kapalı.\n")
+        with patch.object(corpus, "block_ranges", old_ranges), patch.object(corpus, "INDEX_POLICY", 11):
+            self.corpus.refresh()
+        self.assertEqual(self.corpus.get_chunk(self.key("Vanaeski").id).section, "Kurulum")
+        self.corpus.refresh()
+        self.assertEqual(self.corpus.get_chunk(self.key("Vanaeski").id).section, "Sera")
+
     def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
         from unittest.mock import patch
         c = self.corpus

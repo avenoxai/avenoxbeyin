@@ -15,7 +15,7 @@ from v3_package_helpers import isolated_env, patient_hook
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
-from beyin_v3_sync import SyncEngine
+from beyin_v3_sync import SyncEngine, render_receipt
 from beyin_v3_projections import is_receipt_view_conflict
 
 
@@ -77,6 +77,86 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
             env=env,
             timeout=20,
         )
+
+    def assert_receipt_refused_before_writing(self, summary, message):
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        event_id = 'invalid-receipt'
+        source = self.vault / 'receipts' / (hashlib.sha256(event_id.encode()).hexdigest() + '.md')
+        try:
+            outcome = engine.receipt(event_id, summary, ['notes/canary.md'], 'codex')['status']
+        except ValueError as exc:
+            outcome = str(exc)
+        with engine.store._connect() as db:
+            indexed = db.execute('SELECT 1 FROM receipts WHERE id=?', (event_id,)).fetchone()
+        journal = list((self.state / 'markdown-journal').glob('*.json'))
+        self.assertEqual((source.exists(), bool(journal), indexed), (False, False, None), outcome)
+        self.assertIn(message, outcome)
+
+    def test_receipt_refuses_git_conflict_markers_before_writing(self):
+        self.assert_receipt_refused_before_writing(
+            'Summary\n<<<<<<< HEAD\nfirst\n=======\nsecond\n>>>>>>> branch',
+            'unresolved git conflict markers',
+        )
+
+    def test_receipt_refuses_oversized_utf8_before_writing(self):
+        self.assert_receipt_refused_before_writing('é' * (8 * 1024 * 1024), 'source too large to index')
+
+    def test_an_oversized_receipt_pending_since_an_earlier_version_does_not_block_later_ones(self):
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        event = {'event_id': 'legacy-oversized', 'summary': 'é' * (8 * 1024 * 1024),
+                 'refs': ['notes/canary.md'], 'harness': 'codex'}
+        relative = 'receipts/' + hashlib.sha256(event['event_id'].encode()).hexdigest() + '.md'
+        source = self.vault / relative
+        # Use the real intent writer without the new validation in receipt().
+        with patch('beyin_v3_note_metadata.publish_new', side_effect=OSError('interrupted before publish')):
+            with self.assertRaisesRegex(OSError, 'interrupted before publish'):
+                engine._intent(relative, None, render_receipt(event), 'receipt', event)
+        journal, = engine.journal.glob('*.json')
+        self.assertFalse(source.exists())
+
+        # The earlier version accepted this summary. Refusing it here would leave a conflict in every
+        # sync, and with it no other receipt could be submitted on this machine.
+        self.assertEqual(engine.sync()['conflicts'], [])
+        self.assertEqual((source.exists(), journal.exists()), (True, False))
+        later = engine.receipt('after-update', 'Ordinary summary', ['notes/canary.md'], 'codex')
+        self.assertEqual(later['status'], 'succeeded')
+
+    def test_a_pending_receipt_that_cannot_be_read_back_is_set_aside_and_does_not_block_later_ones(self):
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+
+        def interrupt(event_id, summary):
+            event = {'event_id': event_id, 'summary': summary, 'refs': ['notes/canary.md'], 'harness': 'codex'}
+            relative = 'receipts/' + hashlib.sha256(event_id.encode()).hexdigest() + '.md'
+            with patch('beyin_v3_note_metadata.publish_new', side_effect=OSError('interrupted before publish')):
+                with self.assertRaisesRegex(OSError, 'interrupted before publish'):
+                    engine._intent(relative, None, render_receipt(event), 'receipt', event)
+            return relative
+
+        # 3.1.0 accepted this summary; the reader has refused such text since.
+        unreadable = interrupt('legacy-markers', 'Example\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch')
+        journal, = engine.journal.glob('*.json')
+        before = journal.read_bytes()
+        healthy = interrupt('legacy-healthy', 'Ordinary pending summary')
+
+        result = engine.sync()
+        self.assertEqual(result['conflicts'], [])
+        warning, = result['warnings']
+        self.assertEqual((warning['source'], warning['kind']), (unreadable, 'receipt_journal_unreadable'))
+        self.assertIn('unresolved git conflict markers', warning['reason'])
+        self.assertEqual((engine.journal / warning['journal']).read_bytes(), before)
+        self.assertEqual(list(engine.journal.glob('*.json')), [])
+        self.assertEqual(((self.vault / unreadable).exists(), (self.vault / healthy).exists()), (False, True))
+
+        # Said once; the event can be recorded again with a readable summary.
+        self.assertEqual(engine.sync()['warnings'], [])
+        for event_id in ('after-update', 'legacy-markers'):
+            self.assertEqual(engine.receipt(event_id, 'Ordinary summary', ['notes/canary.md'], 'codex')['status'], 'succeeded')
 
     def test_clean_control(self):
         """Clean control: canary note indexed, seed and second receipts succeed, hook contains canary."""

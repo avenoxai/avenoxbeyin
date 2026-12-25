@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from v3_package_helpers import (ROOT, changed_runtime_release, install, isolated_env, rewrite_zip,
                                 run_python, snapshot)
@@ -102,6 +103,62 @@ class RecoveryExitsTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.module.update(self.vault, self.state, package)
         self.assertTrue(journal.exists())
+
+    def test_a_damaged_journal_is_named_and_the_target_release_installs_over_it(self):
+        self.installed()
+        self.interrupted(self.package, lambda index, name: index == 4)
+        journal = self.state / 'update-journal.json'
+        for damage in (b'', b'{"schema": 1, "vault": ', b'[]', b'{}'):
+            journal.write_bytes(damage)
+            for operation in (self.module.recover, self.module.rollback,
+                              lambda vault, state: self.module.update(vault, state, self.package)):
+                with self.subTest(damage=damage, operation=operation):
+                    with self.assertRaisesRegex(ValueError, r'update-journal\.json .* damaged'):
+                        operation(self.vault, self.state)
+        release = self.base / 'release'
+        with zipfile.ZipFile(self.package) as archive:
+            archive.extractall(release)
+        command = [release / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state], self.base, self.env]
+        refused = run_python(*command)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn(b'update-journal.json', refused.stderr)
+        os.replace(journal, self.base / 'journal.old')
+        done = run_python(*command)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual(self.version(), '3.0.1')
+        # A damaged backup says so on rollback and does not stop a reinstall of the same release.
+        (self.state / 'last-update.json').write_bytes(b'{"schema": ')
+        with self.assertRaisesRegex(ValueError, r'last-update\.json .* damaged'):
+            self.module.rollback(self.vault, self.state)
+        done = run_python(*command)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual([path.read_bytes() for path in self.state.glob('last-update.abandoned-*.json')],
+                         [b'{"schema": '])  # kept: a reinstall brings no newer backup
+
+    def test_one_damaged_payload_stops_before_any_file_is_written(self):
+        agents = self.vault / 'AGENTS.md'
+        agents.write_text('# Kurallarım\n', encoding='utf-8')
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        backup, journal = self.state / 'last-update.json', self.state / 'update-journal.json'
+        whole = backup.read_bytes()
+        before = snapshot(self.vault)
+        for name, field in (('AGENTS.md', 'old'), ('.codex/hooks.json', 'new'), ('.beyin-version', 'old')):
+            for damage in ('!!!!', 'YWJj?', 'YWJ', 7):
+                data = json.loads(whole)
+                next(item for item in data['operations'] if item['name'] == name)[field] = damage
+                for path, calls in ((backup, (self.module.rollback,)), (journal, (self.module.rollback, self.module.recover))):
+                    path.write_text(json.dumps(data), encoding='utf-8')
+                    for call in calls:
+                        with self.subTest(name=name, damage=damage, path=path.name, call=call.__name__):
+                            with self.assertRaisesRegex(ValueError, path.name.replace('.', r'\.') + ' .* damaged'):
+                                call(self.vault, self.state)
+                            self.assertEqual(snapshot(self.vault), before)
+                            self.assertEqual(json.loads(path.read_bytes()), data)
+                os.replace(journal, self.base / 'journal.old')
+        backup.write_bytes(whole)
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertIn('# Kurallarım', agents.read_text(encoding='utf-8'))
 
     # fuzz-update-rollback F2 ------------------------------------------------------------------
 

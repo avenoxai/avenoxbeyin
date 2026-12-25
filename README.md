@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.33.0** `Remote_Allowed: false` gibi büyük harfle yazılmış gizlilik işareti artık geçerli, `moc` haritası yerelde kalan notun başlığını yazmıyor. `Threads.md` içinde `## Beklemede` altına aldığın konular açılışta yer kaplamıyor. Checkpoint'in yazdığı sonraki adım eski kayıtla arşive gitmiyor, sır süzgeci daha çok yazımı tanıyor. Mesaj kancası daha hızlı açılıyor, bağlı projenin git worktree'leri aynı bağı kullanabiliyor. İsteğe bağlı Geçiştirme denetçisi eklentisi geldi. [Sürüm notu](docs/v3/releases/3.33.0.md) · [Önceki sürüm](docs/v3/releases/3.32.0.md).
+> **V3.34.0** Tireyle yazılmış `remote-allowed: false` artık geçerli, Rüya'nın özeti `[kaydetme]` işaretine uyuyor. Eski kartlar arşive taşınırken konunun sonraki adımı yerinde kalıyor, açık işler yarım kesilmiyor. İleride kullanmak istediğin fikirleri ajan topluyor ve uygun bir işe başlarken arıyor. `GÖREV-42` gibi Türkçe harfli kodlar aramada bütün okunuyor, sır süzgeci daha çok alanı maskeliyor. Yanlışlıkla silinen Beyin dosyalarını kurucu geri koyuyor. [Sürüm notu](docs/v3/releases/3.34.0.md) · [Önceki sürüm](docs/v3/releases/3.33.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

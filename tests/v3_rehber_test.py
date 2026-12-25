@@ -105,6 +105,24 @@ class RehberTest(unittest.TestCase):
         known = set(re.findall(r'add_parser\(\s*"([a-z-]+)"', (ROOT / 'scripts/beyin_v3.py').read_text(encoding='utf-8')))
         self.assertLessEqual(set(re.findall(r'beyin\.py ([a-z-]+)', text)), known | {'rehber', 'update'})
 
+    def test_an_idea_note_written_as_the_guide_says_arrives_with_the_request(self):
+        # The note never says "takvim" or "randevu" in its title or body: only the words the guide asks for can match (#1835).
+        sample = re.search(r'`("aliases":\[[^`]*\])`\. Fikir', self.guide.SECTIONS['bilgi'][2])
+        self.assertIsNotNone(sample, 'the guide does not say how an idea note is found again')
+        self.installer.install(self.vault, self.state)
+        found = {}
+        for name, metadata in (('plain', {}), ('named', json.loads('{' + sample[1] + '}'))):
+            note = {'source': f'notes/fikirler/{name}.md', 'text': f'# Panel {name}\n\n- Boş durumda ilk adımı gösteren tek düğme',
+                    'metadata': {'kind': 'note', 'title': f'Panel {name}', **metadata}}
+            (self.base / 'not.json').write_text(json.dumps(note), encoding='utf-8')
+            for args in (('note-create', '--file', str(self.base / 'not.json')), ('context', 'müşteriler için bir takvim ekranı çiz')):
+                done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args, '--json'], cwd=self.vault,
+                                      env=inherited_env(HOME=str(self.base), BEYIN_V3_NO_SPAWN='1'), stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+            found[name] = [record['source'] for record in json.loads(done.stdout)['records']]
+        self.assertEqual(found, {'plain': [], 'named': ['notes/fikirler/named.md']})
+
     def test_command_prints_utf8_text_and_touches_nothing(self):
         self.installer.install(self.vault, self.state)
         before = snapshot(self.base)

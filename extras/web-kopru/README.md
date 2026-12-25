@@ -4,7 +4,7 @@ Yerel Obsidian Beyin kasanı, tarayıcıda çalışan web AI uygulamalarıyla (G
 
 Yerel ajanlar (Claude Code, Codex, Antigravity) kasaya hook'larla doğrudan erişir; tarayıcıdaki web AI'ların ise yerel diske erişimi yoktur. Bu paket aradaki boşluğu iki komutla kapatır:
 
-1. **Yerel Beyin → Web AI (`ozet`):** `Core.md`, `Kurallar.md`, aktif `Threads.md`, son `Last-Session.md`, açık görevler, `knowledge/index.md` ve `kopru-config.json` içinde belirttiğin ek referans notlarını tek bir `BEYIN-OZET.md` dosyasında birleştirir.
+1. **Yerel Beyin → Web AI (`ozet`):** `Core.md`, `Kurallar.md`, aktif `Threads.md`, son `Last-Session.md`, son değişen 20 açık görev (dışarıda kalan açık görev varsa sayısıyla), `knowledge/index.md` ve `kopru-config.json` içinde belirttiğin ek referans notlarını tek bir `BEYIN-OZET.md` dosyasında birleştirir.
 2. **Web AI → Yerel Beyin (`ayristir`):** Web AI'ın standart `[BEYIN-NOTU]` biçiminde ürettiği kayıtları (Google Docs Markdown dışa aktarımındaki kaçış karakterleri dahil) `trust: untrusted` etiketiyle yapılandırılmış JSON'a ayrıştırır; ajan bunları senin onayınla `beyin.py` üzerinden kasana işler.
 
 Paketin içinde yalnız `web_kopru.py` (tek dosya, Python 3.11+ standart kütüphanesi, sıfır dış bağımlılık), `SKILL.md`, `WEB-AI-TALIMATI.md` ve `kopru-config.example.json` vardır.
@@ -15,6 +15,7 @@ Paketin içinde yalnız `web_kopru.py` (tek dosya, Python 3.11+ standart kütüp
 
 - **Çekirdek kurallarla tam uyum:** `web_kopru.py`, kurulu kasadaki çekirdek modülleri (`beyin_v3`, `beyin_v3_sync`, `beyin_v3_jev`, `beyin_v3_secrets`) doğrudan kullanır; gizlilik/güven/sır mantığını ayrı kopyalamaz.
 - **Dışarıda bırakılanlar:** `visibility: private`, `remote_allowed: false`, güvenilmeyen (`trust: untrusted` / `false` / `no`, `trusted: false`, Web Clipper kartları), bozuk/kapanmamış frontmatter, NUL baytı, sembolik bağ/junction (Windows OneDrive/Google Drive bulut dosyaları korunur) ve kasa kökündeki `.beyin-remote.json` (`local_only_folders`, `local_only_files`) kurallarına takılan kaynaklar dışa aktarılmaz. `.beyin-remote.json` bozuksa komut fail-closed durur.
+- **Çalışma alanı ana sayfaları:** Ana sayfa başka notların değerlerini gösterir. Bu notlardan biri yukarıdaki kurallara takılırsa, bulunamazsa ya da gösterilen değeri artık taşımıyorsa sayfanın tamamı dışarıda bırakılır (`homepage_source_blocked`). Kararı çekirdek, bu makinedeki dizine bakarak verir: sayfa ya da kaynağı son eşitlemeden sonra değiştiyse önce `python3 beyin.py sync` çalıştır.
 - **Sır eşiği (`v3.25.1`):** Çekirdek sır taramasında herhangi bir gizli değer örüntüsü yakalanan kaynak kısmen maskelenip yollanmak yerine **bütünüyle dışarıda bırakılır** (`contains_secret`).
 - **Ağ çağrısı ve dosya izinleri:** `web_kopru.py` ağa hiç çıkmaz ve `__pycache__` yazmaz. Çıktı dosyası aynı dizinde geçici dosyaya (macOS/Linux'ta `0600` izinle; Windows'ta kullanıcı klasörünün mevcut ACL'siyle) yazılıp atomik olarak taşınır. `--dry-run` dosya yazmadan yalnızca hangi kaynakların dahil edilip atlandığını gösterir.
 

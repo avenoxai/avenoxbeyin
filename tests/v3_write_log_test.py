@@ -285,6 +285,38 @@ class WriteLogTest(unittest.TestCase):
         self.run_cli('note-create', {'source': 'notes/new.md', 'text': 'new'}, session='new-s')
         self.assertEqual([row[0] for row in self.rows()], [session_key('new-s')])
 
+    def test_a_day_with_a_future_date_keeps_the_log(self):
+        # A clock one year ahead for a day; session-undo and receipt evidence read these rows.
+        import time as clock
+        from unittest.mock import patch
+        from beyin_v3_writelog import remember_receipt
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        (self.vault / 'notes').mkdir()
+        (self.vault / 'notes/a.md').write_text('A', encoding='utf-8')
+        now = clock.time()
+
+        def write(name, at):
+            with patch.object(clock, 'time', lambda: at):
+                engine.log_writes([(name, 0, session_key('s'), 'claude', at, 'cli', key('notes/a.md'), None, 'b' * 64)])
+            remember_receipt(engine.store, {'event_id': name, 'refs': ['notes/a.md'], 'harness': 'claude',
+                                            'summary': name}, session_key('s'), at)
+
+        def counts():
+            with self.log() as db:
+                return [db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+                        for table in ('write_log', 'receipt_write_context')]
+
+        write('before', now)
+        write('ahead', now + 365 * 86400)
+        write('ahead-2', now + 365 * 86400 + 3600)
+        self.assertEqual(counts(), [3, 3])
+        write('corrected', now + 86400)
+        self.assertEqual(counts(), [4, 4])
+        # After a real break the old rows go once the new date has held for a day.
+        write('later', now + 367 * 86400)
+        self.assertEqual(counts(), [3, 3])
+
     def test_a_source_replaced_before_a_later_failure_is_still_logged(self):
         from unittest.mock import patch
         import beyin_v3_notes

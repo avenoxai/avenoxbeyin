@@ -1,5 +1,12 @@
 # Rüya sürüm geçmişi
 
+## Düzeltme · 24 Aralık 2026
+
+- Özet ve haftalık okuyucu, çalışma sırasında yazılan `queued_command` insan mesajlarını mevcut süzgeçlerden geçirir. Yalnız `origin.kind: human` kabul edilir, istemcinin kullanıcı yazmadı dediği metin (düğme, ajan, özet) alınmaz; aynı mesajın birkaç saniye arayla yazılmış queued/user kopyası bir kez, yeniden yazılan mesaj her seferinde sayılır. Önceki 3.33.0 paketinin yükseltme hash’i korunur.
+- `[kaydetme]`, `[nosave]` ve öteki saklama işaretlerini taşıyan mesaj, ona verilen cevapla birlikte günlük özetin, Jev önizlemesinin ve haftalık incelemenin dışında kalır; işaret `/komut [kaydetme] ...` biçiminde yazılsa da. İstemcinin `system-reminder` bloğunda ya da ajanın yazdığı mesajda geçen işaret kullanıcının sayılmaz; yazanı belli olmayan mesajdaki işaret geçerlidir. Cevap sürerken eklenen işaretsiz mesaj işareti kaldırmaz; o tur bitene kadar yazılanlar alınmaz. Günlük özet önceden işarete bakmıyordu, haftalık inceleme de cevabı alıyordu.
+- Başka bir Claude oturumundan gelen mesaj ve istemcinin "[Request interrupted by user]" satırı artık kullanıcının sözü sayılmaz.
+- Aynı isteği üç ayrı günde yazdıysanız Rüya bunu beceri taslağı için kanıt sayar; sözü birebir aynı olsa da.
+
 ## 0.6.0 · 22 Aralık 2026
 
 Tek Rüya paketi, E5 kurulumu ve Jev rehberi, isteğe bağlı sürekli 48 saat, Windows görevleri, sohbet bağlantısı ve ayrı review_only sayımı. Eski deneyler kendiliğinden uzamaz. Yarıda kesilen yükseltme aynı komutla tamamlanır. continuous izni geri alınırsa araştırma ilk haftadan sonra durur. Hafızasız oturumlarda sohbet önerisi gösterilmez. Özel etiketlerin her yazımı, özel nottan kopyalanan cümleler ve V3 klasör dışlamaları istemlerin ve görünümlerin dışında kalır. Gizlilik kararı her gönderimde ve sayfa yazımında notların diskteki halinden verilir, dayanağı bulunamayan metin gizli kalır. Kaynaklar, izinler ve durdurma dosyası her gönderimden hemen önce yeniden okunur. İlgisiz bir izni kapatmak ödenmiş raporu geçersiz kılmaz.

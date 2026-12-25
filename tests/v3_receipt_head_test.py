@@ -111,6 +111,22 @@ class ReceiptHeadTest(unittest.TestCase):
             self.db.execute("INSERT INTO receipt_view_receipts VALUES ('newest')")
         self.assertEqual(self.latest(), 'earlier')
 
+    def test_a_receipt_from_a_clock_that_ran_ahead_is_not_the_latest(self):
+        now = 1_778_000_000  # 2026-05-05
+        with patch.object(self.views.time, 'time', lambda: now + 365 * 86400):
+            self.add('earlier', '2026-05-04T10:00:00Z')
+            self.add('wrong-year', '2027-05-05T10:00:00Z')
+            self.sync()
+            self.assertEqual(self.latest(), 'wrong-year')
+        with patch.object(self.views.time, 'time', lambda: now):
+            self.assertEqual(self.latest(), 'earlier')  # the stored hint still names the other one
+            self.add('today', '2026-05-05T16:00:00Z')
+            self.engine.sync(full=True)  # reports the stored sync time in the future once
+            self.assertEqual(self.latest(reads=1), 'today')
+            self.assertEqual(self.latest({'alpha'}), 'today')
+        with patch.object(self.views.time, 'time', lambda: now - 7 * 365 * 86400):
+            self.assertIsNotNone(self.latest())  # a clock that runs behind still shows a receipt
+
     def test_rollback_corrupt_or_missing_hints_and_disabled_trigger_are_safe(self):
         self.add('earlier')
         self.add('newest')

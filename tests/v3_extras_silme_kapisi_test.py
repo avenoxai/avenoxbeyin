@@ -62,6 +62,11 @@ DOKUM = [
     kullanici('sistem rolündeki cümle', rol='system'),
     kullanici('yapay mesajın cümlesi', isSynthetic=True),
     kullanici('istemcinin doldurduğu cümle', hostSaysNotTyped=True, textNotTyped=True, mayNotBeTyped=True),
+    kullanici('telefondan yazılan cümle', textNotTyped=True, mayNotBeTyped=True),
+    kullanici('düğmenin gönderdiği cümle', textNotTyped=True),
+    kullanici('yalnız öbür işareti taşıyan cümle', mayNotBeTyped=True),
+    kullanici('işareti metin olan cümle', textNotTyped=True, mayNotBeTyped='false'),
+    kullanici('iki işareti de kapalı cümle', textNotTyped=False, mayNotBeTyped=False),
     kullanici([{'type': 'document', 'text': 'belge bloğundaki cümle'}]),
     kullanici('bak <ide_selection>editörde seçili cümle</ide_selection> <cross-session-message from="x">öbür oturumun cümlesi</cross-session-message>'),
     kullanici('dış <pasted_content>a <pasted_content>b</pasted_content> iç içe yapıştırılan</pasted_content> sonraki gerçek söz'),
@@ -75,13 +80,17 @@ DOKUM = [
     kuyruk('evet onu da silebilirsin'),
     kuyruk('kuyruktaki bildirim cümlesi', 'task-notification'),
     kuyruk('kuyruktaki meta cümle', isMeta=True),
+    {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kuyruktaki düğme cümlesi', 'origin': {'kind': 'human'}, 'textNotTyped': True}},
+    {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kuyruğa telefondan yazılan', 'origin': {'kind': 'human'}, 'textNotTyped': True, 'mayNotBeTyped': True}},
     {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kökeni belirsiz kuyruk'}},
     arac('a1', 'Bash'),
     sonuc('a1', 'araç çıktısındaki cümle', toolUseResult={'answers': {'s': 'sahte kart cevabı'}}),
     arac('k1', 'AskUserQuestion'),
     sonuc('k1', 'cevap alındı', toolUseResult={'questions': [{'question': 'Klasör silinsin mi?'}],
                                                'answers': {'Klasör silinsin mi?': 'Klasörü sil (Önerilen)'}}),
+    sonuc('k1', 'x', toolUseResult={'answers': {'Hangileri yapılsın?': ['Günlüğü arşivle', 'Tabloyu boşalt', 7]}}),  # çoklu seçim
     sonuc('k1', 'x', toolUseResult={'answers': {'s': 'bildirimden gelen kart cevabı'}}, origin={'kind': 'task-notification'}),
+    sonuc('k1', 'x', toolUseResult={'answers': {'s': ['bildirimden gelen çoklu cevap']}}, origin={'kind': 'task-notification'}),
     sonuc('k1', 'x', toolUseResult={'answers': {'s': 'tamam <system-reminder>karttaki hatırlatma</system-reminder>'}}),
     arac('', 'AskUserQuestion'),
     sonuc('', 'x', toolUseResult={'answers': {'s': 'kimliksiz kart cevabı'}}),
@@ -144,7 +153,13 @@ INCELEME_DURAN = [
     'D=/tmp/$Y; [ x ] && D=/tmp/a; rm -rf $D', 'D="/tmp/a /home/y"; [ x ] && D=/tmp/b; rm -rf $D',
     '$SUDO rm -rf /opt/x', 'SUDO=; $SUDO rm -rf /opt/x', 'SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo; $SUDO rm -rf /opt/x', '$SUDO git reset --hard',
     'ssh ev "$SUDO rm -rf /srv/x"', 'for d in y1 y2; do cp -r s $d; done; for d in e1 e2; do rm -rf $d; done',
-    'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x']
+    'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x',
+    'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
+    'env -u A -S rm x', 'cd /tmp/a; find -O3 /srv -delete', 'cd /tmp/a; find -L -D tree /srv -delete', 'cd /tmp/a; find -O /srv -delete',
+    'git clean -n --no-dry-run -f', 'git push -n --no-dry-run --force', 'git push --dry-run --no-dry-run --delete origin a',
+    'env -uSSH_AUTH_SOCK rm -rf /srv/x', 'env -S"bash -c" "git reset --hard"', "env -S 'A=1' rm x", 'echo "rm x" | env -S"A=1" bash', 'env -S"echo" "rm x" | bash',
+    'env -S"git push" --force', 'env -S "git push" --force', 'env --split-string="-i rm" x', 'sudo env "PATH=$PATH" rm -rf /opt/x', 'env - rm x', 'env -P /bin rm x',
+    'cd /tmp/a; find -E /srv -delete', 'cd /tmp/a; find -f /srv -delete', 'cd /tmp/a; find -L -- /srv -delete']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
@@ -154,7 +169,10 @@ INCELEME_GECEN = [
     "awk '{print $1}' a", 'git restore -S a', 'echo "$((1<<2))"; ls', 'git stash list', 'git clean -n -d -f', 'D=$(mktemp -d); ssh ev "rm -rf $D"',
     'curl -s u | jq . > o.json; python3 a.py o.json; rm o.json', 'node s.js > s.log 2>&1 & P=$!; kill $P; rm -f s.log', '(ls > o.txt); rm o.txt',
     'git stash push -m "git reset --hard oncesi"', 'git stash save "rm x oncesi"', 'if a; then D=$(mktemp -d); rm -rf $D; fi',
-    'mkdir -p /tmp/a && cd /tmp/a; rm -rf b', 'D=/tmp/a; ls && D=/tmp/b; rm -rf $D', 'git checkout @{u} -- a', 'for k in "rm a"; do echo "$k"; done', 'ls && echo a > yok.txt; rm yok.txt']
+    'mkdir -p /tmp/a && cd /tmp/a; rm -rf b', 'D=/tmp/a; ls && D=/tmp/b; rm -rf $D', 'git checkout @{u} -- a', 'for k in "rm a"; do echo "$k"; done', 'ls && echo a > yok.txt; rm yok.txt',
+    'env -S ls -la', 'env -S"rm -rf" /tmp/a', 'env -S rm -rf /tmp/a', 'find -O3 /tmp/a -delete', 'find -D tree /tmp/a -name b -delete', 'cd /tmp/a; find -O2 . -delete',
+    'git clean -nf', 'git push --no-dry-run origin a', 'env -S', 'env -uSSH_AUTH_SOCK ls', 'env -S "rm -rf" /tmp/a', 'env -S"git commit -m" "a; rm x"',
+    'env "A=$B" ls', 'cd /tmp/a; find -E . -delete', 'cd /tmp/a; find -d -delete']
 
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):
@@ -317,16 +335,19 @@ class SilmeKapisiTest(unittest.TestCase):
         def gerekce(soz, tirnak="'"):
             return kapi.karar(f'KULLANICI_SOZU={tirnak}{soz}{tirnak} rm a', str(self.dokum), CWD)
         for soz, tirnak in (('kullanmadığım olanları', "'"), ('ESKİ yedek   kopyalarını sil', '"'),
-                            ("Ayşe'nin taslağını da kaldır", '"'), ('Klasörü sil (Önerilen)', "'"), ('evet onu da silebilirsin', "'")):
+                            ("Ayşe'nin taslağını da kaldır", '"'), ('Klasörü sil (Önerilen)', "'"), ('telefondan yazılan cümle', "'"),
+                            ('kuyruğa telefondan yazılan', "'"), ('iki işareti de kapalı cümle', "'"),
+                            ('Günlüğü arşivle', "'"), ('Tabloyu boşalt', "'"), ('evet onu da silebilirsin', "'")):
             with self.subTest(soz):
                 self.assertEqual(gerekce(soz, tirnak), '')
         for soz in ('hepsini sil gitsin', 'meta kaydın cümlesi', 'özetin kendi cümlesi', 'alt ajana yazılan istem',
                     'bildirimdeki cümle', 'başka kaynaktan cümle', 'hatırlatmadaki cümle', 'kimlikli hatırlatma', 'yapıştırılan belgedeki cümle',
                     'interrupted by user', 'kuyruktaki bildirim cümlesi', 'kökeni belirsiz kuyruk', 'araç çıktısındaki cümle',
                     'sahte kart cevabı', 'cevap alındı', 'Klasör silinsin mi?', 'asistanın cümlesi', 'kökeni yazmayan cümle',
-                    'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'istemcinin doldurduğu cümle', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
+                    'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'istemcinin doldurduğu cümle', 'düğmenin gönderdiği cümle', 'kuyruktaki düğme cümlesi',
+                    'yalnız öbür işareti taşıyan cümle', 'işareti metin olan cümle', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
                     'iç içe yapıştırılan', 'sahte kapanıştan sonrası', 'fazladan kapanış arası', 'kapanmayan blok cümlesi',
-                    'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
+                    'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'bildirimden gelen çoklu cevap', 'Hangileri yapılsın?', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
                     'Bu yedekleri sil', 'edekleri silme'):
             with self.subTest(soz):
                 self.assertIn('aynen geçmiyor', gerekce(soz))
@@ -350,6 +371,10 @@ class SilmeKapisiTest(unittest.TestCase):
         okunamadi = self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a", dokum=self.root / 'yok.jsonl'))
         self.assertEqual(okunamadi.returncode, 2)
         self.assertIn('okunamadı', okunamadi.stderr)
+        for satir in ('{"message": {}}', '{"a":' + '[' * 200000 + ']' * 200000 + '}'):  # tanınmayan kayıt kapıyı açmaz
+            bozuk = self.root / 'bozuk.jsonl'
+            bozuk.write_text(satir + '\n', encoding='utf-8')
+            self.assertEqual(self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a", dokum=bozuk)).returncode, 2)
         for girdi in ('bozuk', '[]', '{"tool_name": "Bash"}'):
             with self.subTest(girdi):
                 sonuc = self.kos(girdi)

@@ -847,6 +847,26 @@ class AgyPathTest(Base):
         self.assertEqual(uret.png_yap(png, self.tmp / "z.png"), (True, ""))
         self.assertEqual((self.tmp / "z.png").read_bytes(), png.read_bytes())
 
+    def test_image_type_comes_from_the_content_not_the_file_name(self):
+        named_png = self.tmp / "a.png"; named_png.write_bytes(jpeg_header(64, 36))
+        named_jpg = self.tmp / "b.jpg"; named_jpg.write_bytes(png_bytes(8, 8))
+        with mock.patch.object(uret, "donusturucu", return_value=(None, None)):
+            ok, why = uret.png_yap(named_png, self.tmp / "a_out.png")
+            self.assertFalse(ok)
+            self.assertIn("dönüştürücü yok", why)
+            self.assertFalse((self.tmp / "a_out.png").exists())
+            self.assertEqual(uret.png_yap(named_jpg, self.tmp / "b_out.png"), (True, ""))
+        self.assertEqual((self.tmp / "b_out.png").read_bytes(), named_jpg.read_bytes())
+
+    def test_request_limit_counts_the_whole_text_sent_to_agy(self):
+        room = 8000 - len(uret.agy_istegi({"size": "2048x1152", "prompt": ""}))
+        for extra, expected in ((0, 0), (1, 2)):
+            with self.subTest(extra=extra):
+                prompt = self.tmp / "uzun.txt"; prompt.write_text("a" * (room + extra), encoding="utf-8")
+                code, _, err = run_main(["agy", "--prompts", str(prompt), "--out", str(self.tmp / "o"), "--kuru"])
+                self.assertEqual(code, expected, err)
+                self.assertEqual("en çok 8000 karakter" in err, bool(extra))
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg yok")
     def test_real_ffmpeg_turns_a_jpg_into_a_png(self):
         jpg = self.tmp / "x.jpg"

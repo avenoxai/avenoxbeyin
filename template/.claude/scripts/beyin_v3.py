@@ -60,6 +60,10 @@ PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
 PRIVACY_TAG_KEYS = ("tags", "tag")
+# What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
+_PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential"))
+_PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
+_PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
 
 def _fold_privacy_token(value):
@@ -71,6 +75,11 @@ def _fold_privacy_token(value):
         return stripped.casefold()
     text = unicodedata.normalize("NFC", stripped).replace("\u0130", "i").replace("\u0131", "i")
     return unicodedata.normalize("NFC", text.casefold().replace("i\u0307", "i"))
+
+
+def _privacy_name(key):
+    """A key without its letter case and word separators: `Remote-Allowed`, `remoteAllowed` -> `remoteallowed`."""
+    return re.sub(r"[\s_-]+", "", _fold_privacy_token(key))
 
 
 def _is_privacy_truthy(value):
@@ -112,6 +121,23 @@ def _privacy_alias_match(entries):
     return None
 
 
+def _unread_privacy_wish(metadata):
+    """The key of a private-looking property that hides nothing (`gizlilik: gizli`), or None.
+
+    Only a hint for sync: reading it as private would also hide `isPrivate: true` of a repository
+    export. A note that states its `visibility` has decided."""
+    if any(_fold_privacy_token(key) == "visibility" for key in metadata):
+        return None
+    for key, value in metadata.items():
+        name = _privacy_name(key)
+        if (name in _PRIVACY_WISH_FLAGS and _is_privacy_truthy(value)
+                or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
+                or name in PRIVACY_TAG_KEYS and isinstance(value, str)
+                and any(tag in ("gizli", "#gizli", "#private") for tag in _fold_privacy_token(value).split())):
+            return key
+    return None
+
+
 # The values that leave a note open to remote sending; anything else under the key restricts.
 _REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal", "normal")}
 
@@ -119,20 +145,25 @@ _REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal",
 def _normalize_remote_flags(metadata, entries):
     """One lowercase `remote_allowed` / `sensitivity` from any letter case; a restricting value wins.
 
-    Only the key folds: a value means what it means under the lowercase key.
+    `remote_allowed` counts with any word separator too (`Remote-Allowed`). `sensitivity` is one word:
+    `sensi-tivity` stays a property of its own. Only the key folds: a value means what it means
+    under the lowercase key.
     """
     warnings = []
     for field, allowed in _REMOTE_OPEN.items():
-        found = [(k, v) for k, v in entries if _fold_privacy_token(k) == field]
+        fold = _privacy_name if field == "remote_allowed" else _fold_privacy_token
+        name = fold(field)
+        found = [(k, v) for k, v in entries if fold(k) == name]
         if not found or (len(found) == 1 and found[0][0] == field):
             continue
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
         closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
-        # A plain no first: Yakala reads `remote_allowed: 1` as a yes.
-        value = False if any(v is False for v in closed) else closed[0] if closed else found[0][1]
+        # Two answers that differ are a plain no: Yakala reads `remote_allowed: yes` as a yes.
+        plain_no = field == "remote_allowed" and closed and (len(found) > 1 or any(v is False for v in closed))
+        value = False if plain_no else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
-            if _fold_privacy_token(key) != field:
+            if fold(key) != name:
                 result[key] = old
             else:
                 result.setdefault(field, value)
@@ -376,8 +407,9 @@ def agent_sync_warnings(warnings):
     a warning the list is returned as it was, so those outputs stay as released.
 
     A privacy_refused warning names a note sync refused because its visibility or trust value
-    could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
-    meant to hide it. It stays in the list, counted and actionable, without its path.
+    could not be applied (`visibility: gizli`, a nested `visibility:`), or one whose unreadable
+    header says private: the user most likely meant to hide it. It stays in the list, counted
+    and actionable, without its path.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
@@ -422,11 +454,20 @@ def _resolve_state_path(pinned: Path) -> Path:
     return resolved
 
 
+def _relative_on_posix(pinned: Path) -> bool:
+    """A saved state is absolute. On POSIX a Windows path (`E:\\...`, `\\\\server\\...`, `%LOCALAPPDATA%\\...`) is not, and
+    would name a folder inside the working directory of whichever command reads it."""
+    try:
+        return os.name != "nt" and not Path(pinned).expanduser().is_absolute()
+    except RuntimeError:  # "~name" of an unknown user
+        return True
+
+
 def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
     raw = str(pinned)
-    if not raw or not raw.strip():
+    if not raw.strip() or _relative_on_posix(pinned):
         return expected
     if _in_package_container(raw):
         try:
@@ -2072,6 +2113,9 @@ def inside_nested_checkout(root, target):
     return False
 
 
+_WINDOWS_ODD_PATH = re.compile(r'[\\:]|[. ](?:/|\Z)')
+
+
 def _path_redirected(path):
     """Symlinks and Windows reparse points require a fresh realpath check."""
     try:
@@ -2523,6 +2567,8 @@ class MemoryStore:
         that synchronization deleted (source removed or no longer valid) keeps its
         audit trail: the snapshot stored in its final delete event sets the
         boundary instead, because there is no current source left to verify.
+        When the file still stands and its unreadable header says private, the
+        trail is withheld: its last snapshot is from before the note was hidden.
         Old snapshots expire under beyin_v3_retention.py; the newest event of a
         current record is always kept (#585).
         """
@@ -2553,6 +2599,14 @@ class MemoryStore:
                     return []
             except (ValueError, OSError, TypeError):
                 return []
+        elif "private" not in allowed:
+            try:  # sync dropped the note but its file stands: the header it cannot read may say private
+                from beyin_v3_sync import _header_says_private
+                source = self.vault_root / self._source(boundary.get("source"))
+                if _header_says_private(source.read_text(encoding="utf-8", errors="replace")):
+                    return []
+            except (ImportError, ValueError, OSError, TypeError):
+                pass  # a removed source keeps its audit trail
         # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
@@ -3099,7 +3153,8 @@ class MemoryStore:
         the full checks. A folder swapped during the pass goes unseen, so only a caller that
         checks what it delivers again may use this."""
         root = str(self.vault_root)
-        if os.name != "posix" or os.path.realpath(root) != root:
+        # A vault at a drive or filesystem root has no parent for plain_folder to stop below.
+        if os.path.realpath(root) != root or os.path.dirname(root) == root:
             return lambda source: False
 
         @functools.lru_cache(maxsize=None)
@@ -3110,9 +3165,14 @@ class MemoryStore:
         def plain(source):
             if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
                 return False
+            # Windows reads these as another path: a separator, a drive, a stream, a trimmed name.
+            if os.name != "posix" and _WINDOWS_ODD_PATH.search(source):
+                return False
             path = root + "/" + source
             try:
-                return stat.S_ISREG(os.lstat(path).st_mode) and plain_folder(os.path.dirname(path))
+                info = os.lstat(path)
+                return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+                        and plain_folder(os.path.dirname(path)))
             except (OSError, ValueError):
                 return False
         return plain

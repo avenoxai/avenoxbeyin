@@ -890,7 +890,7 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             return (managed.owned_text_unchanged(name, baseline, current, user_excluded) or
                     released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
-            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode()))
+            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode("utf-8-sig")))
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
@@ -988,6 +988,49 @@ DOTTED_HOOKS = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*ho
 DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
 
 
+FEATURES_ADDED = "\n[features]\nhooks = true\n"
+# The same lines in a file saved since, with nothing but comments or other tables after them.
+ADDED_TABLE = re.compile(r"\r?\n\[features\]\r?\nhooks = true(?:\r?\n|\Z)"
+                         r"(?=(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*(?:\[|(?:#[^\r\n]*)?\Z))")
+
+
+def toml_loads(text):
+    """The parsed TOML; None when it does not parse (or before Python 3.11, which has no reader)."""
+    try:
+        import tomllib
+        return tomllib.loads(text)
+    except (ImportError, ValueError):
+        return None
+
+
+def with_lines_apart(head, tail, taken):
+    """head + tail after the text `taken` between them went: its line break stays when head has none,
+    or the next header would join the user's last line (`x = true # note[mcp_servers.demo]`)."""
+    if not head or not tail or head.endswith("\n"):
+        return head + tail
+    return head + ("\r\n" if "\r\n" in taken else "\n") + tail
+
+
+def without_bom(text):
+    """(BOM or "", config.toml text after it, whether a second [features] table was taken out).
+
+    Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed a
+    table behind one, under a header or in dotted keys, appended a second [features], and Codex does
+    not start on that file. The table goes only when the file does not parse with it and the rest
+    parses to exactly the values the file has beside it, read with that one table renamed."""
+    if not text.startswith("\ufeff"):
+        return "", text, False
+    text = text[1:]
+    if toml_loads(text) is None:
+        for added in ADDED_TABLE.finditer(text):
+            head, tail, renamed = text[:added.start()], text[added.end():], "beyin-second-features"
+            values = toml_loads(head + added.group(0).replace("features", renamed, 1) + tail)
+            rest = with_lines_apart(head, tail, added.group(0))
+            if values is not None and values.pop(renamed, None) == {"hooks": True} and toml_loads(rest) == values:
+                return "\ufeff", rest, True
+    return "\ufeff", text, False
+
+
 def features_table(text):
     """(header match, end of the table) of the root [features] table; None without a header."""
     section = FEATURES_HEADER.search(text)
@@ -1004,16 +1047,8 @@ def codex_hooks_enabled(text):
     second [features] header would be a duplicate table. A file that parses is parsed again after
     the edit, and an edit that does not parse or changes any other value is refused before
     anything is written. A file that did not parse before is edited as it always was."""
-    try:
-        import tomllib
-    except ImportError:  # no TOML reader before Python 3.11
-        tomllib = None
-    before = None
-    if tomllib is not None:
-        try:
-            before = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
-            before = None
+    bom, text, _ = without_bom(text)
+    before = toml_loads(text)
     found = features_table(text)
     if found:
         section, stop = found
@@ -1026,18 +1061,15 @@ def codex_hooks_enabled(text):
         edited = (DOTTED_HOOKS.sub("features.hooks = true\n", text, count=1) if DOTTED_HOOKS.search(text)
                   else "features.hooks = true\n" + text)
     else:
-        edited = text + "\n[features]\nhooks = true\n"
+        edited = text + FEATURES_ADDED
     if before is not None:
         expected = deepcopy(before)
         table = expected.setdefault("features", {})
-        try:
-            after = tomllib.loads(edited)
-        except tomllib.TOMLDecodeError:
-            after = None
+        after = toml_loads(edited)
         if not isinstance(table, dict) or after != dict(expected, features=dict(table, hooks=True)):
             raise ValueError(".codex/config.toml: `hooks = true` cannot be added under [features] in the form this "
                              "file uses; add it there yourself, then run the install or update again. Nothing was changed.")
-    return edited
+    return bom + edited
 
 
 def unmanaged_toml(text, original):
@@ -1054,7 +1086,8 @@ def unmanaged_toml(text, original):
         if dotted is None:
             return None
         prior = DOTTED_HOOKS.search(original)
-        return text[:dotted.start()] + (prior.group(0) if prior else "") + text[dotted.end():]
+        return with_lines_apart(text[:dotted.start()] + (prior.group(0) if prior else ""), text[dotted.end():],
+                                dotted.group(0))
     before_found = features_table(original)
     before = before_found[0] if before_found else None
     prior = ""
@@ -1067,6 +1100,23 @@ def unmanaged_toml(text, original):
     if before is None and not body.strip():
         return text[:section.start()] + text[stop:]
     return text[:section.end()] + body + text[stop:]
+
+
+def hooks_undone(text, reverted, original):
+    """Whether reverted holds the values of text with only features.hooks back to the original's. True
+    when one of them did not parse before the edit either: there is nothing to compare then."""
+    values, before = toml_loads(text), toml_loads(original)
+    if values is None or before is None:
+        return True
+    def switch(data):
+        table = data.get("features")
+        found = table.pop("hooks", None) if isinstance(table, dict) else None
+        if table == {}:
+            del data["features"]
+        return found
+    after, wanted = toml_loads(reverted), switch(before)
+    switch(values)
+    return after is not None and (switch(after), after) == (wanted, values)
 
 
 def uninstalled_content(name, item, current, previous, kept, vault=None):
@@ -1093,9 +1143,11 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
             return outside.encode("utf-8")
         if name == ".codex/config.toml":
             prior = original.decode("utf-8") if original is not None else ""
-            reverted = unmanaged_toml(current.decode("utf-8"), prior)
-            if reverted is None:
+            bom, text, doubled = without_bom(current.decode("utf-8"))
+            reverted = text if doubled else unmanaged_toml(text, prior.removeprefix("\ufeff"))
+            if reverted is None or not doubled and not hooks_undone(text, reverted, prior.removeprefix("\ufeff")):
                 raise ValueError("managed line missing")
+            reverted = bom + reverted
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]
             return original if significant(reverted) == significant(prior) else reverted.encode("utf-8")
         installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
@@ -1375,9 +1427,46 @@ def plan_drift(updater, vault, state, operations):
     return moved
 
 
+def backed_up_record(vault, state):
+    """v3-install.json as the last install or update of this vault wrote it, from last-update.json; None
+    without one. Doctor's way out of a damaged record is to move it aside and run the installer: planned
+    without any record, every Beyin file counted as the user's own and a later uninstall left them all."""
+    spec = importlib.util.spec_from_file_location("beyin_install_record", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    try:
+        journal = updater._read_journal(state / "last-update.json")
+        if journal.get("direction") != "update" or not updater._this_vault(journal.get("vault"), vault):
+            return None
+        found = next(updater.decode(operation["new"]) for operation in journal["operations"]
+                     if operation.get("scope") == "state" and operation.get("name") == "v3-install.json")
+        return found if isinstance(json.loads(found)["files"], dict) else None
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
+def recorded_vaults(manifest):
+    """The vault folders the install record was written for: its hook commands name them."""
+    found = []
+    for command in manifest.get("commands", []):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            continue
+        found.extend(str(Path(value)) for word, value in zip(words, words[1:]) if word == "--vault")
+    return found
+
+
+def _reject_windows_drive_state(state):
+    # A drive, a \\server share or %LOCALAPPDATA% is a relative folder name on POSIX: it would be made in the
+    # working directory. Path("C:/") is spelled "C:" there.
+    if state is not None and os.name != "nt" and re.match(r"(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))", str(state)):
+        raise ValueError("--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.")
+
+
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
-             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False):
+             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
+             restore_deleted=False):
     vault, state = vault.resolve(), state.resolve()
     # By file identity too: another letter case or Unicode form of the vault folder is the vault.
     if not vault.is_dir() or inside_root(state, vault):
@@ -1395,6 +1484,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     manifest_path = state / "v3-install.json"
     # The bytes the plan starts from: the transaction re-reads them under the updater lock.
     manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
+    lost_record = manifest_bytes is None and restore_deleted and not uninstall
+    if lost_record:
+        manifest_bytes = backed_up_record(vault, state)
     manifest = json.loads(manifest_bytes.decode("utf-8")) if manifest_bytes is not None else {"files": {}}
     ownership = hook_policy(vault)
     inactive = {path: entry["state"] for entry in ownership.values() if entry["state"] != "on"
@@ -1490,6 +1582,15 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
     # instead of reporting success over an index that still names the old folder (#593).
     rebind = vault_rebind(vault, state, manifest, rebind_state)
+    # The record of another vault, reached by a wrong --state, reads as "every file was deleted": putting
+    # them back would copy that vault's rules here. The record says whose it is, whatever the index is bound
+    # to; one that names no folder needs that index. A moved vault keeps its explicit --rebind-state.
+    owners = recorded_vaults(manifest)
+    unproven_state = (restore_deleted and bool(manifest["files"]) and rebind is None
+                      and not any(_same_spelling(owner, vault) for owner in owners)
+                      and not (all(_gone(owner) for owner in owners) and rebind_state if owners
+                               else recorded_vault(state) is not None))
+    restore_deleted = restore_deleted and not unproven_state
     planned = {}
     modes = {}
     if legacy_hashes is None:
@@ -1547,17 +1648,44 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     norm_exclude = [name.replace('\\', '/') for name in exclude_components]
     norm_include = [name.replace('\\', '/') for name in include_components]
     exclusions.validate_exclusions(norm_exclude + norm_include)
-    user_excluded = (set(stored_excluded) | set(norm_exclude)) - set(norm_include)
+    # A lost list is no wish to have everything back: every save writes the file, an empty list too.
+    lost_excluded = (manifest.get("excluded_components") or [] if restore_deleted and
+                     not os.path.lexists(exclusions.exclusions_path(vault)) else [])
+    user_excluded = (set(stored_excluded) | set(lost_excluded) | set(norm_exclude)) - set(norm_include)
     exclusions.validate_exclusions(sorted(user_excluded))
 
     stamp_target = (vault / ".beyin-version").resolve()
+    # What each deleted managed file held by the install record. A run that puts files back plans over
+    # those bytes and writes them first: planned from nothing, AGENTS.md or the client settings came back
+    # without the user's part and the record, its last copy, was replaced; and a backup that says "absent"
+    # makes a later rollback take the runtime away again.
+    deleted = {}
+    # Deleted alone, with Beyin's own settings.local.json still beside it, the user took this file out: its
+    # permissions stay out, and so does its record, which would refuse every uninstall.
+    taken_out = (not os.path.lexists(vault / ".claude/settings.json")
+                 and (vault / ".claude/settings.local.json").exists())
+    if restore_deleted:
+        for name, item in manifest["files"].items():
+            if taken_out and name == ".claude/settings.json": continue
+            content = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
+            if content is not None and digest(content) == item["installed_hash"] and not os.path.lexists(vault / name):
+                deleted[(vault / name).resolve()] = content
+        if manifest.get("version") and not stamp_target.exists():
+            deleted[stamp_target] = (manifest["version"] + "\n").encode()
+        if lost_record and manifest_bytes is not None:
+            deleted[manifest_path] = manifest_bytes
+
+    def held(path):
+        """The bytes the plan starts from: the file's own, or the recorded ones of a deleted file."""
+        return path.read_bytes() if path.exists() else deleted.get(path.resolve())
 
     def add(name, content):
         if is_component_excluded(name, user_excluded):
             return
         path = (vault / name).resolve()
         if path != vault and vault not in path.parents:
-            raise ValueError("Managed destination escapes vault")
+            raise ValueError("Managed destination escapes vault: " + name + " leads outside the vault through a "
+                             "linked file or folder. Nothing was changed: keep it inside the vault, then run this again")
         if (name == ".beyin-version") != (path == stamp_target):
             raise ValueError("Installation conflict: version stamp redirected or shared with " + name)
         target = path.relative_to(vault).as_posix()
@@ -1674,12 +1802,23 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     merge_inputs = {}
 
     def read_for_merge(path, encoding="utf-8", missing=""):
-        raw = path.read_bytes() if path.exists() else None
+        raw = held(path)
         merge_inputs.setdefault(path.resolve(), raw)
         if raw is None:
             return missing
         # Preserve read_text's universal newlines while comparing the original bytes.
         return io.StringIO(raw.decode(encoding), newline=None).read()
+
+    def json_for_merge(path, missing=""):
+        """A client's hook file as an object. A slip in a hand edit is reported with the file it is in."""
+        try:
+            data = json.loads(read_for_merge(path, "utf-8-sig", missing))
+            if not isinstance(data, dict):
+                raise ValueError("expected an object")
+        except ValueError as exc:
+            raise ValueError(path.relative_to(vault).as_posix() + " is not valid JSON (" + str(exc) +
+                             "). Nothing was changed: correct that file, then run this again") from exc
+        return data
 
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and
     # many editors save JSON with a UTF-8 BOM, which json.loads refuses in a str (#336).
@@ -1689,7 +1828,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         slots = {}
         previous = manifest.get("commands", [])
         path = vault / name
-        data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+        data = json_for_merge(path, "{}")
         hooks = data.setdefault("hooks", {})
         # A local opt-in belongs to this exact runner, never a foreign vault or user hook.
         posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
@@ -1747,22 +1886,22 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     add(".kiro/hooks/beyin-v3.json", jbytes({"version": "v1", "hooks": kiro_hooks}))
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
-    if ".claude/settings.json" not in inactive and path.exists():
-        data = json.loads(read_for_merge(path, "utf-8-sig"))
+    if ".claude/settings.json" not in inactive and held(path) is not None:
+        data = json_for_merge(path)
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
         add(".claude/settings.json", jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
-    data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+    data = json_for_merge(path, "{}")
     legacy = data.pop("avenox-beyin", None)
     if "harnesses/antigravity" in user_excluded:
         product = data.pop("beyin-v3", None)
         # Rewrite only to take a Beyin group out, or a file an install already records. A user's
         # file with nothing of ours keeps its bytes (formatting included) and stays unrecorded.
-        if path.exists() and (product is not None or legacy is not None
-                              or ".agents/hooks.json" in manifest.get("files", {})):
+        if held(path) is not None and (product is not None or legacy is not None
+                                       or ".agents/hooks.json" in manifest.get("files", {})):
             add(".agents/hooks.json", jbytes(data))
     else:
         managed = {}
@@ -1829,13 +1968,13 @@ On an empty local context search, use a configured note-language hint to retry w
     if "agents_block" in user_excluded:
         for name in ("AGENTS.md", "CLAUDE.md"):
             path = vault / name
-            if not path.exists():
+            current_bytes = held(path)
+            if current_bytes is None:
                 continue
             # A CLAUDE.md symlinked to AGENTS.md is cleaned through AGENTS.md. Planning it as a
             # second file makes the journal see a changed target and wedges update/rollback.
             if name == "CLAUDE.md" and path.resolve() == (vault / "AGENTS.md").resolve():
                 continue
-            current_bytes = path.read_bytes()
             merge_inputs[path.resolve()] = current_bytes
             text = current_bytes.decode("utf-8")
             item = manifest.get("files", {}).get(name)
@@ -1875,7 +2014,7 @@ On an empty local context search, use a configured note-language hint to retry w
                 item = manifest["files"].get(name)
                 outside = re.sub(r"\n*" + AGENTS_BLOCK.pattern, "", text, flags=re.S | re.M)
                 # Absent, or the block-only file an earlier install created (an edited block still conflicts below).
-                if not path.exists() or (item is not None and item["original"] is None and not outside.strip()):
+                if held(path) is None or (item is not None and item["original"] is None and not outside.strip()):
                     add(name, CLAUDE_IMPORT)
                     continue
                 if AGENTS_IMPORT.search(outside):
@@ -1889,13 +2028,13 @@ On an empty local context search, use a configured note-language hint to retry w
             if block not in AGENTS_BLOCK.findall(text):
                 raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
             add(name, text.encode())
-    conflicts = []
+    conflicts, restored = [], [".beyin-exclusions.json"] if lost_excluded and user_excluded else []
     preimage_hashes = {}
     seen = {}  # what each planned file held when it was checked; the journal's `old`
     for name in planned:
         item = manifest["files"].get(name)
         path = vault / name
-        current = seen[name] = path.read_bytes() if path.exists() else None
+        current = seen[name] = held(path)
         current_hash = digest(current) if current is not None else None
         if path in merge_inputs and current != merge_inputs[path]:
             conflicts.append("Reinstall conflict: managed target changed during planning " + name)
@@ -1905,7 +2044,11 @@ On an empty local context search, use a configured note-language hint to retry w
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
         already = planned[name] is not None and line_endings_only(planned[name], current)
-        if item and not already and (current is None or current_hash != item["installed_hash"]):
+        if path in deleted:
+            if planned[name] is not None: restored.append(name)
+        elif item and current is None and restore_deleted and name not in USER_REGION_FILES:
+            restored.append(name)  # no usable copy in the record, but nothing in it was the user's either
+        elif item and not already and (current is None or current_hash != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
                 conflicts.append("Reinstall conflict: managed file changed " + name +
@@ -1919,18 +2062,30 @@ On an empty local context search, use a configured note-language hint to retry w
     stale_bytecode, shadows = import_bypasses(vault, set(planned) | set(manifest.get("files", {})))
     conflicts.extend("Unmanaged file conflict " + name for name in shadows)
     if conflicts:
-        message = "; ".join(conflicts)
+        message, steps = "; ".join(conflicts), []
+        # The first update to this release renders through the older CLI, so the next step
+        # has to travel inside the error itself (#995).
+        if any(c.startswith("Reinstall conflict") and c.endswith(" (deleted)") for c in conflicts):
+            steps.append("the install record holds no usable copy of a deleted file you share with Beyin, and "
+                         "without it your own part would be lost; restore that file from a backup" if restore_deleted else
+                         "nothing shows that this --state folder belongs to this vault, so no file is put back from "
+                         "its install record; pass the state folder of this vault, or a new one, and add --rebind-state "
+                         "if this vault was moved or renamed" if unproven_state else
+                         "run scripts/install_v3.py from the release package with this --vault and --state "
+                         "to put deleted files back")
         if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):
-            # The first update to this release renders through the older CLI, so the next step
-            # has to travel inside the error itself (#995).
-            message += (". Nothing was changed: move text you added to a managed skill into "
-                        ".agents/skills-local/<skill>.md so each listed file is back to its installed "
-                        "content, then run the update again")
+            steps.append("move text you added to a managed skill into "
+                         ".agents/skills-local/<skill>.md so each listed file is back to its installed "
+                         "content, then run the update again")
+        if steps:
+            message += ". Nothing was changed: " + "; ".join(steps)
         raise ValueError(message)
     # A file an excluded component installed earlier is planned as None (delete) when untouched,
     # or back to the user's original when it replaced one: the existing encode(None) path,
     # which installed 3.3/3.4 updaters already apply. An edited file stays and is the user's.
     next_manifest = deepcopy(manifest)
+    if taken_out:
+        next_manifest["files"].pop(".claude/settings.json", None)
     # A hook file the vault keeps for itself (`replaced`, or an `off` Beyin could not verify) is never
     # compared or written, but a registration an earlier install left in it still runs. Its record
     # stays here, passively, so a later `off` (or uninstall from `off`) can still retire it. A client
@@ -2003,6 +2158,14 @@ On an empty local context search, use a configured note-language hint to retry w
             removed.append(name)
         else:
             preserved_excluded.append(name)
+    # A recorded file this release plans only while it exists (a cleaned .claude/settings.json, a retired
+    # V2 runner) comes back as recorded: its record stays, and uninstall would stop at the missing file.
+    for name in next_manifest["files"]:
+        path = vault / name
+        if name not in planned and name not in inactive and path in deleted:
+            planned[name] = seen[name] = deleted[path]
+            preimage_hashes[name] = digest(deleted[path])
+            restored.append(name)
     for name, content in planned.items():
         if name == PERSON_TEMPLATE_PATH:
             next_manifest["files"].pop(name, None)
@@ -2041,13 +2204,17 @@ On an empty local context search, use a configured note-language hint to retry w
         next_manifest.pop("excluded_components", None)
     spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    # A missing stamp does not make the vault a new one: read as version 0.0.0, it would replace the
+    # backup of the previous release.
+    installed = manifest["version"] if stamp_target in deleted else updater.current_version(vault)
     if plan_only:
         # Information only, read from the merged files: handlers of other tools that will run on
         # the same events as Beyin's. The install keeps them as they are.
         found_other_hooks = other_hooks(hook_views, next_manifest["commands"], kept)
         # The updater that applies this plan may be an older release that sets these modes as
         # they are. Ask for no group or other bit an existing file does not already have, the
-        # same rule the current updater applies; a new file keeps its planned mode.
+        # same rule the current updater applies; a new file keeps its planned mode. Nor for a write
+        # bit on a file the user locked: an older updater that recovers a stopped update sets it.
         for name, content in planned.items() if os.name != "nt" else ():
             try:
                 info = (vault / name).lstat()
@@ -2056,6 +2223,8 @@ On an empty local context search, use a configured note-language hint to retry w
             if content is not None and stat.S_ISREG(info.st_mode):
                 wanted = modes.get(name, 0o644)
                 kept = (wanted & ~0o077) | (wanted & stat.S_IMODE(info.st_mode) & 0o077)
+                if not info.st_mode & stat.S_IWUSR:
+                    kept &= ~0o222
                 if kept != wanted:
                     modes[name] = kept
         plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,
@@ -2072,11 +2241,13 @@ On an empty local context search, use a configured note-language hint to retry w
                 if left:
                     entry["registered"] = {row["file"]: row["events"] for row in left}
         plan["hook_ownership"] = ownership
-        prior_release = updater.previous_release(vault, state, updater.current_version(vault), version)
+        prior_release = updater.previous_release(vault, state, installed, version)
         if prior_release is not None:
             plan["preserved_rollback_version"] = prior_release["from_version"]
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
+        if restored:
+            plan["restored_deleted"] = sorted(restored)
         return plan
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
@@ -2118,7 +2289,7 @@ On an empty local context search, use a configured note-language hint to retry w
     operations.append(stamp_op)
     marker = state / 'v2-migration.json'
     journal = {'schema':1,'vault':str(vault),'direction':'update',
-               'from_version':updater.current_version(vault),'to_version':version,'operations':operations,
+               'from_version':installed,'to_version':version,'operations':operations,
                'migration_plan':migration_plan,'migration_backup':encode(marker.read_bytes() if marker.exists() else None),
                # The registration decision this plan honoured; recovery checks it before resuming.
                'hook_ownership':{key: entry['state'] for key, entry in ownership.items() if entry['state'] != 'on'}}
@@ -2128,10 +2299,21 @@ On an empty local context search, use a configured note-language hint to retry w
         # The plan was made before this lock was held. An update, rollback or other install that
         # held it meanwhile may have replaced what the plan read; a journal built on that would
         # stop part way and leave a mix of releases that recover cannot finish.
-        moved = plan_drift(updater, vault, state, operations)
+        moved = plan_drift(updater, vault, state, [
+            dict(operation, old=None) if updater._destination(vault, state, operation) in deleted else operation
+            for operation in operations])
         if moved:
             raise ValueError('Installation changed while this install was planned (' + ', '.join(moved[:3]) +
                              '); nothing was changed. Run the installer again.')
+        for operation in operations:
+            path = updater._destination(vault, state, operation)
+            if path not in deleted: continue
+            # Private: the mode it had is not recorded, and a linked settings file is planned under the name
+            # of its target, which does not tell that the user shares it. A launcher stays executable.
+            operation['old_mode'] = 0o600 | (operation.get('new_mode', 0) & stat.S_IXUSR)
+            if not path.exists():
+                updater.atomic(path, deleted[path])
+                path.chmod(operation['old_mode'])
         atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
         if sorted(user_excluded) != stored_excluded:
@@ -2150,6 +2332,8 @@ On an empty local context search, use a configured note-language hint to retry w
         result['skills']['kept_user_skills'] = kept_user_skills
     if stale_bytecode:
         result['removed_bytecode'] = sorted(path.relative_to(vault).as_posix() for path in stale_bytecode)
+    if restored:
+        result['restored_deleted'] = sorted(restored)
     if rebound:
         result['rebound'] = rebound
     if repaired:
@@ -2368,7 +2552,8 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
 
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
-            exclude_components=(), include_components=(), rebind_state=False):
+            exclude_components=(), include_components=(), rebind_state=False, restore_deleted=False):
+    _reject_windows_drive_state(state)
     package = package_defaults()
     if package is not None:
         if version is not None and version != package['version']:
@@ -2388,12 +2573,12 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         return _install(vault, state, uninstall, plan_only, version, legacy_hashes, legacy_skill_hashes,
                         accept_customized=accept_customized, keep_customized=keep_customized,
                         exclude_components=exclude_components, include_components=include_components,
-                        rebind_state=rebind_state)
+                        rebind_state=rebind_state, restore_deleted=restore_deleted)
     directory = ROOT / 'template/.claude/scripts'
     if (Path(state).resolve() / 'update-journal.json').exists():
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
-        pending = json.loads((Path(state).resolve() / 'update-journal.json').read_text(encoding='utf-8'))
+        pending = updater._read_journal(Path(state).resolve() / 'update-journal.json')
         exclusions = None
         if pending.get('direction') == 'update':
             spec = importlib.util.spec_from_file_location('beyin_install_exclusions', directory / 'beyin_v3_exclusions.py')
@@ -2418,7 +2603,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
                             legacy_skill_hashes=legacy_skill_hashes, migration=module, migration_plan=plan,
                             accept_customized=accept_customized, keep_customized=keep_customized,
                             exclude_components=exclude_components, include_components=include_components,
-                            rebind_state=rebind_state)
+                            rebind_state=rebind_state, restore_deleted=restore_deleted)
     finally:
         sys.path.remove(str(directory))
 
@@ -2457,6 +2642,7 @@ def plan_report(plan):
             **({"diger_hooklar_notu": OTHER_HOOKS_NOTE} if plan.get("other_hooks") else {}),
             **({"preserved_rollback_version": plan["preserved_rollback_version"]}
                if "preserved_rollback_version" in plan else {}),
+            **({"restored_deleted": plan["restored_deleted"]} if plan.get("restored_deleted") else {}),
             **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
 
 
@@ -2505,6 +2691,7 @@ def main():
         parser.error("--rebind-state requires --state: the state folder named in the vault's .beyin-runtime.json")
     os.umask(0o077)
     try:
+        _reject_windows_drive_state(args.state)
         # An explicit state path needs no CLI defaults during a regular install.
         if args.state is None or args.reconcile_hooks:
             spec = importlib.util.spec_from_file_location("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")
@@ -2541,8 +2728,10 @@ def main():
         result = install(args.vault, selected_state, args.uninstall,
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
-                         exclude_components=excluded,
-                         include_components=included, rebind_state=args.rebind_state)
+                         exclude_components=excluded, include_components=included,
+                         # Whoever runs the installer asks for a whole installation; `beyin.py update`
+                         # still stops at a managed file that somebody removed.
+                         rebind_state=args.rebind_state, restore_deleted=True)
         if saved is not None:
             result['index_exclusions'] = {'excluded_dirs': saved}
             root_names = index_root_exclusions(args.vault, selected_state)

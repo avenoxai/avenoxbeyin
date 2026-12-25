@@ -15,7 +15,20 @@ import beyin_v3_passage as passage
 import beyin_v3_sync as sync
 
 QUERY = 'nebula kalibrasyon planı'
-POSIX = unittest.skipUnless(os.name == 'posix', 'the folder memory is off on Windows; every note gets the full checks')
+POSIX = unittest.skipUnless(os.name == 'posix', 'needs POSIX permissions')
+
+
+def link_folder(link, target):
+    """A folder link that needs no privilege: a junction on Windows, a symlink elsewhere."""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def unlink_folder(link):
+    os.rmdir(link) if os.name == 'nt' else link.unlink()
 
 
 class FolderMemoryTest(unittest.TestCase):
@@ -25,6 +38,14 @@ class FolderMemoryTest(unittest.TestCase):
         self.root = Path(sandbox.name).resolve()
         self.vault = self.root / 'vault'
         self.vault.mkdir()
+
+    def link_file(self, link, target):
+        try:
+            link.symlink_to(target)
+        except OSError as error:
+            if getattr(error, 'winerror', None) == 1314:
+                self.skipTest('file symlinks need a privilege on this Windows machine')
+            raise
 
     def index(self, *sources):
         for source in sources:
@@ -54,46 +75,45 @@ class FolderMemoryTest(unittest.TestCase):
         delivered = self.store.context_for('claude', QUERY, strict=True, limit=50, budget_chars=20000)
         self.assertEqual({record['id'] for record in delivered['records']}, every - set(ids))
 
-    @POSIX
     def test_each_folder_is_looked_at_once(self):
         folders = ['a', 'a/b', 'a/b/c', 'a/b/c/d']
         self.index(*(f'a/b/c/d/n{number}.md' for number in range(40)))
         looked, lstat = [], os.lstat
 
         def counted(path, *args, **kwargs):
-            looked.append(os.fspath(path))
+            looked.append(os.fspath(path).replace(os.sep, '/'))
             return lstat(path, *args, **kwargs)
         with patch.object(os, 'lstat', counted):
             found, stale = self.eligible()
         self.assertEqual((len(found), stale), (40, 0))
         for folder in folders:
-            self.assertLessEqual(looked.count(str(self.vault / folder)), 1, folder)
-            self.assertLessEqual(looked.count(str(self.vault / folder / '.git')), 1, folder)
+            self.assertEqual(looked.count((self.vault / folder).as_posix()), 1, folder)
+            self.assertLessEqual(looked.count((self.vault / folder / '.git').as_posix()), 1, folder)
         # The note itself is never remembered: it can be replaced by a link at any moment.
-        self.assertEqual({looked.count(str(self.vault / record['source'])) for record in self.records}, {1})
+        self.assertEqual({looked.count((self.vault / record['source']).as_posix()) for record in self.records}, {1})
 
-    @POSIX
     def test_links_out_of_the_vault(self):
         self.index('kalan/a.md', 'kalan/b.md', 'giden/alt/c.md', 'giden/alt/d.md')
         outside = self.root / 'dis'
         outside.mkdir()
         os.replace(self.vault / 'giden', outside / 'giden')
-        (self.vault / 'giden').symlink_to(outside / 'giden', target_is_directory=True)
+        link_folder(self.vault / 'giden', outside / 'giden')
+        self.assertLeftOut('c', 'd')
         os.replace(self.vault / 'kalan/b.md', outside / 'b.md')
-        (self.vault / 'kalan/b.md').symlink_to(outside / 'b.md')
+        self.link_file(self.vault / 'kalan/b.md', outside / 'b.md')
         self.assertLeftOut('b', 'c', 'd')
 
-    @POSIX
     def test_a_note_moved_into_a_private_folder_with_a_link_left_behind(self):
         self.index('konu/a.md', 'konu/b.md', 'dizin/alt/c.md', 'dizin/alt/d.md', 'arsiv/e.md')
         private = self.vault / 'private'
         private.mkdir()
-        os.replace(self.vault / 'konu/b.md', private / 'b.md')
-        (self.vault / 'konu/b.md').symlink_to('../private/b.md')
         os.replace(self.vault / 'dizin', private / 'dizin')
-        (self.vault / 'dizin').symlink_to('private/dizin', target_is_directory=True)
+        link_folder(self.vault / 'dizin', private / 'dizin')
         os.replace(self.vault / 'arsiv', self.vault / 'eski')
-        (self.vault / 'arsiv').symlink_to('eski', target_is_directory=True)  # an ordinary folder stays readable
+        link_folder(self.vault / 'arsiv', self.vault / 'eski')  # an ordinary folder stays readable
+        self.assertLeftOut('c', 'd')
+        os.replace(self.vault / 'konu/b.md', private / 'b.md')
+        self.link_file(self.vault / 'konu/b.md', Path('../private/b.md'))
         self.assertLeftOut('b', 'c', 'd')
 
     def test_nested_repositories(self):
@@ -104,10 +124,9 @@ class FolderMemoryTest(unittest.TestCase):
         (self.vault / 'ust/depo/.git').mkdir()
         self.assertLeftOut('b', 'c', 'd', 'e')
 
-    @POSIX
     def test_a_repository_marked_by_a_dangling_link(self):
         self.index('kalan/a.md', 'depo/b.md')
-        (self.vault / 'depo/.git').symlink_to('yok')
+        self.link_file(self.vault / 'depo/.git', 'yok')
         self.assertLeftOut('b')
 
     @POSIX
@@ -138,12 +157,28 @@ class FolderMemoryTest(unittest.TestCase):
                 self.assertEqual(self.eligible([dict(record, source=source)]), ({'a'}, 0))
         self.assertLeftOut()
 
-    @POSIX
+    def test_the_shortcut_never_vouches_for_a_path_the_full_checks_refuse(self):
+        self.index('dir/a.md', 'dir/b.c.md', 'Şehir İ/ğ.md')
+        (self.root / 'x.md').write_text('outside', encoding='utf-8')
+        plain, link = self.store._plain_sources(), self.store._link_check()
+        for source in ('dir/a.md', 'dir/b.c.md', 'Şehir İ/ğ.md'):
+            self.assertTrue(plain(source), source)
+        odd = ['../x.md', '..\\x.md', 'dir\\..\\..\\x.md', 'dir/..\\../x.md', 'dir\\a.md', 'dir/a.md.', 'dir/a.md ',
+               'dir /a.md', 'dir./a.md', '.. /x.md', '.../x.md', 'dir/a.md::$DATA', 'dir/a.md:x', 'C:x.md', 'C:/x.md',
+               str(self.root / 'x.md'), '/x.md', 'dir', 'NUL', 'dir/NUL', 'dir/CON.md', 'dir/yok.md']
+        for source in odd:
+            with self.subTest(source):
+                if plain(source):
+                    self.assertEqual(self.store._source(source), source)
+                    link(source)
+                if os.name == 'nt':
+                    self.assertFalse(plain(source))
+
     def test_a_vault_reached_through_a_link_gets_the_full_checks(self):
         self.index('dir/a.md')
         moved = self.root / 'moved'
         os.replace(self.vault, moved)
-        self.vault.symlink_to(moved, target_is_directory=True)
+        link_folder(self.vault, moved)
         self.assertEqual(self.eligible(), (set(), 1))
 
     def assertCheckedAgain(self, change):
@@ -161,7 +196,6 @@ class FolderMemoryTest(unittest.TestCase):
         self.assertEqual({record['id'] for record in result['records']}, {'a'})
         self.assertEqual(len(passes), 2)  # the first answer was refused and the second search looked again
 
-    @POSIX
     def test_the_check_before_delivery_sees_a_folder_moved_away(self):
         self.assertCheckedAgain(self.move_to_private)
 
@@ -172,9 +206,8 @@ class FolderMemoryTest(unittest.TestCase):
         private = self.vault / 'private'
         private.mkdir()
         os.replace(self.vault / 'konu', private / 'konu')
-        (self.vault / 'konu').symlink_to('private/konu', target_is_directory=True)
+        link_folder(self.vault / 'konu', private / 'konu')
 
-    @POSIX
     def test_a_folder_swapped_in_the_middle_of_a_pass(self):
         """The prompt search remembers the folder but checks again before delivery. A search without that
         second check looks at the folder for every note, so what comes after the swap is left out."""
@@ -188,15 +221,14 @@ class FolderMemoryTest(unittest.TestCase):
                 seen.append(1)
                 if len(seen) == 4:
                     os.replace(folder, outside)
-                    folder.symlink_to(outside, target_is_directory=True)
+                    link_folder(folder, outside)
                 return judge(record)
             with self.subTest(strict=strict), patch.object(runtime, 'effective_visibility', swapping):
                 result = self.store.context_for('claude', QUERY, strict=strict, limit=20, budget_chars=20000)
                 self.assertEqual(len(result['records']), delivered)
-            folder.unlink()
+            unlink_folder(folder)
             os.replace(outside, folder)
 
-    @POSIX
     def test_two_prompts_in_one_process_share_nothing(self):
         self.index('kalan/a.md', 'konu/b.md')
         self.assertLeftOut()

@@ -170,6 +170,20 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         (sub_dir / 'agent-sub1.meta.json').write_text(
             json.dumps({'agentType': 'Explore', 'description': self.secret_agent_desc}), encoding='utf-8')
 
+    def test_session_total_is_not_capped_by_the_list(self):
+        for index in range(205):
+            _write_jsonl(self.proj_dir / f'cok-{index:03}.jsonl', [
+                {'type': 'assistant', 'timestamp': '2026-11-30T12:00:00Z', 'requestId': f'req-cok-{index}',
+                 'message': {'id': f'msg-cok-{index}', 'model': 'claude-sonnet-4-5',
+                             'usage': {'input_tokens': 10, 'output_tokens': 1}}}])
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=0, projects_dir=self.projects, now=self.now)
+        self.assertEqual(len(data['oturumlar']), 200)
+        self.assertEqual(data['oturum_sayisi'], 206)  # 205 here and the fixture's own session
+        self.assertIn('Oturum: 206', panel._human_ozet(data, {}))
+        narrow = usage.summary(self.state, days=0, day='2026-11-29', projects_dir=self.projects, now=self.now)
+        self.assertEqual(narrow['oturum_sayisi'], 0)
+
     def test_refresh_and_v1_migration_keep_forked_tool_and_hook_ownership(self):
         fork = self.projects / 'other-project' / 'copied-session.jsonl'
         fork.parent.mkdir()
@@ -192,6 +206,17 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
                 self.assertEqual(db.execute(f'SELECT session FROM u{table}').fetchall(), [('sess-001',)])
         stats = usage.summary(self.state, days=0, project='other-project', projects_dir=self.projects, now=self.now)
         self.assertEqual((stats['araclar'], stats['hooklar']), ([], []))
+
+    def test_opening_median_of_an_even_count_is_between_the_two_middle_sessions(self):
+        for name, tokens in (('a', 10_000), ('b', 90_000)):
+            _write_jsonl(self.projects / 'iki-oturum' / f'iki-{name}.jsonl', [
+                {'type': 'user', 'timestamp': '2026-11-30T12:00:00Z', 'message': {'role': 'user', 'content': 'x'}},
+                {'type': 'assistant', 'timestamp': '2026-11-30T12:00:05Z', 'requestId': 'req-iki-' + name,
+                 'message': {'id': 'msg-iki-' + name, 'model': 'claude-sonnet-4-5',
+                             'usage': {'input_tokens': tokens, 'output_tokens': 1}}}])
+        usage.ingest(self.state, projects_dir=self.projects)
+        opening = usage.summary(self.state, days=0, project='iki-oturum', projects_dir=self.projects, now=self.now)['acilis']
+        self.assertEqual((opening['oturum'], opening['ortalama_baglam'], opening['medyan_baglam']), (2, 50_000, 50_000))
 
     def test_ingest_stores_no_raw_message_text_and_counts_accurately(self):
         # Eski şemadan kalma prompts tablosu varsa bile silindiğini doğrula
@@ -262,6 +287,46 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         usage.ingest(self.state, projects_dir=self.projects)
         after = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
         self.assertEqual(after['toplam']['toplam'], t['toplam'])
+
+    def _agent(self, name, steps):
+        """steps: (dakika, yazılan 5 dk cache, yazılan 1 saat cache, okunan cache)."""
+        _write_jsonl(self.proj_dir / 'sess-001' / 'subagents' / f'agent-{name}.jsonl', [
+            {'type': 'assistant', 'timestamp': f'2026-11-30T{12 + minute // 60}:{minute % 60:02d}:00Z', 'requestId': f'{name}-{n}',
+             'message': {'id': f'{name}-m{n}', 'model': 'claude-haiku-4-5',
+                         'usage': {'input_tokens': 1, 'output_tokens': 5, 'cache_creation_input_tokens': short + long,
+                                   'cache_creation': {'ephemeral_5m_input_tokens': short, 'ephemeral_1h_input_tokens': long},
+                                   'cache_read_input_tokens': read}}}
+            for n, (minute, short, long, read) in enumerate(steps)])
+
+    def test_waiting_subagents_that_rewrite_their_context_are_measured(self):
+        self._agent('bekleyen', [(0, 1000, 0, 0), (2, 100, 0, 1000), (12, 3200, 0, 0), (30, 3300, 0, 0)])
+        self._agent('hizli', [(0, 1000, 0, 0), (1, 1100, 0, 0)])        # bekleme yok: başka nedenle yeniden yazım
+        self._agent('okuyan', [(0, 1000, 0, 0), (20, 50, 0, 1000)])     # bekledi ama cache duruyordu
+        self._agent('saatlik', [(0, 0, 1000, 0), (59, 0, 1100, 0)])     # zaten bir saatlik cache
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
+        self.assertEqual(data['ajan_bekleme'], {'yazma': 13050, 'yeniden': 6500, 'kez': 2})
+        tip = next(t['metin'] for t in data['ipuclari'] if t['baslik'].startswith('Bekleyen'))
+        self.assertIn('2 kez', tip)
+        self.assertIn('%50', tip)
+        self.assertIn('subagentPromptCacheTtl', tip)
+
+    def test_waiting_subagent_tip_stays_silent_when_the_hour_cache_would_cost_more(self):
+        self._agent('uzun', [(0, 1000, 0, 0), (90, 5000, 0, 0), (200, 6000, 0, 0)])  # bir saatlik cache de dolardı
+        self._agent('az', [(0, 9000, 0, 0), (10, 5000, 0, 0), (20, 5000, 0, 0)])
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
+        self.assertEqual(data['ajan_bekleme'], {'yazma': 31200, 'yeniden': 10000, 'kez': 2})  # %32
+        self.assertFalse([t for t in data['ipuclari'] if t['baslik'].startswith('Bekleyen')])
+
+    def test_waiting_subagent_tip_stays_silent_without_a_pattern(self):
+        self._agent('tek', [(0, 1000, 0, 0), (10, 1100, 0, 0)])
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
+        self.assertEqual(data['ajan_bekleme']['kez'], 1)
+        self.assertFalse([t for t in data['ipuclari'] if t['baslik'].startswith('Bekleyen')])
+        empty = usage.summary(self.state, days=30, project='yok', projects_dir=self.projects, now=self.now)
+        self.assertEqual(empty['ajan_bekleme'], {'yazma': 0, 'yeniden': 0, 'kez': 0})
 
 
 class UsageCliTest(unittest.TestCase):
@@ -413,6 +478,13 @@ class JevStatsTest(unittest.TestCase):
         self.assertTrue(priced['fiyat_var'])
         self.assertAlmostEqual(priced['usd'], 3500 * 2.0 / 1e6 + 300 * 10.0 / 1e6)
 
+    def test_price_file_saved_with_a_bom_is_read(self):
+        price_file = self.state / 'fiyat.json'
+        price_file.write_text('{"usd_per_million_input_tokens": 2.0}', encoding='utf-8-sig')
+        priced = jev.summary(self.state, now=self.now, price_path=price_file)
+        self.assertTrue(priced['fiyat_var'])
+        self.assertAlmostEqual(priced['usd'], 3500 * 2.0 / 1e6)
+
 
 class PanelServerAndCliTest(unittest.TestCase):
     def setUp(self):
@@ -461,6 +533,17 @@ class PanelServerAndCliTest(unittest.TestCase):
             self.assertTrue(usage.db_path(self.state).is_file())
         rejected = subprocess.run([*cmd, '--vault', str(self.vault / 'missing'), 'durum'], capture_output=True, timeout=30)
         self.assertNotEqual(rejected.returncode, 0)
+
+    def test_redirected_text_and_errors_are_utf8_under_a_legacy_code_page(self):
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '0', 'PYTHONIOENCODING': 'cp1252'}
+        cmd = [sys.executable, str(PACK / 'panel.py')]
+        done = subprocess.run([*cmd, 'ozet', '--days', '0', '--state', str(self.state), '--projects-dir', str(self.projects)],
+                              capture_output=True, env=env, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Token özeti (son tüm kayıtlar)', done.stdout.decode('utf-8'))
+        wrong = subprocess.run([*cmd, 'ac', '--port', '1'], capture_output=True, env=env, timeout=30)
+        self.assertEqual(wrong.returncode, 2)
+        self.assertIn('arasında olmalı', wrong.stderr.decode('utf-8'))
 
     def test_explicit_state_never_loads_an_ambient_vault_cli(self):
         (self.vault / 'beyin.py').touch()

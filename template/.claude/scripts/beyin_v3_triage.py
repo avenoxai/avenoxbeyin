@@ -372,9 +372,10 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     undated (age_days: None) rather than inventing an age from file mtime.
     Open tasks include active, waiting, and blocked tasks.
     """
-    from beyin_v3 import _is_closed_task, _status_word
+    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
     from beyin_v3_index import dir_key
     from beyin_v3_sync import parse
+    not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
     vault = Path(vault).resolve()
     excluded, root_excluded = _scan_exclusion_keys(vault, state)
     open_tasks = []
@@ -462,7 +463,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     front = {}
                 record = dict(front, kind='task')
                 status = _status_word(record) or 'open'
-                closed = _is_closed_task(record)
+                closed = status in not_open
 
                 # Four spaces or a tab start a code indent, not task metadata.
                 live_lines = [line.strip() for line in _unfenced_thread_lines(body.splitlines())
@@ -472,7 +473,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 if status == 'open':
                     for line in live_lines:
                         m = re.match(r'(?i)^status:\s*(.+)', line)
-                        if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
+                        if m and _status_word({'kind': 'task', 'status': m.group(1)}) in not_open:
                             closed = True
                             break
 

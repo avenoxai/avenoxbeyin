@@ -642,6 +642,9 @@ class CompanionEdgeCasesTest(unittest.TestCase):
         self.assertIn('YAML', entry.unreadable_note_reason('unsupported YAML metadata; use JSON frontmatter'))
         self.assertIn('JSON', entry.unreadable_note_reason('Expecting property name enclosed in double quotes: line 2'))
         self.assertIn('git çakışma', entry.unreadable_note_reason('unresolved git conflict markers; resolve the merge before sync'))
+        self.assertIn('.diverged', entry.unreadable_note_reason(
+            'interrupted receipt of an earlier version cannot be read back (unresolved git conflict markers; resolve the '
+            'merge before sync); its journal is kept as *.diverged in the state folder'))
         self.assertIn('visibility', entry.unreadable_note_reason('invalid visibility'))
         self.assertIn('symlink', entry.unreadable_note_reason('symlink source rejected'))
         self.assertIn('izin hatası', entry.unreadable_note_reason('[Errno 13] Permission denied'))

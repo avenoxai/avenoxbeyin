@@ -26,7 +26,7 @@ from delivery import _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 11
+INDEX_POLICY = 12
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
 HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
@@ -154,6 +154,10 @@ def first_body_line(lines):
     return 0
 
 
+# ```code``` on one line opens nothing: a backtick fence has no backtick after its marks.
+FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})")
+
+
 def block_ranges(lines, body_start):
     """Paragraphs are grouped inside one heading. Long lines retain character coordinates."""
     section, fence = "", ""
@@ -167,9 +171,11 @@ def block_ranges(lines, body_start):
             section, start, size = heading[1], number, len(line)
             continue
         stripped = line.lstrip()
-        marker = stripped[:3]
-        if marker in ("```", "~~~") and fence in ("", marker):
-            fence = "" if fence else marker
+        if not fence:
+            opened = FENCE.match(stripped)
+            fence = opened[1] if opened else ""
+        elif stripped.startswith(fence) and not stripped.strip().strip(fence[0]):
+            fence = ""  # closed by at least as many of its own marks and nothing after them
         if not stripped:
             if start is not None:
                 yield section, start, number, 0, None

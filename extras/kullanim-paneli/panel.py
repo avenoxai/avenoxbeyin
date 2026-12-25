@@ -714,8 +714,13 @@ def _say(as_json, data, text):
 
 
 def _replace_unprintable(stream):
-    if hasattr(stream, 'reconfigure'):
+    """Terminal kendi kodlamasında kalır; dosyaya ya da başka programa giden çıktı UTF-8 olur."""
+    if stream is None or not hasattr(stream, 'reconfigure'):
+        return
+    if stream.isatty():
         stream.reconfigure(errors='replace')
+    else:
+        stream.reconfigure(encoding='utf-8', errors='replace')
 
 
 def _manual_launch_help():
@@ -826,7 +831,7 @@ def _human_ozet(usage_data, jev_data):
     lines = [
         f"Token özeti (son {usage_data.get('gun') or 'tüm'} kayıtlar):",
         f"  Taze: {t.get('taze', 0)} · Toplam: {t.get('toplam', 0)} · Output: {t.get('out', 0)} · İstek: {t.get('istek', 0)}",
-        f"  Oturum: {len(usage_data.get('oturumlar') or [])}",
+        f"  Oturum: {usage_data.get('oturum_sayisi', 0)}",
     ]
     if jev_data.get('pencere_cagri'):
         lines.append(
@@ -861,7 +866,8 @@ def main(argv=None):
 
 
 def _main(argv=None):
-    _replace_unprintable(sys.stdout)
+    for stream in (sys.stdout, sys.stderr):
+        _replace_unprintable(stream)
     common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     common.add_argument('--vault', type=Path, help=argparse.SUPPRESS)

@@ -622,6 +622,23 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(open_titles, ['j_t_active.md', 't_active.md', 't_nested.md'])
         self.assertEqual((report['open_count'], report['stale_count']), (3, 3))
 
+    def test_retired_tasks_are_not_open_work(self):
+        # Retrieval and `recap --human` already leave these out.
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        for name, head, body in (
+                ('archived', 'status: archived\n', 'Body'),
+                ('turkish', 'durum: Arşivlendi (2026-09-20)\n', 'Body'),
+                ('superseded', 'status: superseded\n', 'Body'),
+                ('legacy-body', 'status: open\n', 'status: Arşivlendi'),
+                ('active', 'status: active\n', 'status: archived'),
+                ('waiting', 'status: waiting\n', 'Body')):
+            (tasks / (name + '.md')).write_text(
+                f'---\ntitle: {name}\n{head}updated_at: 2026-09-01\n---\n{body}\n', encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual(sorted(t['title'] for t in report['stale_tasks']), ['active', 'waiting'])
+        self.assertEqual((report['open_count'], report['stale_count']), (2, 2))
+
     def test_untitled_note_falls_back_to_the_file_stem(self):
         # Sync reads Fatura.MD as a note; the title drops only the extension, not every .md in the name.
         tasks = self.vault / 'tasks'
