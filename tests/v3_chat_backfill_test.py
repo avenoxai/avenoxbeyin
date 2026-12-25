@@ -1,4 +1,5 @@
 """Explicit Claude Code backfill into chat traces (#599): synthetic transcripts in a temp HOME."""
+import collections
 import contextlib
 from datetime import date, timedelta
 import hashlib
@@ -513,6 +514,9 @@ class BackfillTest(unittest.TestCase):
                            ('Soru ' + note + ' bir ' + note, 'Soru  bir'), ('Açık <system-reminder> kaldı', 'Açık <system-reminder> kaldı')):
             with self.subTest(text=text):
                 self.assertEqual(self.backfill._clean(text), kept)
+        # A reminder that names the tag in its own text hides neither the message below it nor the opt-out.
+        content = '<system-reminder>İstemci <system-reminder> ekler.</system-reminder>\nKonum? [kaydetme]'
+        self.assertEqual(self.backfill._human({'message': {'content': content}}, collections.Counter()), ('Konum? [kaydetme]', True))
         start = time.perf_counter()
         self.backfill._clean('<system-reminder>x' * 40_000 + '</system-reminder>')
         self.assertLess(time.perf_counter() - start, 5)

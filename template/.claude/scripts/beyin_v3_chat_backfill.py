@@ -222,9 +222,10 @@ def _records(path, counts, wanted):
                 counts['unrecognized_records'] += 1
 
 
-def _clean(text):
+def _clean(text, innermost=True):
     """Drop closed client wrapper blocks in one linear pass; an unclosed one stays visible. A block opens at the
-    last such tag before its end: one typed earlier in the message is text, and an opt-out may follow it."""
+    last such tag before its end: one typed earlier in the message is text, and an opt-out may follow it.
+    With innermost=False it opens at the first one: the text of a block can name the tag as well."""
     kept, position, unclosed, ends = [], 0, set(), {}
     while True:
         match = WRAPPER.search(text, position)
@@ -239,7 +240,7 @@ def _clean(text):
             kept.append(text[position:match.end()])
             position = match.end()
             continue
-        if text.find('<' + tag + '>', match.end(), end) >= 0:
+        if innermost and text.find('<' + tag + '>', match.end(), end) >= 0:
             kept.append(text[position:match.end()])
             position = match.end()
             continue
@@ -284,11 +285,13 @@ def _human(record, counts):
         counts['unrecognized_records'] += 1
         return None, False
     # Wrappers go first: a typed prompt may follow a reminder block in the same message.
-    text = _clean(content)
+    text, outside = _clean(content), _clean(content, innermost=False)
+    if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES + CLIENT_NOTES):
+        text = outside  # the first tag may open a block of the client that names it again
     if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES + CLIENT_NOTES):
         return None, False
     # The hook sees "/command [kaydetme] ..." as typed; the transcript keeps it in <command-args>.
-    opt_out = any(has_opt_out(part) for part in (text, *_typed(content)))
+    opt_out = any(has_opt_out(part) for part in (text, outside, *_typed(content)))
     if images:
         text = (text + '\n' if text else '') + '[görsel: %d]' % images
     return text or None, opt_out
