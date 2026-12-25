@@ -385,6 +385,11 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
         self.assertEqual(self.context('Sunucu sogutmasi konusunu ozetle'), [])
         self.ingest('isaretsiz', 'Sunucu ekibiyle iki konu konusuldu.', 'knowledge/isaretsiz.md')
         self.assertEqual(self.context('Sunucu soğutması konusunu özetle'), [])
+        # "konum" is a place, and "konular" nobody's topic.
+        self.ingest('konum', 'Sunucunun konumu Ankara, yeni konum için üç konu açık.', 'knowledge/konum.md')
+        self.ingest('konular', 'Sunucu ekibinde konular bitti, konulardan biri kaldı.', 'knowledge/konular.md')
+        for question in ('Sunucu soğutması konusunu özetle', 'Sunucu sogutmasi konusunu ozetle'):
+            self.assertEqual(self.context(question), [])
         self.ingest('park', 'Sunucu taşınırken başka araç bulundu, burada park zor.', 'knowledge/park.md')
         for question in ('Sunucu soğutması başkasını göster', 'Sunucu soğutması burasını göster'):
             with self.subTest(question):
@@ -402,6 +407,11 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
             self.ingest(f'proje{number}', f'Sergi{number} {form} karar Aylin Hocanın.', f'projects/{number}.md')
             with self.subTest(form):
                 self.assertEqual(self.context(f'Sergi{number} konusunu ne yaptık?'), [f'proje{number}'])
+        for number, form in enumerate(('konumuz', 'konumuzu', 'konunuz', 'konuları', 'konularımız', 'KONUMUZ')):
+            self.ingest(f'bizim{number}', f'Fuar{number} {form} Aylin Hocada.', f'projects/bizim{number}.md')
+            for question in (f'Fuar{number} konusunu hatırlat', f'fuar{number} konusunu hatirlat'):
+                with self.subTest(question, form=form):
+                    self.assertEqual(self.context(question), [f'bizim{number}'])
         # başka and baskı share a stem; only the first is an everyday word.
         self.assertEqual(self.context('Kitabın baskısını ne yaptık?'), ['baski'])
 
