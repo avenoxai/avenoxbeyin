@@ -4,7 +4,6 @@ Base `8e0038df` (3.37.0, #2714). Only `tests/`, `scripts/run_v3_tests.py` and `s
 
 **Result (estimate, no Windows machine here):** 20,417 worker seconds before, about 11,200 after (-45 %).
 If the disk fix has only half the effect I measured, about 15,400 (-24 %). With 4 workers: 85 minutes before, 47 to 64 after.
-Linux, 3.13, 4 CPUs: the suite takes 1,176 s.
 
 ## What made Windows slow
 Not process starts. A fit of the Windows seconds of #2714 against counted system calls (all 646 modules) gives about 25 ms
@@ -56,6 +55,6 @@ Item 1 cures the symptom in tests. That the product flushes this often on Window
 
 ## Not checked, and already red
 - No real Windows run. Under Wine (3.11) 8 rewritten installer modules end as on the base, 4 of them on the final state;
-  the few failures are the same tests in both, mostly links, which Wine lacks. Hivemind and update modules: not under Wine.
+  the few failures are the same link tests in both; Wine lacks links. Hivemind and update modules: not under Wine.
 - #2714 is red on Windows without this work: checkpoint, hook_bytecode_cache, file_writes, ilk_kullanim_birlikte,
   update_recovery_exits, damaged_file_messages, yakala_alias_identity, moved_vault_hooks (3.11), speed_equal_answer (3.13).
