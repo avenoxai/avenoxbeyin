@@ -259,6 +259,33 @@ def exclusions(state, vault, busy):
 
 
 @place()
+def hermes_platforms(state, vault, busy):
+    import beyin_v3_hermes as module
+    module.save_platforms(state, attended=['slack'])
+    busy()
+    module.save_platforms(state, attended=['discord'])
+    return state / module.SETTINGS_FILE
+
+
+@place()
+def hermes_turns(state, vault, busy):
+    import beyin_v3_hermes as module
+    module.save_turns(state, {})
+    busy()
+    module.save_turns(state, {'a' * 64: {'platform': 'slack', 'turns': 2, 'at': time.time()}})
+    return state / module.TURNS_FILE
+
+
+@place()
+def hermes_local_context(state, vault, busy):
+    import beyin_v3_hermes as module
+    module.record_local_context(state, False)
+    busy()
+    module.record_local_context(state, True)
+    return state / module.LOCAL_CONTEXT_FILE
+
+
+@place()
 def project_scopes(state, vault, busy):
     import beyin_v3_projects as module
     module._save_project_scopes(vault, {'a': 1})
