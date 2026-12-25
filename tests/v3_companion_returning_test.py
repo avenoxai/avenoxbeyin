@@ -41,10 +41,12 @@ class ReturningQueryTest(unittest.TestCase):
 
     def test_a_number_of_people_is_not_the_companions_personality(self):
         for query in ('akşama mercimek çorbası yapacağım, 4 kişilik ölçü ver', 'iki kişilik oda bul', 'Kaç kişilik masa?',
-                      '10 KİŞİLİK EKİP', 'tarifi 8 kişiliğe çıkar'):
+                      '10 KİŞİLİK EKİP', 'tarifi 8 kişiliğe çıkar',
+                      'dört kişiliğe çıkar', 'altmış kişilik salon'):
             with self.subTest(query=query):
                 self.assertFalse(relevant(query))
-        for query in ('kişiliğin nasıl', 'nasıl bir kişilik istersin', 'kişilik'):
+        for query in ('kişiliğin nasıl', 'nasıl bir kişilik istersin', 'kişilik',
+                      '2 kişiliğin var mı', 'Opus 5 kişiliğin nasıl', 'iki kişiliğim mi var', 'kisiligim ne'):
             with self.subTest(query=query):
                 self.assertTrue(relevant(query))
 
