@@ -907,8 +907,8 @@ Ajan kendisine verilen karti adi ne olursa olsun okur; diger hassas notlara eris
 Sonuç notunun başlığında `fatura`, `müşteri` ya da `özel` gibi hassas bir sözcük varsa not açılmaz;
 hata bu sözcüğü söyler ve ajan aynı içeriği nötr bir başlıkla yazar. Not her başlıkta
 `visibility: private` kalır: hook bağlamına ve başka işlere açılmaz, Hatırla'da "özel" etiketiyle görünür.
-`remote_allowed: false`, hassas `sensitivity` veya engellenmiş `kaynak_guveni` metadata'sı olan
-notları okumaz. Receipt dosyalarını ve çalışma alanı ana sayfalarını da okumaz: başka notların metnini
+`remote_allowed: false`, `public`, `internal`, `normal` ya da `low` dışında bir `sensitivity` veya engellenmiş
+`kaynak_guveni` metadata'sı olan notları okumaz. Receipt dosyalarını ve çalışma alanı ana sayfalarını da okumaz: başka notların metnini
 taşırlar, o not sonradan gizlenmiş olabilir. `visibility: private` notlar hook bağlamına girmediği gibi bu işe de açılmaz;
 yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur. Yakala bir karta
 kopyaladığı dosyaları kartın frontmatter'ındaki `ekli_dosyalar` listesine de yazar. Bir ek bu

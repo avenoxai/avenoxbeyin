@@ -751,7 +751,7 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
     def test_yakala_background_job_never_reads_what_jev_or_sync_keeps_back(self):
         import beyin_v3_yakala as yakala
         from beyin_v3_jev import remote_allowed
-        for value in ('sensitive', 'high', 'YÜKSEK', '"private"', 'Gizli', 'özel'):
+        for value in ('sensitive', 'high', 'YÜKSEK', '"private"', 'Gizli', 'özel', 'kişisel', 'çok gizli', 'medium'):
             with self.subTest(sensitivity=value):
                 path = self.write('notes/s.md', f'---\nSensitivity: {value}\n---\nZirkon body\n')
                 self.assertFalse(remote_allowed(beyin_v3_sync.parse(path.read_text(encoding='utf-8'))[0]))
@@ -958,9 +958,12 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
             'notes/Bosanma Davasi.md': '---\nvisibility: private\nplan: {a: [}\n---\nZirkon dava.\n',
             'notes/Tahlil Sonucu.md': '---\ntags:\n- GİZLİ\n- ev\n---\nZirkon tahlil.\n',
             'notes/Maas Pazarligi.md': '---\ntitle: Bir\ntitle: İki\nprivate: true\n---\nZirkon maas.\n',
+            'notes/Vergi Borcu.md': '---\nid: 2024\nvisibility: private\n---\nZirkon vergi.\n',  # a value sync refuses
+            'notes/Miras Payi.md': '---\nvisibility: private\n---\nZirkon miras, ağabeyim.\n',
         }
         for name, text in {**named, **held}.items():
-            (self.vault / name).write_text(text, encoding='utf-8', newline='\n')
+            encoding = 'cp1254' if 'Miras' in name else 'utf-8'
+            (self.vault / name).write_text(text, encoding=encoding, newline='\n')
         synced = json.loads(self.cli('sync').stdout)
         self.assertLessEqual({*named, *held}, {w['source'] for w in synced['warnings']})
         for args in (('context', 'Zirkon'), ('recap',), ('history', 'yok')):
@@ -969,7 +972,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
                 self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
         shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
         self.assertEqual([w['source'] for w in shown['warnings'] if 'source' in w], [*named])
-        self.assertEqual(shown['warning_count'], 5)
+        self.assertEqual(shown['warning_count'], 7)
 
     def test_only_sync_names_alias_private_notes(self):
         synced = json.loads(self.cli('sync').stdout)

@@ -13137,8 +13137,7 @@ def _agent_read_note(path, own=False, trust=None):
                     raise ValueError('Privacy metadata must have an unambiguous scalar value.')
                 metadata[key] = str(metadata[key]).strip().casefold().replace('\u0307', '')
         if (('remote_allowed' in metadata and metadata['remote_allowed'] not in ('true', 'yes', '1', 'on', 'evet')) or
-                metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'private', 'high',
-                                                'hassas', 'gizli', 'özel', 'yüksek') or
+                metadata.get('sensitivity', 'internal') not in _AGENT_OPEN_SENSITIVITY or
                 metadata.get('kaynak_guveni') in ('blocked', 'engellendi', 'yasak')):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
         if not own and _agent_index_private(metadata, text):
@@ -13151,6 +13150,8 @@ def _agent_read_note(path, own=False, trust=None):
     return text
 
 
+# As for Jev, a value that is not known to be open keeps the note out (`kişisel`, `çok gizli`, `medium`).
+_AGENT_OPEN_SENSITIVITY = frozenset(('public', 'internal', 'normal', 'ordinary', 'low', 'none', 'düşük', 'yok'))
 # str.splitlines boundaries, as sync splits the first line of a note.
 _AGENT_FIRST_LINE = re.compile('[^\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]*')
 _AGENT_UNTRUSTED_YES = frozenset(('true', 'yes', '1', 'on', 'evet'))
