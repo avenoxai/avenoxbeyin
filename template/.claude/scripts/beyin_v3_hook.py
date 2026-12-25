@@ -1249,10 +1249,29 @@ def _read_queue_event(path):
     return event
 
 
+def _path_is_link_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return _is_link_or_reparse(info)
+
+
+def _reject_reparse_dir(path, label):
+    if _path_is_link_or_reparse(path):
+        raise ValueError(f"{label} directory cannot be a symlink or junction")
+
+
 def drain_queue(vault, state, maintenance=False):
     state = Path(state)
+    queue_dir = state / "hook-queue"
+    done_dir = state / "hook-done"
+    _reject_reparse_dir(queue_dir, "hook-queue")
+    _reject_reparse_dir(done_dir, "hook-done")
     from beyin_v3_sync import SyncEngine
-    pending = list((state / "hook-queue").glob("*.json"))
+    pending = [path for path in queue_dir.glob("*.json") if not _path_is_link_or_reparse(path)]
     try:
         # Read in the worker, once per run. A part held by a file that cannot be read does not run,
         # as an off one: it never writes into a vault whose user may have switched it off. A release
