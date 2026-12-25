@@ -280,6 +280,25 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertTrue(json.loads(rerun.stdout).get('install_resumed'))
         self.assertFalse((self.state / 'update-journal.json').exists())
 
+    def test_installer_rerun_finishes_a_stopped_rollback_of_the_first_install(self):
+        self.installed()
+        journal, hooks = self.state / 'update-journal.json', self.vault / '.codex/hooks.json'
+        def crash(phase, index=None):
+            if phase == 'after_replace' and not (self.vault / 'beyin.py').exists():
+                raise OSError('Synthetic interruption')
+        with patch.object(self.module, 'transaction_hook', side_effect=crash), self.assertRaises(OSError):
+            self.module.rollback(self.vault, self.state)
+        self.assertTrue(journal.exists())
+        own = json.dumps({'benim': 1})  # edited before anyone retries, and no beyin.py left to run rollback with
+        hooks.parent.mkdir(exist_ok=True)
+        hooks.write_text(own, encoding='utf-8')
+        rerun = install(self.vault, self.state, self.env)
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertFalse(journal.exists())
+        self.assertEqual(hooks.read_text(encoding='utf-8'), own)
+        self.installed()
+        self.assertEqual(json.loads(hooks.read_text(encoding='utf-8'))['benim'], 1)
+
     def crash_after_cutover_receipt(self):
         """An update that cuts over again (its receipt was removed) and stops right after
         writing the new receipt, before the journal records it."""

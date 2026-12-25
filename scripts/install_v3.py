@@ -1661,10 +1661,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         with updater.locked(vault, state):
             if journal_path.exists():
                 with about(journal_path):
-                    pending = json.loads(journal_path.read_text(encoding="utf-8"))
+                    pending = json.loads(journal_path.read_text(encoding="utf-8-sig"))
                     direction = pending.get("direction")
                 if direction != "uninstall":
-                    raise ValueError("Pending installation; run installed beyin.py recover or rollback first")
+                    raise ValueError("Pending installation; run installed beyin.py recover or rollback first, or this installer without --uninstall")
                 follow_edits(updater, vault, state, pending, inactive, restore_changed)
                 updater._recover_locked(vault, state)
                 return dict(finish_uninstall(vault, state, pending, pending.get("result") or {"status": "uninstalled"}),
@@ -2861,7 +2861,10 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
             exclusions = importlib.util.module_from_spec(spec); spec.loader.exec_module(exclusions)
             # A misspelt component stops the rerun before the journal is touched, as it stops an install.
             exclusions.validate_exclusions([name.replace('\\', '/') for name in (*exclude_components, *include_components)])
-        result = updater.recover(vault, state)
+        # A stopped rollback may already have taken beyin.py away, and recover refuses a file edited since:
+        # rollback finishes its own journal and keeps such a file, so this rerun is always a way out.
+        finish = updater.rollback if pending.get('direction') == 'rollback' else updater.recover
+        result = finish(vault, state)
         if pending.get('direction') != 'uninstall':
             result = dict(result, install_resumed=True)
             if exclusions is not None:
