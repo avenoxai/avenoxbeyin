@@ -19,11 +19,11 @@ def inventory(notes):
             line = raw.strip()
             if fence:
                 wide = raw.expandtabs(4)
-                if line.startswith(fence) and not line.strip(fence[0]):
-                    fence = ""
-                    continue
                 if not line or len(wide) - len(wide.lstrip()) >= column:
+                    if line.startswith(fence) and not line.strip(fence[0]):
+                        fence = ""
                     continue
+                # Leaving the list ends its block. This line may start another.
                 fence = ""
             mark = FENCE.match(raw)
             if mark:
