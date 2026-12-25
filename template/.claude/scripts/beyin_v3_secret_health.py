@@ -43,9 +43,11 @@ def record(state, count):
 
 def health(state):
     path = Path(state) / 'secret-filter.sqlite3'
+    if path.is_symlink():
+        raise ValueError('secret filter health database must be a regular file')
     if not path.exists():
         return {'total': 0, 'last_count': 0, 'last_at': None}
-    if path.is_symlink() or not path.is_file():
+    if not path.is_file():
         raise ValueError('secret filter health database must be a regular file')
     with closing(sqlite3.connect(path, timeout=2)) as db:
         row = db.execute('SELECT total,last_count,last_at FROM health WHERE id=1').fetchone()
