@@ -124,27 +124,44 @@ def save_session_state(state_dir, session_digest, state):
     atomic_json(_session_state_path(state_dir, session_digest), state)
 
 
+def _is_link_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_reparse_tag", 0)
+        or (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    )
+
+
 def _cleanup_old_states(state_dir):
     """Remove state files older than TTL or beyond max count."""
     state_dir = _state_dir(state_dir)
-    if not state_dir.exists() or state_dir.is_symlink():
+    if _is_link_or_reparse(state_dir) or not state_dir.exists():
         return
     now = time.time()
     files = []
     for path in state_dir.glob("*.json"):
-        if path.is_symlink() or not re.fullmatch(r"[a-f0-9]{24}\.json", path.name):
+        if _is_link_or_reparse(path) or not re.fullmatch(r"[a-f0-9]{24}\.json", path.name):
             continue
         try:
-            if path.stat().st_mtime < now - STATE_TTL_SECONDS:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_mtime < now - STATE_TTL_SECONDS:
                 path.unlink(missing_ok=True)
             else:
-                files.append((path.stat().st_mtime, path))
+                files.append((info.st_mtime, path))
         except OSError:
             continue
     if len(files) > MAX_STATE_FILES:
         files.sort()
         for _, path in files[:-MAX_STATE_FILES]:
-            path.unlink(missing_ok=True)
+            if not _is_link_or_reparse(path):
+                path.unlink(missing_ok=True)
 
 
 def _usage_tokens(usage):
