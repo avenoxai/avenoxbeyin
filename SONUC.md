@@ -1,80 +1,58 @@
-# Result: three branches joined for 3.37.0
+# Result: a vault inside OneDrive, Dropbox, iCloud or Google Drive on Windows
 
-Base `maint/train-20261225-3360` (10a6d4fc, merged in each time it moved). VERSION and release notes are untouched. Synthetic data only.
+Base `claude/merge-branches-3-37-0-9fpgw3` at 1ceb682d. VERSION and release notes untouched. Synthetic data only, everything on Linux: **nobody has tried this on a real Windows machine yet.**
 
-## What is in
-| Branch | How |
+## The cause
+- Proven (CPython 3.11 and 3.14 source): `os.lstat` keeps `st_reparse_tag` only for symlinks and junctions. For any other reparse point it opens the file itself, so the tag is 0 while `st_file_attributes` can still have 0x400. Two exceptions: `os.scandir` entries carry the cloud tag, `os.fstat` never has a tag.
+- Proven (public reports): OneDrive files and folders show as `ReparsePoint` to programs that see the mark (PowerShell in claude-code #30928; Go, PHP and Arduino had the same bug).
+- Only likely: that a given user's python.exe sees the mark. bpo-39312 says Windows hid it from python.exe in 2020. That may be why no user has reported this. I read that issue only as a search summary.
+- Google Drive's disk reports 0 links (#1163). That it refuses hard links is likely, not proven.
+
+## What broke before (72 steps, same vault in a plain folder, OneDrive, Google Drive)
+- OneDrive: `note-edit` refused every note. `checkpoint` did not save card or threads, and still ended with exit code 0. `recap`, `triage`, `doctor` and `journey` lost open threads. The panel's memory, rules and skills lists were empty.
+- Google Drive: the panel's lists were empty. Rüya refused its own files if they were on that disk.
+- Not affected: install, sync, hooks, Yakala, phone capture, update by reinstall, rollback, uninstall.
+
+## What changed
+| Commit | What |
 |---|---|
-| merge-release-3-36-0-if15zh (privacy, data safety, parser, clients) | whole, 080e3ea5, fitted to #2083 and #1946 in de722595 |
-| merge-four-branches-3-36-0-6d9zbz (one way to write, messages, speed) | whole, 93f3b240 |
-| beyin-3-36-0-merge-aae2if (Yakala, panel, filter, guards, first use, homepages) | whole, a49145b9; its patch file as commit 54ec789e |
+| 2ccc90a8 | Links are recognised by the tag, not the attribute (12 modules, 4 extras). A link count of 0 is accepted, 2 or more is still refused. |
+| 26e9d0c6 | `note-edit` accepts a note set to "Always keep on this device" and one with Dropbox's own mark. Hidden, encrypted and read-only notes and foreign streams stay refused. |
+| 6d1f3405 | Undoing a session that created a note works without hard links. Rüya's remaining link counts. |
 
-New beyond the branches:
-- An uninstall that was stopped can be finished after a settings file, CLAUDE.md or AGENTS.md was edited or deleted in between.
-- An old mask with the next line glued to it (`[REDACTED]\nParola: …`) hides the secret of that line.
-- An open copy of a private note is not named to agents when its file name carries the private note's name.
-- Six openings that the privacy tester found (e63554e4) and three dead ends of a stopped uninstall that the data tester found (287e5161), see "Attacks".
-
-## Where the base won, and what of ours became unnecessary
-- `corpus.py` of Rüya (#1979), our reader of spelled fields in `web_kopru.py`, our passage cache writer (the base has an SQLite store), our wait helper in the installer and in preferences (#1931: only one is left).
-- Ids that occur twice: warning and text of the base. A stopped rebase in `devices`: the base's warning not to commit; our "commit your changes" answer is gone.
-- `recap`: "son tarihi okunamıyor" of the base. Receipt list in the panel: the base's text for a moved source.
-- The guard runs only for Claude Code and Kiro, as in the base. So Codex needs no new `/hooks` approval; that sentence of branch 3 is gone.
-- A task file without id or revision can now be moved in the panel, so branch 3's message why not is gone.
-- A checkpoint of empty values only has "failed", as in the corrected test of #2129.
-- Ours stayed where the base only refused: rollback keeps what a person added to `.codex/config.toml`, also when the update had changed it (one contributor test says so now).
+Product code: 32 files, 78 lines added, 73 removed. Real symlinks and junctions stay refused; both are tested. Four fakes in two older tests had the attribute without a tag; they now have the tag that a real link has.
 
 ## Numbers
-Median ms, base → joined, Linux, Python 3.13, compiled modules cached, 10 runs (300 notes) and 7 runs (3,000 notes):
+- Walk of 72 steps on the repaired code: OneDrive and Google Drive give the same result as a plain folder, apart from times, random ids and whether `npx` is found.
+- Full suite, 628 modules. Plain folder (Python 3.11): 626 pass. The other two fail on the untouched base as well: `v3_checkpoint_threads_heading_nfd_test` (expects two values, gets three) and one stop test in `v3_extras_kapak_codex_sandbox_test` (in this container).
+- OneDrive (3.13, everything the tests write is in the cloud folder): the same two and `v3_yakala_alias_identity_test`, see "Left out". Two more failed because the simulated file info was incomplete; corrected, both pass. This run began before 6d1f3405; the modules that commit touches were run again and pass.
+- Google Drive (3.13): 19 modules fail. Causes: the two above, the Yakala one, tests that need real hard links or a count of 1, and state files or client settings that the tests put on that disk and that normally are in the home folder.
+- New tests: 8 in `tests/v3_cloud_vault_test.py`, simulation in `tests/cloud_folder.py` (works in child processes). Green on 3.11, 3.12 and 3.13; those that run on Linux fail on the old code.
 
-| Notes | Prompt | Session start | Edit | Stop | Sync | Search | Doctor |
-|---|---|---|---|---|---|---|---|
-| 300 | 348 → 234 | 409 → 269 | 126 → 82 | 112 → 76 | 413 → 180 | 467 → 240 | 864 → 443 |
-| 3,000 | 722 → 520 | 1242 → 840 | 137 → 84 | 121 → 89 | 672 → 627 | 1367 → 1158 | 1814 → 1247 |
+## Other habits of such a service (simulated)
+- Online-only file, 5 s to open: nothing lost. Session start 5.4 s; a prompt stops at its limit (3.9 s) and says that no note was added; sync 20 s. Normal afterwards.
+- Online-only file without internet: sync names it, it leaves the index and comes back at the next sync.
+- Locked file: the existing wait (under 1 s) covers it. A longer lock gives an error; the note stays as it was.
+- `Not (1).md` is listed as a possible copy. `Not-LAPTOP-AB12.md` is not: it counts as a normal note. A copy with the same `id` takes both notes out of the index, with a warning. Named, not repaired.
+- Long paths: Beyin's own names need at most 76 characters, so with an 83-character vault folder about 175 remain for the person's names. Calculated, not tried on Windows.
+- "Free up space" probably makes the next sync download those notes again (from reading the code).
 
-With `--state` in a folder of one's own the compiled cache is not used, and the gain is only 0 to 25 %.
+## To try on a real Windows machine with OneDrive
+1. `py -3 -I -c "import os; i=os.lstat(r'NOTE.md'); print(hex(i.st_file_attributes), hex(i.st_reparse_tag), i.st_nlink)"` on a synced note, an online-only note and the vault folder. 0x400 with tag 0x0 confirms the cause.
+2. `note-edit`, `checkpoint` and `recap --human` in that vault; the panel's memory list.
+3. `note-edit` on a note set to "Always keep on this device": does the green mark stay afterwards? It may be lost.
+4. The same edit in a Dropbox folder.
+5. On Google Drive's disk: `note-edit`, and undo a session that created a note.
+6. `py -3 tests\v3_cloud_vault_test.py` (one test runs only on Windows).
 
-- Full offline suite on 61b81224 (later commits only remove patch texts and add this file): 553 modules, 9,753 tests, 228 skipped, on 3.11 and on 3.13. One failure in both, `v3_extras_kapak_codex_sandbox_test` (`…winds_down_after_an_error…`), the same as on the untouched base. `evaluate_v3.py` passes with the base's results.
-- Same answers: 3,200 prompts and 620 edits in four vaults, 4,160 outputs per side. In three of them 2,389 of 2,400 prompts and every edit, sync, search and recap are identical byte for byte (except for the clock). The differences:
-  - Session start names tasks before undated old notes (e41c2dbc); the 11 prompts only repeat those names in the feedback line, two of them with one digit more or less.
-  - Stop says that the check is not from the user (be7978e2). `doctor` has new fields (5f6d87e2, 79948436).
-  - The fourth vault holds `up: [[Not]]`, `tags: #proje`, numeric ids and `özel: true`: the base indexes 81 to 83 notes and warns at every prompt, joined reads 127 (17a9c992) and hides the `özel: true` ones, so 702 of its 800 prompts differ. No private note came out. With more notes to compare, a few weak matches (32 in 800 prompts) are no longer shown; with the same readable notes both trees gave the same answers in a sample of five questions.
+## Only a patch
+Nothing.
 
-## Attacks (two independent testers on the joined tree, with 3.33.0 to 3.35.0 and the base beside it)
-- Privacy: 16,000 fuzzed headers, 360 recovery phrases, and end to end. Six regressions, all repaired with tests: an old `[REDACTED]` opened a password with `\n`, `\r` or `\t` in it; a label glued to the value before it; `user/password [REDACTED]`; headers such as `görünürlük: sadece ben` or `#gizli-not` beside a newly readable line; names and old text of refused notes; `audit` reading other encodings.
-- One stays on purpose: `Token: 12.345.678` (digits in groups of three) is a count and is no longer masked.
-- Data: no regression. Repaired: the dead ends above and two messages that named a command that is gone. As before in every version, not changed: `devices --sync-once` replaces a folder that holds only ignored files when another machine adds a file of that name; a JSON settings file with the same key twice keeps the last one.
-- 480 random runs of hand edits, checkpoints and compactions lost no text (base: 7 of 60 runs). An editor saving every 30 ms lost 1 of 763 lines (base: 542 of 767).
-
-## Release note sentences (the five a user notices most first)
-- Beyin belirgin biçimde hızlandı: denemelerimizde mesaj, oturum açılışı ve düzenleme yaklaşık üçte bir daha kısa sürdü.
-- Kopyalanan bir not bütün hafızayı durdurmaz; Beyin hangi dosyaları düzeltmeniz gerektiğini adıyla söyler.
-- Klasörünü taşıdığınız ya da yeniden adlandırdığınız kasada Claude Code artık her mesajı reddetmez; eski adı geri verin ya da yeni yerde bir kez `python3 beyin.py update --rebind-state` çalıştırın.
-- `özel: true` ve `özel` etiketi notu gizler, `visibilty` gibi bir yazım hatası uyarı verir. `up: [[Not]]`, `tags: #proje`, `20.12.2026` ve Türkçe harfli alanlar okunur; gizlilikten söz eden satır notu yine dışarıda tutar.
-- Oturum tarihsiz eski notlarla açılmaz; ajanın son sözü iş kaydı cümlesi değil, sorunuzun cevabı olur.
-- Oturum kartına elle yazdığınız satır silinmez; yaklaşan son tarihler ve "Kapanması gereken işler" arşive taşınmaz.
-- `durum: aktif`, `bekliyor`, `açık` görevleri günü gelince açılışta görünür.
-- Kasayı kaldırınca ayar dosyalarınız eski haline döner, Kapı da kalkar. Yarıda kalan kaldırma, arada bir dosyayı değiştirseniz de tamamlanır. `rollback` kendi hook'larınızı ve eklediklerinizi korur.
-- Disk dolarsa ya da işlem yarıda kesilirse dosyanın eski hâli korunur. Windows'ta virüs tarayıcısı ya da OneDrive dosyayı tutarsa Beyin bir saniyeye kadar bekleyip yeniden dener.
-- Bir ayar dosyası bozulduğunda Beyin çoğu durumda dosyanın adını, sorunu ve atılacak tek adımı Türkçe söyler. Beyin ayar yazarken siz de aynı dosyayı değiştirdiyseniz sizinki korunur.
-- `beyin.py --help` kısa ve Türkçe. README, Windows kurulumu ve "Günlük komutlar" sayfası yenilendi.
-- `sync` ve `doctor` önce okunamayan notu ve sıradaki adımı yazar. Silinmiş Claude Code ya da Codex bağlantısını `hook-reconcile` geri ekler.
-- Şifre, `(misafir)` gibi bir ekten sonra da tanınır; `ad / parola` satırında yalnız parola maskelenir; `Toplam token: 12.500.000` gibi sayılar reddedilmez.
-- Kesin sınırlar, içinde başka komut geçen zorla göndermeyi, silme kapısı `TRUNCATE tablo` komutunu durdurur.
-- Codex ve VS Code'da açık dosya ve sekmeler sizin sözünüz sayılmaz.
-- Haftalık Rüya hazırlanırken yazmaya devam edebilirsiniz. `context --jev` uzun notun soruyu yanıtlayan bölümünü getirir.
-- Yakala: kısa Web Clipper metni kullanılır, Outlook 365, Yahoo, iCloud ve Yandex mailleri özel kart olur, `ekle` birden çok bağlantı alır.
-- Web'deki yapay zekânın kalın ya da Türkçe harfli alanlarla yazdığı notlar okunur; telefondan gönderilen not mevcut gelen kutusuna gider.
-
-## Left for the maintainer
-- No patch file: no approval window opened for an edit. One command of mine (`sed` on a saved tool output outside the working folder) asked for one and was dropped.
-- The commit that raises VERSION needs a line in `PACKAGES` of `tests/v3_ruya_package_test.py` and new test counts in `docs/v3/README.md`. `RELEASED_AGENTS_BLOCKS` already names the new block v3.37.0.
-- Seven owner decisions of the user-month report: see SONUC.md of branch 1.
-- Six changes to `.github` and shell tests of an old train are still missing: 62a2563f, 197b1029, d5b81cc2, a116089c, d58d1ad8, fe29cb87.
-- Known and as before: editing a homepage cell drops YAML comments; `doctor` names refused private notes to the person; UTF-32, mac-turkish and cp857 are not read for privacy.
+## Left out on purpose
+- `beyin_v3_observations.py`: reads through `os.fstat`, where the attribute is the only sign of a link. It matters only if someone puts the state folder into the cloud folder.
+- `beyin_v3_receipt_preview.py:56` (state database), `beyin_v3_bridge.py:1842` (client settings), `compile.py` (V2): not in the vault, or harmless.
+- `beyin_v3_yakala.py` `_agent_disk_parts`: finds a name typed in other upper or lower case by the file identity in the folder listing, which Windows leaves empty there, inside or outside OneDrive. From reading, Yakala then refuses that name; nothing is mixed up.
+- `com.dropbox.ignored` stays refused: the person set it, and a replacement would lose it.
 
 ## Not checked
-- Real Windows, macOS, phones, clients and live sites; Python 3.12 and 3.14; tests that skip as root (read-only folders).
-- After merge 2 only 64 modules ran and nothing on 3.11; merge 3 ran on 3.13 alone. The final full runs cover both.
-- The fixes for the testers' findings have their own tests, but no second independent attack. Two of the four comparison vaults ran before those fixes.
-- The testers did not run the web panel, the ingest server, Yakala, Kapı or a full homepage page.
+Real Windows and macOS, real OneDrive, Dropbox, iCloud and Google Drive, Python 3.14 (source read only), child processes started with `-S`. If another program saves a note in the instant an undo moves it on Google Drive's disk, that new text ends up in the undo folder and not in the note.
