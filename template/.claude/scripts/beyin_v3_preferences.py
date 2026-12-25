@@ -226,7 +226,7 @@ def receipt_notice(state, setting=None):
         except FileExistsError:
             pass
     elif setting == 'off':
-        path.unlink(missing_ok=True)
+        remove_file(path)
     try:
         info = path.lstat()
     except FileNotFoundError:

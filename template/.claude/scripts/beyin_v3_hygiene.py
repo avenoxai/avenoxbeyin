@@ -631,7 +631,7 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
             continue  # already asked in this quiet period; silence until the folder warms
         try:
             stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.write_text('', encoding='utf-8')
+            stamp.touch()
         except OSError:
             continue
         try:

@@ -34,8 +34,11 @@ import stat
 import subprocess
 import sys
 try:
-    from beyin_v3_files import write_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
@@ -689,10 +692,7 @@ def apply(vault, state, options):
     if planned['changes_settings']:
         _atomic(Path(state) / SETTINGS_FILE, json.dumps(planned['settings'], ensure_ascii=False, indent=2) + '\n')
     if planned['settings']['level'] == 'solo':
-        try:
-            (Path(state) / LAST_SYNC_FILE).unlink()
-        except FileNotFoundError:
-            pass
+        remove_file(Path(state) / LAST_SYNC_FILE)
     return {**public_plan(planned), 'status': 'applied' if planned['changes_settings'] else 'unchanged'}
 
 

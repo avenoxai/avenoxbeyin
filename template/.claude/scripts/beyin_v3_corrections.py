@@ -20,6 +20,11 @@ import stat
 import time
 
 from beyin_v3 import sensitive_fold
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 FOLDER = 'correction-cues'
 CUE_WINDOW_DAYS = 7
@@ -136,7 +141,7 @@ def record_prompt(vault, state, harness, payload, opt_out_only=False):
         _unlinked(path)  # never write or delete through a link or junction
     if opt_out:
         atomic(marker, {})
-        cue.unlink(missing_ok=True)
+        remove_file(cue)
     elif not marker.exists() and not _receipt_opt_out(state, raw):
         rules = rule_signature(vault)
         if rules is not None:

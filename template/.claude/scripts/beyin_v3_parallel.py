@@ -20,8 +20,11 @@ import time
 import re
 import uuid
 try:
-    from beyin_v3_files import write_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
@@ -323,12 +326,12 @@ def end(state, harness, session_id, vault=None):
         name = _marker_name(harness, session_id)
         folder = _folder(state) if name else None
         if folder is not None:
-            (folder / name).unlink(missing_ok=True)
+            remove_file(folder / name)
         if vault is not None and session_id:
             pfolder = _presence_folder(vault)
             if pfolder is not None:
                 session_key = receipt_session(session_id)
-                (pfolder / f"{session_key}.json").unlink(missing_ok=True)
+                remove_file(pfolder / f"{session_key}.json")
     except OSError:
         pass
 

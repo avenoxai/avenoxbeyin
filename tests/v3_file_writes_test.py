@@ -659,12 +659,48 @@ def installed_skill(state, vault, busy):
 
 
 @place()
+def recall_log(state, vault, busy):
+    import beyin_v3_hatirla as module
+    log = module.reserve(state, {'id': 'a', 'surum': 1}) and next(state.rglob('*.jsonl'))
+    busy()
+    module.reserve(state, {'id': 'b', 'surum': 1})
+    return log
+
+
+@place()
 def launcher_settings(state, vault, busy):
     import beyin_v3_user_launcher as module
     module.save(state / 'beyin-launcher.json', {'a': 1})
     busy()
     module.save(state / 'beyin-launcher.json', {'a': 2})
     return state / 'beyin-launcher.json'
+
+
+@place()
+def scheduled_notice(state, vault, busy):
+    import beyin_v3_scheduled as module
+    module._write(state / module.NOTICE_FILE, {'schema': 1, 'text': 'x'})
+    busy()
+    module.session_notice(state)
+    return state / module.NOTICE_FILE
+
+
+@place(operation='unlink')
+def session_goal_off(state, vault, busy):
+    import beyin_v3_checkpoint as module
+    module.goal_setting(state, 'on')
+    busy()
+    module.goal_setting(state, 'off')
+    return state / 'session-goal.enabled'
+
+
+@place(operation='unlink')
+def receipt_notice_off(state, vault, busy):
+    import beyin_v3_preferences as module
+    module.receipt_notice(state, 'on')
+    busy()
+    module.receipt_notice(state, 'off')
+    return state / 'receipt-notice.enabled'
 
 
 @place(operation='unlink')
@@ -676,6 +712,18 @@ def gemini_rules(state, vault, busy):
     busy()
     module.remove_gemini_md(home=home)
     return module.global_gemini_md_path(home=home)
+
+
+@place(operation='unlink')
+def ended_session(state, vault, busy):
+    import beyin_v3_parallel as module
+    module.save_settings(state, True)
+    module.touch(state, 'claude', 'oturum')
+    marker = module._folder(state) / module._marker_name('claude', 'oturum')
+    assert marker.is_file()
+    busy()
+    module.end(state, 'claude', 'oturum')
+    return marker
 
 
 class PlacesTest(Folder):

@@ -9,8 +9,11 @@ import re
 import sqlite3
 
 try:
-    from beyin_v3_files import write_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
@@ -176,7 +179,7 @@ def record_injected(state, records, *, session, turn, now=None, keep_target=Fals
         raise
     # A replay, older delivery or failed commit cannot restore a binding.
     if won and gap and gap == _gap_stat(state, session):
-        _gap(state, session).unlink(missing_ok=True)
+        remove_file(_gap(state, session))
 
 
 def _record_injected(state, records, session, turn, now, keep_target):
