@@ -551,7 +551,7 @@ class Cikti:
         path = self.out / 'manifest.json'
         if path.exists():
             try:
-                old = json.loads(path.read_text(encoding='utf-8'))
+                old = json.loads(path.read_text(encoding='utf-8-sig'))
                 self.rows = {r['id']: r for r in old.get('isler', []) if isinstance(r, dict) and r.get('id')}
                 self.runs = list(old.get('kosular', []))
             except (OSError, ValueError, TypeError, AttributeError):
@@ -1872,7 +1872,7 @@ def cmd_denetle(args):
     manifest = {}
     if (folder / 'manifest.json').is_file():
         try:
-            manifest = {r['id']: r for r in json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))['isler']}
+            manifest = {r['id']: r for r in json.loads((folder / 'manifest.json').read_text(encoding='utf-8-sig'))['isler']}
         except (OSError, ValueError, KeyError, TypeError):
             print('uyarı: manifest.json okunamadı, yalnız dosyalar denetlenir', file=sys.stderr)
     findings = []  # (seviye, id, mesaj)
