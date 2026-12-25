@@ -22,14 +22,15 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
+from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+                      _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
-                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
+                      _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
-from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
+from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
@@ -44,22 +45,6 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
-try:
-    # the bounds MemoryStore._validate applies
-    from beyin_v3 import MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth
-except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback): same bounds
-    MAX_RECORD_DEPTH = 64
-    MAX_REVISION = 2 ** 53 - 1
-
-    def _check_record_depth(record, label='record', limit=MAX_RECORD_DEPTH):
-        stack = [(record, 1)]
-        while stack:
-            value, depth = stack.pop()
-            if depth > limit:
-                raise ValueError('%s nested too deeply (at most %d levels)' % (label, limit))
-            children = value.values() if isinstance(value, dict) else value
-            stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
-
 
 # One depth rule for frontmatter: the JSON decoder gives up (RecursionError) only far past
 # MAX_RECORD_DEPTH, so a note it cannot decode gets the same reason as one _check_record_depth refuses.
@@ -1880,8 +1865,7 @@ class SyncEngine:
             db.execute('CREATE TABLE IF NOT EXISTS learning_map_epoch('
                        'singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce BLOB NOT NULL, entries INTEGER NOT NULL)')
             import beyin_v3_projections as projections
-            if hasattr(projections, 'prepare_receipt_privacy'):  # interrupted upgrade
-                self._receipt_origins = projections.prepare_receipt_privacy(db)
+            self._receipt_origins = projections.prepare_receipt_privacy(db)
             state_regression_warnings = []
             now_sec = int(time.time())
             stored_sync = db.execute("SELECT value FROM metadata WHERE key='last_sync_time'").fetchone()
@@ -1916,17 +1900,13 @@ class SyncEngine:
             if layout_issue is None:
                 # The same for the migration marker in the runtime state: only receipt views need it.
                 try:
-                    from beyin_v3_projections import historical_receipts
-                    historical_receipts(self.state)
-                except ImportError:
-                    pass  # a mixed install reads it the old way, in the views
+                    projections.historical_receipts(self.state)
                 except ValueError as exc:
                     layout_issue = {'source': 'v2-migration.json', 'reason': str(exc)}
-            plan = getattr(projections, 'receipt_view_plan', _receipt_view_contents)
             if gate is None:  # A worker already has the switches for this drain.
                 from beyin_v3_preferences import receipt_gate_enabled
                 gate = receipt_gate_enabled(self.root)
-            desired_views = {} if not gate or layout_issue else plan(self, db, receipt_warnings)
+            desired_views = {} if not gate or layout_issue else projections.receipt_view_plan(self, db, receipt_warnings)
             view_paths = set(desired_views)
             # First sync has no tracking table. Keep edited stale views excluded
             # even when no receipt currently produces them; unexpected tracking
@@ -2703,8 +2683,6 @@ class SyncEngine:
         only scan-eligible notes cited by this event, never an excluded subtree.
         """
         import beyin_v3_projections as projections
-        if not hasattr(projections, 'private_ref_marker'):  # interrupted upgrade
-            return
         from beyin_v3 import _untrusted, effective_visibility
         excluded_raw, report = index_exclusions(self.state, self.root)
         excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
@@ -2744,10 +2722,9 @@ class SyncEngine:
             if saved not in (proof, '-'):
                 raise ReceiptConflict('receipt privacy marker conflict')
         # The empty mapping also records that this writer checked the refs.
-        if hasattr(projections, '_origin_table'):
-            projections._origin_table(db)
-            db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
-                       (_hash(event['event_id']), _json(origins)))
+        projections._origin_table(db)
+        db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
+                   (_hash(event['event_id']), _json(origins)))
 
     def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
