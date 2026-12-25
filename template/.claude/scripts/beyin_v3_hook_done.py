@@ -71,51 +71,64 @@ def acknowledged(state, key):
             raise
 
 
+def _scan_state(db, now):
+    """Read hook_done_last_scan without duplicating throttle math across phases."""
+    previous = db.execute("SELECT value FROM metadata WHERE key='hook_done_last_scan'").fetchone()
+    previous_raw = previous[0] if previous is not None else None
+    try:
+        last = float(previous_raw) if previous_raw is not None else None
+    except (TypeError, ValueError):
+        last = None
+    throttled = last is not None and math.isfinite(last) and 0 <= now - last < CHECK_INTERVAL_SECONDS
+    reset_stale = previous_raw is not None and (last is None or not math.isfinite(last) or last > now)
+    return previous_raw, throttled, reset_stale
+
+
 def prune(store, now=None):
     """Archive at most one batch of expired, valid JSON markers.
 
-    Serialize migrations on the existing memory DB writer lock. SQLite commits
-    before any unlink, so a crash preserves either the old file or the ledger
-    entry (possibly both). A completed scan is throttled to once per day;
-    backlog batches continue on subsequent successful drains.
+    Filesystem scanning and JSON parsing run outside the SQLite write lock so
+    concurrent hooks and sync writers never block on directory I/O. The daily
+    throttle is re-checked under BEGIN IMMEDIATE, and SQLite commits before any
+    unlink so a crash preserves either the old file or the ledger entry.
     """
     now = time.time() if now is None else now
     done = store.state_dir / "hook-done"
     if done.is_symlink() or not done.is_dir():
         return 0
+    try:
+        with _reader(store.state_dir) as db:
+            if db is not None and _scan_state(db, now)[1]:
+                return 0
+    except sqlite3.OperationalError:
+        pass  # Fall through to the authoritative check under BEGIN IMMEDIATE.
     batch = []
+    for path in done.glob("*.json"):
+        if len(batch) >= BATCH_SIZE:
+            break
+        if not _KEY_RE.fullmatch(path.name):
+            continue
+        try:
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVENT_BYTES
+                    or now - info.st_mtime < RETENTION_SECONDS):
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            harness, event = data.get("harness"), data.get("event")
+            if not isinstance(harness, str) or not isinstance(event, str):
+                continue
+            batch.append((path, path.stem, harness, event))
+        except (OSError, ValueError, UnicodeError):
+            continue  # A bad or disappearing file is retained, never silently deleted.
     try:
         with store._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            previous = db.execute("SELECT value FROM metadata WHERE key='hook_done_last_scan'").fetchone()
-            previous_raw = previous[0] if previous is not None else None
-            try:
-                last = float(previous_raw) if previous_raw is not None else None
-            except (TypeError, ValueError):
-                last = None
-            if last is not None and math.isfinite(last) and 0 <= now - last < CHECK_INTERVAL_SECONDS:
+            previous_raw, throttled, reset_stale = _scan_state(db, now)
+            if throttled:
                 return 0
-            reset_stale = previous_raw is not None and (last is None or not math.isfinite(last) or last > now)
             db.execute(_CREATE)
-            for path in done.glob("*.json"):
-                if len(batch) >= BATCH_SIZE:
-                    break
-                if not _KEY_RE.fullmatch(path.name):
-                    continue
-                try:
-                    info = path.lstat()
-                    if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVENT_BYTES
-                            or now - info.st_mtime < RETENTION_SECONDS):
-                        continue
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                    if not isinstance(data, dict):
-                        continue
-                    harness, event = data.get("harness"), data.get("event")
-                    if not isinstance(harness, str) or not isinstance(event, str):
-                        continue
-                    batch.append((path, path.stem, harness, event))
-                except (OSError, ValueError, UnicodeError):
-                    continue  # A bad or disappearing file is retained, never silently deleted.
             if batch:
                 db.executemany("INSERT OR IGNORE INTO hook_done_ledger VALUES (?,?,?)",
                                [(key, harness, event) for _path, key, harness, event in batch])
