@@ -290,45 +290,9 @@ py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --state "<.beyin-runtime.
 
 ## `invalid legacy skill hashes` (#73)
 
-17–19 Eylül 2026 arasında `cad7953` (#35) sonrası `main` üzerinden kurulan
-bazı vault'lar `3.0.2` damgası taşısa da resmi V3.0.2 etiketinden farklı bir
-paket doğrulayıcı kullanır. Bu doğrulayıcı V3.1.0/V3.2.0 manifestindeki yeni
-skill yollarını reddeder; `update --check` de aynı hatayı verir. Resmi V3.0.2
-paketinden yapılan geçiş bu özel durumu temsil etmez.
-
-V3.2.1 için hazırlanan paket biçimi bu eski doğrulayıcıyla uyumludur; stable
-olarak yayımlandıktan sonra normal `update` yeterlidir. Henüz yayımlanmamış
-bir düzeltmenin kurulu olduğunu varsayma. Mevcut V3.2.0'a hemen geçmek için:
-
-1. [Resmi V3.2.0 sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/tag/v3.2.0)
-   `beyin-v3-3.2.0.zip` ve yanındaki `.sha256` dosyasını indir. ZIP'i açmadan
-   ve içindeki kodu çalıştırmadan önce SHA-256 değerini karşılaştır. macOS/Linux
-   için `shasum -a 256 beyin-v3-3.2.0.zip`, Windows için
-   `Get-FileHash beyin-v3-3.2.0.zip -Algorithm SHA256` kullan; sonuç resmi
-   `.sha256` dosyasının ilk alanıyla aynı olmalı.
-2. Ajan oturumlarını kapat. ZIP'i vault dışında ayrı bir klasöre aç. Mevcut
-   vault'un `.beyin-runtime.json` dosyasındaki `state` yolunu oku; özel state
-   kullandıysan varsayılan yeni bir state yaratma. Bu dosyayı değiştirme.
-3. Açılan paket klasöründe, gerçek vault ve mevcut state yollarıyla planı incele:
-
-   ```sh
-   python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --state "/mevcut/state" --plan
-   ```
-
-4. Plan başarılıysa aynı komutu `--plan` olmadan çalıştır. Installer paket
-   hashlerini doğrular, mevcut kullanıcı düzenlemelerinde conflict ile durur
-   ve güncelleme journal'ı/yedeği oluşturur. Conflict varsa dosyaları ezme,
-   önce değişikliği incele. `.beyin-version` veya kurulu Python dosyalarını
-   elle değiştirme.
-5. Vault içinde `python3 beyin.py doctor` ile sonucu kontrol et. Hook
-   tanımları değiştiyse Codex `/hooks`, Kiro Agent Hooks paneli veya CLI `/hooks`
-   incelemesini tamamla ve yeni oturum aç.
-   Sonraki güncellemeler yine normal `update` komutunu kullanır; gerekirse
-   `rollback` önceki kurulumu geri getirir.
-
-Windows'ta Python komutları için `py -3` kullan. Bu yol kurulu eski
-paket doğrulayıcısını çağırmak yerine doğrulanmış resmi paketin installer'ını
-kullanır; kullanıcı notları ve mevcut state dizini korunur.
+17-19 Eylül 2026 arasında `main` üzerinden kurulan bazı vault'lar `3.0.2` damgası taşısa da V3.1.0 ve
+V3.2.0 paketlerini bu hatayla reddeder. V3.2.1 ve sonrasının paketi onlarla uyumludur, normal
+`python3 beyin.py update` yeterlidir. `.beyin-version` veya kurulu Python dosyalarını elle değiştirme.
 
 ## Neler değişir?
 
