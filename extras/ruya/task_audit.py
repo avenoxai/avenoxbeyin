@@ -1,6 +1,7 @@
 """Count explicit open items in selected evidence, without deciding what happened."""
 import hashlib
 import re
+import unicodedata
 
 MARK = re.compile(r"(?i)(?:^\s*(?:[-*+]|\d+[.)])?\s*\[\s\]|\b(?:açık(?:\s+iş(?:ler)?)?|sıradaki|bekliyor|next|todo|open|pending)(?=\s|[.:]|$)|\bstatus:\s*(?:active|in_progress)\b)")
 DONE = re.compile(r"(?i)(?:(?:[-*+]|\d+[.)])\s*)?\[x\]")
@@ -19,7 +20,7 @@ def inventory(notes):
             if mark and (not fence or mark[1].startswith(fence) and not mark[2].strip()):
                 fence = "" if fence else mark[1]
                 continue
-            if fence or not MARK.search(line) or DONE.match(line):
+            if fence or not MARK.search(unicodedata.normalize("NFC", line)) or DONE.match(line):
                 continue
             tag = hashlib.sha256(f"{key}\0{n}\0{line}".encode()).hexdigest()[:16]
             items.append(dict(id=tag,source=key,line=n))

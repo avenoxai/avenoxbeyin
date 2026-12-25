@@ -13,6 +13,7 @@ import hashlib
 import math
 import random
 import re
+import unicodedata
 from typing import Any, Mapping, Sequence
 
 CHANNEL_ORDER: tuple[str, ...] = (
@@ -357,6 +358,7 @@ _MAX_HISTORY_PATTERNS = 5000
 
 def _tr_lower(text: str) -> str:
     """Türkçe İ/I kurallarına uygun güvenli küçük harf dönüşümü."""
+    text = unicodedata.normalize("NFC", text)
     return text.replace("İ", "i").replace("I", "ı").lower().replace("\u0307", "")
 
 

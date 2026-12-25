@@ -176,9 +176,9 @@ class SecretMarkdownLabelsTest(unittest.TestCase):
 
     def test_hostile_runs_stay_linear(self):
         def seconds(text):
-            started = time.monotonic()
+            started = time.process_time()  # other programs on a busy machine do not count
             redact(text, self.state)
-            return time.monotonic() - started
+            return time.process_time() - started
         size = 200000
         for unit in ('*', '`', '|', '_', '=', '**password', '**password: ', '**password:** ', 'password:**\n',
                      '| ', '|password|', '| password | a', '|password|abcdefg1x', '\\|', '|*_', 'password** ',
@@ -189,11 +189,25 @@ class SecretMarkdownLabelsTest(unittest.TestCase):
                            ('**password:** ', 'a1`'), ('password', '*'), ('password:', '*'), ('password', '`')):
             self.check_linear(seconds, head + unit * (size // len(unit)) + 'x', head + unit)
 
-    def check_linear(self, seconds, text, label):
+    def within_bound(self, seconds, text):
         # Relative to plain text of the same length, so a slow runner does not fail a linear scan.
+        # One pair can land on a fast and a slow core; only a scan over the bound every time is slow.
+        plain_text = ('hello world abc ' * (len(text) // 16 + 1))[:len(text)]
+        for attempt in range(3):
+            plain, spent = seconds(plain_text), seconds(text)
+            if spent < max(2.0, 25 * plain):
+                return True, spent
+        return False, spent
+
+    def check_linear(self, seconds, text, label):
         with self.subTest(label=label):
-            plain = seconds(('hello world abc ' * (len(text) // 16 + 1))[:len(text)])
-            self.assertLess(seconds(text), max(2.0, 25 * plain))
+            within, spent = self.within_bound(seconds, text)
+            self.assertTrue(within, f'{spent:.2f} s')
+
+    def test_one_slow_measurement_is_not_a_slow_scan(self):
+        measured = iter((0.06, 2.4, 0.06, 0.9))
+        self.assertTrue(self.within_bound(lambda text: next(measured), 'x')[0])
+        self.assertFalse(self.within_bound(lambda text: 8.0 if text == 'x' else 0.06, 'x')[0])
 
 
 if __name__ == '__main__':

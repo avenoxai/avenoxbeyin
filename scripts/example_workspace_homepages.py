@@ -241,6 +241,7 @@ def main():
             data='independently authored fiction', real_obsidian_gui=False,
             conversational_agent_e2e=False)
         if args.output:
+            args.output = args.output.expanduser()
             args.output.mkdir(parents=True, exist_ok=True)
             for name, text in example.outputs.items():
                 (args.output / name).write_text(text, encoding='utf-8')

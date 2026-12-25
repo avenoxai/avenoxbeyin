@@ -274,6 +274,17 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa)).returncode, 0)
         self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa), '--powershell').returncode, 2)
 
+    def test_event_with_a_powershell_bom_is_read(self):
+        olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push --force'}}
+        self.assertEqual(self.kanca(b'\xef\xbb\xbf' + json.dumps(olay).encode(), '--kasa', str(self.kasa)).returncode, 2)
+
+    def test_tilde_in_a_patch_may_be_a_folder_in_the_vault(self):
+        olay = {'tool_name': 'apply_patch', 'cwd': str(self.kasa),
+                'tool_input': {'command': '*** Begin Patch\n*** Add File: ~/a.py\n+x\n*** End Patch'}}
+        self.assertEqual(duvar.karar(olay, HEPSI, str(self.kasa)), ('no-code-in-vault', './~/a.py'))
+        yaz = {'tool_name': 'Write', 'cwd': str(self.kasa), 'tool_input': {'file_path': '~/proje/a.py'}}
+        self.assertIsNone(duvar.karar(yaz, HEPSI, str(self.kasa)))  # Write ~ işaretini açar: kasanın dışı
+
     def test_turkish_folder_names_match_in_either_unicode_form(self):
         nfc, nfd = (unicodedata.normalize(b, 'Müşteri Arşivi') for b in ('NFC', 'NFD'))
         for yol, serbest in ((nfc, nfd), (nfd, nfc)):

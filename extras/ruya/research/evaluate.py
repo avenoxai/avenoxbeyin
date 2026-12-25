@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import statistics
+import sys
 import time
 from collections import Counter
 from contextlib import closing
@@ -252,7 +253,7 @@ def _delivery(connection, home, before, after):
 
 def evaluate(home, *, now=None):
     """Read a transactionally consistent SQLite snapshot and completed run artifacts."""
-    home = Path(home).resolve()
+    home = Path(home).expanduser().resolve()
     now = time.time() if now is None else now
     if not (home / "trial.db").is_file():
         return {"version": VERSION, "assessment": "not_started", "partial": True}
@@ -321,6 +322,9 @@ def evaluate(home, *, now=None):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", type=Path, default=Path("live"))
     args = parser.parse_args()
