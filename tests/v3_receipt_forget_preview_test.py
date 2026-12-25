@@ -5,10 +5,9 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 
 EVENT = 'synthetic-sensitive-selector'
@@ -19,7 +18,7 @@ DIGEST = hashlib.sha256(EVENT.encode()).hexdigest()
 
 class ReceiptPreviewTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = ScratchDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault = self.root / 'vault'

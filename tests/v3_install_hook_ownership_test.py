@@ -11,12 +11,10 @@ import json
 import os
 from pathlib import Path
 import shlex
-import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, isolated_env
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, run_installer
 
 FILES = ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json')
 
@@ -37,7 +35,7 @@ def all_commands(path):
 
 class HookOwnershipTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-ownership-')
+        self.tmp = ScratchDirectory(prefix='v3-hook-ownership-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.home = self.base / 'home'
@@ -83,9 +81,7 @@ class HookOwnershipTest(unittest.TestCase):
             (self.vault / name).write_bytes(self.original)
 
     def cli(self, *args):
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state), *args],
-                                cwd=ROOT, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=300)
+        result = run_installer(self.vault, self.state, self.env, *args, timeout=300, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -172,7 +168,7 @@ class UninstallReadsTheRecordTest(unittest.TestCase):
     alias must not make uninstall read a retired handler as one the user deleted."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-record-')
+        self.tmp = ScratchDirectory(prefix='v3-hook-record-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.home = self.base / 'home'
@@ -183,9 +179,7 @@ class UninstallReadsTheRecordTest(unittest.TestCase):
         (self.vault / 'a.md').write_text('# a\n', encoding='utf-8')
 
     def cli(self, *args):
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state), *args],
-                                cwd=ROOT, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=300)
+        result = run_installer(self.vault, self.state, self.env, *args, timeout=300, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 

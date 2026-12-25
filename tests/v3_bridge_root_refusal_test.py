@@ -9,12 +9,11 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 import zipfile
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, inherited_env, install, snapshot, without_hook_clock
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install, snapshot, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -26,7 +25,7 @@ from beyin_v3_sync import SyncEngine
 
 class BridgeRootRefusalTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = ScratchDirectory()
         self.addCleanup(temporary.cleanup)
         self.tmp = Path(temporary.name).resolve()
         self.home_parent = self.tmp / 'u'

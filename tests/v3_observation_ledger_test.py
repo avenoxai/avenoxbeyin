@@ -16,11 +16,10 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
-from v3_package_helpers import clean_environ, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -42,7 +41,7 @@ class EngineCase(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-observation-ledger-')
+        self.tmp = ScratchDirectory(prefix='v3-observation-ledger-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'Synthetic Vault'
@@ -388,7 +387,7 @@ class CliCase(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-observation-ledger-cli-')
+        self.tmp = ScratchDirectory(prefix='v3-observation-ledger-cli-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'Synthetic Vault'

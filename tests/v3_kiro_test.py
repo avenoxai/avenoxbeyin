@@ -7,10 +7,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import HANG_GUARD, inherited_env, patient_install
+from v3_package_helpers import HANG_GUARD, ScratchDirectory, inherited_env, patient_install, run_installer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +18,7 @@ INSTALLER = ROOT / "scripts/install_v3.py"
 
 class KiroIntegrationTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="v3-kiro-")
+        self.temp = ScratchDirectory(prefix="v3-kiro-")
         self.addCleanup(self.temp.cleanup)
         # Windows TEMP may use an 8.3 alias; the installer persists resolved paths.
         root = Path(self.temp.name).resolve()
@@ -37,7 +36,9 @@ class KiroIntegrationTest(unittest.TestCase):
         return result.stdout
 
     def install(self):
-        return json.loads(self.run_python(INSTALLER, "--vault", self.vault, "--state", self.state))
+        result = run_installer(self.vault, self.state, self.env, cwd=self.vault, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def test_install_hook_schema_skills_and_uninstall(self):
         self.install()
@@ -197,9 +198,7 @@ class KiroIntegrationTest(unittest.TestCase):
         hook_file.parent.mkdir(parents=True)
         original = b'{"version":"v1","hooks":[{"name":"user-owned"}]}\n'
         hook_file.write_bytes(original)
-        result = subprocess.run([sys.executable, str(INSTALLER), "--vault", str(self.vault),
-                                 "--state", str(self.state)], text=True, capture_output=True,
-                                cwd=self.vault, env=self.env, timeout=HANG_GUARD)
+        result = run_installer(self.vault, self.state, self.env, cwd=self.vault, text=True, errors='replace')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unmanaged file conflict .kiro/hooks/beyin-v3.json", result.stderr)
         self.assertEqual(hook_file.read_bytes(), original)

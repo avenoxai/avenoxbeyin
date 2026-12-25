@@ -6,11 +6,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 from v3_sync_test import load_module
 
 
@@ -25,7 +24,7 @@ DIGEST = hashlib.sha256(IDENT.encode()).hexdigest()
 
 class ReceiptIdentityTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='receipt-identity-')
+        tmp = ScratchDirectory(prefix='receipt-identity-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'

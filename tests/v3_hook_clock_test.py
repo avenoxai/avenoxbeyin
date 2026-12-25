@@ -6,11 +6,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, install, patient_install, without_hook_clock
+from v3_package_helpers import ScratchDirectory, inherited_env, install, patient_install, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -23,7 +22,7 @@ CLOCK = r'now=(\d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{4});'
 
 class HookClockTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='hook-clock-')
+        tmp = ScratchDirectory(prefix='hook-clock-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault = self.root / 'vault'

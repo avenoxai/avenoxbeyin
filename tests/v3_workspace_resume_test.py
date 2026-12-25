@@ -5,11 +5,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from urllib.parse import unquote
 
-from v3_package_helpers import inherited_env, install, isolated_env, warm_installed_runtime
+from v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env, warm_installed_runtime
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
@@ -20,7 +19,7 @@ import beyin_v3_selftest as selftest
 
 class WorkspaceResumeTest(unittest.TestCase):
     def test_linked_canonical_note_is_found_from_workspace_context(self):
-        with tempfile.TemporaryDirectory(prefix='workspace-resume-') as tmp:
+        with ScratchDirectory(prefix='workspace-resume-') as tmp:
             base = Path(tmp).resolve()
             vault, state = base / 'vault', base / 'state'
             vault.mkdir()
@@ -212,7 +211,7 @@ class WorkspaceResumeTest(unittest.TestCase):
                                              'reader', None))
         self.assertNotIn('workspace_readers', _delivery_view(base))
         self.assertFalse(remote_allowed(dict(base, remote_allowed=False)))
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             vault = Path(tmp) / 'vault'
             vault.mkdir()
             source = vault / 'notes/example.md'
@@ -233,7 +232,7 @@ class WorkspaceResumeTest(unittest.TestCase):
                 store._eligible('private', 'demo')[0]])
 
     def test_malformed_registry_never_falls_back_to_global_context(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             base = Path(tmp).resolve()
             vault, state = base / 'vault', base / 'state'
             vault.mkdir()
@@ -253,7 +252,7 @@ class WorkspaceResumeTest(unittest.TestCase):
             self.assertIn('workspace registry', run.stdout + run.stderr)
 
     def test_context_query_naming_multiple_workspaces_searches_unscoped(self):
-        with tempfile.TemporaryDirectory(prefix='workspace-multi-') as tmp:
+        with ScratchDirectory(prefix='workspace-multi-') as tmp:
             base = Path(tmp).resolve()
             vault, state = base / 'vault', base / 'state'
             vault.mkdir()
@@ -367,7 +366,7 @@ class WorkspaceResumeTest(unittest.TestCase):
             self.assertNotIn('named_workspaces', after_archive)
 
     def test_context_workspaces_and_selftest_handle_multiple_workspaces(self):
-        with tempfile.TemporaryDirectory(prefix='workspace-helper-') as tmp:
+        with ScratchDirectory(prefix='workspace-helper-') as tmp:
             base = Path(tmp).resolve()
             vault, state = base / 'vault', base / 'state'
             vault.mkdir()

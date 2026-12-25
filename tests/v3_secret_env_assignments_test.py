@@ -5,11 +5,10 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python, unhurried_advisor
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -117,7 +116,7 @@ SETX_3_17_0 = (
 
 class SecretEnvAssignmentsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-secret-env-')
+        self.tmp = ScratchDirectory(prefix='beyin-secret-env-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'vault'
@@ -774,7 +773,7 @@ class SecretEnvAssignmentsTest(unittest.TestCase):
         unhurried_advisor(self, advisor)
         for name in (*NAMES, 'PUBLIC_API_KEY_NAME'):
             for location in ('prompt', 'note'):
-                with self.subTest(name=name, location=location), tempfile.TemporaryDirectory(
+                with self.subTest(name=name, location=location), ScratchDirectory(
                         dir=self.root) as directory, patch.dict(
                             os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True):
                     root = Path(directory)

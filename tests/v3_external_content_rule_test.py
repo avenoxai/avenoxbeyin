@@ -6,10 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
@@ -25,7 +24,7 @@ def flat(text):
 
 class ExternalContentRuleTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-external-content-')
+        self.tmp = ScratchDirectory(prefix='beyin-external-content-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.vault = self.base / 'Örnek Beyin'
@@ -38,6 +37,10 @@ class ExternalContentRuleTest(unittest.TestCase):
                                 text=True, encoding='utf-8', env=self.env, cwd=self.vault, timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def install(self, *options):
+        result = run_installer(self.vault, self.state, self.env, *options, cwd=self.vault, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def block(self):
         text = (self.vault / 'AGENTS.md').read_text(encoding='utf-8')
@@ -59,15 +62,14 @@ class ExternalContentRuleTest(unittest.TestCase):
         record.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
 
     def test_block_marks_web_pages_and_summaries_as_untrusted(self):
-        self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
+        self.install()
         block = self.block()
         self.assertIn(WEB, block)
         self.assertIn(SUMMARY, block)
         self.assertNotIn(OLD, block)
 
     def test_update_adopts_the_sentence_and_rollback_restores_the_older_block(self):
-        self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state,
-                     '--version', '3.0.0')
+        self.install('--version', '3.0.0')
         self.as_older_block()
         package = self.base / 'upgrade.zip'
         self.run_cli(ROOT / 'scripts/build_v3_release.py', '--output', package, '--version', '3.0.3')

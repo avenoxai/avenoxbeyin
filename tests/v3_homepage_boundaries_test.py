@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -13,7 +12,7 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_homepages import CELL
 from beyin_v3_notes import NotePartialWrite
 from beyin_v3_sync import SyncEngine, parse, render
-from v3_package_helpers import install, isolated_env, warm_installed_runtime
+from v3_package_helpers import ScratchDirectory, install, isolated_env, warm_installed_runtime
 
 UNTRUSTED = ({'trust': 'untrusted'}, {'trusted': False},
              {'status': 'untrusted'}, {'kind': 'untrusted'})
@@ -23,7 +22,7 @@ class HomepageBoundariesTest(unittest.TestCase):
     installed = False
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = ScratchDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'

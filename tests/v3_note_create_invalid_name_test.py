@@ -5,16 +5,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 
 class NoteCreateInvalidNameTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-invalid-note-name-')
+        tmp = ScratchDirectory(prefix='beyin-invalid-note-name-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state, home = root / 'vault', root / 'state', root / 'home'

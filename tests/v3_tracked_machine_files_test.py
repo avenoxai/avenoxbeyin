@@ -6,11 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, install, snapshot
+from v3_package_helpers import ScratchDirectory, inherited_env, install, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('tracked_machine_cli', ROOT / 'scripts/beyin_v3.py')
@@ -21,7 +20,7 @@ SPEC.loader.exec_module(CLI)
 @unittest.skipUnless(shutil.which('git'), 'Git optional; executable unavailable')
 class TrackedMachineFilesTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-tracked-machine-')
+        tmp = ScratchDirectory(prefix='v3-tracked-machine-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.repo = self.root / 'parent repo'

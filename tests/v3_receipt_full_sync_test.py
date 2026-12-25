@@ -2,16 +2,15 @@
 from contextlib import closing
 import json
 import sqlite3
-import tempfile
 import unittest
 from pathlib import Path
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 
 class ReceiptFullSyncRescanTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-receipt-full-sync-')
+        tmp = ScratchDirectory(prefix='v3-receipt-full-sync-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault = self.root / 'vault'

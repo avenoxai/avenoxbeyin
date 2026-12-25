@@ -6,12 +6,11 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 
 def _state_hits(state, token):
@@ -31,7 +30,7 @@ def _state_hits(state, token):
 
 class ReceiptForgetResidueTest(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
+        scratch = ScratchDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
         self.env = isolated_env(self.root / 'home')

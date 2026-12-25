@@ -7,12 +7,11 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 from v3_sync_test import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +21,7 @@ WITHHELD_SUMMARY = '[summary withheld: the receipt refers to a private or untrus
 
 class MissingReceiptSourceViewTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-missing-receipt-')
+        tmp = ScratchDirectory(prefix='beyin-missing-receipt-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state, home = root / 'vault', root / 'state', root / 'home'
@@ -228,7 +227,7 @@ class UnlistableReceiptsTest(unittest.TestCase):
             sys.path.insert(0, scripts)
             self.addCleanup(lambda: sys.path.remove(scripts))
         self.subject = load_module()
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-unlistable-receipts-')
+        tmp = ScratchDirectory(prefix='beyin-unlistable-receipts-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'

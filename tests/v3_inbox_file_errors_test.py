@@ -4,11 +4,10 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_hygiene as hygiene
@@ -17,7 +16,7 @@ import beyin_v3_triage as triage
 
 class InboxFileErrorsTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-inbox-file-errors-')
+        tmp = ScratchDirectory(prefix='v3-inbox-file-errors-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -94,7 +93,7 @@ class InboxFileErrorsTest(unittest.TestCase):
 class InstalledInboxFileErrorsTest(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'POSIX file permissions required')
     def test_permission_loss_is_partial_in_cli_and_recovers_without_writes(self):
-        with tempfile.TemporaryDirectory(prefix='v3-inbox-file-installed-') as td:
+        with ScratchDirectory(prefix='v3-inbox-file-installed-') as td:
             root = Path(td).resolve()
             vault, state = root / 'vault', root / 'state'
             vault.mkdir()

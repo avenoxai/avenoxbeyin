@@ -5,10 +5,9 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import INSTALLER, ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 SECRET = 'sk-test-canary-0123456789'
 
@@ -135,7 +134,7 @@ class HookLabelTest(unittest.TestCase):
 
 class OtherHooksInstallTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-other-hooks-')
+        tmp = ScratchDirectory(prefix='v3-other-hooks-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'

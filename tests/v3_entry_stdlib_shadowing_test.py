@@ -13,10 +13,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import INSTALLER, ROOT, inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 # Names imported at the top of the entry points, lazily by the runtime (a package for sqlite3),
 # and the __future__ import the CLI starts with.
@@ -56,7 +55,7 @@ raise ModuleNotFoundError('No module named ' + repr(__name__), name=__name__)
 class EntryStdlibShadowingTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='v3-entry-shadow-')
+        cls.tmp = ScratchDirectory(prefix='v3-entry-shadow-')
         cls.root = Path(cls.tmp.name).resolve()
         cls.vault = cls.root / 'Shadow Vault Ölçüm'
         cls.state = cls.root / 'state'
@@ -70,8 +69,7 @@ class EntryStdlibShadowingTest(unittest.TestCase):
                                 BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', BROWSER='true')
         for key in ('PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONSAFEPATH', 'BEYIN_V3_SKIP'):
             cls.env.pop(key, None)
-        installed = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(cls.vault), '--state', str(cls.state)],
-                                   capture_output=True, text=True, encoding='utf-8', cwd=ROOT, env=cls.env, timeout=300)
+        installed = run_installer(cls.vault, cls.state, cls.env, timeout=300, text=True)
         if installed.returncode:
             cls.tmp.cleanup()
             raise AssertionError('install failed: ' + installed.stderr[-2000:])
