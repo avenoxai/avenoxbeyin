@@ -292,6 +292,8 @@ def _prepare_card(content, card, session, now):
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
         live = content[span[0]:span[1]]
+        if card.get("body", "") is None and live[:live.rindex(end)].partition("\n")[2].strip():
+            raise ValueError("card body is null; this session's card keeps its text")
         kept = _edited_card(live[:live.rindex(end)], session, owner, (span[2], revision), newline)
         return content[:span[0]] + card_text + kept + content[span[1]:], owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
