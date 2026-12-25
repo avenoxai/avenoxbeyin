@@ -256,7 +256,9 @@ iki makine aynı satırı değiştirirse görünür bir çakışma, sessizce yan
 çelişkili satırdan iyidir.
 
 Union ile birleşen kartların sırası zamana göre olmayabilir ve iki kart arasındaki boş satır
-tekilleşebilir. `companion-compact` kartları konumlarına değil başlıktaki tarih ve saate
+tekilleşebilir. İki kartta art arda dört satır ya da daha uzun aynı metin varsa union kartları iç içe
+de geçirebilir. `checkpoint` böyle bir kartın üstüne yazmaz: olduğu gibi bırakır, yeni kartı en üste
+ekler. `companion-compact` kartları konumlarına değil başlıktaki tarih ve saate
 göre sıralar, en yenisini korur.
 
 ## Aynı gün iki makinede çalışmak
