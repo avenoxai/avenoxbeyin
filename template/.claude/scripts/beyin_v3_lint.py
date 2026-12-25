@@ -1036,6 +1036,12 @@ def _moc_region(text, body):
     return starts[0], ends[0] + len(MOC_END_MARKER)
 
 
+def is_moc(relative, body):
+    """A map `moc` keeps up to date: it lists the notes of its folder and is no task itself."""
+    return (relative.replace("\\", "/").casefold().rpartition("/")[2] == "moc.md"
+            or (MOC_START_MARKER in body and _moc_region(body, body) is not None))
+
+
 def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
     from types import SimpleNamespace
     from beyin_v3_notes import locked
