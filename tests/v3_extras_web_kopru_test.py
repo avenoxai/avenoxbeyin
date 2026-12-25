@@ -145,7 +145,7 @@ class WebKopruPackTest(unittest.TestCase):
         out = self.base / "BEYIN-OZET.md"
         threads = {
             **{h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nESKI\n" for h in (
-                "## Closed", "## Closed Threads", "## Kapanan", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
+                "## Closed", "## Closed Threads", "## Kapanan", "## Kapanma", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
             "closed first": "# Threads\n\n## Closed Threads\nESKI\n\n## Active Threads\nAKTIF\n",
             # A fence that never closes, or opened on a list line, must not hide the heading and let closed topics out.
             "unclosed fence": "# Threads\n\n## Active Threads\nAKTIF\n```bash\nls\n\n## Closed Threads\nESKI\n",
