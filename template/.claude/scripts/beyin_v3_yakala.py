@@ -2788,7 +2788,6 @@ def via_stdlib(url, info=None):
             self.parts, self.size, self.depth, self.title, self.in_title = [], 0, 0, '', False
             self.row_open = False
             self.pre = 0
-            self.password = False  # a real box, not one in a comment or a script
             # Each open form: `parts` and `size` before it, whether it holds the page, whether it asks who you
             # are, and what was seen since its last button: a field that asks this, a box to write a message in.
             self.forms = []
@@ -2813,7 +2812,7 @@ def via_stdlib(url, info=None):
             form['field'] = form['message'] = False
 
         def form_field(self, field):
-            kind = (field.get('type') or '').lower()
+            kind = (field.get('type') or '').strip().lower()
             if (field.get('name') or '').startswith('__VIEWSTATE'):
                 self.forms[-1]['page'] = True
             elif kind == 'password':
@@ -2825,8 +2824,6 @@ def via_stdlib(url, info=None):
                     self.forms[-1]['field'] = True
 
         def handle_starttag(self, tag, attrs):
-            if tag == 'input' and (dict(attrs).get('type') or '').strip().lower() == 'password':
-                self.password = True
             if tag in _BLOCKS:
                 self.parts.append(_EDGE)
             if tag == 'form':
@@ -2903,9 +2900,6 @@ def via_stdlib(url, info=None):
     parser.feed(html)
     while parser.forms:
         parser.end_form(closed=False)
-    if web_forms and parser.password:
-        parser = Text()  # a login box is no article: read only what stands outside the forms
-        parser.feed(html)
     # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
     # of its own (code, paragraphs) keeps them apart as elsewhere.
     def gap(row):

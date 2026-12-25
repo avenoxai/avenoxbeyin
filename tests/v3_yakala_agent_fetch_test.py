@@ -371,6 +371,10 @@ class TableTextTest(unittest.TestCase):
             text = yakala.via_stdlib('https://kaynak.example/sayfa')  # a login box beside the article
         self.assertIn('Duyuru metni.', text or '')
         self.assertNotIn('Parola', text)
+        with patch.object(yakala, '_fetch_html', return_value=page % (state, body) + '<form>' + login + body.replace('Duyuru', 'Gizlilik')):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')  # its form has no end tag
+        self.assertIn('Duyuru metni.', text or '')
+        self.assertNotIn('Gizlilik', text)
         for unseen in ('<!-- ' + login + ' -->', '<script>var box = \'<input type="password">\';</script>'):
             with patch.object(yakala, '_fetch_html', return_value=page % (state, unseen + body)):
                 self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')
