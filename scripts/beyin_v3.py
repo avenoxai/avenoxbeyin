@@ -889,11 +889,25 @@ def moved_vault_hint(state, vault):
             old = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8")).get("vault")
         except (OSError, ValueError, AttributeError):
             pass
+    stopped = False
+    try:  # an unfinished update, rollback or uninstall accepts only the folder it was working on
+        journal = json.loads((Path(state) / "update-journal.json").read_text(encoding="utf-8")).get("vault")
+        if isinstance(journal, str) and journal != str(vault):
+            old, stopped = journal, True
+    except (OSError, ValueError, AttributeError):
+        pass
     old = old if isinstance(old, str) else None
     vault = Path(vault)
+    if old == str(vault):
+        return None  # the records are bound here: only an older backup names another folder
     lines = ["Beyin'in kayıtları başka bir klasör yoluna bağlı.",
              "Eski yol: " + (old or "okunamadı"), "Yeni yol: " + str(vault)]
     rebind = python_command() + " beyin.py update --rebind-state"
+    if stopped:
+        lines.append("Yarım kalan bir işlem var ve yalnız eski yolda tamamlanabilir. Önce klasöre eski adını ve yerini "
+                     "geri verin, sonra o klasörde çalıştırın: " + python_command() + " beyin.py recover")
+        lines.append("Klasörü bundan sonra yeniden adlandırırsanız yeni klasörde çalıştırın: " + rebind)
+        return "\n".join(lines)
     if old and os.path.lexists(old):
         lines.append("Eski klasör hala duruyor; bu klasör onun kopyası olabilir. Eski klasörde çalışmaya devam edin. "
                      "İkisini de ayrı ayrı kullanmak için: "

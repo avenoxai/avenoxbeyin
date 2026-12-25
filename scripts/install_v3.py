@@ -1248,16 +1248,26 @@ def stop_moved_vault(vault, state):
         installer_command("--vault", vault, "--state", state, "--rebind-state"))
 
 
-def steps_after_rebind(vault, state):
+def steps_after_rebind(vault, state, former=None):
     """What outside the vault still names its old path, with the command that renews each. Their hooks end
-    quietly when the old path is gone, so nothing else would tell the user."""
+    quietly when the old path is gone, so nothing else would tell the user.
+
+    former: the old paths, when an earlier run already moved the binding and stopped before this step;
+    then only a record that still names one of them counts."""
+    def names_old(record):
+        try:
+            text = (state / record).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return False
+        return former is None or any(json.dumps(path, ensure_ascii=ascii)[1:-1] in text
+                                     for path in former for ascii in (True, False))
     python, steps = "py -3" if os.name == "nt" else "python3", []
-    if (state / "kapi-kur.json").is_file():
+    if names_old("kapi-kur.json"):
         steps.append("Kapı eski yolu gösteriyor. Yenilemek için kasa klasöründe: " + python + " beyin.py kapi kur")
-    elif own_bridges(vault, state):
+    elif former is None and not (state / "kapi-kur.json").is_file() and own_bridges(vault, state):
         steps.append("Kendi kurduğun genel köprü eski yolu gösteriyor. Önceki bridge --install komutunu yeni kasa "
                      "klasöründe yinele.")
-    if (state / "yakala.json").is_file():
+    if names_old("yakala.json"):
         steps.append("Yakala eski yolu gösteriyor. Yenilemek için kasa klasöründe: " + python + " beyin.py yakala kur")
     return steps
 
@@ -1386,12 +1396,8 @@ def rebind_index(state, old, vault):
     return backup, unusable
 
 
-def repair_bound_logs(state, vault):
-    """An explicit --rebind-state on an index already bound here: move a bound log that an earlier
-    rebind left on the old path. Only a root that a saved pre-rebind copy of this same index
-    recorded is replaced, so a log of another vault or index is never adopted. Returns the
-    names of the repaired files."""
-    database = state / "memory.sqlite3"
+def former_vaults(state):
+    """{(vault path, index id)} of the copies earlier rebinds of this state saved: the paths it proved."""
     proven = set()
     for backup in state.glob("memory-before-rebind*.sqlite3"):
         try:
@@ -1406,6 +1412,16 @@ def repair_bound_logs(state, vault):
         except sqlite3.DatabaseError:
             continue
         proven.add((values.get("vault_root"), values.get("index_id")))
+    return proven
+
+
+def repair_bound_logs(state, vault):
+    """An explicit --rebind-state on an index already bound here: move a bound log that an earlier
+    rebind left on the old path. Only a root that a saved pre-rebind copy of this same index
+    recorded is replaced, so a log of another vault or index is never adopted. Returns the
+    names of the repaired files."""
+    database = state / "memory.sqlite3"
+    proven = former_vaults(state)
     if not proven or not database.is_file():
         return []
     repaired = []
@@ -2062,6 +2078,9 @@ On an empty local context search, use a configured note-language hint to retry w
             steps.append("move text you added to a managed skill into "
                          ".agents/skills-local/<skill>.md so each listed file is back to its installed "
                          "content, then run the update again")
+        if any(c.startswith("Reinstall conflict") for c in conflicts):
+            steps.append("or run scripts/install_v3.py from the release package with this --vault, --state and "
+                         "--restore-changed: it puts Beyin's own text back and keeps a copy of yours in the state folder")
         if steps:
             message += ". Nothing was changed: " + "; ".join(steps)
         raise ValueError(message)
@@ -2301,12 +2320,15 @@ On an empty local context search, use a configured note-language hint to retry w
         result['restored_deleted'] = sorted(restored)
     if rebound:
         result['rebound'] = rebound
-        steps = steps_after_rebind(vault, state)
+    if rebind_state:
+        # Also when an earlier run moved the binding and was stopped before it came this far.
+        former = [rebind] if rebound else sorted({path for path, _ in former_vaults(state) if path and _gone(path)})
+        steps = steps_after_rebind(vault, state, None if rebound else former)
         if steps:
             result['rebound_next'] = steps
         # The user's `beyin` command still opens the old path. The vault itself is done either way.
         try:
-            launcher_result = user_launcher().renew_bound(vault, rebind)
+            launcher_result = next(filter(None, (user_launcher().renew_bound(vault, path) for path in former)), None)
         except (OSError, ValueError) as exc:
             launcher_result = {'status': 'needs_attention', 'message': str(exc)}
         if launcher_result is not None:

@@ -994,9 +994,9 @@ def _explicit_update(stage, vault, state, manifest, options):
     installed version.
 
     The package's installer does the whole step, with its own refusals, backup and journal."""
+    old, new = current_version(vault), manifest['version']  # before recover: a stopped run said nothing of its steps
     recover(vault, state)
-    old, new = current_version(vault), manifest['version']
-    if version(new) < version(old): raise ValueError('downgrade requires rollback')
+    if version(new) < version(current_version(vault)): raise ValueError('downgrade requires rollback')
     _plan, trust_review = _installation_plan(stage, vault, state, manifest, **options)
     installed = _release_install(stage, vault, state, manifest, **options)
     result = {'status': 'updated', 'from_version': old, 'version': new, 'trust_review_required': bool(trust_review)}

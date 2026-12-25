@@ -4,10 +4,14 @@ What the CLI prints (a command, a file name, a reason) must fit what the other m
 """
 from contextlib import closing
 import importlib.util
+import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env, run_python
@@ -92,6 +96,95 @@ class TogetherTest(unittest.TestCase):
         self.assertIn('kahve.md', self.beyin('context', 'kahve', '--human'))
         doctor = self.beyin('doctor', '--human')
         self.assertIn('Notlar/Teklif.md: kimliği (id) başka bir notta da var', doctor)
+
+    def test_a_copy_made_before_the_first_scan_does_not_take_the_records(self):
+        original, copy = self.vault, self.root / 'Kopya'
+        shutil.copytree(original, copy)
+        self.vault = copy
+        stopped = self.beyin('sync', '--human', code=1)
+        self.assertIn('Eski yol: ' + str(original), stopped)
+        self.vault = original
+        self.beyin('sync')
+        self.assertIn('kahve.md', self.beyin('context', 'kahve', '--human'))
+
+    @unittest.skipIf(sys.platform == 'win32', 'the Windows command is an .exe stub; its lookup is tested in v3_user_launcher_test')
+    def test_a_repeated_rebind_finishes_what_a_stopped_one_left(self):
+        self.beyin('sync')
+        tools = self.root / 'araclar'
+        tools.mkdir()
+        client = tools / ('claude.exe' if sys.platform == 'win32' else 'claude')
+        client.write_text('#!/bin/sh\n', encoding='utf-8')
+        client.chmod(0o755)
+        self.env['PATH'] = str(tools) + os.pathsep + self.env.get('PATH', '')
+        self.beyin('launcher', 'install', '--default', 'claude')
+        home = self.root / 'ev'
+        old, self.vault = self.vault, self.root / 'Yeni Ad'
+        def records():
+            return {path: path.read_bytes() for path in home.rglob('*') if path.is_file() and
+                    (str(old).encode() in path.read_bytes() or json.dumps(str(old)).encode()[1:-1] in path.read_bytes())}
+        before = records()
+        self.assertTrue(before)
+        old.rename(self.vault)
+        package = build_package(self.root / 'paket.zip', VERSION, self.env)
+        self.beyin('update', '--package', package, '--rebind-state')
+        self.assertFalse(records())
+        for path, data in before.items():  # as if the first run had stopped right after the index moved
+            path.write_bytes(data)
+        (self.state / 'kapi-kur.json').write_text(json.dumps({'vault': str(old)}), encoding='utf-8')
+        done = self.beyin('update', '--package', package, '--rebind-state', '--human')
+        self.assertFalse(records())
+        self.assertIn('Kapı eski yolu gösteriyor', done)
+        (self.state / 'kapi-kur.json').write_text(json.dumps({'vault': str(self.vault)}), encoding='utf-8')
+        self.assertNotIn('Kapı eski yolu', self.beyin('update', '--package', package, '--rebind-state', '--human'))
+
+    def test_a_vault_renamed_during_a_stopped_update_is_sent_to_its_old_name(self):
+        self.beyin('sync')
+        old, self.vault = self.vault, self.root / 'Yeni Ad'
+        old.rename(self.vault)
+        journal = json.loads((self.state / 'last-update.json').read_text(encoding='utf-8'))
+        (self.state / 'update-journal.json').write_text(json.dumps(journal), encoding='utf-8')
+        for command in (('sync',), ('recover',), ('rollback',)):
+            shown = self.beyin(*command, '--human', code=1)
+            self.assertIn('Yarım kalan bir işlem var', shown, command)
+            self.assertLess(shown.index(PY + ' beyin.py recover'), shown.index(PY + ' beyin.py update --rebind-state'))
+        self.vault.rename(old)
+        self.vault = old
+        self.beyin('recover')
+        self.beyin('sync')
+
+    def test_every_open_note_that_asks_to_be_hidden_is_named(self):
+        for number in range(6):
+            self.note(f'Notlar/a{number}.md', '---\nprivate: true\n---\nmetin\n')
+        for number in range(6):
+            self.note(f'Notlar/z{number}.md', '---\nvisibilty: private\n---\nmetin\n')
+        shown = self.beyin('sync', '--human')
+        for number in range(6):
+            self.assertIn(f'(Notlar/z{number}.md)', shown)
+        self.assertIn('+6 gizlilik uyarısı daha', shown)
+
+    def test_a_copy_of_a_private_note_is_not_named_to_agents(self):
+        hidden = '---\nvisibility: private\n---\nmetin\n'
+        self.note('Notlar/Terapi (conflicted copy 2026-01-01).md', hidden)
+        self.note('Notlar/Terapi B.md', hidden)
+        self.note('Notlar/Terapi B 2.md', hidden)
+        self.note('Notlar/Terapi C.md', '---\n{"visibility": "private", "title": "\\ud800"}\n---\nmetin\n')
+        self.note('Notlar/Liste (conflicted copy 2026-01-01).md', 'açık\n')
+        self.assertIn('Terapi', self.beyin('sync'))
+        for command in (('context', 'kahve'), ('recap',)):
+            shown = self.beyin(*command)
+            self.assertNotIn('Terapi', shown)
+        self.assertIn('Liste', self.beyin('context', 'kahve'))
+
+    def test_a_card_that_cites_a_private_note_in_another_spelling_is_not_written(self):
+        self.note('Notlar/öz.md', '---\nvisibility: private\n---\nmetin\n')
+        self.beyin('sync')
+        for ref in ('[[öz]]', '[[Notlar/öz|benim]]', 'Notlar/öz.md#baslik', unicodedata.normalize('NFD', 'Notlar/öz.md')):
+            with self.subTest(ref=ref):
+                self.note('istek.json', json.dumps({'receipt': {'event_id': 'e' + str(len(ref)), 'summary': 'Zirkon', 'refs': [ref]},
+                                                    'card': {'title': 'Zirkon', 'body': 'Zirkon'}}))
+                run_python(self.vault / 'beyin.py', ['checkpoint', '--file', self.vault / 'istek.json', '--harness', 'claude'],
+                           self.vault, self.env)
+                self.assertFalse([path for path in self.vault.rglob('Last-Session.md') if 'Zirkon' in path.read_text(encoding='utf-8')])
 
     def test_a_tasks_unreadable_due_date_is_told_in_turkish(self):
         self.note('tasks/fatura.md', '---\nid: fatura\nkind: task\nstatus: active\nowner: ben\ndue_at: yarin\n---\nÖde.\n')

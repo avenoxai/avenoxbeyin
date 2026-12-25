@@ -473,11 +473,15 @@ def privacy_frontmatter_lines(result):
     if not items:
         return []
     lines = []
-    for warning in items[:5]:
+    # A note that asks to be hidden and is open comes first, and every one of them is named: doctor sends
+    # the user here for those names.
+    items.sort(key=lambda w: 'does not keep this note private' not in str(w.get('reason')))
+    shown = max(5, sum('does not keep this note private' in str(w.get('reason')) for w in items))
+    for warning in items[:shown]:
         lines.append('Gizlilik uyarısı (' + plain_text(warning.get('source')) + '): ' +
                      privacy_reason_text(warning.get('reason')) + '.')
-    if len(items) > 5:
-        lines.append('+' + str(len(items) - 5) + ' gizlilik uyarısı daha; ayrıntı için --json.')
+    if len(items) > shown:
+        lines.append('+' + str(len(items) - shown) + ' gizlilik uyarısı daha; ayrıntı için --json.')
     return lines
 
 
@@ -1447,6 +1451,10 @@ def missing_companion_lines(report):
             '. Oturum başlangıcı bu dosyaları yükleyemez; yedekten geri yükleyin ya da yeniden oluşturun.']
 
 
+# What the runtime, recover and rollback say in a vault that was moved or renamed: one way out for all.
+MOVED_VAULT_ERRORS = ('runtime belongs to another vault', 'journal belongs to another vault', 'backup belongs to another vault')
+
+
 def update_conflict_text(message):
     """Turkish view of the installer's refusal: every blocked file and the next step (#995)."""
     outside = 'Managed destination escapes vault: '
@@ -1471,9 +1479,11 @@ def update_conflict_text(message):
              'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
+    if any(not row.endswith(' (kurulum kaydında yok)') for row in rows):
+        lines.append("Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed . '
+                     'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.')
     if any(row.endswith(' (silinmiş)') for row in rows):
-        lines.append('Silinmiş dosyaları geri getirmek için resmi paketin kurucusunu (scripts/install_v3.py) aynı '
-                     '--vault ve --state ile çalıştırın; notlarınıza dokunmaz.')
+        lines.append('Silinmiş dosyalar da aynı komutla geri gelir; notlarınıza dokunmaz.')
     if unmanaged:
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
         if any('.beyin-runtime.json' in row for row in rows):
@@ -1538,7 +1548,7 @@ def human_result(result, command, installed_version=None):
             return update_conflict_text(result['message'])
         result = with_recovery_hint(result)
         message = str(result.get('message', result['error']))
-        if result.get('hint') and (message == 'runtime belongs to another vault' or ' blocked: source sync ' in message):
+        if result.get('hint') and (message in MOVED_VAULT_ERRORS or ' blocked: source sync ' in message):
             return 'İşlem tamamlanamadı.\n' + terminal_text(result['hint'])  # the hint says it all, in Turkish
         return ('Islem tamamlanamadi: ' + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else ''))
     if command == 'learn' and 'pending' in result:
@@ -3344,8 +3354,10 @@ def main(argv=None):
         error = {'error': type(exc).__name__, 'message': str(exc)}
         if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
-        elif state is not None and str(exc) == 'runtime belongs to another vault' and hasattr(cli, 'moved_vault_hint'):
-            error['hint'] = cli.moved_vault_hint(state, vault)
+        elif state is not None and str(exc) in MOVED_VAULT_ERRORS and hasattr(cli, 'moved_vault_hint'):
+            hint = cli.moved_vault_hint(state, vault)
+            if hint:
+                error['hint'] = hint
         elif state is not None and hasattr(cli, 'state_write_refused') and cli.state_write_refused(exc, state):
             error['hint'] = cli.STATE_WRITE_REFUSED_HINT  # update, rollback and the other commands that never reach the CLI
         if human:
