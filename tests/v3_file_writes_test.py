@@ -286,6 +286,53 @@ def hermes_local_context(state, vault, busy):
 
 
 @place()
+def hygiene_settings(state, vault, busy):
+    import beyin_v3_hygiene as module
+    module.save_settings(state, {})
+    busy()
+    module.save_settings(state, {'promotion': True})
+    return state / module.SETTINGS_FILE
+
+
+@place()
+def hygiene_inbox(state, vault, busy):
+    import beyin_v3_hygiene as module
+    module.save_inbox_settings(state, {})
+    busy()
+    module.save_inbox_settings(state, {next(iter(module.INBOX_DEFAULTS)): True})
+    return state / module.INBOX_SETTINGS_FILE
+
+
+@place()
+def hygiene_touch_log(state, vault, busy):
+    import beyin_v3_hygiene as module
+    log = state / 'touch-log.tsv'
+    log.write_text('1\teski/not.md\n' * 20000, encoding='utf-8')
+    busy()
+    module.touch_log(state, vault, {'hook_event_name': 'PostToolUse', 'tool_name': 'Write',
+                                    'tool_input': {'file_path': str(vault / 'Notlar/a.md')}})
+    return log
+
+
+@place()
+def parallel_settings(state, vault, busy):
+    import beyin_v3_parallel as module
+    module.save_settings(state, False)
+    busy()
+    module.save_settings(state, True)
+    return state / module.SETTINGS_FILE
+
+
+@place()
+def parallel_marker(state, vault, busy):
+    import beyin_v3_parallel as module
+    module._write(state / 'marker.json', {'at': 1})
+    busy()
+    module._write(state / 'marker.json', {'at': 2})
+    return state / 'marker.json'
+
+
+@place()
 def project_scopes(state, vault, busy):
     import beyin_v3_projects as module
     module._save_project_scopes(vault, {'a': 1})

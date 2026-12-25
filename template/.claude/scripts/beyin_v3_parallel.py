@@ -16,10 +16,15 @@ import json
 import math
 import os
 from pathlib import Path
-import tempfile
 import time
 import re
 import uuid
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 SETTINGS_FILE = 'parallel-sessions.json'
 MARKERS = 'session-markers'
@@ -58,15 +63,7 @@ def save_settings(state, value):
     path = state / SETTINGS_FILE
     if path.is_symlink():
         raise ValueError(SETTINGS_FILE + ' must be a regular file')
-    fd, temporary = tempfile.mkstemp(prefix='.parallel-sessions-', dir=state)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump({'schema': 1, 'enabled': bool(value)}, out)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(path, (json.dumps({'schema': 1, 'enabled': bool(value)}) + '\n').encode('utf-8'))
     return bool(value)
 
 
@@ -217,7 +214,7 @@ def touch(state, harness, session_id, now=None, vault=None):
         entries = []
         with os.scandir(folder) as listing:
             for entry in listing:
-                temporary = entry.name.startswith('.marker-') and entry.name.endswith('.tmp')
+                temporary = _temporary(entry.name)
                 if entry.name == name or not (entry.name.endswith('.json') or temporary) or entry.is_symlink():
                     continue
                 try:
@@ -240,7 +237,7 @@ def touch(state, harness, session_id, now=None, vault=None):
         fresh = []
         active_local_sessions = set()
         for modified, entry in entries[:MAX_MARKERS - 1]:
-            if entry.name.startswith('.marker-') and entry.name.endswith('.tmp'):
+            if _temporary(entry.name):
                 continue
             if now - modified > ACTIVE_SECONDS:
                 break  # sorted newest first; last_at never trails the file time
@@ -305,28 +302,19 @@ def touch(state, harness, session_id, now=None, vault=None):
         return ''
 
 
+def _temporary(name):
+    """What a killed write left: write_file's name, or the one of an older release."""
+    return re.fullmatch(r'\.beyin-[0-9a-f]{8}|\.marker-.*\.tmp', name) is not None
+
+
 def _write(path, value):
-    temporary = None
     try:
         if path.is_symlink():
             return False
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, prefix='.marker-',
-                                         suffix='.tmp', delete=False) as handle:
-            temporary = handle.name
-            json.dump(value, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        temporary = None
+        write_file(path, json.dumps(value).encode('utf-8'))
         return True
     except OSError:
-        return False  # e.g. a Windows sharing violation while another session reads it
-    finally:
-        if temporary:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+        return False
 
 
 def end(state, harness, session_id, vault=None):
