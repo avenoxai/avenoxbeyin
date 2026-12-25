@@ -46,18 +46,20 @@ CHECKPOINT_CARD_START = re.compile(
     r'## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · [^\r\n]+ · ([a-zA-Z0-9_-]{1,8}) '
     r'<!-- beyin-checkpoint:([0-9a-f]{64}):[0-9a-f]{64} -->')
 CHECKPOINT_CARD_END = re.compile(r'<!-- /beyin-checkpoint:([0-9a-f]{64}) -->')
-# Month names for dates written out as `12 Ekim 2026` or `12 October 2026`. A day range such
-# as `4→5 Ekim 2026` or `26–27 Eylül 2026` dates the entry by its last day.
+# Month names for dates written out as `12 Ekim 2026` or `12 October 2026`; `12.10.2026` is
+# the same day. A day range such as `4→5 Ekim 2026` or `26-27.09.2026` dates the entry by its last day.
 MONTHS = {name: number for number, names in enumerate((
     ('ocak', 'january'), ('şubat', 'subat', 'february'), ('mart', 'march'), ('nisan', 'april'),
     ('mayıs', 'mayis', 'may'), ('haziran', 'june'), ('temmuz', 'july'), ('ağustos', 'agustos', 'august'),
     ('eylül', 'eylul', 'september'), ('ekim', 'october'), ('kasım', 'kasim', 'november'),
     ('aralık', 'aralik', 'december')), 1) for name in names}
+# A version number is no date: `9.1.2141`, `1.2.2026.5` and `3.1.12.2026` stay undated.
+_DOTTED = r'(?<!\d\.\d)(?<!\d\.\d\d)\.(?=\d{1,2}\.(?:19|20)\d\d(?!\.?\d))'
 _DATE = (r'(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])'
-         r'|(?:\d{1,2}[ \t]*[-–→][ \t]*)?(\d{1,2})[ \t]+('
-         + '|'.join(sorted(MONTHS, key=len, reverse=True)) + r')[ \t]+(\d{4}))(?!\d)')
+         r'|(?:\d{1,2}[ \t]*[-–→][ \t]*)?(\d{1,2})(?:[ \t]+(?!\d)|' + _DOTTED + r')('
+         + '|'.join(sorted(MONTHS, key=len, reverse=True)) + r'|0?[1-9]|1[0-2])(?:(?<!\d)[ \t]+|(?<=\d)\.)(\d{4}))(?!\d)')
 DATE = re.compile(r'(?<!\d)' + _DATE, re.IGNORECASE)
-CLOCK = re.compile(r'(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)')
+CLOCK = re.compile(r'(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\.?\d)')
 ITEM = re.compile(r'(?:[-*+]|\d{1,3}[.)])[ \t]')
 LEADING = re.compile(r'(?:(?:[-*+>]|\d{1,3}[.)])[ \t]+)?[*_`\[(]*' + _DATE, re.IGNORECASE)
 # The same section names the context extractor already treats as history.
@@ -453,7 +455,7 @@ def _iso(match):
         if not match[1]:
             return datetime.strptime(match[0], '%Y-%m-%d').strftime('%Y-%m-%d')
         month = match[2].replace('İ', 'i').lower()
-        return datetime(int(match[3]), MONTHS[month], int(match[1])).strftime('%Y-%m-%d')
+        return datetime(int(match[3]), MONTHS.get(month) or int(month), int(match[1])).strftime('%Y-%m-%d')
     except (KeyError, ValueError):
         return None
 
@@ -463,7 +465,8 @@ def stamp(line, heading=False):
 
     The date (ISO, or written out as in MONTHS) must be among the first 48 characters and,
     outside headings, before any colon: `**Status:** active, 2026-10-01` is a field,
-    `2026-09-24 14:05: ...` and `12 Ekim 2026: ...` are entries.
+    `2026-09-24 14:05: ...` and `12 Ekim 2026: ...` are entries. A dotted date also opens the
+    line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update.
     """
     text = unicodedata.normalize('NFC', line.strip())
     date = DATE.search(text, 0, 48)
@@ -471,7 +474,7 @@ def stamp(line, heading=False):
     if not iso:
         return None
     colon = text.find(':')
-    if not heading and 0 <= colon < date.start():
+    if not heading and (0 <= colon < date.start() or '.' in date[0] and not LEADING.match(text)):
         return None
     clock = CLOCK.search(text, date.end(), date.end() + 12)
     return iso, (clock[1].zfill(2) + ':' + clock[2]) if clock else ''

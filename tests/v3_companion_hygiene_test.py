@@ -1056,6 +1056,26 @@ class CompactionPlanTest(unittest.TestCase):
         for undated in ('## 2026-02-31: x', '## 31 Şubat 2026: x', '**Durum:** 12 Ekim 2026', '## Kasım planı 2026', '## 12 Ekimde 2026'):
             self.assertIsNone(compact_module.stamp(undated, heading=undated.startswith('#')), undated)
 
+    def test_dotted_dates_are_entries_too(self):
+        text = ('# Son oturum\n\n## 12.10.2026 (gece): EN_YENİ\nkarar\n\n'
+                '## 11.10.2026 21:00 · ev\nKART ' + FILLER * 3 + '\n\n'
+                '## 26-27.09.2026: ARALIK ' + FILLER * 3 + '\n\n'
+                '## 3.10.2025: ESKİ ' + FILLER * 3 + '\n')
+        result = self.plan(text, 'Last-Session.md', 200)
+        self.assertEqual(result['moved_entries'], 3)
+        self.assertIn('EN_YENİ', result['live'])
+        for old in ('KART', 'ARALIK', 'ESKİ'):
+            self.assertNotIn(old, result['live'])
+        self.assertEqual(compact_module.stamp('- 09.05.2026 14:05 not'), ('2026-05-09', '14:05'))
+        self.assertEqual(compact_module.stamp('**5.10.2026** not'), ('2026-10-05', ''))
+        self.assertEqual(compact_module.stamp('## 20.12.2026 - 22.12.2026', heading=True), ('2026-12-20', ''))
+        self.assertEqual(compact_module.stamp('### 1.2026-12-20 x', heading=True), ('2026-12-20', ''))
+        for fact in ('- Ada 14.03.2021 doğumlu', '- [ ] 15.10.2026 beyannamesi verilmedi', '- vim 9.1.2141 kurulu'):
+            self.assertIsNone(compact_module.stamp(fact), fact)
+        for undated in ('31.02.2026', '12.13.2026', '1.12.10.2026', '192.168.10.2026', '12.10.20261',
+                        '9.1.2141', '1.2.2026.5', '12.10 2026', '12.Ekim.2026', '12 10 2026', '25.12'):
+            self.assertIsNone(compact_module.stamp('## ' + undated + ': x', heading=True), undated)
+
     def test_thread_fields_with_dates_code_fences_and_crlf_stay(self):
         text = ('# Threads\r\n## Active Threads\r\n### Thread: A\r\n**Status:** waiting, 2026-10-01\r\n'
                 'Next action: 2026-09-30 tarihine kadar karar.\r\n- 2026-09-24 A_YENİ\r\n- 2026-09-10 A_ESKİ ' + FILLER * 3 + '\r\n'

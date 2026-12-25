@@ -26,6 +26,7 @@ CUE_WINDOW_DAYS = 7
 COMPANION_RULES = ('Kurallar.md', 'Core.md', 'Soul.md')
 PROJECT_RULES = ('Kurallar.md', '.rules.md', 'rules.md')  # the names project_rule_record reads
 MAX_CUE_BYTES = 65536
+TRANSCRIPT_TAIL = 262144  # bytes; each row names the entrypoint, so the newest whole row is enough
 _FILE = re.compile(r'([a-z]+)-([0-9a-f]{24})\.json')
 # Matched on sensitive_fold text (Turkish letters folded to ASCII, lower case), as feedback_hint does.
 # Narrow on purpose: on one real user's typed messages, broad words (artik, asla, always, never,
@@ -95,13 +96,40 @@ def rule_signature(vault):
     return hashlib.sha256(json.dumps(sorted(signature)).encode()).hexdigest()
 
 
+def _remote_control(payload):
+    """True when a person types through Claude Code's Remote Control (phone or claude.ai). Its environment
+    reads like `claude -p` (`sdk-cli`, attended=0) and an inner `claude -p` inherits the rest; the entrypoint
+    on the transcript's newest rows tells them apart. No message is kept."""
+    path = payload.get('transcript_path')
+    if not isinstance(path, str) or not path.endswith('.jsonl') or path.startswith(('\\\\', '//')):
+        return False
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        with open(path, 'rb') as handle:
+            start = max(0, handle.seek(0, os.SEEK_END) - TRANSCRIPT_TAIL)
+            handle.seek(start)
+            tail = handle.read(TRANSCRIPT_TAIL)
+    except (OSError, ValueError):
+        return False
+    for line in reversed((tail.partition(b'\n')[2] if start else tail).splitlines()):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict) and isinstance(row.get('entrypoint'), str):
+            return row['entrypoint'] == 'remote-control'
+    return False
+
+
 def _automated(harness, payload):
     """Turns the chat-trace pilot (human_turn) already names as automated, without its stricter allow list."""
     if harness == 'codex':
         return payload.get('originator') == 'codex_exec'
     if harness == 'claude':
-        return (os.environ.get('CLAUDE_CODE_ENTRYPOINT', '') == 'sdk-cli'
-                or os.environ.get('CLAUDE_CODE_SESSION_ATTENDED', '').lower() in ('0', 'false'))
+        return ((os.environ.get('CLAUDE_CODE_ENTRYPOINT', '') == 'sdk-cli'
+                 or os.environ.get('CLAUDE_CODE_SESSION_ATTENDED', '').lower() in ('0', 'false'))
+                and not _remote_control(payload))
     return False
 
 
@@ -127,7 +155,7 @@ def record_prompt(vault, state, harness, payload, opt_out_only=False):
         return  # delegated, synthetic or no-memory turns are not the person's words
     prompt = prompt_text(payload)
     opt_out = has_opt_out(prompt)
-    if not opt_out and (opt_out_only or _automated(harness, payload) or not has_cue(prompt)):
+    if not opt_out and (opt_out_only or not has_cue(prompt) or _automated(harness, payload)):
         return  # an unattended turn is no correction, but its opt-out still holds
     folder = Path(state) / FOLDER
     name = f'{harness}-{session_hash(raw)}'

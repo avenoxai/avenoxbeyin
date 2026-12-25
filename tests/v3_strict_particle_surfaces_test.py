@@ -48,6 +48,21 @@ class StrictParticlesTest(unittest.TestCase):
         self.assertIn("yeni", _particle_stripped_tokens("yenisi"))
         self.assertIn("kuvars", _particle_stripped_tokens("yeni çok da kuvars"))
 
+    def add(self, **notes):
+        for ident, text in notes.items():
+            (self.vault / f"knowledge/{ident}.md").write_text(text, encoding="utf-8")
+            self.store.ingest({"id": ident, "source": f"knowledge/{ident}.md", "text": text, "facts": {}, "kind": "note",
+                               "status": "active", "visibility": "internal", "updated_at": "2026-10-11T10:00:00Z"})
+
+    def test_a_name_ending_after_an_apostrophe_is_no_shared_word(self):
+        self.add(aile="Ayşe'nin randevusu salı günü. Annemi de ara.", otel="A'la Otel, Bursa.", kdv="KDV beyanı ayın 28'inde.")
+        for name in ("Mustafa'nın", "Mustafa’nın"):
+            self.assertEqual(self.ids(name + " randevusu"), [])
+        for query, found in (("Ayşe'nin randevusu", "aile"), ("Ayşe'yi", "aile"), ("KDV'yi", "kdv"), ("A'la Otel", "otel")):
+            with self.subTest(query):
+                self.assertEqual(self.ids(query), [found])
+        self.assertEqual(runtime.query_term_coverage("Ayşe'yi", [{"text": "Ayşe aradı."}]), (["ayse"], []))
+
     def test_topic_words_still_find_the_note(self):
         self.assertEqual(self.ids("kuvars gözlemevi"), ["target"])
         self.assertEqual(self.ids("yeni kuvars gözlemevi da"), ["target"])

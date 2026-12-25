@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import time
+import unicodedata
 
 from beyin_v3_hygiene import (
     fold,
@@ -716,7 +717,7 @@ def _thread_topics(text):
 
 
 def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
-    """Read-only freshness hints from newest valid ISO mentions, not verified updates.
+    """Read-only freshness hints from newest valid dates (`2026-12-25`, `25 Aralık 2026`, `25.12.2026`), not verified updates.
 
     Dates inside fences are ignored. No mtime fallback or status inference; a future
     mention has age zero, and an undated topic remains age None.
@@ -744,11 +745,12 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
             return dict(report, status='unavailable', reason='excluded_or_unreadable_source')
     except (OSError, ValueError):
         return dict(report, status='unavailable', reason='unreadable_source')
+    from beyin_v3_compact import DATE, _iso
     for title, body in _thread_topics(text):
         dates = []
-        for match in re.finditer(r'(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)', body):
-            value = match[0]
-            timestamp = _parse_timestamp(value)
+        for match in DATE.finditer(unicodedata.normalize('NFC', body)):
+            value = _iso(match)
+            timestamp = _parse_timestamp(value) if value else None
             if timestamp is not None:
                 dates.append((value, timestamp))
         latest, stamp = max(dates) if dates else (None, None)

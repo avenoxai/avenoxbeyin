@@ -1392,6 +1392,47 @@ def _case_roots(query):
     return found
 
 
+# A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
+# adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
+_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+
+
+# Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
+# as is every -ması/-mesi (olması, gelmesi, elması): their "root" would find kuruş, yarış, olmasın and elmas.
+_NOT_ROOTS_IN_S = frozenset(("kurus", "yaris", "karis", "kendis", "biris", "baskas"))
+
+
+def _s_roots(query):
+    """{stem: (second stem, spelled root)}: adresi -> {"adre": ("adres", "adres")}, adres -> {"adres": ("adre", "adres")}."""
+    text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
+    found = {}
+    for match in _ROOT_IN_S.finditer(text):
+        root = _fold(match[1])
+        if match[1][-1] == "s" and (root in _NOT_ROOTS_IN_S or root.endswith(("mas", "mes"))):
+            continue
+        stem, possessive = _stem(root + _fold(match[2])), _stem(root + "i")
+        if possessive != root and stem in (root, possessive) and root != "konus":  # konu+su, not konuş+u
+            found[stem] = (possessive if stem == root else root), match[1]
+    return found
+
+
+# A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
+# where the text spells the whole number.
+# A year is not grouped; 2000 may also be a price.
+_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+
+
+def _grouped_numbers(query):
+    """{number: (last group, grouped spelling)}: 18500 -> {"18500": ("500", "18.500")}."""
+    return {number: (number[-3:], f"{int(number):,}".replace(",", "."))
+            for number in _PLAIN_NUMBER.findall(str(query))}
+
+
+def _question_roots(query):
+    """Every kind of second stem; a word that has two keeps the one of _case_roots."""
+    return {**_grouped_numbers(query), **_s_roots(query), **_case_roots(query)}
+
+
 # A hyphenated name (#430) keeps its parts and also counts once as the joined word, so
 # claude-mem meets claudemem and e-posta meets eposta. NFKD has turned the other hyphen
 # forms into these two. All-digit compounds stay parts: a date or range is not a name, and
@@ -1814,6 +1855,14 @@ def _link_topic(query, terms=frozenset()):
 _ATTACHED_CASE = re.compile(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
 
 
+_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+
+
+def drop_name_endings(folded):
+    """A folded prompt without the case ending of "Mustafa'nın": "nin" would match any other name's."""
+    return _LONG_NAME_CASE.sub(" ", folded)
+
+
 def _explicit_query_tokens(query):
     """Do not count an attached case ending as a second word, even for min_shared.
 
@@ -1892,7 +1941,7 @@ def query_term_coverage(query, records):
     This is lexical coverage only: a synonym, a clipped tail or a scope filter also leaves a
     word unmatched.
     """
-    covered = set()
+    covered, texts = set(), []
     for record in records:
         pieces = [_delivered_text(record.get(key, ''))
                   for key in ('text', 'title', 'facts', 'aliases', 'project')]
@@ -1902,15 +1951,27 @@ def query_term_coverage(query, records):
             stem = Path(source).stem.strip()
             if stem:
                 pieces.append(stem)
-        covered.update(_tokens(' '.join(pieces)))
+        texts.append(' '.join(pieces))
+        covered.update(_tokens(texts[-1]))
+
+    folded = _fold(query or '')
+    endings = _tokens(folded) - _tokens(drop_name_endings(folded))
 
     def is_term(stem):
-        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS and _strict_terms({stem})
+        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS | endings and _strict_terms({stem})
 
     # Repeated host/path words on unrelated links must not satisfy a topical question.
     prose, _ = _link_topic(query or '')
     text = _fold(strip_query_fillers(prose))
-    cases = {stem: second for stem, (second, _spelled) in _case_roots(prose).items()}
+    # As in retrieval, a second stem counts only where the delivered text writes the question's own word.
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
+        cases = {}  # a core without the passage search tries no second stem
+    else:
+        delivered = '\n'.join(texts)
+        cases = {stem: second for stem, (second, test) in
+                 second_stems(prose, _question_roots(prose).keys(), frozenset()).items() if test(delivered)}
     spans = list(_compound_spans(text))
     terms, unmatched, seen, at = [], [], set(), 0
     for match in re.finditer(r'[a-z0-9]+', text):

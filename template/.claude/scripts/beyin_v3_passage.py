@@ -71,8 +71,8 @@ except ImportError:  # The same for a core that reads every question word as a t
     empty_question = asks_about_topic
 
 try:
-    from beyin_v3 import _case_roots
-except ImportError:  # The same for a core without the second stem of sitesini.
+    from beyin_v3 import _question_roots as _case_roots
+except ImportError:  # The same for a core without the second stems of sitesini and adresi.
     def _case_roots(query):
         return {}
 
@@ -86,6 +86,12 @@ try:
 except ImportError:  # The same for a core that searches the blank form.
     def blank_person_form(record):
         return False
+
+try:
+    from beyin_v3 import drop_name_endings
+except ImportError:  # The same for a core that reads the ending of Mustafa'nın as a word.
+    def drop_name_endings(folded):
+        return folded
 
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
@@ -157,7 +163,8 @@ _STRICT_PARTICLE_SURFACES = frozenset((
 
 def _particle_stripped_tokens(query):
     """_tokens(query) without the particle surfaces (removed before stemming; punctuation is kept)."""
-    return _tokens(re.sub(r"[a-z0-9]+", lambda m: " " if m.group() in _STRICT_PARTICLE_SURFACES else m.group(), _fold(query)))
+    return _tokens(re.sub(r"[a-z0-9]+", lambda m: " " if m.group() in _STRICT_PARTICLE_SURFACES else m.group(),
+                          drop_name_endings(_fold(query))))
 
 
 # Hyphenated identifiers (D-68, ADR-0007, CVE-2026-109619): the letters (one character is enough) and
@@ -371,7 +378,10 @@ def second_stems(query, terms, ignored):
             ending = (_TOPIC_POSSESSIVE if _fold(root) == "konu" else _POSSESSIVE) + r"(?!\w)"
 
         def pattern(text):
-            return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))) + ending)
+            words = "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text)))
+            if text[-1:].isdigit():  # 18.500 and 18.500,00, not 118.500 or 18.500.000
+                return re.compile(r"(?<![\w.,])" + words + r"(?!\d|\.\d|,\d{3})")
+            return re.compile(r"(?<!\w)" + words + ending)
 
         exact, folded = pattern(root.translate(_UNMARKED)), pattern(_fold(root))
 
