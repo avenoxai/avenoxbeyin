@@ -884,7 +884,7 @@ DAMAGED_REPAIRS = {
     'v2-migration.json': ('Dosyayı state klasörünün yedeğinden geri yükleyin; düzelene kadar güncelleme durur ve daily '
                           'oturum özeti görünümleri olduğu gibi kalır, kayıt ve arama çalışır. Yedek yoksa ve kasa '
                           "V2'den geçmediyse dosyayı state klasöründen başka bir yere taşımak yeterlidir."),
-    'memory.sqlite3': 'Arama dizini bozuk, notlarınız sağlam. Dizini notlarınızdan yeniden kurmak için: beyin.py sync',
+    'memory.sqlite3': 'Arama dizini bozuk, notlarınız sağlam. Dizini notlarınızdan yeniden kurmak için: beyin.py sync --full',
 }
 def python_command():
     """What a person types before beyin.py on this system."""
@@ -1186,7 +1186,7 @@ def doctor_state_json(path, damaged):
 
 def damaged_index(state):
     """True when SQLite itself finds memory.sqlite3 damaged. Only called after a DatabaseError, so
-    a healthy index never pays for the check; a busy or locked one is not reported as damaged."""
+    a healthy index never pays for the check (sync --full does); a busy or locked one is not reported as damaged."""
     database = Path(state) / 'memory.sqlite3'
     try:
         if database.is_symlink() or not database.is_file():
@@ -1203,14 +1203,41 @@ def damaged_index(state):
         return False
 
 
-def set_index_aside(state):
-    """Give a damaged index another name, so that the sync somebody asked for builds a new one from the notes."""
+def set_index_aside(state, vault):
+    """Give a damaged index another name, so that the sync somebody asked for builds a new one from the notes.
+
+    Returns that name, or None when another sync was faster. The index alone remembers which folders an
+    unreadable exclusion list kept out, so it stays until that list is readable again."""
     _ensure_scripts_path()
     from beyin_v3_files import replace_file
-    for suffix in ('-journal', '-wal', '-shm', ''):  # the index last: a new one must never meet an old journal
-        path = Path(state) / ('memory.sqlite3' + suffix)
-        if path.exists():
-            replace_file(path, path.with_name('memory.sqlite3.bozuk' + suffix))
+    from beyin_v3_index import exclusions
+    state = Path(state)
+    report = exclusions(state, vault)[1] or {}
+    if report.get("error"):
+        raise ValueError("Arama dizini bozuk, dışarıda tuttuğunuz klasörlerin listesi de okunamıyor (" + str(report["error"]) +
+                         "). O klasörler aramaya karışmasın diye dizin yeniden kurulmadı. Kayıt klasöründeki index.json ya da "
+                         "index-root.json dosyasını düzeltin, sonra: beyin.py sync --full")
+    try:
+        owner = json.loads((state / "last-update.json").read_text(encoding="utf-8-sig")).get("vault")
+        if isinstance(owner, str) and not (owner == str(vault) or Path(owner).samefile(vault)):
+            raise OSError("runtime belongs to another vault")
+    except (ValueError, AttributeError, FileNotFoundError):
+        pass
+    lock = sqlite3.connect(state / "update-lock.sqlite3", timeout=30)
+    try:
+        lock.execute("BEGIN IMMEDIATE")  # an update holds the same lock
+        if not damaged_index(state):
+            return None
+        name, number = "memory.sqlite3.bozuk", 1
+        while (state / name).exists():
+            number += 1
+            name = "memory.sqlite3.bozuk-" + str(number)
+        for suffix in ("-journal", "-wal", "-shm", ""):  # the index last: a new one must never meet an old journal
+            if (state / ("memory.sqlite3" + suffix)).exists():
+                replace_file(state / ("memory.sqlite3" + suffix), state / (name + suffix))
+        return name
+    finally:
+        lock.close()
 
 
 def _at_or_around(path, root):
@@ -4520,6 +4547,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = (chat_trace.settings(state) if args.action == 'status' else
                           chat_trace.configure(state, args.action == 'on'))
         elif args.command in ("sync", "recover-views"):
+            if getattr(args, "full", False) and damaged_index(state):  # damage that a plain sync never reads
+                raise sqlite3.DatabaseError("database disk image is malformed")
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
             # Doctor sends queued hook events here; with auto sync off no worker takes the leftovers.
@@ -5289,12 +5318,15 @@ def main(argv=None, return_result=False, outside_check=True):
     except Exception as exc:
         if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
             try:
-                set_index_aside(state)
-            except OSError:
-                pass  # another program holds it: the error below names the file and the way out
+                aside = set_index_aside(state, vault)
+            except ValueError as refused:
+                exc = refused
+            except (OSError, sqlite3.Error):
+                pass  # another program holds it, or it is another vault's: the error below names the file
             else:
                 result, code = main(argv, return_result=True, outside_check=outside_check)
-                result["index_rebuilt"] = "memory.sqlite3.bozuk"
+                if aside:
+                    result["index_rebuilt"] = aside
                 if return_result:
                     return result, code
                 print(json.dumps(result, ensure_ascii=True, indent=2))

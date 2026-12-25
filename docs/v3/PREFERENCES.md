@@ -438,7 +438,7 @@ Yaş notun `created` tarihinden, yoksa dosya zamanından alınır; klonlama ve e
 | `python3 beyin.py scheduled-check` | `sync`, sonra `doctor` çalıştırır |
 | `python3 beyin.py scheduled-check --notify` | Sonuç değişince masaüstü bildirimi de gösterir |
 
-Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz. `sync` olağan eşitlemesini yapar, bozuk bir arama dizinini de notlardan yeniden kurar; başka sorunu onarmaz.
+Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz. `sync` olağan eşitlemesini yapar, okuyamadığı bozuk bir arama dizinini de notlardan yeniden kurar; başka sorunu onarmaz.
 
 | Çıkış kodu | Anlamı |
 |---|---|

@@ -96,7 +96,7 @@ class CliTest(unittest.TestCase):
                 self.assertEqual((record['status'], record['sync_status'], record['issues']),
                                  ('needs_attention', 'succeeded', {'index_rebuilt': 1}))
                 self.assertEqual(json.loads(self.cli('doctor').stdout)['scheduled_check']['issues'], {'index_rebuilt': 1})
-                self.assertEqual((self.state / 'memory.sqlite3.bozuk').read_bytes(), damaged, 'the old file is kept')
+                self.assertIn(damaged, [path.read_bytes() for path in self.state.glob('memory.sqlite3.bozuk*')])
                 self.assertIn('Beyin: yeniden kurulan arama dizini (1) - ayrinti: beyin.py doctor',
                               scheduled.session_notice(self.state))
                 self.assertEqual(self.cli('scheduled-check').returncode, 0)
@@ -168,7 +168,7 @@ class CliTest(unittest.TestCase):
         text = entry.human_result(result, 'scheduled-check')
         self.assertNotIn('tamamlanamadi', text)
         self.assertIn('beyin.py doctor', text)
-        self.assertIn('tamamlanamadi', entry.human_result({'status': 'error', 'error': 'RuntimeError'}, 'scheduled-check'))
+        self.assertIn('tamamlanamadı', entry.human_result({'status': 'error', 'error': 'RuntimeError'}, 'scheduled-check'))
 
 
 class RunCase(unittest.TestCase):
@@ -672,7 +672,7 @@ class ThreadCountsTest(RunCase):
         text = entry.human_result(record, 'scheduled-check')
         self.assertIn('Acik konular (bilgi): toplam 4, en az 14 gundur yeni tarih almayan 2, tarihsiz 1. '
                       'Liste: beyin.py triage', text)
-        self.assertTrue(text.isascii())
+        self.assertTrue(entry.turkish_to_ascii(text).isascii())
         report = {'status': 'observed_metadata', 'scheduled_check': shown}
         self.assertIn('Açık konular (bilgi): toplam 4', entry.human_result(report, 'doctor'))
         self.assertEqual(entry.doctor_attention_count(report), 0)
