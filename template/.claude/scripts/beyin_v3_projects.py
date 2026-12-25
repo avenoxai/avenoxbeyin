@@ -535,7 +535,6 @@ def resolve_active_project(vault, cwd):
 def _project_rule_triggers(store, query):
     """Read opted-in triggers only from current, agent-visible Markdown rule records."""
     from beyin_v3 import _status_allowed
-    from beyin_v3_recap import source_filter
     allowed = None
     superseded = None
     with store._connect() as db:
@@ -558,6 +557,7 @@ def _project_rule_triggers(store, query):
         ):
             continue
         if allowed is None:
+            from beyin_v3_recap import source_filter  # only a vault with rule triggers needs it
             allowed = source_filter(store.vault_root, store.state_dir)
         if allowed(source):
             if superseded is None:
