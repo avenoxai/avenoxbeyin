@@ -2094,8 +2094,9 @@ def _task_line(record, store=None):
             from beyin_v3_preferences import read
             if read(store.vault_root)['secret_filter']:
                 from beyin_v3_secrets import redact
+                redact('', store.state_dir)  # a damaged secret-patterns.txt raises here, not in the opening
         except (ImportError, OSError, ValueError):
-            record = {'due_at': record.get('due_at')}
+            redact, record = None, {'due_at': record.get('due_at')}
 
     def field(name, limit):
         value = record.get(name)
@@ -2107,7 +2108,7 @@ def _task_line(record, store=None):
         return value if len(value) <= limit else value[:limit - 1] + '…'
 
     title, action = field('title', 160), field('next_action', 200)
-    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].strip('# \t\r'):
+    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].lstrip('# \t').rstrip():
         title = ''  # the body opens with it
     due = re.match(r'\d{4}-\d{2}-\d{2}', str(record.get('due_at')))
     parts = (title, due and 'due ' + due[0], action and 'next: ' + action)
