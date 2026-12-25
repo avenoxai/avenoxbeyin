@@ -108,6 +108,37 @@ class PromptSignatureTest(unittest.TestCase):
         self.assertEqual(sorted(read), ['second', 'target'])
         self.assertSameAsFull(result)
 
+    def opening(self, **options):
+        """The notes an opening shows and the notes that were read for it."""
+        read, original = [], Path.read_bytes
+
+        def counted(path):
+            if path.suffix == '.md':
+                read.append(path.stem)
+            return original(path)
+        with patch.object(Path, 'read_bytes', counted):
+            result = self.store.snapshot_context(limit=2, **options)
+        return result, read
+
+    def test_an_opening_reads_only_what_it_delivers(self):
+        result, read = self.opening()
+        self.assertEqual(len(result['records']), 2)
+        self.assertEqual(sorted(read), sorted(self.ids(result)))
+        with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
+            full, everything = self.opening()
+        self.assertEqual(len(everything), 14)
+        self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(full, sort_keys=True))
+
+    def test_an_opening_shows_no_note_that_changed_or_became_private(self):
+        shown = sorted(self.ids(self.opening()[0]))
+        first, second = (self.vault / f'{id}.md' for id in shown)
+        self.rewrite(first, 'visibility: internal', 'visibility: private ')
+        second.unlink()
+        result, _read = self.opening()
+        self.assertEqual(len(result['records']), 2)
+        self.assertFalse(self.ids(result) & set(shown))
+        self.assertEqual(result['stale_count'], 2)
+
     def test_rewrite_with_same_size_and_times_is_not_delivered(self):
         self.rewrite(self.note, 'mercek', 'filtre')
         result, _read = self.search()

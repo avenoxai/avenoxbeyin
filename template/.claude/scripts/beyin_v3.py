@@ -2891,10 +2891,21 @@ class MemoryStore:
 
         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
         those but their id, the hash of the path: every session would open with the same few old ones.
+
+        Every opening asks this, so like the prompt search it reads from disk only what it delivers.
+        If one of those changed since the last sync, it reads every note, as an unsigned index does.
         """
-        return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                              limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
-                              today=today)
+        records, unchanged = self._signed_records()
+        superseded = self._superseded_ids(records)
+        for trusted in (unchanged, None):
+            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
+            result = self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
+                                    limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
+                                    today=today, _verified=(eligible, stale_count, superseded))
+            delivered = {record["id"] for record in result["records"]}
+            if trusted is None or len(self._eligible(
+                    audience, project, records=[r for r in records if r["id"] in delivered])[0]) == len(delivered):
+                return result
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
