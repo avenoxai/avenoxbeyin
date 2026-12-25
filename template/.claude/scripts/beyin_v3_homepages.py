@@ -117,6 +117,39 @@ def _same(left, right):
     return _json(left) == _json(right)
 
 
+def _header(text, body, wanted):
+    """The front matter that holds `wanted`. In a YAML one only the changed lines move, so the
+    person's comments, quotes and order stay; what that cannot express is written whole, as JSON."""
+    newline = '\r\n' if '\r\n' in text else '\n'
+    current = parse(text)[0]
+    lines = text[:len(text) - len(body)].splitlines(keepends=True)
+    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
+    changed = [key for key in wanted if key not in current or not _same(current[key], wanted[key])]
+    for key in changed if end else ():
+        if key not in current:
+            lines.insert(end, key + ': ' + json.dumps(wanted[key], ensure_ascii=False) + newline)
+            end += 1
+        elif key == 'facts':
+            start = next((i for i, line in enumerate(lines) if line.startswith('facts:')), end)
+            for index in range(start + 1, end):
+                name, colon, old = lines[index].partition(':')
+                if not name.startswith(' '):
+                    break
+                fact = name.strip()
+                if fact in wanted[key] and not _same(current[key].get(fact), wanted[key][fact]):
+                    quoted = re.match(r'[ \t]*(?:"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\')', old)
+                    comment = re.compile(r'[ \t]#').search(old, quoted.end() if quoted else 0)
+                    kept = old[len(old[:comment.start()].rstrip()):] if comment else newline
+                    lines[index] = name + colon + ' ' + json.dumps(wanted[key][fact], ensure_ascii=False) + kept
+    header = ''.join(lines)
+    try:
+        if changed and end and _same(parse(header + body)[0], wanted) and parse(header + body)[1] == body:
+            return header
+    except ValueError:
+        pass
+    return ('\ufeff' if text.startswith('\ufeff') else '') + render(wanted, '').replace('\n', newline)
+
+
 def _writable(metadata):
     return (_trusted_record(metadata) and _status_allowed(metadata, None) and not metadata.get('generated') and
             metadata.get('kind') not in ('task', 'receipt', 'receipt-index'))
@@ -585,11 +618,8 @@ def _create_locked(engine, request):
                CREATION.pattern.replace('([0-9a-f]{64})', fingerprint) + '\n\n' + '\n'.join(blocks))
     if target['exists']:
         newline = '\r\n' if '\r\n' in target['content'] else '\n'
-        new_header = render(home, '').replace('\n', newline)
-        if target['content'].startswith('\ufeff'):
-            new_header = '\ufeff' + new_header
-            if body.startswith('\ufeff'):
-                body = body[1:]
+        new_header = _header(target['content'], body, home)
+        body = body.removeprefix('\ufeff')
         # Keep the human body byte for byte, then append the new section. A
         # single SHA-checked anchor also handles an empty or header-only note.
         separator = newline * (0 if body.endswith(newline * 2) else 1 if body.endswith(newline) else 2)
@@ -698,13 +728,10 @@ def reconcile(engine, *, on_write=None):
                     continue
                 if local_changed and not _same(proposed, value):
                     metadata['facts'][field[6:]] = proposed
-                    # Keep body and unrelated facts; use the existing CAS writer and backup.
-                    header = current['content'][:-len(body)] if body else current['content']
-                    newline = '\r\n' if '\r\n' in current['content'] else '\n'
-                    updated_header = render(metadata, '').replace('\n', newline)
-                    if current['content'].startswith('\ufeff'):
-                        updated_header = '\ufeff' + updated_header
-                    written = _edit(engine, current, header, updated_header)
+                    # Keep body and unrelated facts; use the existing CAS writer and backup. The whole
+                    # note is the anchor: a body may show the same front matter again as an example.
+                    written = _edit(engine, current, current['content'],
+                                    _header(current['content'], body, metadata) + body)
                     if on_write:
                         on_write(written)
                     value = proposed
