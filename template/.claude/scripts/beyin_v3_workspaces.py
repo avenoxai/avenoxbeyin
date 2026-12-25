@@ -173,10 +173,11 @@ def _save_registry(vault_root, registry):
     write_file(path, content, keep_edits=True)
 
 
-def _read_scopes(vault_root):
-    """The raw scope file after the runtime's own fail-closed validation; None when absent."""
-    if read_project_scopes(vault_root) is None:
-        return None
+def _read_scopes_state(vault_root):
+    """(raw_scopes, blocked_keys) from one fail-closed read_project_scopes pass; (None, ()) when absent."""
+    runtime = read_project_scopes(vault_root)
+    if runtime is None:
+        return None, ()
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     try:
         data = load_json(read_settings_bytes(path).decode("utf-8-sig"))
@@ -186,7 +187,12 @@ def _read_scopes(vault_root):
             or not isinstance(data.get("folders", {}), dict)
             or not isinstance(data.get("shared_unscoped", False), bool)):
         raise ValueError("project scopes changed while reading; retry")
-    return data
+    return data, frozenset(runtime.get("blocked", ()))
+
+
+def _read_scopes(vault_root):
+    """The raw scope file after the runtime's own fail-closed validation; None when absent."""
+    return _read_scopes_state(vault_root)[0]
 
 
 def _folders(scopes):
@@ -204,19 +210,41 @@ def _binding_problem(folder, project):
     return None
 
 
-def _bindings(folders):
-    """Only the entries the scope reader uses; it already warned about each skipped one."""
-    return {folder: project for folder, project in folders.items() if _binding_problem(folder, project) is None}
+def _bindings(folders, blocked=()):
+    """Only the entries the scope reader uses; skips invalid, blocked and conflicting duplicates."""
+    valid, seen, conflicted = {}, {}, set(blocked)
+    for folder, project in folders.items():
+        if _binding_problem(folder, project) is not None:
+            continue
+        key = _source_key(folder)
+        if seen.get(key, project) != project:
+            conflicted.add(key)
+        else:
+            seen[key] = project
+        valid[folder] = project
+    if not conflicted:
+        return valid
+    return {folder: project for folder, project in valid.items() if _source_key(folder) not in conflicted}
 
 
 def _writable_folders(scopes):
     """The raw folders map for a write; refuses, naming the entry, while one is skipped (#419)."""
     folders = _folders(scopes)
+    seen = {}
     for folder, project in folders.items():
         problem = _binding_problem(folder, project)
         if problem is not None:
             raise ValueError(f"{problem}: {_scope_entry_label(folder)} in {PROJECT_SCOPES_FILE}; "
                              "fix it or run project-scope prune")
+        key = _source_key(folder)
+        previous = seen.get(key)
+        if previous is not None and previous[1] != project:
+            raise ValueError(
+                f"project scope folder is assigned twice: {_scope_entry_label(previous[0])} "
+                f"and {_scope_entry_label(folder)} ({previous[1]} vs {project}) in "
+                f"{PROJECT_SCOPES_FILE}; fix it or run project-scope add"
+            )
+        seen.setdefault(key, (folder, project))
     return folders
 
 
@@ -316,7 +344,8 @@ def _view(workspace_id, entry, folders, registered):
 def read_workspaces(vault_root):
     """Registered workspaces plus every project the scope file names without a registry entry."""
     registry, _ = _read_registry(vault_root)
-    folders = _bindings(_folders(_read_scopes(vault_root)))
+    scopes, blocked = _read_scopes_state(vault_root)
+    folders = _bindings(_folders(scopes), blocked)
     result = {workspace_id: _view(workspace_id, entry, folders, True)
               for workspace_id, entry in registry["workspaces"].items()}
     parent = None
@@ -499,7 +528,8 @@ def disconnect_source(vault_root, workspace_id, folder):
 def _set_lifecycle(vault_root, workspace_id, lifecycle):
     workspace_id = _required_id(workspace_id)
     registry = _writable_registry(vault_root)
-    folders = _bindings(_folders(_read_scopes(vault_root)))
+    scopes, blocked = _read_scopes_state(vault_root)
+    folders = _bindings(_folders(scopes), blocked)
     entry = registry["workspaces"].get(workspace_id)
     now = _now()
     if entry is None:
