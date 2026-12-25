@@ -1987,6 +1987,27 @@ def human_result(result, command, installed_version=None):
         if result.get('status') == 'needs_attention' and not result.get('files'):
             lines.append('Sinir ayari okunamadi; hicbir sey tasinmadi.' if result.get('limits_file') == 'invalid'
                          else 'Birden fazla companion klasoru var; hicbir sey tasinmadi.')
+        sync_report = result.get('sync')
+        if isinstance(sync_report, dict) and sync_report.get('status') not in (None, 'succeeded', 'ok', 'noop'):
+            sync_status = sync_report.get('status')
+            py_cmd = python_command()
+            if sync_status == 'error':
+                detail = str(sync_report.get('error') or 'error')
+                lines.append('Uyari: dosyalar tasindi ama indeks guncellenemedi (' + detail +
+                             '). Yenilemek icin: ' + py_cmd + ' beyin.py sync')
+            elif sync_status == 'conflict':
+                count = sync_report.get('conflict_count')
+                detail = f' ({count} cakisma)' if isinstance(count, int) and count else ''
+                lines.append('Uyari: dosyalar tasindi ama sync cakisma bildirdi' + detail +
+                             '. Incelemek icin: ' + py_cmd + ' beyin.py sync')
+            elif sync_status == 'degraded':
+                count = sync_report.get('warning_count')
+                detail = f' ({count} uyari)' if isinstance(count, int) and count else ''
+                lines.append('Uyari: dosyalar tasindi ama sync uyari verdi' + detail +
+                             '. Incelemek icin: ' + py_cmd + ' beyin.py sync')
+            else:
+                lines.append('Uyari: dosyalar tasindi ama sync durumu: ' + ascii_text(sync_status) +
+                             '. Yenilemek icin: ' + py_cmd + ' beyin.py sync')
         return '\n'.join(lines + ['Hicbir metin silinmedi; model cagrilmadi.'])
     if command == 'state-compact':
         def vault_temp(count):

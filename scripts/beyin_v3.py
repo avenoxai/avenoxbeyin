@@ -4425,8 +4425,32 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_compact
             result = beyin_v3_compact.compact(vault, state, dry_run=args.dry_run)
             if any(entry['status'] == 'compacted' for entry in result['files'].values()):
-                # Index the shorter sources and the private archive before anyone reads them.
-                result['sync'] = {'status': load_sync()(vault, state).sync().get('status')}
+                # Compaction has already committed on disk; preserve its report even if the
+                # follow-up index refresh degrades, conflicts, or fails (same contract as sync --passages).
+                sync_hint = f'Run `{python_command()} beyin.py sync` to refresh the index.'
+                try:
+                    synced = load_sync()(vault, state).sync()
+                    sync_status = synced.get('status')
+                    sync_report = {'status': sync_status}
+                    if sync_status in ('degraded', 'conflict'):
+                        warnings = synced.get('warnings')
+                        conflicts = synced.get('conflicts')
+                        if isinstance(warnings, list) and warnings:
+                            sync_report['warning_count'] = len(warnings)
+                        if isinstance(conflicts, list) and conflicts:
+                            sync_report['conflict_count'] = len(conflicts)
+                        sync_report['hint'] = sync_hint
+                    result['sync'] = sync_report
+                except Exception as exc:
+                    hint = (INDEX_LOCKED_HINT if index_locked(exc)
+                            else STATE_WRITE_REFUSED_HINT if state_write_refused(exc, state)
+                            else sync_hint)
+                    result['sync'] = {
+                        'status': 'error',
+                        'error': type(exc).__name__,
+                        'message': str(exc)[:240],
+                        'hint': hint,
+                    }
         elif args.command == "state-compact":
             _ensure_scripts_path()
             import beyin_v3_retention as retention
