@@ -169,7 +169,7 @@ def load_cli(vault=None):
     """Varsa beyin CLI modülünü bulur; bulunamazsa panel CLI olmadan da çalışır."""
     candidates = []
     if vault is not None:
-        candidates.append(Path(vault) / '.claude' / 'scripts' / 'beyin_v3_cli.py')
+        candidates.append(Path(vault).expanduser() / '.claude' / 'scripts' / 'beyin_v3_cli.py')
     # Yalnız panelin kendi deposu (extras/kullanim-paneli -> depo kökü); üst klasörler taranmaz.
     candidates.append(HERE.parent.parent / 'scripts' / 'beyin_v3.py')
     for path in candidates:
