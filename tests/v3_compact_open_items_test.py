@@ -60,6 +60,51 @@ class OpenItemCarryTest(unittest.TestCase):
                 + card(21, 8, 'd0000004', '**Open**: OPEN_D check the exported audio levels.')
                 + card(1, 8, 'e0000005', '**Açık:** STALE_E is older than the carry window.'))
 
+    def test_a_card_its_session_replaced_carries_no_open_work_or_decision(self):
+        # A line a person typed keeps the replaced card (checkpoint). The words stay, but its open item is done
+        # and its decision stands in the newer card, so neither may come back as current.
+        from beyin_v3_checkpoint import run_checkpoint
+        from beyin_v3_sync import SyncEngine
+        self.write(self.last, '# Son oturum\n')
+        self.write(self.threads, THREADS)
+        sync = SyncEngine(self.vault, self.state)
+
+        def checkpoint(day, session, body):
+            request = {'card': {'label': 'Teklif', 'body': body}, 'now': f'2026-09-{day}T10:00:00'}
+            self.assertEqual(run_checkpoint(sync, self.vault, self.state, request, session=session)['steps']['card'], 'written')
+        decision = '**Karar:** Fiyat 100 kalsın.'
+        checkpoint(23, 'one', decision + '\n**Açık:** Kapora iste.')
+        self.write(self.last, self.last.read_text(encoding='utf-8').replace('Kapora iste.\n', 'Kapora iste.\nElle not.\n'))
+        checkpoint(23, 'one', decision + '\nKapora alındı.\n**Açık:** Faturayı kes.')
+        self.assertEqual(self.last.read_text(encoding='utf-8').count('Elle not.'), 1)
+        checkpoint(24, 'two', 'Yeni gün. ' + FILLER * 12)
+        self.compact()
+        self.assertNotIn('Elle not.', self.last.read_text(encoding='utf-8'))
+        self.assertIn('**Açık:** Kapora iste.\nElle not.\n', self.archive.read_text(encoding='utf-8'))
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertIn('Faturayı kes.', threads)
+        self.assertNotIn('Kapora iste.', threads)
+        self.assertEqual((self.directory / 'Kararlar.md').read_text(encoding='utf-8').count('Fiyat 100 kalsın.'), 1)
+
+    def test_replaced_cards_of_a_running_session_do_not_hold_the_file_over_its_limit(self):
+        # An editor that trims a line makes every checkpoint keep the replaced card; only the live one is in use.
+        from beyin_v3_checkpoint import run_checkpoint
+        from beyin_v3_sync import SyncEngine
+        self.write(self.last, '# Son oturum\n')
+        self.write(self.threads, THREADS)
+        sync = SyncEngine(self.vault, self.state)
+        running = set()
+        with mock.patch('beyin_v3_parallel.active_session_keys', return_value=running):
+            for turn in range(6):  # each checkpoint also compacts
+                request = {'card': {'label': 'Teklif', 'body': f'Adım {turn}.  \n' + FILLER * 5}, 'now': f'2026-09-24T1{turn}:00:00'}
+                run_checkpoint(sync, self.vault, self.state, request, session='one')
+                live = self.last.read_text(encoding='utf-8')
+                self.assertEqual((live.count(f'Adım {turn}.'), live.count('/beyin-checkpoint:')), (1, 1))
+                running.add(live.split(' <!-- beyin-checkpoint:')[0][-8:])
+                self.write(self.last, live.replace('.  \n', '.\n'))
+        for turn in range(5):
+            self.assertIn(f'Adım {turn}.', self.archive.read_text(encoding='utf-8'))
+
     def test_open_item_of_a_moved_card_reaches_threads_before_the_card_leaves(self):
         self.write(self.last, self.cards())
         self.write(self.threads, THREADS)

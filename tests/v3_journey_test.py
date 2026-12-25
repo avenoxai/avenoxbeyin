@@ -282,6 +282,30 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(outside.read_bytes(), b'untouched')
         self.assertFalse((folder / 'MOC.md').exists())
 
+    def test_counts_say_that_topics_moved_to_the_archive_are_left_out(self):
+        """companion-compact takes closed topics out of Threads.md; the page must not lose them silently."""
+        _, vault, _, env = self._make_vault()
+        comp = vault / '🔮 850-Companion'
+        closed = ''.join(f'### Konu {n}\n**Status:** closed (2026-10-{n + 10})\n{"Ne yapıldığı burada. " * 25}\n\n' for n in range(18))
+        (comp / 'Threads.md').write_text('# Threads\n\n## Active Threads\n### Sera\n**Next:** Vanayı ölç\n\n'
+                                         '## Closed Threads\n' + closed, encoding='utf-8')
+        line = 'Arşivde kapanmış konu varsa sayılmaz'
+
+        def publish():
+            done = self._run_entry(vault, ['journey', '--write'], env)
+            self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+            result = json.loads(done.stdout)
+            return (result['totals']['closed_threads'], result['omitted']['archived_threads'],
+                    line in (vault / 'knowledge/v3/journey.md').read_text(encoding='utf-8'))
+
+        self.assertEqual(publish(), (18, False, False))
+        compacted = self._run_entry(vault, ['companion-compact'], env)
+        self.assertEqual(compacted.returncode, 0, compacted.stderr.decode('utf-8', errors='replace'))
+        self.assertTrue(json.loads(compacted.stdout)['files']['Threads.md']['archive'])
+        count, archived, said = publish()
+        self.assertLess(count, 18)
+        self.assertEqual((archived, said), (True, True))
+
     def test_completed_tasks_journal_and_thread_variants(self):
         """Completed tasks, dated Journal.md headings, bullet/active-status closed threads are counted accurately."""
         _, vault, _, env = self._make_vault()

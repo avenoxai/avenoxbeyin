@@ -363,6 +363,24 @@ def sync_copy_lines(result):
     return lines
 
 
+def duplicate_id_lines(conflicts):
+    """Sync and doctor lines for notes that share an id: which files, and the edit that sync cannot make."""
+    items = [c for c in conflicts or [] if isinstance(c, dict) and isinstance(c.get('sources'), list)]
+    if not items:
+        return []
+    lines = ['Aynı id birden fazla notta var. Bu düzelene kadar ajanlara kasadan not bağlamı gitmez:']
+    for item in items[:5]:
+        names = [plain_text(source) for source in item['sources']]
+        if item.get('unnamed_source_count'):
+            names.append('adı gösterilmeyen ' + str(item['unnamed_source_count']) +
+                         ' dosya (gizli not olabilir; kasada bu id değerini arayın)')
+        lines.append('  - ' + plain_text(item.get('id')) + ': ' + ', '.join(names))
+    if len(items) > 5:
+        lines.append('  Başka ortak id değerleri de var; hepsi için beyin.py sync çıktısına --json ile bakın.')
+    lines.append('Fazla kopyayı silin; ayrı bir not olacaksa üst bilgisindeki id satırını değiştirin.')
+    return lines
+
+
 def passage_cache_lines(passages):
     """The sync --passages line: whether prompt-context jobs now find a complete cache."""
     status = passages.get('status')
@@ -1646,6 +1664,10 @@ def human_result(result, command, installed_version=None):
         lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
         if result.get('previous_card_archived') is True:
             lines.append('Bu oturumun önceki devir kartı arşivde.')
+        if result.get('threads_not_written'):
+            lines.append('Daha önce yazıldığı için yeniden yazılmadı: ' +
+                         ', '.join(plain_text(text) for text in result['threads_not_written']) +
+                         '. Hala gerekiyorsa farklı sözcüklerle gönder.')
         if isinstance(result.get('evidence'), dict):
             evidence_status = result['evidence'].get('status', 'unknown')
             label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
@@ -1720,7 +1742,11 @@ def human_result(result, command, installed_version=None):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
         if doctor_sync_status(result) in ('conflict', 'degraded', 'error'):
-            lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
+            shared = duplicate_id_lines(result.get('duplicate_ids'))
+            # Doctor repeats the last sync's finding: until the next sync the corrected file stays in the list.
+            lines += shared + ['Dosyaları düzelttikten sonra bu uyarının kalkması için: ' + py_cmd + ' beyin.py sync'
+                               if shared else
+                               'Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync']
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:
             # Count only: doctor output reaches agents, and the path of such a note is often its title.
@@ -2413,6 +2439,7 @@ def human_result(result, command, installed_version=None):
                     recovered_lines.append('  - ' + plain_text(item['source']) + ' -> ' + plain_text(item['archive']))
                 message = '\n'.join([message] + recovered_lines)
             message = '\n'.join([message] + index_exclusion_lines(result.get('index_exclusions'), pruned=True) +
+                                (duplicate_id_lines(result.get('conflicts')) if command == 'sync' else []) +
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +

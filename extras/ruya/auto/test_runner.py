@@ -183,6 +183,71 @@ class Flow(unittest.TestCase):
                 with self.assertRaises(PermissionError):self.example("weekly",real=True)
                 self.assertEqual(len(self.sent),1)
 
+    def test_only_a_change_in_the_scanned_chat_discards_a_paid_answer(self):
+        def row(text,**gap):
+            at=self.now+r.timedelta(**gap)
+            return json.dumps(dict(type="user",timestamp=at.isoformat(),message=dict(content=text)))+"\n"
+        later=row("Yarın hava nasıl?",minutes=6)
+        cases=(("quiet",None,None,True),("later message","ask",later,True),("message without text","ask",row("",minutes=6),True),
+               ("while scanning","scan",later,True),
+               ("during every scan","every",later,True),("while a transcript is read","read",later,True),("new session","new",later,True),
+               ("late arrival","ask",row("Vazgeçtim, cuma olsun.",hours=-3),False),("damaged row","ask","{\n",False))
+        for name,when,line,kept in cases:
+            with self.subTest(name),tempfile.TemporaryDirectory() as tmp:
+                project=Path(tmp).resolve()/"-Bahce"
+                project.mkdir()
+                file=project/"demo.jsonl"
+                file.write_text(row("Vana ölçümü her pazartesi yapılacak.",days=-2),encoding="utf8")
+                for old in ("REPORT.md","packet.json"):(self.dest/old).unlink(missing_ok=True)
+                def write():
+                    with (project/"next.jsonl" if when=="new" else file).open("a",encoding="utf8") as out:out.write(line)
+                real,scans=r.weekly.preview,[]
+                def preview(*args,**kwargs):
+                    found=real(*args,**kwargs)
+                    scans.append(1)
+                    if when=="every" or when=="scan" and len(scans)==1:write()
+                    if when=="read" and 1<len(scans)<4:raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
+                    return found
+                reader=MagicMock(stats=[dict(seconds=3)])
+                def ask(prompt,schema):
+                    if when in ("ask","new","read"):write()
+                    return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
+                                reason="Günü kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
+                reader.ask.side_effect=ask
+                with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
+                     patch.object(r.notes_auto,"collect",return_value=([],{},dict(eligible_passages=0,undated_documents=0,source_read_errors=0))), \
+                     patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:[dict(m) for m in rows]), \
+                     patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.weekly,"preview",side_effect=preview), \
+                     patch.object(r.modelio,"Session",return_value=reader),patch.object(r,"sleep",create=True):
+                    if kept:
+                        self.assertEqual(r.run_review("weekly",date(2026,12,20),self.now,self.dest)["selected_messages"],1)
+                    else:
+                        with self.assertRaises(PermissionError):r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+                    self.assertEqual((self.dest/"REPORT.md").exists(),kept)
+                    if kept:  # the packet can still be closed, and what came later is left for the next week
+                        saved=r.load(self.dest/"packet.json")
+                        self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now)["batch"],saved["batch"])
+
+    def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
+        # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.
+        with tempfile.TemporaryDirectory() as tmp:
+            file=Path(tmp)/"demo.jsonl"
+            file.write_text("{}\n",encoding="utf8")
+            views=iter([dict(batch="scanned",messages=[],project="p",skipped_private=0,skipped_links=0,sessions=1)])
+            answers=[]
+            def build(view,notes,ask,jev,**_):
+                file.write_text("{}\n{}\n",encoding="utf8")
+                answers.extend(jev.guard() for _ in range(3))
+                raise PermissionError("stop here")
+            with patch.object(r,"PROJECT",Path(tmp).resolve()),patch.object(r.notes_auto,"collect",return_value=([],{},{})), \
+                 patch.object(r.notes_auto,"filter_messages",return_value=[]),patch.object(r.notes_auto,"guard",return_value=True), \
+                 patch.object(r.weekly,"preview",side_effect=lambda *a,**k:next(views,dict(batch="changed"))), \
+                 patch.object(r.weekly_jev,"Meter",side_effect=lambda v,s,guard,**k:MagicMock(guard=guard)), \
+                 patch.object(r.config,"permitted",return_value=True),patch.object(r.config,"allowed",return_value=r.notes_auto.EXPANDED), \
+                 patch.object(r.weekly_auto,"build",side_effect=build),self.assertRaisesRegex(PermissionError,"stop here"):
+                r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+            self.assertEqual(answers,[False]*3)
+
     def test_no_report_is_written_when_the_last_look_at_the_sources_says_no(self):
         for mode in ("weekly","monthly"):
             for change in (None,"source",mode,"DUR"):

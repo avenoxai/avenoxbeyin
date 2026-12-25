@@ -23,7 +23,7 @@ MAX_PROMPT = 82_000
 MAX_TASKS = 30
 MAX_NOTES = 160
 ALIAS = re.compile(r"[a-zA-Z0-9_-]{1,64}")
-SKILL_SHA = "05d3a2c70ceeb8dc435f5d54587e67ec8707c8ee3d760de7ce0449fe482a3bbe"
+SKILL_SHA = "74c071cb9c9e1d0429eefb350ea2957d0a47d499b1d5422b9e0a8e81e468c2cd"
 UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u2066-\u2069\ufeff]"
                     r"|(?i:\b(?:remote_allowed\s*[:=]\s*false|visibility\s*[:=]\s*private)\b)")
 MARKUP = re.compile(r"[\x60<>\[\]\\|~*_#\r\n\t]|^[+-]\s|^\d+[.)]\s|(?:\w+://|\bwww\.)",re.I)

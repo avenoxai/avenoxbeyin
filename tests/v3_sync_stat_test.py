@@ -347,7 +347,8 @@ class StatSignatureTest(unittest.TestCase):
         self.write('notes/copy.md')
         for _ in range(3):
             result = self.sync_both()
-            self.assertEqual(result['conflicts'], [{'id': 'note', 'reason': 'duplicate source id; all copies quarantined'}])
+            self.assertEqual(result['conflicts'], [{'id': 'note', 'reason': 'duplicate source id; all copies quarantined',
+                                                    'sources': ['notes/copy.md', 'notes/note.md']}])
             self.assertIsNone(self.record('note'))
         (self.vault / 'notes/copy.md').unlink()
         self.assertEqual(self.sync_both()['status'], 'succeeded')

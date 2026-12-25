@@ -740,6 +740,45 @@ class HookInstallerTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
 
+    def test_codex_ide_context_searches_the_question_not_the_open_tabs(self):
+        # The envelope of openai/codex tui/src/ide_context/prompt.rs and tui/src/user_prompt.rs.
+        engine = self.seed()
+        tabs = ''
+        for name in ('bahce', 'butce', 'gezi', 'spor', 'tarif'):
+            (self.vault / 'notes' / (name + '.md')).write_text(f'# {name}\nSynthetic {name} plani.\n', encoding='utf-8')
+            tabs += f'- {name}.md: notes/{name}.md\n'
+        engine.sync()
+        envelope = ('# Context from my IDE setup:\n\n## Active file: notes/bahce.md\n\n## Open tabs:\n' + tabs +
+                    '\n## My request for Codex:\n')
+        prompt = envelope + 'Who owns Nebula calibration?'
+        text = self.lifecycle('UserPromptSubmit', 'ide', 'codex', prompt=prompt)['hookSpecificOutput']['additionalContext']
+        self.assertIn('notes/task.md', text)
+        self.assertNotIn('plani', text)
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'ide-thanks', 'codex', prompt=envelope + 'teşekkürler'), {})
+
+        from beyin_v3 import MemoryStore
+        store = MemoryStore(self.state, self.vault, read_only=True)
+        turn = self.hook.prompt_context(store, 'codex', {'prompt': prompt}, 5000)
+        self.assertEqual([r['source'] for r in turn.delivered['records']], ['notes/task.md'])
+
+    def test_ide_envelope_only_affects_codex_retrieval(self):
+        heading = '\n## My request for Codex:\n'
+        # A selection can quote the heading: Codex itself splits at the last one.
+        context = ('# Context from my IDE setup:\n\n## Active file: a.md\n\n## Active selection of the file:\nx' +
+                   heading + '[nosave]\n')
+        payload = {'prompt': context + heading + 'süre kaç?\n'}
+        self.assertEqual(self.hook._retrieval_query('codex', payload), 'süre kaç?')
+        self.assertEqual(self.hook._retrieval_query('claude', payload), payload['prompt'])
+        self.assertTrue(self.hook.has_opt_out(self.hook.prompt_text(payload)))
+        self.assertEqual(self.hook._retrieval_query('codex', {'prompt': context + heading}), '')
+        annotated = ('# Response annotations:\nEach item contains text selected from an earlier Codex response.'
+                     '\n<response-annotations>\n[{"text":"Nebula","annotation":"renk"}]\n</response-annotations>\n\n'
+                     '## My request:\nkaç?')
+        self.assertEqual(self.hook._retrieval_query('codex', {'prompt': context + heading + annotated}), 'renk\nkaç?')
+        for raw in (context.partition(heading)[0], 'örnek: ' + payload['prompt'], 'plain' + heading + 'x'):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
+
     def test_user_prompt_submit_accepts_null_and_block_list_prompts(self):
         self.seed()
         for index, prompt in enumerate((None, [{'type': 'text', 'text': 'Nebula calibration owner'}], 42)):
@@ -1911,6 +1950,39 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation']), {})
         digest = hashlib.sha256(conversation.encode()).hexdigest()
         self.assertTrue((self.state / 'receipt-reminders' / (digest + '.optout')).exists())
+
+    def test_antigravity_opt_out_in_a_message_that_opens_the_conversation_counts(self):
+        # Without a start marker (a client without SessionStart, or daily maintenance swept an idle
+        # conversation) the message itself opens the conversation; its [kaydetme] is still the user's word.
+        import beyin_v3_retention as retention
+        self.seed()
+
+        def check(conversation):
+            base = {'conversationId': conversation, 'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+            opening = self.invoke(dict(base, invocationNum=0, initialNumSteps=3,
+                                       lastUserInput='Nebula notunu düzelt [kaydetme]'),
+                                  'antigravity', extra=['--event', 'PreInvocation'])
+            self.assertIn('companion protocol', opening['injectSteps'][0]['ephemeralMessage'])
+            digest = hashlib.sha256(conversation.encode()).hexdigest()
+            self.assertTrue((self.state / 'receipt-reminders' / (digest + '.optout')).exists())
+            edit = dict(base, toolCall={'name': 'write_to_file',
+                                        'args': {'TargetFile': str(self.vault / 'notes/task.md')}})
+            self.assertEqual(self.invoke(edit, 'antigravity', extra=['--event', 'PostToolUse']), {})
+            stop = dict(base, fullyIdle=True, executionNum=0, terminationReason='NO_TOOL_CALL', error='')
+            self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop']), {'decision': 'stop'})
+
+        with self.subTest('no native SessionStart'):
+            check('agy-optout-legacy')
+        with self.subTest('start marker swept after an idle day'):
+            conversation = 'agy-optout-idle'
+            start = {'conversationId': conversation, 'cwd': str(self.vault), 'lastUserInput': 'selam'}
+            self.invoke(start, 'antigravity', extra=['--event', 'SessionStart'])
+            marker = self.hook.antigravity_session_marker(self.state, conversation)
+            expired = time.time() - retention.SESSION_MARKER_MAX_AGE_SECONDS - 3600
+            os.utime(marker, (expired, expired))
+            retention.sweep_session_markers(self.state)
+            self.assertFalse(marker.exists())
+            check(conversation)
 
     def test_antigravity_without_session_start_opens_once_then_retrieves(self):
         # A client without SessionStart, or a conversation begun before the update: the first

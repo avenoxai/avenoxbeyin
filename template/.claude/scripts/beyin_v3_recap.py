@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+from textwrap import dedent
 import time
 import unicodedata
 
@@ -32,8 +34,10 @@ _TR_ASCII = str.maketrans({
 _NEXT_LINE = re.compile(
     r'(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?'
     r'(?:next(?:[ \t]+step)?|sonraki(?:[ \t]+ad[ıi]m)?|s[ıi]radaki(?:[ \t]+ad[ıi]m)?)'
-    r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$'
+    r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$'
 )
+# Text below a label that is no step of it: a heading, table, quote, comment or another plain label (`Durum: …`).
+_NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
@@ -245,11 +249,31 @@ def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
     return sessions
 
 
+def _below_label(lines: list[str], index: int) -> list[str]:
+    """The steps under a label that stands alone on its line: its open list items, or the text right below it."""
+    from beyin_v3_compact import CARD_FIELD, ITEM, RULE, _following_open_list
+    label, below = lines[index], lines[index + 1:]
+    if ITEM.match(label.lstrip()):  # a label that is a list item itself holds only the lines indented deeper
+        depth = len(label) - len(label.lstrip())
+    else:  # an indented list below a plain label ends with its own indent
+        first = next((line for line in below if line.strip()), '')
+        depth = len(first) - len(first.lstrip()) - 1
+    if depth >= 0:
+        below = list(takewhile(lambda line: not line.strip() or len(line) - len(line.lstrip()) > depth, below))
+        below = dedent('\n'.join(below)).split('\n')
+    items = _following_open_list(below, 0, range(len(below)))
+    if items:
+        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(r'\[[xX]\](?:[ \t]|$)', item)]
+    text = below[0].strip() if below else ''
+    return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
+
+
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
     """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards.
 
     A topic without a Next line gives its first open-work line (`Açık: …`), and the section
-    companion-compact fills gives every item it carried there.
+    companion-compact fills gives every item it carried there. A label alone on its line stands
+    for the steps written below it.
     """
     try:
         from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics, _threads_source
@@ -290,20 +314,20 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
 
     open_line = re.compile(
         r'[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
-        r'[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$', re.I)
+        r'[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$', re.I)
     carried_title = OPEN_HEADING.lstrip('# ')
 
     def steps(pattern, body):
-        for line in body.splitlines():
+        lines = body.splitlines()
+        for index, line in enumerate(lines):
             match = pattern.match(line)
             if not match:
                 continue
             step = match.group(1).strip()
-            if step.startswith('**') and step.endswith('**') and len(step) > 4:
-                step = step[2:-2].strip()
-            step = plain_text(step)
-            if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
-                yield step
+            for step in [step] if step.strip('*') else _below_label(lines, index):
+                step = plain_text(re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'\1', step).strip())
+                if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
+                    yield step
 
     found = []
     seen = set()

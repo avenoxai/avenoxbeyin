@@ -376,3 +376,103 @@ class AutomaticReview(unittest.TestCase):
         self.args.input.write_text(json.dumps(self.packet),encoding="utf8")
         with self.assertRaises(ValueError):
             self.invoke()
+
+
+class ManualReview(unittest.TestCase):
+    """A review by hand, as in the README, held in a session of the reviewed project."""
+    def setUp(self):
+        from datetime import datetime, timedelta, timezone
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        import ruya
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.project = self.root/"-Kule"
+        self.project.mkdir()
+        for mock in (patch.object(weekly.ozet,"motor",return_value=None),
+                     patch.object(weekly.ozet,"_motor_yeri",return_value=(None,None)),
+                     patch.object(ruya,"_config",return_value=self.root/"absent.json")):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.now = lambda:datetime.now(timezone.utc)
+        self.later = lambda stamp,**gap:datetime.fromisoformat(stamp)+timedelta(**gap)
+        self.say("Kule rengi sarı olsun",self.now()-timedelta(days=2))
+        def invoke(command,**files):
+            for name,data in files.items():
+                (self.root/(name+".json")).write_text(json.dumps(data),encoding="utf8")
+            return ruya.run(SimpleNamespace(command=command,enable=True,allow_large=False,show_local=True,confirm=True,
+                                            project=self.project,state=self.root/"history",
+                                            input=self.root/"packet.json",answers=self.root/"answers.json"))
+        self.invoke = invoke
+
+    def say(self, text, at, role="user"):
+        import json
+        with (self.project/"demo.jsonl").open("a",encoding="utf8") as out:
+            out.write(json.dumps(dict(type=role,timestamp=at.isoformat(),message=dict(content=text)))+"\n")
+
+    def packet(self, view, **more):
+        return dict(batch=view["batch"],notes={},audit=[],candidates=[dict(
+            topic="Kule rengi",kind="learning",reason="Kullanıcı söyledi.",action="Nota ekle.",confidence="high",
+            source_ids=[view["messages"][0]["id"]])],**more)
+
+    def answers(self, row):
+        return dict(review_id=row["review_id"],decisions=[dict(topic="Kule rengi",decision="accept",reason="Kullanıcı onayladı")])
+
+    def test_the_users_answer_does_not_void_the_review_it_answers(self):
+        view = self.invoke("preview")
+        self.say("Bir öneri var. Kabul mü?",self.later(view["at"],milliseconds=1),"assistant")
+        row = self.invoke("review",packet=self.packet(view,at=view["at"]))
+        self.say("Kabul",self.later(view["at"],milliseconds=2))
+        while self.now() <= self.later(view["at"],milliseconds=2):
+            pass
+        self.assertEqual(self.invoke("close",answers=self.answers(row))["messages"],1)
+        self.assertEqual([m["text"] for m in self.invoke("preview")["messages"]],["Bir öneri var. Kabul mü?","Kabul"])
+
+    def test_evidence_that_arrives_late_still_voids_it(self):
+        view = self.invoke("preview")
+        packet = self.packet(view,at=view["at"])
+        row = self.invoke("review",packet=packet)
+        self.say("Vazgeçtim, mavi olsun",self.later(view["at"],hours=-1))
+        for command in ("review","close"):
+            with self.assertRaises(ValueError):
+                self.invoke(command,packet=packet,answers=self.answers(row))
+        self.assertFalse(self.invoke("history"))
+
+    def test_a_packet_without_the_preview_time_covers_every_message(self):
+        view = self.invoke("preview")
+        self.say("Kabul",self.later(view["at"],milliseconds=1))
+        while self.now() <= self.later(view["at"],milliseconds=1):
+            pass
+        with self.assertRaises(ValueError):
+            self.invoke("review",packet=self.packet(view))
+
+    def test_a_packet_scanned_before_the_last_closing_says_why_it_cannot_be_closed(self):
+        import json
+        from pathlib import Path
+        import subprocess
+        import sys
+        import ruya
+        old = self.invoke("preview")
+        automatic = dict(batch=old["batch"],notes={},audit=[],candidates=[],automation=dict(at=old["at"]))
+        self.say("Kapı mavi olsun",self.later(old["at"],microseconds=1))
+        while self.now() <= self.later(old["at"],microseconds=1):
+            pass
+        new = self.invoke("preview")
+        self.assertEqual(len(new["messages"]),2)
+        row = self.invoke("review",packet=self.packet(new,at=new["at"]))
+        self.invoke("close",answers=self.answers(row))
+        for packet in (automatic,self.packet(old,at=old["at"])):
+            for command in ("review","close"):
+                with self.assertRaises(ruya.Superseded):
+                    self.invoke(command,packet=packet)
+        # The sentence is fixed: nothing from the packet or the error is printed.
+        shown = subprocess.run([sys.executable,"-I","-B","-X","utf8",str(Path(ruya.__file__).resolve()),"review","--enable",
+                                "--project",str(self.project),"--state",str(self.root/"history"),
+                                "--input",str(self.root/"packet.json")],capture_output=True,text=True,encoding="utf8",timeout=120)
+        self.assertEqual((shown.returncode,shown.stdout),(1,""))
+        self.assertIn("Paket artık kapatılamaz",shown.stderr)
+        self.assertNotIn("Kule",shown.stderr)
+        self.assertNotIn("Traceback",shown.stderr)

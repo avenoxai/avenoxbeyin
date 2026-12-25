@@ -3748,6 +3748,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if result['receipt_view_conflicts'] and effective_sync_status not in ('conflict', 'degraded', 'error'):
                 effective_sync_status = 'degraded'
             result['sync_status'] = effective_sync_status
+            # Every sync, the hook's too, writes this row. A shared id stops all vault context, so its files are named.
+            if isinstance(db_sync, dict) and isinstance(db_sync.get('duplicate_ids'), list):
+                result['duplicate_ids'] = db_sync['duplicate_ids']
             result['sync_warnings'] = {
                 'count': sync_warning_count,
                 'warnings': [{'source': w.get('source'), 'reason': w.get('reason')} for w in raw_sync_warnings[:20]],

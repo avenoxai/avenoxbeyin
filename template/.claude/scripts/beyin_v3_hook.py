@@ -521,6 +521,12 @@ def prompt_text(payload):
 def _retrieval_query(harness, payload):
     """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
     text = prompt_text(payload)
+    if harness == 'codex' and text.lstrip().startswith('# Context from my IDE setup:'):
+        # The active file, the selection and the open tabs come before the typed text. Codex reads
+        # its own message back from the last heading, because a selection can quote one.
+        _, heading, request = text.rpartition('## My request for Codex:')
+        if heading:
+            text = request.strip()
     if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
         return text
     header, marker, body = text.partition('<response-annotations>')
@@ -735,6 +741,17 @@ def _has_knowledge_update(vault, receipt, since):
     return False
 
 
+def _vault_anchor(resolved, root):
+    """The vault folder as this resolved path spells it, or None outside the vault. resolve() keeps the
+    letter case and Unicode form it was given, and a client may report another one than the hook is
+    pinned to: the folder itself decides, as in beyin_v3_shell_edits."""
+    anchor = Path(*resolved.parts[:len(root.parts)])
+    try:
+        return anchor if anchor == root or os.path.samefile(anchor, root) else None
+    except OSError:
+        return None
+
+
 def _edits_knowledge(vault, payload):
     """True when this PostToolUse wrote a distilled note through an editor tool.
 
@@ -748,7 +765,9 @@ def _edits_knowledge(vault, payload):
         try:
             if path.is_symlink():
                 continue
-            if is_distillation(root, path.resolve().relative_to(root).as_posix()):
+            resolved = path.resolve()
+            anchor = _vault_anchor(resolved, root)
+            if anchor is not None and is_distillation(root, resolved.relative_to(anchor).as_posix()):
                 return True
         except (ValueError, OSError):
             continue
@@ -787,7 +806,7 @@ def _edits_only_outside_vault(vault, payload):
     try:
         root = Path(vault).resolve()
         paths = edited_paths(payload, limit=None, include_deleted=True)
-        return bool(paths) and all(not path.resolve().is_relative_to(root) for path in paths)
+        return bool(paths) and all(_vault_anchor(path.resolve(), root) is None for path in paths)
     except (ValueError, OSError, RuntimeError):
         return False
 
@@ -1139,12 +1158,15 @@ def _editor_writes(vault, state, payload):
     writes = []
     for path in paths:
         try:
-            relative = path.resolve().relative_to(root)
-            *folders, name = relative.parts
+            resolved = path.resolve()
+            spelled = _vault_anchor(resolved, root)
+            if spelled is None:
+                continue
+            *folders, name = resolved.relative_to(spelled).parts
             # A scan never follows a redirected entry. Compare the editor's spelling
             # below the vault root, allowing a platform alias above it (e.g. /var).
             anchor = path.parents[len(folders)]
-            if anchor.resolve() != root or (path.is_relative_to(root) and anchor != root):
+            if anchor.resolve() != spelled or (path.is_relative_to(spelled) and anchor != spelled):
                 continue
             if any(_path_redirected(parent) for parent in (path, *path.parents[:len(folders) + 1])):
                 continue
@@ -2465,8 +2487,10 @@ def main(*, grant_origin=None, gate=None):
         # A refused state write stops the main body before this bookkeeping, so its Stop answers {}
         # (#417); an earlier edit marker must not reopen that path as a block in a state this client
         # cannot write. The writable path keeps its reminder untouched.
+        # An opening mapped from Antigravity's PreInvocation is the user's message as well: its [kaydetme] counts.
+        opening_message = args.harness == 'antigravity' and event == 'SessionStart' and not native_start
         reminder = None if args.metadata_only or sync_note else receipt_reminder(
-            payload, state, args.harness, event, vault=vault, gate=gate)
+            payload, state, args.harness, 'UserPromptSubmit' if opening_message else event, vault=vault, gate=gate)
         if event == "UserPromptSubmit" and reminder:
             notice = (notice + "\n" if notice else "") + reminder["context"] + "\n"
             reminder = None

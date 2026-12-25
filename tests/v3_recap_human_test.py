@@ -636,6 +636,39 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertIn('"Taşınma" için sıradaki adım: kolileri say', pending)
         self.assertNotIn('kapalı konu', pending)
 
+    def test_steps_below_a_label_that_stands_alone_reach_the_summary(self):
+        pending = self._pending(
+            '## Active Threads\n'
+            '### Kalın etiket\n**Durum:** 🟢 Aktif\n\n**Sonraki adım:**\n- Vanayı pazartesi\n  yeniden ölç\n- Depoya sor\n'
+            '### Düz etiket\nSonraki adım:\n\n1. Teklifi oku\n2. Yanıtla\n'
+            '### İki nokta dışarıda\n**Next**:\n* Call the bank\n'
+            '### Açık liste\n**Açık:**\n- [x] Biten madde\n- [ ] Alan adını yenile\n'
+            '### Alt satır\n**Sonraki adım:**\nFaturayı gönder\n'
+            '### Madde etiket\n- **Sonraki adım:**\n\t- Raporu yaz\n- Komşu madde\n'
+            '### Boş madde etiket\n- **Sonraki adım:**\n- Komşu not\n- **Açık:** gerçek iş\n'
+            '### Boş adım\n**Sonraki adım:**\n\n**Açık:** formu düzelt\n'
+            '### Yalnız etiket\n**Sonraki adım:**\n'
+            '### Girintili liste\n**Sonraki adım:**\n    - Anahtarı al\n    - Kapıyı aç\n'
+            '### Sekmeli liste\n**Sonraki adım:**\n\n\t- Boyayı seç\nNot: başka satır\n'
+            '### Kalın sözcük\n**Sonraki adım:**\n- **Pompa** için ölçüm yap\n'
+            '### Başka etiket\n**Next:**\nDurum: beklemede\n\n**Açık:**\n- **Dosyalar:** a.md\n'
+            '### Başka bölüm\n**Next:**\n#### Geçmiş\n- 2026-12-01: ilk kayıt\n'
+            '## Closed Threads\n### Eski\n**Next:**\n- kapalı adım\n')
+        for line in ('"Kalın etiket" için sıradaki adım: Vanayı pazartesi yeniden ölç.',
+                     '"Düz etiket" için sıradaki adım: Teklifi oku.',
+                     '"İki nokta dışarıda" için sıradaki adım: Call the bank.',
+                     '"Açık liste" için açık kalan iş: Alan adını yenile.',
+                     '"Alt satır" için sıradaki adım: Faturayı gönder.',
+                     '"Madde etiket" için sıradaki adım: Raporu yaz.',
+                     '"Girintili liste" için sıradaki adım: Anahtarı al.',
+                     '"Sekmeli liste" için sıradaki adım: Boyayı seç.',
+                     '"Kalın sözcük" için sıradaki adım: Pompa için ölçüm yap.',
+                     '"Boş madde etiket" için açık kalan iş: gerçek iş.',
+                     '"Boş adım" için açık kalan iş: formu düzelt.'):
+            self.assertIn(line, pending)
+        for text in ('*', 'Biten madde', 'Komşu', 'Yalnız etiket', 'Başka etiket', 'Başka bölüm', 'kapalı adım'):
+            self.assertNotIn(text, pending)
+
     def test_every_item_companion_compact_carried_is_listed(self):
         carried = ''.join(f'- Açık: iş {n:02d} (ek: tablo) (kart: 2026-12-0{n % 9 + 1} 10:00; arşiv: `a/b.md`)\n'
                           for n in range(17))

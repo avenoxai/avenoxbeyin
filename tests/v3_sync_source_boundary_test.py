@@ -555,7 +555,9 @@ class QuarantinedPrivateIdTest(unittest.TestCase):
         victim = 'md-' + hashlib.sha256(self.PRIVATE.encode()).hexdigest()[:24]
         (self.vault / 'inbox-planted.md').write_bytes(f'---\nid: {victim}\n---\nzararsiz not\n'.encode())
         result = self.engine.sync()
-        self.assertIn({'id': victim, 'reason': 'duplicate source id; all copies quarantined'}, result['conflicts'])
+        # The report names the planted file; the private note is counted, never named.
+        self.assertIn({'id': victim, 'reason': 'duplicate source id; all copies quarantined',
+                       'sources': ['inbox-planted.md'], 'unnamed_source_count': 1}, result['conflicts'])
         self.assertTrue({self.PRIVATE, 'inbox-planted.md'} <= self.engine.unreadable_sources)
         self.assertNotIn(self.SECRET, self.receipt_summaries())
 
