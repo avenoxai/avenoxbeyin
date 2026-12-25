@@ -36,11 +36,40 @@ FFMPEG_HINT = {
 }
 
 
+SAFE_ENV_KEYS = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "OS",
+    "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM",
+    "NVM_DIR", "NVM_BIN", "VOLTA_HOME", "FNM_DIR", "ASDF_DATA_DIR",
+})
+
+
+def _is_abs_path_entry(entry):
+    entry = entry.strip().strip('"')
+    return bool(entry) and os.path.isabs(entry) and (os.name != "nt" or bool(os.path.splitdrive(entry)[0]))
+
+
+def child_env():
+    """Alt süreçler (node, npx, ffmpeg, ffprobe) için süzülmüş ortam: API anahtarı, belirteç ve
+    yükleyici/npm-config değişkenleri geçirilmez; PATH'ten göreli girdiler çıkarılır."""
+    env = {}
+    for key, value in os.environ.items():
+        if key.upper() in SAFE_ENV_KEYS:
+            env[key] = value
+    for key in list(env):
+        if key.upper() == "PATH":
+            env[key] = os.pathsep.join(g for g in env[key].split(os.pathsep) if _is_abs_path_entry(g))
+    if os.name == "nt":
+        env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return env
+
+
 def run(command, timeout=20):
     """Komutu çalıştır, (kod, stdout+stderr) döndür. Araç yoksa (None, '')."""
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                timeout=timeout, check=False, shell=False)
+                                timeout=timeout, check=False, shell=False, env=child_env())
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         return None, ""
     return result.returncode, (result.stdout or "") + (result.stderr or "")
