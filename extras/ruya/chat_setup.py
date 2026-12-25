@@ -19,6 +19,9 @@ def entry(client):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("client", choices=("claude","codex"))
     print(json.dumps(entry(parser.parse_args().client),indent=2,ensure_ascii=False))
