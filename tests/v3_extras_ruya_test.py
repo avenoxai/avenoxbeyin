@@ -9,8 +9,9 @@ Python cache.
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -97,6 +98,17 @@ class RuyaPackTest(unittest.TestCase):
         self.scripts = PACK
         write_session(self.projects / "-home-u-kasa", "aaaaaaaa1111", "Bundan sonra kısa yaz.")
         write_session(self.projects / "-home-u-baska", "bbbbbbbb2222", "BASKA PROJE METNI")
+
+    def test_close_command_survives_a_windows_path_with_a_space(self):
+        # Git Bash drops bare backslashes and a space in the user name splits the path.
+        ozet = load("ruya_ozet_command", PACK / "ozet.py")
+        path = PureWindowsPath(r"C:\Users\Işıl Şen\AppData\Local\Temp\ruya-x\ozet.md")
+        with mock.patch.object(ozet.os, "name", "nt"):
+            line = ozet.komut("--kapat", path)
+        self.assertEqual(shlex.split(line), ["py", "-3", "-I", "ozet.py", "--kapat", path.as_posix()])
+        with mock.patch.object(ozet.os, "name", "posix"):
+            self.assertEqual(shlex.split(ozet.komut("--temizle", "/tmp/a b/ozet.md")),
+                             ["python3", "-I", "ozet.py", "--temizle", "/tmp/a b/ozet.md"])
 
     def run_script(self, name, *args, env=None, ok=True):
         result = subprocess.run([sys.executable, "-I", str(self.scripts / name), *args], capture_output=True,

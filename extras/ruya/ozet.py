@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -647,15 +648,22 @@ def ozet_yaz(a):
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:
         json.dump(isaret, yaz, ensure_ascii=False)
     baslik = (f"# Oturum özeti, proje {a.proje}, {since.isoformat(timespec='minutes')} sonrası ({kaynak}), "
-              f"{oturum_say} oturum\nGeçici dosya. Koşu bitince silinir: python3 -I ozet.py --kapat {hedef}\n")
+              f"{oturum_say} oturum\nGeçici dosya. Koşu bitince silinir: {komut('--kapat', hedef)}\n")
     fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:
         yaz.write(baslik + "\n".join(satirlar))
     return {"proje": a.proje, "since": since.isoformat(timespec="minutes"), "kaynak": kaynak,
             "oturum": oturum_say, "karakter": sum(map(len, satirlar)), "atlanan_baglanti": sayac.get("atlanan", 0),
             "yol": str(hedef), "not": str(not_yolu) if not_yolu else None,
-            "kapatmak_icin": f"python3 -I ozet.py --kapat {hedef}",
-            "vazgecmek_icin": f"python3 -I ozet.py --temizle {hedef}"}
+            "kapatmak_icin": komut("--kapat", hedef),
+            "vazgecmek_icin": komut("--temizle", hedef)}
+
+
+def komut(secenek, hedef):
+    """Ajanın yapıştıracağı satır. Git Bash ters eğik çizgiyi yutar, kullanıcı adındaki boşluk yolu böler."""
+    if os.name == "nt":
+        return f'py -3 -I ozet.py {secenek} "{str(hedef).replace(chr(92), "/")}"'
+    return f"python3 -I ozet.py {secenek} {shlex.quote(str(hedef))}"
 
 
 def komut_cikisi():
