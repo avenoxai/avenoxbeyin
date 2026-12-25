@@ -5,9 +5,9 @@
 
 | Komut | Ne yapar |
 | --- | --- |
-| `python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor" --plan` | Yalnız inceler |
-| `python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor"` | İçe aktarır |
-| `python3 beyin.py skill-import --source "/tam/yol/yeni-klasor" --replace` | Kurulu skill'i bu klasörle günceller |
+| `python3 beyin.py skill-import --source "/tam/yol/ornek" --plan` | Yalnız inceler |
+| `python3 beyin.py skill-import --source "/tam/yol/ornek"` | İçe aktarır |
+| `python3 beyin.py skill-import --source "/tam/yol/yeni/ornek" --replace` | Kurulu `ornek` skill'ini günceller |
 
 Klasörün kökünde `SKILL.md` olmalıdır. Klasör adı yerine başka ad vermek için `--name ad` ekle. Birden çok skill taşıyan
 pakette her skill klasörünü ayrı ver.
@@ -87,10 +87,10 @@ Bulgu kodları:
 ## Kurulu skill'i güncelleme
 
 ```sh
-python3 beyin.py skill-import --source "/tam/yol/yeni-klasor" --replace
+python3 beyin.py skill-import --source "/tam/yol/yeni/ornek" --replace
 ```
 
-- Yalnız klasörle aynı adlı skill değişir. Kurarken başka ad verdiysen aynı `--name ad` seçeneğini ekle.
+- Klasörün adı kurulu skill'den farklıysa `--name` ile kurulu adı ver.
 - Eski klasör silinmez, `.skill-backups/` altına taşınır. Komut kasa içindeki yerini yazar. Skill'in içinde değiştirdiğin
   ya da eklediğin bir dosya (örneğin `web-kopru` ayarı `kopru-config.json`) varsa oradan geri al.
 - Geri dönmek için komutun yazdığı eski klasörü ve skill'in adını ver:

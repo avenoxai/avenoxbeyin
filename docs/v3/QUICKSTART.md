@@ -36,7 +36,7 @@ python3 beyin.py context --file sorgu.json
 ## İş kaydı: `receipt`
 
 ```sh
-python3 beyin.py receipt --event-id toplanti-2026-11-21 --summary "Toplantı notu doğrulandı." --ref knowledge/toplanti.md --harness claude
+python3 beyin.py receipt --event-id toplanti-notu --summary "Toplantı notu yazıldı." --ref knowledge/toplanti.md --harness claude
 ```
 
 - `--event-id`, `--summary` (ya da UTF-8 `--summary-file DOSYA`) ve en az bir `--ref` gerekir. `--ref` var olan bir vault dosyası olmalı, tekrarlanabilir. Kasa dışı iş için `--ref` yerine `--evidence none --reason "kısa neden"` yaz.

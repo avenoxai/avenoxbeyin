@@ -149,6 +149,75 @@ class ShownCommandsTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, (command, done.stderr))
         self.assertFalse((self.vault / 'beyin.py').exists())
 
+    def test_quickstart_checkpoint_after_forgetting_the_example_receipt(self):
+        self.install()
+        page = 'docs/v3/QUICKSTART.md'
+        note = self.vault / 'knowledge/toplanti.md'
+        note.parent.mkdir(exist_ok=True)
+        note.write_text('# Toplantı\n', encoding='utf-8')
+
+        def run(line):
+            done = self.python(*shlex.split(line)[1:])
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+
+        run(shown(page, 'receipt --event-id'))
+        identifier = next((self.vault / 'receipts').glob('*.md')).stem
+        run(shown(page, 'receipt-forget ', '--apply').replace('HASH', identifier))
+        card = next(lines for lang, lines in split(read(page))[1] if lang == 'json' and '"receipt"' in '\n'.join(lines))
+        (self.vault / 'kontrol.json').write_text('\n'.join(card), encoding='utf-8')
+        done = run(shown(page, 'checkpoint ', '--json'))
+        self.assertEqual(done['status'], 'succeeded', done['steps'])
+
+    def test_yakala_is_ready_for_ctrl_enter_after_the_setup_block(self):
+        self.install()
+        steps = next(lines for _, lines in split(read('docs/v3/YAKALA.md'))[1]
+                     if 'python3 beyin.py yakala ajan claude' in lines)
+        for command in steps:
+            done = self.python(*shlex.split(command)[1:])
+            self.assertEqual(done.returncode, 0, done.stderr)
+        status = self.python('beyin.py', 'yakala', 'ajan', '--json')
+        self.assertEqual(json.loads(status.stdout)['ajan'], 'claude')
+
+    def test_the_skill_update_replaces_the_skill_just_imported(self):
+        self.install()
+        page = read('docs/v3/DIS-PARCALAR.md')
+        commands = re.findall(r'^\| `python3 (beyin\.py skill-import [^`]+)`', page, re.M)
+        steps = [command for command in commands if '--plan' not in command]
+        self.assertEqual(len(steps), 2)
+        for version, command in enumerate(steps):
+            args = shlex.split(command)
+            folder = self.base / Path(args[3]).relative_to('/tam/yol')
+            folder.mkdir(parents=True)
+            (folder / 'SKILL.md').write_text(f'---\nname: ornek\ndescription: Tarif\n---\n{version}', encoding='utf-8')
+            args[3] = str(folder)
+            done = self.python(*args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            if version == 0:
+                installed = self.vault / '.agents/skills' / folder.name / 'SKILL.md'
+        self.assertEqual(installed.read_bytes(), (folder / 'SKILL.md').read_bytes())
+
+    def test_doctor_fields_used_for_the_jev_switch_and_bridge_check_are_visible_in_a_terminal(self):
+        self.install()
+        self.env['CLAUDE_CONFIG_DIR'] = str(self.base / 'ev' / '.claude')
+        projects = self.base / 'Projelerim'
+        projects.mkdir()
+        bridge = self.python('beyin.py', 'bridge', '--harness', 'claude', '--project-root', projects, '--install')
+        self.assertEqual(bridge.returncode, 0, bridge.stderr)
+        for page, field, key, expected in (
+            ('JEV', 'state_location', 'effective_state', str(self.base / 'state')),
+            ('GLOBAL-BRIDGE', 'global_bridge_paths', 'status', 'ok'),
+        ):
+            with self.subTest(page=page):
+                line = next(line for line in read(f'docs/v3/{page}.md').splitlines()
+                            if field in line and 'python3 beyin.py doctor' in line)
+                command = re.search(r'`python3 (beyin\.py doctor[^`]*)`', line)[1]
+                # A pipe alone would silently switch doctor to JSON, hiding the missing field.
+                done = self.python('-c', 'import runpy, sys\nsys.stdout.isatty = lambda: True\n'
+                                   'sys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name="__main__")', *shlex.split(command))
+                self.assertIn(field.encode(), done.stdout)
+                self.assertEqual(json.loads(done.stdout)[field][key], expected)
+
     def test_the_shown_plan_names_the_folders_as_the_pages_say(self):
         def plan():
             command, reader = shown('README.md', 'install_v3.py', '--plan').split(' | ')

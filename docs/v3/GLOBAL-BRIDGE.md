@@ -108,7 +108,7 @@ Canlı denemeler: Antigravity CLI 1.2.16 ile Windows 11'de (10 Ekim 2026) ve 1.5
 
 1. Yeni kasa klasöründe her istemci için `bridge --install` komutunu önceki bütün `--project-root`, `--event` ve `--context-chars` seçimlerinle yinele. `CLAUDE_CONFIG_DIR` gibi özel bir ayar klasörü kullanıyorsan aynı ortamla çalıştır. OpenBot'ta komuta `--replace` ekle. Kapı da kuruluysa ardından `kapi kur` çalıştır, yoksa `beyin-bagla` skill'i eski yolu gösterir. Yalnız Kapı kullanıyorsan `kapi kur` yeter.
 2. Elle kurduysan yeni `--print-config` çıktısını al ve yalnız eski Beyin kancalarını değiştir. Pi kullanıyorsan `-e` yolunu yeni kasaya çevir.
-3. `python3 beyin.py doctor` çalıştır. `global_bridge_paths` içinde `status: ok` olmalı; `stale` eski yolu gösteren istemcileri listeler. `hook_paths` yalnız kasa içindeki kancalara bakar.
+3. `python3 beyin.py doctor --json` çalıştır. `global_bridge_paths` içinde `status: ok` olmalı. `stale` eski yolu kullananları listeler. `hook_paths` yalnız kasa içini denetler.
 4. Codex'te kancaları yeniden onayla ve yeni oturum aç.
 
 ### Python kaldırıldıysa

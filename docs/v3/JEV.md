@@ -44,7 +44,7 @@ python3 beyin.py jev shadow --disable answer
 
 ### Acil kapatma
 
-State klasörüne `jev.disabled` adlı boş bir dosya koymak bütün süreçlerde Jev'i durdurur. `BEYIN_JEV_DISABLE=1` yalnız bu değişkeni taşıyan süreçleri durdurur; başka yerden başlamış bir istemci çalışmaya devam eder. İkisi de kayıtlı modu değiştirmez: kaldırınca eski moda dönülür. State klasörünün yeri `python3 beyin.py doctor` çıktısındaki `state_location` alanındadır.
+`python3 beyin.py doctor --json` çıktısında `state_location` altındaki `effective_state` yolunu bul. O klasöre `jev.disabled` adlı boş bir dosya koy. Jev bütün süreçlerde durur. `BEYIN_JEV_DISABLE=1` yalnız bu değişkeni taşıyan süreçlerde geçerlidir. Dosyayı ya da değişkeni kaldırınca eski moda dönülür.
 
 <a id="gizlilik"></a>
 ## Gizlilik: ne, nereye gider
