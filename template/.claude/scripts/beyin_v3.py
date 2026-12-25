@@ -689,6 +689,15 @@ def _is_closed_task(record):
     return _is_task(record) and _status_word(record) in CLOSED_TASK_STATUSES
 
 
+def _due_order(records):
+    """Due tasks for an opening that holds two or three: the longest overdue, then the one due last, and so on.
+
+    By date alone two forgotten tasks would fill every opening and today's appointment would never show."""
+    oldest = sorted(records, key=lambda r: (str(r["due_at"])[:10], r["id"]))
+    newest = sorted(oldest, key=lambda r: str(r["due_at"])[:10], reverse=True)  # one day keeps its order
+    return list({r["id"]: r for pair in zip(oldest, newest) for r in pair}.values())
+
+
 def is_due_task(record, today=None):
     if not _is_task(record):
         return False
@@ -2700,8 +2709,7 @@ class MemoryStore:
             return pack_context([], limit, budget_chars)
         superseded = self._superseded_ids()
         eligible, stale_count = self._eligible(audience=audience, project=project, records=records)
-        due_records = [r for r in eligible if r["id"] not in superseded]
-        due_records.sort(key=lambda r: (str(r.get("due_at", ""))[:10], r.get("id", "")))
+        due_records = _due_order([r for r in eligible if r["id"] not in superseded])
         return pack_context(due_records, limit, budget_chars, stale_count)
 
     def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
@@ -3552,11 +3560,11 @@ class MemoryStore:
                                          link_terms=link_terms, dotted_scores=dotted_scores,
                                          guess_weights=guesses, day_hits=days)
             if snapshot:
-                # Due tasks tie on weight and only a few fit: the longest overdue one goes first,
-                # as in due_tasks_context, not the one edited last.
+                # Due tasks tie on weight and only a few fit: the order of due_tasks_context, not the last edit.
                 today_iso = str(today)[:10] if today else date.today().isoformat()
-                ranked.sort(key=lambda item: (0, str(item[1]["due_at"])[:10], item[1]["id"])
-                            if is_due_task(item[1], today_iso) else (1,))
+                order = {r["id"]: i for i, r in enumerate(_due_order(
+                    [r for _, r in ranked if is_due_task(r, today_iso)]))}
+                ranked.sort(key=lambda item: order.get(item[1]["id"], len(order)))
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}
