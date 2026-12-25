@@ -42,6 +42,12 @@ NOTE_FIELDS = (
     "ilgili_not",
 )
 
+# Web AI alan adını kalın (`**tarih:**`, `**tarih**:`) ya da Türkçe yazımıyla (`özet:`, `sonraki adım:`) da verebilir.
+FIELD_NAMES = "|".join(NOTE_FIELDS).translate(
+    str.maketrans({"i": "[iı]", "o": "[oö]", "s": "[sş]", "u": "[uü]", "_": "[_ ]"})
+)
+FIELD_LABEL = rf"(?P<kalin>\*\*)?(?P<alan>{FIELD_NAMES})\s*(?(kalin)(?::\s*\*\*|\*\*\s*:)|:)"
+
 MAX_NOTE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
@@ -778,16 +784,23 @@ def _unescape_docs_block(text: str) -> str:
     return re.sub(r"\\([\[\]_\#\+\-\(\)\*\.\!])", r"\1", text)
 
 
+def _field_key(label: re.Match[str]) -> tuple[str, bool]:
+    """The template's name for a matched label, and whether the label is written as in the template."""
+    written = label["alan"].replace("İ", "i").lower().replace("ı", "i")
+    key = written.translate(str.maketrans("öşü ", "osu_"))
+    return key, key == written and not label["kalin"]
+
+
 def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
-    marker_re = re.compile(r"^([-*][ \t]+)?(?:" + "|".join(NOTE_FIELDS) + r")[ \t]*:", re.IGNORECASE | re.MULTILINE)
+    marker_re = re.compile(r"([-*][ \t]+)?" + FIELD_LABEL, re.IGNORECASE)
     # A Markdown export may write bullets as `*`. They mark fields only in a block that opens with one and has
     # more of them than `-` fields; elsewhere `* Proje: ...` is a list item.
-    markers = [marker[:1] for marker in marker_re.findall(block)]
+    markers = [(m[1] or "")[:1] for m in map(marker_re.match, block.splitlines()) if m]
     bullet = "*" if markers[:1] == ["*"] and markers.count("*") > markers.count("-") else "-"
     line_field_re = re.compile(
-        rf"^(?:{re.escape(bullet)}[ \t]+)?(" + "|".join(NOTE_FIELDS) + r")[ \t]*:[ \t]*(.*)$", re.IGNORECASE
+        rf"^(?P<madde>{re.escape(bullet)}[ \t]+)?{FIELD_LABEL}[ \t]*(?P<deger>.*)$", re.IGNORECASE
     )
-    inline_field_re = re.compile(r"\s(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    inline_field_re = re.compile(r"\s" + FIELD_LABEL, re.IGNORECASE)
     parsed: dict[str, object] = {}
     current_key: str | None = None
     seen_keys: set[str] = set()
@@ -795,15 +808,25 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
-    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith(bullet)}
+    # A bold or Turkish label is a field where the block has its fields, unless the template's spelling gives that
+    # field too: `- Sonraki adım: ...` under bullet-free fields, or a wrapped `Başlık: ...`, stays text.
+    bare = any(m and not m["madde"] for _, m in lines)
+    given = {key for key, exact in (_field_key(m) for _, m in lines if m and not (bare and m["madde"])) if exact}
+
+    def is_text(m: re.Match[str]) -> bool:
+        key, exact = _field_key(m)
+        return not exact and (key in given or bool(bare and m["madde"]))
+
+    lines = [(line, None if m and is_text(m) else m) for line, m in lines]
+    plain_keys = {_field_key(m)[0] for _, m in lines if m and not m["madde"]}
 
     for raw_line, m in lines:
-        key = m.group(1).lower() if m else ""
+        key = _field_key(m)[0] if m else ""
         # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
         # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
         # Where every field carries a bullet, only a field before the lists that was already given is an item.
         list_item = (
-            m and current_key in ("ozet", "kararlar") and m.group(0).startswith(bullet)
+            m and current_key in ("ozet", "kararlar") and m["madde"]
             and (key in plain_keys or (key in ("tarih", "proje", "tur", "baslik") and (plain_keys or key in seen_keys)))
         )
         if m and not list_item:
@@ -811,7 +834,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
                 return None, "duplicate_field"
             seen_keys.add(key)
             current_key = key
-            val = m.group(2).strip()
+            val = m["deger"].strip()
             if len(inline_field_re.findall(val)) >= 2:
                 collapsed_line = True
             if key in ("ozet", "kararlar"):
@@ -847,11 +870,14 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
 
 def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
     """Google Docs'un tek satıra sıkıştırdığı [BEYIN-NOTU] çıktısı için sıkı uyumluluk yolu."""
-    field_re = re.compile(r"(?:^|\s)(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    field_re = re.compile(r"(?:^|\s)" + FIELD_LABEL, re.IGNORECASE)
     matches: list[tuple[str, int, int]] = []
     seen: set[str] = set()
+    given = {_field_key(m)[0] for m in field_re.finditer(block) if _field_key(m)[1]}
     for m in field_re.finditer(block):
-        key = m.group(1).lower()
+        key, exact = _field_key(m)
+        if not exact and key in given:
+            continue  # şablondaki adıyla zaten verilen alan; bu yazım metnin parçası
         if key in seen:
             return None  # yinelenen alan reddedilir
         seen.add(key)

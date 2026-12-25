@@ -5,7 +5,7 @@ Yerel Obsidian Beyin kasanı, tarayıcıda çalışan web AI uygulamalarıyla (G
 Yerel ajanlar (Claude Code, Codex, Antigravity) kasaya hook'larla doğrudan erişir; tarayıcıdaki web AI'ların ise yerel diske erişimi yoktur. Bu paket aradaki boşluğu iki komutla kapatır:
 
 1. **Yerel Beyin → Web AI (`ozet`):** `Core.md`, `Kurallar.md`, aktif `Threads.md`, son `Last-Session.md`, açık görevler, `knowledge/index.md` ve `kopru-config.json` içinde belirttiğin ek referans notlarını tek bir `BEYIN-OZET.md` dosyasında birleştirir.
-2. **Web AI → Yerel Beyin (`ayristir`):** Web AI'ın standart `[BEYIN-NOTU]` biçiminde ürettiği kayıtları (Google Docs Markdown dışa aktarımındaki kaçış karakterleri dahil) `trust: untrusted` etiketiyle yapılandırılmış JSON'a ayrıştırır; ajan bunları senin onayınla `beyin.py` üzerinden kasana işler.
+2. **Web AI → Yerel Beyin (`ayristir`):** Web AI'ın standart `[BEYIN-NOTU]` biçiminde ürettiği kayıtları (Google Docs Markdown dışa aktarımındaki kaçış karakterleri, kalın yazılmış `**tarih:**` ve Türkçe harfli `özet:` gibi alan adları dahil) `trust: untrusted` etiketiyle yapılandırılmış JSON'a ayrıştırır; ajan bunları senin onayınla `beyin.py` üzerinden kasana işler.
 
 Paketin içinde yalnız `web_kopru.py` (tek dosya, Python 3.11+ standart kütüphanesi, sıfır dış bağımlılık), `SKILL.md`, `WEB-AI-TALIMATI.md` ve `kopru-config.example.json` vardır.
 
