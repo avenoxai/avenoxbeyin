@@ -12528,15 +12528,11 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
     import base64
     from html import escape
     messages = {
-        'queued': ('Beyne atıldı', 'İstek ajan kuyruğuna alındı.'),
         'started': ('Beyin ajanı başladı', 'İstek arka planda işleniyor.'),
         'completed': ('Beyin ajanı bitirdi', 'Sonuç ve kaynak bağlantısı vault hafızasına kaydedildi.'),
         'failed': ('Beyin ajanı tamamlayamadı', 'Kart ve günlükte hata bilgisi var.'),
         'approval': ('Beyin ajanı onay bekliyor', 'Devam etmek için kartı bir ajan oturumunda açın.'),
     }
-    aliases = {'start': 'started', 'running': 'started', 'success': 'completed',
-               'done': 'completed', 'error': 'failed', 'hata': 'failed',
-               'onay-bekliyor': 'approval', 'islendi': 'completed', 'ajanda': 'started'}
 
     def log(message):
         try:
@@ -12547,7 +12543,6 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
     try:
         if not isinstance(card_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', card_id):
             return False
-        event = aliases.get(event, event)
         if event not in messages:
             log('notification=unknown-event')
             return False
