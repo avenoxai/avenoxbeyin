@@ -16,8 +16,6 @@ import beyin_v3_recap as recap
 import beyin_v3_usage as usage
 import beyin_v3_web as web
 
-CAUTION = 'Bu sayılar bir notun işe yaradığını göstermez.'
-
 
 class WeekTest(unittest.TestCase):
     def setUp(self):
@@ -57,7 +55,6 @@ class WeekTest(unittest.TestCase):
         shown = run_python(self.vault / 'beyin.py', ['--human', 'hafta'], self.vault, env)
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertIn('Bu hafta görünür iş kaydı yok.', shown.stdout.decode())
-        self.assertNotIn(CAUTION, shown.stdout.decode())
         as_json = run_python(self.vault / 'beyin.py', ['--json', 'hafta'], self.vault, env)
         self.assertEqual(json.loads(as_json.stdout)['receipts'], 0)
 
@@ -70,7 +67,8 @@ class WeekTest(unittest.TestCase):
         self.core.run_json('receipt', dict(event_id='kod', summary='Bitti.', evidence='none', reason='kod'))
         text = self.text()
         self.assertIn('Ajanlar 1 iş kaydı bıraktı. Bu kayıtta notların kaynak gösterilmedi.', text)
-        self.assertIn('ajanlara kendiliğinden 1 farklı not gösterdi.\n' + CAUTION, text)
+        self.assertIn('ajanlara kendiliğinden 1 farklı not gösterdi.', text)
+        self.assertNotIn('işe yara', text)
         self.assertNotIn('Gösterilen başlık', text)
         db = usage.sqlite3.connect(self.state / usage.DATABASE)
         with db:
@@ -94,7 +92,7 @@ class WeekTest(unittest.TestCase):
         self.assertEqual([(note['title'], note['receipts']) for note in self.week()['most_cited']],
                          [('Not b', 101), ('Not c', 2)])  # once is no ranking
         text = self.text()
-        for line in ('Ajanlar 102 iş kaydı bıraktı. Hepsinde notların kaynak gösterildi.', '- Not b (101 iş kaydı)', CAUTION,
+        for line in ('Ajanlar 102 iş kaydı bıraktı. Hepsinde notların kaynak gösterildi.', '- Not b (101 iş kaydı)',
                      '- Önbelleği boşalt.', '- Salı yayımla',
                      'Şu an 2 açık görev var, 1 tanesi gecikti. Sıradaki: "Onay al" (son tarih: 03.05.2024).'):
             self.assertIn(line, text)

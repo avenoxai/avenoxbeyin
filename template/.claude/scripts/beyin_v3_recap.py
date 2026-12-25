@@ -1025,10 +1025,6 @@ def format_week(week: dict) -> str:
         work.append(f"Gizli ya da artık bulunmayan bir kaynağa dayanan {week['receipts_withheld']} kayıt sayılmadı.")
     if week['notes_shown']:
         work.append(f"Beyin bu cihazda ajanlara kendiliğinden {week['notes_shown']} farklı not gösterdi.")
-    if citing:
-        work.append('Kaynak gösterilen not, o işte düzenlenen not da olabilir.')
-    if citing or week['notes_shown']:
-        work.append('Bu sayılar bir notun işe yaradığını göstermez.')
     cited = block('En çok kaynak gösterilen notlar:',
                   [f"{short(note['title'])} ({note['receipts']} iş kaydı)" for note in week['most_cited']])
     tasks = None

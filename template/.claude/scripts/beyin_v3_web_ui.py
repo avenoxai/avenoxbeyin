@@ -109,7 +109,7 @@ meter { width: 100%; height: 10px; }
   .yan { flex-flow: row wrap; gap: 10px; padding: 10px 16px 0; border-right: 0; border-bottom: 1px solid var(--cizgi); min-width: 0; }
   .yan .marka small, .yan .alt .rozet, .yan .alt small { display: none; }
   .yan .alt { flex-direction: row; margin: 0 0 0 auto; }
-  .yan nav { order: 1; width: 100%; flex-direction: row; overflow-x: auto; }
+  .yan nav { order: 1; width: 100%; flex-direction: row; overflow-x: auto; scrollbar-width: none; }
   .yan nav a { white-space: nowrap; }
   .yan nav a.secili { box-shadow: inset 0 -2px 0 var(--limon); } }
 """
