@@ -1677,11 +1677,12 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 
 | Kaynak | Yol |
 |---|---|
-| Web Clipper ile gelen sayfa | Yakalanan metin kullanılır, ağa çıkılmaz |
+| Web Clipper ile gelen sayfa | Yakalanan metin kullanılır, ağa çıkılmaz. Metin 200 karakter ya da daha kısaysa sayfanın tamamı da denenir (mail hariç): sayfa alınamazsa yakalanan metin kullanılır, kartın `uyari` alanı bunu yazar ve `isle --tekrar` ya da `isle <id>` sayfayı yeniden dener; alınan sayfada bu metin yoksa (örneğin giriş sayfası geldiyse) yakalanan metin `.ham/` kaydının başına yazılır ve `isle` bunu söyler |
 | YouTube | [Defuddle](https://github.com/kepano/defuddle) ile bölümlü transkript; olmazsa, dili konuşma diliyle uyuşmazsa ya da bozuk görünüyorsa `yt-dlp` altyazısı; o da yoksa ya da bozuksa yalnız ses indirilir, yerel Whisper ile yazıya dökülür, ses silinir. Bozuk sayılan: çoğu `[Music]` gibi etiket olan, aynı sözü döngüyle tekrarlayan, anlamsız karakterle dolu, videonun süresine göre çok kısa kalan ya da videonun yalnız başını kapsayan altyazı. Whisper çalışmazsa bozuk transkript saklanır, kartın `uyari` alanı nedenini söyler |
 | X, Reddit, GitHub, makale | Defuddle; yoksa düz HTTP ile metin |
-| Mail | Seçili metin; tamamı için ajanın Gmail/Outlook bağlantısı |
+| Mail | Seçili metin ya da Web Clipper metni; tamamı için ajanın Gmail/Outlook bağlantısı |
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
+| PDF gibi bir dosyaya giden bağlantı | İndirilmez; kart `hata` olur ve dosyayı indirip dosya olarak yakalamanı söyler |
 | DOCX dosyası | Metin ve tablo hücreleri yerel olarak okunur; görsel, ek içerik veya metinsiz belge ajan incelemesine bırakılır, eksik kalan kısım kartın `uyari` alanında yazar |
 
 Yalnızca boşluk, sekme, sayfa sonu veya satır sonu içeren DOCX paragrafları yok sayılır. Kartın tek eki metin çıkarılamayan bir DOCX ise Yakala kartı `ajan-okusun` olarak işaretler.
