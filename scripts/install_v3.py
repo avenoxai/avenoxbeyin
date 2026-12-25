@@ -689,8 +689,9 @@ def commands(argv, guard=False):
 
     With guard it exits 0 and runs nothing when the script is gone, like the global bridge's command:
     Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on that code, so a
-    moved vault would refuse its own user. Codex asks for a new review when a command changes and does
-    not run the hooks of a moved folder at all, so its command stays as it is."""
+    moved vault would refuse its own user. Codex keeps the plain command: a changed one is switched off
+    until each user reviews it again. After a move it runs no hook either, unless the user approves the
+    old commands once more in the new folder."""
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
     # Keep a direct form for POSIX shells and Codex's explicit fallback field.
