@@ -4,7 +4,7 @@ Claude Desktop'ta "Kuyumcuyla ne konuşmuştuk?" diye sorarsın, uygulama Beyin'
 not kasana yazılır. Her uygulama aynı kasayı kullanır.
 
 Tek bir Python dosyasıdır. Hesap, anahtar, ek paket ya da açık port gerekmez. Uygulama dosyayı kendisi başlatır ve
-kapatır. Bilgisayarında Python 3.11 veya üstü ve kurulu bir Beyin olmalı.
+kapatır. Bilgisayarında Python 3.11 veya üstü ve kurulu bir Beyin (3.37.0 veya üstü) olmalı.
 
 ## Kurulum
 
@@ -46,6 +46,7 @@ Her çağrı önce kasayı eşitler, az önce yazdığın not da bulunur. Bir ç
 Uygulama bulduğu notu kendi şirketinin modeline gönderir. Bu yüzden şu notlar hiç verilmez, adları da söylenmez:
 
 - `visibility: private`, `remote_allowed: false`, `sensitivity: high` ya da `trust: untrusted` taşıyanlar
+- Beyin'in "gizlilik uyarısı" verdiği notlar (`gizlilik: gizli` gibi, isteği belli ama notu gizlemeyen satırlar)
 - `.beyin-remote.json` içinde yerel kalsın dediğin klasörler, Beyin'in aramadığı klasörler (`Finans`, `Özel` gibi)
 - `daily/` günlükleri ve iş kayıtları
 - içinde tanınan bir parola ya da anahtar olan notlar. Bu süzgeç her sırrı tanımaz

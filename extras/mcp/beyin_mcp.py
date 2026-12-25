@@ -66,7 +66,13 @@ class Brain:
 
     def open(self):
         """Önce eşitle: az önce yazılan not bulunsun, az önce gizlenen not bulunmasın."""
-        beyin(self.vault, 'sync')
+        try:
+            from beyin_v3_sync import header_hides  # noqa: F401  3.37.0 ile geldi, eskisi "özel: evet" yazımını tanımaz
+        except ImportError:
+            raise Refused('Bu kasadaki Beyin eski. Kasa klasöründe "beyin.py update" çalıştır, en az 3.37.0 gerekir.')
+        warnings = beyin(self.vault, 'sync').get('warnings', [])
+        # Gizlilik isteği gibi duran ama notu gizlemeyen satır ("gizlilik: gizli"). Kasada uyarıdır, dışarı çıkmaz.
+        self.unsure = {w['source'] for w in warnings if w.get('kind') == 'privacy_frontmatter'}
         from beyin_v3 import MemoryStore
         from beyin_v3_jev import advisor_gate
         self.store = MemoryStore(self.state, self.vault, read_only=True)
@@ -79,18 +85,15 @@ class Brain:
         from beyin_v3_sync import parse
         for record in self.store._eligible(records=records)[0]:
             if (record.get('generated') is True or record.get('kind') == 'receipt'
-                    or record['source'].startswith('receipts/') or not self.gate(record)):
+                    or record['source'].startswith('receipts/') or record['source'] in self.unsure
+                    or not self.gate(record)):
                 continue
             try:
-                source = body = (self.vault / record['source']).read_text(encoding='utf-8-sig')
-                headers = []
-                for _ in range(2):  # boş satırın ya da başka bir başlığın altında kalan "visibility: private" da sayılır
-                    header, body = parse(body.lstrip('\ufeff \t\r\n'))
-                    headers.append({'visibility': 'internal', **header, 'source': record['source']})
+                source = (self.vault / record['source']).read_text(encoding='utf-8-sig')
+                header = {'visibility': 'internal', **parse(source)[0], 'source': record['source']}
             except (OSError, ValueError):
                 continue
-            if (all(self.gate(header) and not _untrusted(header) for header in headers)
-                    and not self.secret(record['source'] + '\n' + source)):
+            if self.gate(header) and not _untrusted(header) and not self.secret(record['source'] + '\n' + source):
                 yield record
 
     def item(self, record, text):
@@ -100,14 +103,17 @@ class Brain:
 
     def search(self, query):
         self.open()
-        found = self.store.context_for('codex', query, explicit=True, list_mode=True, limit=100,
-                                       budget_chars=200000, term_dictionary=True)['records']
         records = {record['id']: record for record in self.store._records()}
-        items = []
-        for hit in found:
-            for record in self.shared([records[hit['id']]]):
-                items.append(self.item(record, hit['text']))
-            if len(items) == 8:
+        for limit in (100, len(records)):  # verilemeyen notlar ilk yüzü doldurduysa hepsine bak
+            found = self.store.context_for('codex', query, explicit=True, list_mode=True, limit=limit,
+                                           budget_chars=2000 * limit, term_dictionary=True)['records']
+            items = []
+            for hit in found:
+                for record in self.shared([records[hit['id']]]):
+                    items.append(self.item(record, hit['text']))
+                if len(items) == 8:
+                    break
+            if items or len(found) < limit:
                 break
         return {'items': items}
 

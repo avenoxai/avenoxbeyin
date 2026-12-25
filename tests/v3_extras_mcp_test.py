@@ -85,11 +85,13 @@ class McpTest(unittest.TestCase):
         self.note('notes/j.md', '\n---\nvisibility: private\n---\nPorsuk çayı GİZLİ')
         self.note('notes/k.md', f'---\nupdated_at: {TODAY}\n---\n\n---\nvisibility: private\n---\nPorsuk çayı GİZLİ')
         self.note('notes/l.md', 'Porsuk çayı GİZLİ\n' + 'uzun ' * 400 + '\nsk-proj-' + 'abcdEFGH1234' * 4)
-        for i in range(40):  # local matches must not push the open one out
+        for i in range(110):  # local matches must not push the open one out
             self.note(f'yerel/{i}.md', 'Porsuk çayı GİZLİ')
+        self.note('notes/m.md', '---\ngizlilik: gizli\n---\nPorsuk çayı GİZLİ')
         self.note('notes/open.md', f'---\nid: open\nupdated_at: {TODAY}\n---\nKışın Porsuk çayı kenarında yürüdük.')
+        self.note('notes/line.md', '---\nid: line\n---\n---\nPorsuk çayı GİZLİ değil')
         self.note('.beyin-remote.json', '{"local_only_folders": ["yerel"]}')
-        self.assertEqual([i['id'] for i in self.tool('search', query='porsuk çayı')['items']], ['open'])
+        self.assertEqual([i['id'] for i in self.tool('search', query='porsuk çayı')['items']], ['line', 'open'])
         self.assertNotIn('GİZLİ', json.dumps(self.tool('today'), ensure_ascii=False))
         for ident in ('f', 'g', 'h', '../Finans/h.md'):
             self.assertEqual(self.tool('read', id=ident), self.tool('read', id='olmayan'))
