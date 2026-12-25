@@ -239,6 +239,7 @@ class SilmeKapisiTest(unittest.TestCase):
                     'for t in a b; do psql app -c "TRUNCATE $t"; done', 'psql app -c "TRUNCATE $T"'], True)
         self.hepsi(['mysql app -e "SELECT TRUNCATE(3.14159, 2)"', 'mysql app -e "SELECT\n TRUNCATE (fiyat, 2) FROM k"',
                     'psql app -c "GRANT TRUNCATE ON orders TO ali"', "psql app <<'E'\nGRANT SELECT,\n  TRUNCATE ON orders TO ali;\nE",
+                    "psql app <<'E'\nCREATE TRIGGER t BEFORE\nTRUNCATE OR DELETE ON orders EXECUTE FUNCTION f();\nE",
                     'psql app -f truncate.sql', 'psql app -c "SELECT 1"', 'git commit -m "TRUNCATE orders kaldırıldı"', 'echo "TRUNCATE orders"',
                     'python3 a.py "truncate uzun satırlar"', 'grep -rn "TRUNCATE orders" . | psql app'], False)
 
@@ -412,7 +413,7 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
                       'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
-                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000, "psql a <<'E'\n" + '\n' * 20000):
+                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000, "psql a <<'E'\n" + '\n' * 20000, 'psql ' + '$(echo a) ' * 20000):
             basla = time.monotonic()
             kapi.neden(komut, CWD)
             self.assertLess(time.monotonic() - basla, 3, komut[:20])
