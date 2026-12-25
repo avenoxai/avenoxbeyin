@@ -1273,13 +1273,15 @@ def _os_reason(exc):
 
 
 def _current_bytes(path):
-    """The file's bytes for a re-read; None when it is gone or another program holds it.
+    """The file's bytes for a re-read; None when it is absent, False when another program holds it.
 
-    Neither is the text this move was planned from, so the caller reports a conflict to retry."""
+    False equals no text and no absent file, so the caller reports a conflict to retry."""
     try:
         return path.read_bytes()
-    except (FileNotFoundError, PermissionError):
+    except FileNotFoundError:
         return None
+    except PermissionError:
+        return False
 
 
 def _undo(path, previous, written):
