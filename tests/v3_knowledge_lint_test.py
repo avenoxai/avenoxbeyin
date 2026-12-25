@@ -1603,6 +1603,9 @@ And another link on line 8: [[Components/Auth]].
             ("escape", 'title: "\\u00c7ay molası"', "Çay molası"),
             ("comment", 'title: "Plan" # taslak', "Plan"),
             ("plain", "title: Kılavuz # etiket", "Kılavuz # etiket"),
+            ("folded", "title: >-\n  Kira artış oranı\n  nasıl hesaplanır", "Kira artış oranı nasıl hesaplanır"),
+            ("literal", "title: |\n  İtiraz dilekçesi #2", "İtiraz dilekçesi #2"),
+            ("empty", "title: >-", "empty"),
         )
         for name, line, title in cases:
             note = folder / f"{name}.md"
@@ -1612,6 +1615,7 @@ And another link on line 8: [[Components/Auth]].
         linter.generate_moc(self.vault)
         moc = (folder / "MOC.md").read_text(encoding="utf-8")
         self.assertIn('[[knowledge/double.md|Toplantı "önemli"]]', moc)
+        self.assertIn('[[knowledge/folded.md|Kira artış oranı nasıl hesaplanır]]', moc)
 
     def test_moc_title_discards_unusable_labels_and_keeps_markers_unique(self):
         folder = self.vault / "knowledge"

@@ -55,11 +55,15 @@ def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) ->
         except Exception:
             return {}
     from beyin_v3_hygiene import flat_front_value
+    from beyin_v3_sync import _BLOCK_START, _block_text
     found = {}
-    for line in lines[1:end]:
+    for number, line in enumerate(lines[1:end], 2):
         m = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line.rstrip())
         if m and m[1] in keys and m[1] not in found:
-            value = flat_front_value(m[2])
+            if _BLOCK_START.fullmatch(m[2]):  # `title: >-` with its text on the lines below
+                value = ' '.join((_block_text(lines[:end], number, m[2][0] == '>')[0] or '').split())
+            else:
+                value = flat_front_value(m[2])
             if value is not None:
                 found[m[1]] = fold(value).strip() if fold_values else value.strip()
     return found
