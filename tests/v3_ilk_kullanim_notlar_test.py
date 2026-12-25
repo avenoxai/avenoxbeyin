@@ -324,6 +324,29 @@ class PrivateMarkTest(NotesCase):
             with self.subTest(text=text):
                 self.assertEqual(self.state_of(header(text)), 'refused')
 
+    def test_words_that_say_private_in_other_ways_stay_refused(self):
+        for text in ('görünürlük: sadece ben\ntags: #aile', 'mahrem: evet\nup: [[Aile]]', 'durum: çok gizli\n📅 tarih: 2026-01-01',
+                     'görünürlük (kim): sadece ben', 'tags: #gizli-not', 'tags: #mahrem', 'tags: #sır', 'açıklama: |\n  Bu not gizli.',
+                     'kimse görmesin: evet\ntags: #aile', 'erişim: kısıtlı\ntags: #aile', 'paylaşım: yasak\ntags: #aile',
+                     'classification: top secret\ntags: #aile', 'trust: güvensiz\ntags: #aile'):
+            with self.subTest(text=text):
+                self.assertEqual(self.state_of(header(text)), 'refused')
+        for text in ('title: Gizli Bahçe\ntags: #kitap', 'özel gün: 2027-05-01\ntags: #aile', 'izin günleri: 3\ntags: #iş',
+                     'açıklama: |\n  Bahçe için üç fidan.'):
+            with self.subTest(text=text):
+                self.assertEqual(self.state_of(header(text)), 'open')
+
+    def test_a_refused_note_that_speaks_of_privacy_is_not_named(self):
+        self.write('acik.md', header('id: eski-not'))
+        self.engine.sync()
+        text = header('id: eski-not\ngizlilik: gizli').replace('zirkon', 'çözüm')
+        (self.vault / 'acik.md').write_bytes(text.encode('cp1254'))
+        self.write('dizi.md', '---\n{"id": [], "gizlilik": "gizli"}\n---\nzirkon\n')
+        (self.vault / 'genis.md').write_bytes(header('gizlilik: gizli').encode('utf-16'))
+        warnings = {item['source']: item.get('kind') for item in self.engine.sync()['warnings']}
+        self.assertEqual(warnings, dict.fromkeys(('acik.md', 'dizi.md', 'genis.md'), 'privacy_refused'))
+        self.assertEqual(self.engine.store.history('eski-not'), [])
+
     def test_a_new_form_does_not_open_a_note_over_another_line(self):
         for new in ('up: [[Not]]', 'tags:\n- ev', 'özet: |\n  metin', 'tags: #ev', '📅 gün: 3', 'status: [aktif]', 'id: 5'):
             for old in ('gizlilik: gizli', 'erişim: [private]', 'erişim: kişisel', 'durum: private', 'kişisel: evet',

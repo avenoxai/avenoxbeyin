@@ -239,7 +239,8 @@ class InstallLegacyExemptionTest(unittest.TestCase):
     def test_the_way_to_v3_that_the_windows_documents_name_works(self):
         for name in ('SETUP-WINDOWS.md', 'scripts/skill.beyin-doktor.windows.md', 'docs/WINDOWS-PORT.md'):
             with self.subTest(document=name):
-                self.assertIn('py -3 scripts/install_v3.py --vault "VAULT_YOLU"', (ROOT / name).read_text(encoding='utf-8'))
+                self.assertRegex((ROOT / name).read_text(encoding='utf-8'),
+                                 r'py -3 scripts/install_v3\.py --vault "(VAULT_YOLU|C:\\Notlar\\Beynim)"')
         doctor = (ROOT / 'scripts/skill.beyin-doktor.windows.md').read_bytes()
         paths = [self.seed(root + '/skills/beyin-doktor/SKILL.md', doctor) for root in ROOTS]
         note = self.seed('daily/2026-01-02.md', b'# Gun\n')

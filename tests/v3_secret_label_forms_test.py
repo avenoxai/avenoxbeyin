@@ -229,7 +229,18 @@ class SecretLabelFormsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
                 self.assertIsNone(secret_field({'text': text}, self.state, ''))
-        self.check_linear(('', 'password:' + MASK + '\\n'), ('', '**password:** ' + MASK + '\\n'), ('', 'token:12.500\\n'),
+        # An old mask in the text opens nothing: a password with an escaped break in it, a word glued to the mask.
+        for text in ('Eski parola: %s\nYeni parola: Kx7m\\tQ2vLp', '%s\nDB_PASSWORD=DOMAIN\\rkedi19', 'şifre: %s\\nGaripKedi',
+                     '"password": "%s", "db_password": "Kx7m\\tQ2vLp"', 'Kullanıcı adı ve şifre: ahmet/gizlisifrem %s'):
+            with self.subTest(text=text):
+                self.assertNotRegex(redact(text % MASK, self.state)[0], 'Q2vLp|kedi19|GaripKedi|gizlisifrem')
+                self.assertEqual(secret_field({'text': text % MASK}, self.state, ''), 'text')
+        # A label glued to the value before it keeps its own value masked.
+        for text in ('Wi-Fi şifresi (misafir): Kx7mQ2vLp9/**Parola:** Zr4tW8nHs3', 'Şifre 2: Kx7mQ2vLp9<br>**Şifre:** Zr4tW8nHs3',
+                     'Şifre: Kx7mQ2vLp9•Parola: Zr4tW8nHs3'):
+            with self.subTest(text=text):
+                self.assertNotRegex(redact(text, self.state)[0], 'Kx7m|Zr4t')
+        self.check_linear(('', 'şifre: V1/x/'), ('', 'password:' + MASK + '\\n'), ('', '**password:** ' + MASK + '\\n'), ('', 'token:12.500\\n'),
                           ('', 'Token (a): **şifre:** '), ('', 'password: ' + V + '\\nParola: '), ('password: ', '\\n'))
 
     def test_a_login_on_one_line_loses_the_password_and_keeps_the_user_name(self):

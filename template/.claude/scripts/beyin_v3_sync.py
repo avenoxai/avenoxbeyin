@@ -400,11 +400,20 @@ _PRIVATE_NAME = _pattern(r'\b(?:privat|privac|gizl|visib|trust|untrust|confident
 _OPENNESS_NAME = _pattern(r'\b(?:ozel|kisisel|personal|public|herkes)')
 # Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
 _ACCESS_NAME = _pattern(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
-_VISIBILITY_NAME = _pattern(r'\b(?:gorun(?:ur|me)|gorebil|gorur\b|mahrem|sir\b|sakli\b|sahsi|hususi|kilitli\b|ic kullanim'
+_VISIBILITY_NAME = _pattern(r'\b(?:gorun(?:ur|me)|gormes|gorebil|gorur\b|mahrem|sir\b|sakli\b|sahsi|hususi|kilitli\b|ic kullanim'
                               r'|(?:yalniz|sadece) ben\b|dahili\b|kisitli\b|ifsa|yasak|kimlere acik)')
 _NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
 _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
 _PRIVATE_VALUE = _pattern(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
+
+
+# One of these anywhere in a short value: `çok gizli`, `#gizli-not`, `Bu not gizli.`
+_PRIVATE_WORD = _pattern(r'\b(?:private|gizli(?:dir)?|mahrem|sir|sakli|hidden|confidential|secret|hassas|untrusted|guvensiz|guvenilmez)\b')
+
+
+def _names_private(items):
+    texts = [_plain_name(item) for item in (items if isinstance(items, list) else [items]) if not isinstance(item, dict)]
+    return any(len(text) <= 60 and _PRIVATE_WORD.search(text) for text in texts)
 
 
 def _plain_name(name):
@@ -467,11 +476,15 @@ def _unclear_mark(key, value, fresh, block=()):
     folded = _plain(key)
     items = value if isinstance(value, dict) or _ACCESS_NAME.search(folded) else [
         item for item in (value if isinstance(value, list) else [value]) if _plain(item).strip(' #') not in _CATEGORY]
-    if any(_says_private('', line) or (named := _NAMED_LINE.fullmatch(line)) and _says_private(named[1], named[2] or '')
+    if any(_says_private('', line) or _names_private(line) or (named := _NAMED_LINE.fullmatch(line)) and _says_private(named[1], named[2] or '')
            for line in block):
         return True
     if name in ('tags', 'tag'):
-        return _says_private('', items)
+        return _says_private('', items) or _names_private(items)
+    if _VISIBILITY_NAME.search(folded) or _ACCESS_NAME.search(folded) and _VISIBILITY_NAME.search(_plain(value)):
+        return True
+    if name != 'aliases' and _marker(key) not in _TITLE_KEYS and _names_private(items):
+        return True
     if _marker(key) not in _TITLE_KEYS and any(
             _PRIVATE_SIGN_VALUE.fullmatch(str(item)) for item in (value if isinstance(value, list) else [value])):
         return True
@@ -920,6 +933,15 @@ def _header_says_private(text):
     return False
 
 
+def _marks_private(text):
+    """Whether the header of a note outside the index speaks of privacy, also in a property that hides
+    nothing by itself (`gizlilik: gizli`): what sync refused must not come out by its name or old text."""
+    try:
+        return any(_unclear_mark(key, value, False) for key, value in parse(text)[0].items())
+    except (ValueError, RecursionError):
+        return _header_says_private(text)
+
+
 # Two notes with one id (Obsidian's "Make a copy" keeps the frontmatter): no copy is picked, so all
 # of them leave the index and the rest of the vault stays usable. One warning per copy.
 DUE_DATE_REASON = 'due_at is not a date, so this task is never shown as due; write it as 2026-12-31 or 31.12.2026'
@@ -939,7 +961,7 @@ def _note_says_private(path, refused=False):
         heads.append(read_head(path, 'cp1254'))
     for head in heads:
         try:
-            private = effective_visibility(parse(head)[0]) not in ('public', 'internal')
+            private = effective_visibility(parse(head)[0]) not in ('public', 'internal') or _marks_private(head)
         except ValueError:
             private, refused = False, True
         if private or refused and (header_hides(head) or len(head) >= FRONT_LIMIT):  # not read to its end

@@ -388,6 +388,8 @@ def _is_user_name(match, value):
     """True when a label match took the user name of a login whose password is already masked. An
     e-mail address or a plain word is a name; one that looks like a credential may be a password."""
     text, start = value.strip(_MASK_MARKS), match.start('name')
+    if re.search(r'[/|,;]', text):  # `ahmet/V [REDACTED]`: the pair itself
+        return False
     return ((_EMAIL.fullmatch(text) is not None or _CREDENTIAL_LOOK.search(text) is None)
             and _LOGIN_MASK.match(match.string, match.end()) is not None
             and _LOGIN_LABEL_END.search(match.string, max(0, start - 60), start) is not None)
@@ -1574,9 +1576,9 @@ def _is_status_line(text, start, end):
 # hold the label of the next secret, whose value stands after the blank.
 _VALUE_GROUPS = {_ASSIGNMENT: 'value', _UNDERSCORE_ASSIGNMENT: 'value', _MARKED_ASSIGNMENT: 'redact', _LOGIN_PAIR: 'redact'}
 _ESCAPED_BREAK = re.compile(r"\\{1,8}[nrt]")
-_GLUED_SECRET = re.compile(r"\\{1,8}[nrt](?=[^\s\\]*\d)(?=[^\s\\]*[^\W\d_])[^\s\\:=]{8}")
 _NEXT_LABEL = re.compile(r"(?i)[^\w\s]{0,6}(?=\w)(?:" + _SECRET_NAME + "|" + _LOGIN_LABEL + _LOGIN_SECRET
                          + r")[^\w\s]{0,6}(?:" + _QUALIFIER + r")?[^\w\s]{0,6}" + _SPACE + r"*[:=][^\w\s]{0,6}")
+_LABEL_SIGN = re.compile(r"[:=][^\w\s]{0,6}\Z")
 # Every value given back to the scan is read once more for each label in it. Beyond this length it
 # is masked whole instead, so a long run of labels without a blank stays linear.
 _REREAD_LIMIT = 8192
@@ -1606,6 +1608,14 @@ def _secret_spans(pattern, text):
                 if label is not None and label.end() >= stop:
                     span, position = (span[0], line.start()), line.start()
                     break
+            else:
+                # The next label glued to the value without a blank: `V1<br>**Parola:** V2`.
+                if _LABEL_SIGN.search(text, max(start, stop - 8), stop):
+                    for edge in re.compile(r'(?<![^\W_])(?=[^\W_])').finditer(text, max(start + 1, stop - 80), stop):
+                        label = _NEXT_LABEL.match(text, edge.start())
+                        if label is not None and label.end() >= stop:
+                            span, position = (span[0], edge.start()), edge.start()
+                            break
         if span is not None:
             yield span
 
@@ -1705,16 +1715,35 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     return _restore_original(text, spans, collect)
 
 
-def _is_masked_field(match):
+def _is_masked_field(match, value):
     """True when an assignment match is a name and the mask an earlier write left there: `"parola": "[REDACTED]"`.
 
     What stands before the label has to read as the start of a name (`github_token`): glued to one, a
-    secret is part of it (`DB=<secret>_password=[REDACTED]`)."""
+    secret is part of it (`DB=<secret>_password=[REDACTED]`). In a JSON or shell text the next line is glued
+    to the mask (`[REDACTED]\\nParola: ...`): only a label or a plain word there is no secret."""
     name = match["name"].strip()
-    if not (_OLD_MASK.fullmatch(match["value"]) or _is_masked(match["value"])) or len(name) > 40:
+    if not (_OLD_MASK.fullmatch(value) or _is_masked(value)) or len(name) > 40:
         return False
+    for line in _ESCAPED_BREAK.split(value)[1:]:
+        label, sign, rest = re.fullmatch(r'([^:=]*)([:=]?)(.*)', line, re.S).groups()
+        word, rest = label.strip(_MASK_MARKS), rest.strip(_MASK_MARKS)
+        if (_CREDENTIAL_LOOK.search(word) or not (sign or word == 'REDACTED' or _reads_as_prose(word))
+                or not (rest == 'REDACTED' or _reads_as_prose(rest))):
+            return False
     prefix = name[:max(at for at in range(len(name)) if at == 0 or _LABEL.fullmatch(name, at))]
     return len(prefix) <= 12 and not any(letter.isdigit() for letter in prefix)
+
+
+def _holds_only_masks(text, result):
+    """True when all that masking a text again changed are the fields of its old masks."""
+    parts, end = [], 0
+    for start, stop in _secret_spans(_ASSIGNMENT, text):
+        match = _ASSIGNMENT.match(text, start)
+        if match is None or not _is_masked_field(match, text[match.start('value'):stop]):
+            return False
+        parts += text[end:start], '[REDACTED]'
+        end = stop
+    return result == ''.join(parts) + text[end:]
 
 
 def redact(text, state, *, preserve_status=False, late=True):
@@ -1722,16 +1751,8 @@ def redact(text, state, *, preserve_status=False, late=True):
     # A note that holds nothing but masks has no secret: masking those again would drop the names of its
     # fields, and refuse every edit of it. Only the whole result tells: beside one more masked character,
     # an old mask left alone can keep the neighbouring secret visible.
-    if count and '[REDACTED]' in text:
-        # In a JSON or shell text the next line is glued to the mask (`[REDACTED]\\nParola: ...`): read it
-        # as lines. One that starts like a secret stays masked, as it is without the line break.
-        lines = _ESCAPED_BREAK.sub('\n', text)
-        if lines != text:
-            if not _GLUED_SECRET.search(text) and not redact(
-                    lines, state, preserve_status=preserve_status, late=late)[1]:
-                return text, 0
-        elif result == _ASSIGNMENT.sub(lambda match: '[REDACTED]' if _is_masked_field(match) else match[0], text):
-            return text, 0
+    if count and '[REDACTED]' in text and _holds_only_masks(text, result):
+        return text, 0
     return result, count
 
 
