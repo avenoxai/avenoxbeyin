@@ -104,15 +104,17 @@ class NoteBoundary(unittest.TestCase):
         monthly=self.collect("monthly")[0]
         self.assertEqual(sorted(r["date"] for r in monthly),["2026-11-01","2026-12-02"])
 
-    def test_a_line_that_starts_with_a_tag_is_text(self):
-        self.add("300-Projects/One/Plan.md","#sera Vana kararı bekliyor.\n\n#sera #okuma\n\n# Kapanan işler başlığı")
-        self.assertEqual([r["text"] for r in self.collect()[0]],["#sera Vana kararı bekliyor."])
-        # In a companion note a tag line or a comment in code does not end the dated section either.
+    def test_a_paragraph_of_tag_lines_stays_here(self):
+        for i,tag in enumerate("kişiye-özel özel-hayat gizli_not çokgizli mahremiyet terapi sera".split()):
+            self.add(f"300-Projects/P{i}/Plan.md",f"#{tag} Vana kararı bekliyor.\n\n#{tag} #okuma")
+            self.add(f"300-Projects/Q{i}/Plan.md",f"##{tag} Vana kararı bekliyor.")
+        self.assertEqual(self.collect()[0],[])
+
+    def test_a_line_that_starts_with_a_tag_ends_no_dated_section(self):
         self.add("850-Companion/Journal.md","## 2026-12-15\n#sera Çerçeve kararı tamamlandı.\n```sh\n# kur\n```\n"
                  "Tohum teslimi iptal edildi.",modified="")
         with patch.object(n,"EXPANDED",True):
             rows={r["text"]:r["date"] for r in self.collect()[0]}
-        self.assertEqual(rows.get("#sera Çerçeve kararı tamamlandı."),"2026-12-15")
         self.assertEqual(rows.get("Tohum teslimi iptal edildi."),"2026-12-15")
 
     def test_a_private_tag_in_the_text_keeps_it_here(self):

@@ -256,7 +256,10 @@ def _evidence(index, session, doc, packet):
         return None
     text = _clean(index, session[4], packet["text"])
     if (not text or len(text) < 12 or
-            not any(visible(line).strip() and not HEADING.match(line) for line in text.splitlines())
+            # Rows that all start with a # stay here too: nobody can list every tag people keep to themselves
+            # (`#kişiye-özel ...`, `#terapi ...`), and this text goes to a remote model.
+            not any(visible(line).strip() and not HEADING.match(line) and not line.lstrip().startswith("#")
+                    for line in text.splitlines())
             or weekly._mask(" ".join(text.splitlines())) != " ".join(text.splitlines())
             or _local_only(index, session[2][doc["id"]], packet["start"]-1, packet["end"])):
         return None
