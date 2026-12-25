@@ -212,6 +212,10 @@ class CheckpointTest(unittest.TestCase):
                 text = checkpoint(session, "Yayınlandı.", "2026-12-25T15:00:00")
                 self.assertNotIn("Bitti.", text)
                 self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
+                # Compaction can archive the half that holds the end marker; the session still saves its card.
+                rest = "".join((a if session == "is-pc" else b)[:3])
+                path.write_text("# Last-Session\n\n" + rest, encoding="utf-8")
+                self.assertIn(rest, checkpoint(session, "Sonraki iş.", "2026-12-25T16:00:00"))
 
     def test_only_a_card_that_changed_since_its_save_is_kept_beside_the_new_one(self):
         path = self.comp / "Last-Session.md"
@@ -249,6 +253,24 @@ class CheckpointTest(unittest.TestCase):
             text = checkpoint(f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
             self.assertIn("Elle yazılan fikir.", text)
         self.assertNotIn("Tur 18.", text)
+
+    def test_a_card_whose_closing_line_is_gone_stays_and_the_new_one_is_saved(self):
+        path = self.comp / "Last-Session.md"
+        path.write_text("# Last-Session\n", encoding="utf-8")
+
+        def checkpoint(body, now):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": "is-pc", "body": body}, "now": now}, session="is-pc")
+            self.assertEqual(result["steps"]["card"], "written")
+            return path.read_text(encoding="utf-8")
+
+        text = checkpoint("Eski metin.", "2026-12-25T12:00:00")
+        end = next(line for line in text.splitlines(True) if line.startswith("<!-- /beyin-checkpoint:"))
+        path.write_text(text.replace(end, ""), encoding="utf-8")
+        checkpoint("Tur 13.", "2026-12-25T13:00:00")
+        text = checkpoint("Tur 14.", "2026-12-25T14:00:00")
+        self.assertNotIn("Tur 13.", text)
+        self.assertLess(text.index("Tur 14."), text.index("Eski metin."))
 
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"

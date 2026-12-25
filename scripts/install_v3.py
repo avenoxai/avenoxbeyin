@@ -86,7 +86,7 @@ RELEASED_AGENTS_BLOCKS = frozenset((
     "cd7672b90a2670d731e9dfb54c50da3520ccf77c3a8eb23fe0b21cdd67215316",  # v3.18.0
     "496d21e957e96e9ae8fbaea859d509b61ab0fa330bcf37ce768b8265e25bf232",  # v3.19.0
     "3d8ee30630fc32f28e496d1ce07ba632c251bc90ac93b53a7f4100f55cf0724d",  # v3.20.0
-    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.30.0
+    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.36.0
 ))
 # template/.claude/skills/beyin-doktor/SKILL.md: shipped in the tree but never written by the
 # planner, so an upgraded vault can still hold it at the .claude path.
@@ -1599,7 +1599,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 result["hook_registrations_left"] = left
             # A journal like install's: a file that cannot be replaced or deleted stops the uninstall,
             # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
-            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
+            # The file on disk is the user's by now: it keeps its mode, or the replacement's private one would stay.
+            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content),
+                           "new_mode": None if currents[name] is None or content is None else
+                           stat.S_IMODE((vault / name).stat().st_mode)}
                           for name, content in restore.items()]
             operations.append({"scope": "state", "name": "v3-install.json",
                                "old": encode(manifest_path.read_bytes()), "new": None})

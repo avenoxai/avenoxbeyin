@@ -652,11 +652,17 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         res_b1 = json.loads(out_b1)
         self.assertEqual((res_b1["status"], res_b1["phase"], res_b1["pushed"]), ("conflict", "rebase", False))
         self.assertIn("Threads.md", res_b1["conflicts"])
+        self.assertIn("erases what was written since it stopped", " ".join(res_b1["recovery_steps"]))
+
+        # HEAD is detached here: a checkout would leave the resolved text behind
+        self.assertNotIn("git checkout", json.dumps([devices.detect(vault_b, state_b),
+                                                     devices.plan(vault_b, state_b, {"level": "computers"})]))
 
         # Re-running before resolution is caught in preflight
         code, out_b2, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
         self.assertEqual(code, 2, err)
         self.assertEqual((json.loads(out_b2)["status"], json.loads(out_b2)["phase"]), ("conflict", "preflight"))
+        self.assertIn("erases what was written since it stopped", " ".join(json.loads(out_b2)["recovery_steps"]))
 
         # Manual resolution + continue -> --sync-once --push succeeds
         (vault_b / "Threads.md").write_text("## Active Threads\n- [ ] Shared thread: choice A + B\n", encoding="utf-8")

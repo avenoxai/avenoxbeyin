@@ -538,8 +538,8 @@ _CLIENT_HOOKS = (("claude", (".claude/settings.local.json", ".claude/settings.js
 
 
 def _globally_registered(client, vault):
-    """True when the client's own settings in the home folder start Beyin for this vault (the bridge,
-    or a hook the user moved there), and when they cannot be read: then nothing is claimed."""
+    """True when the client's own settings in the home folder start Beyin for this vault (a hook the user
+    moved there), and when they cannot be read: then nothing is claimed. The bridge never serves the vault."""
     from beyin_v3_bridge import global_hook_path, hook_arguments
     try:
         path = global_hook_path(client)
@@ -549,12 +549,31 @@ def _globally_registered(client, vault):
         for _key, _event, handler in _hook_entries(".agents/hooks.json" if client == "antigravity" else "", data):
             for text in _handler_texts(handler):
                 words = hook_arguments(text)
-                if any("beyin_v3_" in word for word in words) and any(
+                if any("beyin_v3_" in word and "beyin_v3_bridge" not in word for word in words) and any(
                         flag == "--vault" and Path(value).resolve() == vault for flag, value in zip(words, words[1:])):
                     return True
     except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
         return True
     return False
+
+
+def registered_elsewhere(vault, record):
+    """Deleted hook files whose client another settings file still starts Beyin for: nothing is missing."""
+    vault, found = Path(vault).resolve(), set()
+    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
+    for client, names, _part in _CLIENT_HOOKS:
+        if os.path.lexists(vault / names[0]):
+            continue
+        try:
+            here = any(_beyin_handler(handler, commands, ())
+                       for name in names[1:] if os.path.lexists(vault / name)
+                       for _key, _event, handler in _hook_entries(
+                           name, json.loads((vault / name).read_text(encoding="utf-8-sig"))))
+        except (OSError, ValueError, AttributeError, TypeError):
+            here = False
+        if here or _globally_registered(client, vault):
+            found.add(names[0])
+    return found
 
 
 def missing_registrations(vault, record, lifecycle, excluded):

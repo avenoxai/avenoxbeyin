@@ -2683,7 +2683,8 @@ def via_stdlib(url):
                                                 if low.count('<' + tag) == low.count('</' + tag)}
     parser.feed(html)
     if web_forms and parser.password:
-        return None  # a login page is no article; the user is told to open it in the browser
+        parser = Text()  # a login box is no article: read only what stands outside the forms
+        parser.feed(html)
     # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
     # of its own (code, paragraphs) keeps them apart as elsewhere.
     def gap(row):
@@ -13650,7 +13651,8 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
 _WEB_CHARSETS = frozenset((
     'utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'utf-32', 'utf-32-le', 'utf-32-be', 'ascii', 'cp866',
     'cp874', 'koi8-r', 'koi8-u', 'mac-roman', 'mac-cyrillic', 'tis-620', 'gbk', 'gb2312', 'gb18030',
-    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp'))
+    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp',
+    'cp857', 'mac-turkish'))  # not in the standard: old Turkish pages
 
 
 def _web_charset(name):

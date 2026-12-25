@@ -425,13 +425,18 @@ def _in_progress_conflict(vault):
     return bool(_unmerged_files(vault))
 
 
+_CONTINUE_REBASE = ('Run: git add <resolved-files> && git rebase --continue (a note saved since the stop has to be '
+                    'added too, if git asks for it)')
+_ABORT_REBASE = ('git rebase --abort to cancel the interrupted rebase. It also erases what was written since it stopped: '
+                 'first copy the changed files that `git status` lists to another folder.')
+
+
 def _conflict_steps(vault):
     """How to finish what is open. A merge (a plain `git pull`) has no rebase to continue."""
     done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
     git_dir = Path(done.stdout.strip())
     if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply')):
-        return ['Run: git add <resolved-files> && git rebase --continue',
-                'Or run git rebase --abort to cancel the interrupted rebase.']
+        return [_CONTINUE_REBASE, 'Or run ' + _ABORT_REBASE]
     if (git_dir / 'MERGE_HEAD').exists():
         return ['Run: git add <resolved-files> && git commit --no-edit',
                 'Or run git merge --abort to cancel the interrupted merge.']
@@ -486,15 +491,17 @@ def _computers_readiness(vault):
     remotes = [line.strip() for line in remote_out.stdout.splitlines() if line.strip()] if remote_out.returncode == 0 else []
     upstream_out = _git(vault, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}', local_only=True)
     upstream = upstream_out.stdout.strip() if upstream_out.returncode == 0 and upstream_out.stdout.strip() else None
+    in_progress = _in_progress_conflict(vault)
     return {
         'git_available': git_available,
         'repository': True,
         'branch': branch,
         'remotes': remotes,
         'upstream': upstream,
-        'upstream_command': None if upstream else _upstream_command(vault, branch, remotes),
+        # A stopped rebase detaches HEAD: a checkout now would leave the resolved text behind.
+        'upstream_command': None if upstream or in_progress else _upstream_command(vault, branch, remotes),
         'gitattributes': attrs,
-        'in_progress_conflict': _in_progress_conflict(vault),
+        'in_progress_conflict': in_progress,
     }
 
 
@@ -592,9 +599,11 @@ def _eligibility(found):
     else:
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
-        elif not comp.get('branch') and not comp.get('in_progress_conflict'):
+        elif comp.get('in_progress_conflict'):
+            computers_needs.append('finish the merge or rebase that stopped (devices --sync-once says how)')
+        elif not comp.get('branch'):
             computers_needs.append('checkout a branch before setting an upstream (HEAD is detached)')
-        elif comp.get('branch') and not comp.get('upstream'):
+        elif not comp.get('upstream'):
             computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
     return {
         'solo': {'needs': []},
@@ -667,9 +676,11 @@ def _plan_computers(vault, location, manual, warnings):
     else:
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
-        if not comp['branch'] and not comp['in_progress_conflict']:  # a stopped rebase has its own warning below
+        if comp['in_progress_conflict']:
+            pass  # a stopped merge or rebase has its own warning below
+        elif not comp['branch']:
             manual.append('HEAD is detached; checkout a branch before setting an upstream (e.g. git checkout main).')
-        elif comp['branch'] and not comp['upstream']:
+        elif not comp['upstream']:
             manual.append('Track your remote branch: ' + _upstream_step(comp['upstream_command']))
     attrs = comp['gitattributes']
     scope = _archive_union_scope()
@@ -1011,8 +1022,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'rebased': False,
                 'recovery_steps': [
                     'Resolve the listed conflict files manually without discarding either device record.',
-                    'Run: git add <resolved-files> && git rebase --continue',
-                    'Re-run: beyin.py devices --sync-once (or run git rebase --abort to cancel).',
+                    _CONTINUE_REBASE,
+                    'Re-run: beyin.py devices --sync-once',
+                    'Or run ' + _ABORT_REBASE,
                 ],
             }
             _write_last_sync(state, result)

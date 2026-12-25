@@ -791,7 +791,7 @@ def doctor_attention_count(result):
     count += len(damaged_file_lines(result))
     count += len(parts_held_lines(result))
     hygiene = result.get('companion_hygiene') if isinstance(result.get('companion_hygiene'), dict) else {}
-    over_limit = _companion_hygiene_entries(hygiene)  # one printed line each
+    over_limit = _companion_hygiene_entries(hygiene, result.get('sync_warnings'))  # one printed line each
     if over_limit:
         count += len(over_limit)
     elif hygiene.get('status') == 'unavailable':
@@ -1100,12 +1100,14 @@ def lifecycle_lines(result):
     return lines
 
 
-def _companion_hygiene_entries(hygiene):
+def _companion_hygiene_entries(hygiene, sync_warnings=None):
     """(label, file name, size entry, is_project) for every over-limit companion file (#922).
 
     over_limit names root files bare and project files as '<directory>/<name>'. Each listed
     name gives exactly one entry, in that order, so the summary count and the printed lines
     agree; a name without a size reading gets an empty entry instead of being dropped.
+    A file with open Git conflict markers is left out: companion-compact refuses it, and the
+    sync warning already names it.
     """
     if not isinstance(hygiene, dict):
         return []
@@ -1115,9 +1117,14 @@ def _companion_hygiene_entries(hygiene):
         if isinstance(proj, dict) and isinstance(proj.get('directory'), str) and isinstance(proj.get('files'), dict):
             for name, entry in proj['files'].items():
                 project_files[proj['directory'] + '/' + str(name)] = entry
+    warnings = sync_warnings.get('warnings') if isinstance(sync_warnings, dict) else None
+    conflicted = {row.get('source') for row in warnings or [] if isinstance(row, dict)
+                  and 'git conflict markers' in str(row.get('reason'))}
     entries = []
     for name in dict.fromkeys(name for name in hygiene.get('over_limit') or [] if isinstance(name, str)):
         project = '/' in name
+        if (name if project else str(hygiene.get('directory')) + '/' + name) in conflicted:
+            continue
         entry = project_files.get(name) if project else files.get(name)
         entries.append((name, name.rsplit('/', 1)[-1], entry if isinstance(entry, dict) else {}, project))
     return entries
@@ -1970,7 +1977,7 @@ def human_result(result, command, installed_version=None):
         if hygiene.get('status') == 'unavailable':
             lines.append('Hafıza hijyeni ölçülemedi (' + plain_text(hygiene.get('error', 'hata')) + '); daha sonra tekrar deneyin.')
         parallel_on = isinstance(result.get('parallel_sessions'), dict) and result['parallel_sessions'].get('enabled') is True
-        hygiene_entries = _companion_hygiene_entries(hygiene)
+        hygiene_entries = _companion_hygiene_entries(hygiene, result.get('sync_warnings'))
         # --last-session-chars is one limit for every Last-Session.md: suggest the one size that fits them all.
         session_sizes = [entry['chars'] for _, file_name, entry, _ in hygiene_entries if file_name == 'Last-Session.md'
                          and isinstance(entry.get('chars'), int) and isinstance(entry.get('limit'), int)]

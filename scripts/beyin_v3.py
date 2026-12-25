@@ -3519,9 +3519,10 @@ def main(argv=None, return_result=False, outside_check=True):
                                                         set(configured_excluded) | set(result['excluded_components']))
                 if missing:
                     result['hook_registrations_missing'] = missing
-                    named = {row['file'] for row in missing}  # one deleted hook file is one problem, not two
-                    result['katman']['degisen_yonetilen'] = [
-                        row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
+                # One deleted hook file is one problem, not two; one that was moved is none.
+                named = {row['file'] for row in missing} | managed.registered_elsewhere(vault, manifest_data)
+                result['katman']['degisen_yonetilen'] = [
+                    row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
             except Exception:  # a half-applied update must never hide the rest of doctor
                 pass
             if result.get('hook_ownership'):
@@ -4058,10 +4059,13 @@ def main(argv=None, return_result=False, outside_check=True):
             # Doctor sends queued hook events here; with auto sync off no worker takes the leftovers.
             if next((state / 'hook-queue').glob('*.json'), None) is not None:
                 from beyin_v3_hook import drain_queue, record_error
+                previous_umask = os.umask(0o077)  # as in the hook's own run: its state files are owner-only
                 try:
                     drain_queue(vault, state)
                 except Exception as exc:  # the sync above has already succeeded; doctor shows this
                     record_error(state, exc)
+                finally:
+                    os.umask(previous_umask)
             if getattr(args, "passages", False):
                 # Only on request: on a large vault this reads every source again. Plain sync stays as fast as before.
                 _ensure_scripts_path()

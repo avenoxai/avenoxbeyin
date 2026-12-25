@@ -410,6 +410,23 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         text = self.entry.human_result(bare, 'doctor', '3.12.0')
         self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 1 şey var.')
 
+    def test_an_over_limit_file_with_open_conflict_markers_is_one_item(self):
+        # companion-compact refuses such a file, so its advice would not work before the merge is resolved.
+        root, project = 'Hafiza', 'Projeler/Ev/Hafiza'
+        size = {'chars': 9000, 'limit': 8000}
+        reason = 'unresolved git conflict markers; resolve the merge before sync'
+        report = dict(healthy_report(), status='needs_attention',
+                      companion_hygiene={'status': 'over_limit', 'directory': root,
+                                         'over_limit': ['Threads.md', 'Journal.md', project + '/Threads.md'],
+                                         'files': {'Threads.md': size, 'Journal.md': size},
+                                         'projects': [{'directory': project, 'files': {'Threads.md': size}}]},
+                      sync_warnings={'count': 2, 'warnings': [{'source': root + '/Threads.md', 'reason': reason},
+                                                              {'source': project + '/Threads.md', 'reason': reason}]})
+        text = self.entry.human_result(report, 'doctor', '3.12.0')
+        self.assertEqual([line.split(' ')[2] for line in text.splitlines() if line.startswith('Hafıza hijyeni: ')],
+                         ['Journal.md'])
+        self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 2 şey var.')
+
     def test_every_counted_item_prints_its_own_line(self):
         baseline = self.entry.human_result(healthy_report(), 'doctor', '3.12.0').splitlines()
         self.assertEqual(baseline[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')

@@ -100,7 +100,8 @@ class DevicesDetachedHeadPlanTest(unittest.TestCase):
             planned = devices.plan(vault, base / 'state-a', {'level': 'computers'})
             self.assertNotIn('checkout', ' '.join(planned['manual_steps']).lower())
             self.assertIn('rebase', ' '.join(planned['warnings']).lower())
-            self.assertEqual(devices.detect(vault, base / 'state-a')['levels']['computers']['needs'], [])
+            self.assertEqual(devices.detect(vault, base / 'state-a')['levels']['computers']['needs'],
+                             ['finish the merge or rebase that stopped (devices --sync-once says how)'])
 
 
 if __name__ == '__main__':

@@ -2493,7 +2493,7 @@ class YakalaInstalledTest(unittest.TestCase):
         removed = self.entry('kaldir')
         shown = yakala.human(removed, 'kaldir')
         self.assertIn('beyin.py yakala ajan-muzik kapali', shown)
-        self.assertIn(str(copies), shown)
+        self.assertIn(str(copies.resolve()), shown)  # macOS and Windows name the temporary folder through a link or a short name
         self.assertTrue(copies.is_file())
         self.entry('ajan-muzik', 'kapali')  # the named command works after the removal
         self.assertFalse(key.exists())
