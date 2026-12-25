@@ -101,6 +101,21 @@ class CheckpointTest(unittest.TestCase):
         result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": card})
         self.assertEqual(result["status"], "succeeded")
 
+    def test_a_null_body_does_not_empty_the_card_of_its_session(self):
+        session = "123456789012345678901234"
+        send = lambda card: run_checkpoint(self.sync, self.vault, self.state, {"card": card},
+                                           harness="claude", session=session)["steps"]["card"]
+        path = self.comp / "Last-Session.md"
+        self.assertEqual(send({"label": "tur", "body": None}), "written")
+        self.assertEqual(send({"label": "yeni ad", "body": None}), "written")  # an empty card loses nothing
+        self.assertEqual(send({"label": "tur", "body": "Fatura gönderildi."}), "written")
+        before = path.read_bytes()
+        for label in ("tur", "başka"):
+            with self.subTest(label=label):
+                answer = send({"label": label, "body": None})
+                self.assertEqual(path.read_bytes(), before)
+                self.assertIn("keeps its text", answer["message"])
+
     def test_single_checkpoint_creates_and_updates(self):
         beyin_v3_chat_trace.configure(self.state, True)
         session_id = "123456789012345678901234"
