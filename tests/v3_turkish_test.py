@@ -373,14 +373,24 @@ class TurkishLocativeKiTest(VaultTestCase):
     def test_a_pointing_word_does_not_bring_notes_that_only_say_in_or_on(self):
         # "içindeki" became "için" and "üzerindeki" became "üzer": one more everyday word brought any note.
         self.ingest('masa', 'Metin masanın üzerinde kaldı, işte o kadar; kontrol yarın. Aynı anda iki iş var. '
-                    'Sıra bizde, bastı, önce orta boy.', 'knowledge/masa.md')
+                    'Sıra bizde, bastı, önce orta boy, dışarıda rüzgar.', 'knowledge/masa.md')
         for passages in (True, False):
             self.store.STRICT_PASSAGES = passages
             for query in ('şu üzerindeki yorumu kontrol et', 'bunun içindeki metni düzelt', 'şu andaki metni düzelt',
                           'işteki kontrol listesi', 'sıradaki metni düzelt', 'baştaki metni düzelt',
-                          'öncesindeki metni düzelt', 'ortadaki metni düzelt'):
+                          'öncesindeki metni düzelt', 'ortadaki metni düzelt', 'dışardaki masa rengi'):
                 with self.subTest(passages=passages, query=query):
                     self.assertEqual(self.context(query), [])
+
+    def test_a_word_for_a_person_or_a_side_meets_no_other_root(self):
+        # "aralarındaki" met "ara", "sendeki" the English "send" and "soldaki" "sold".
+        from beyin_v3 import _tokens
+        for word, root in (('aralarındaki', 'ara'), ('aramızdaki', 'aramız'), ('aranızdaki', 'aranız'),
+                           ('içlerindeki', 'içler'), ('dışardaki', 'dışarı'), ('yukardaki', 'yukarı'),
+                           ('içerdeki', 'içeri'), ('ilerdeki', 'ileri'), ('sendeki', 'send'), ('bendeki', 'bend'),
+                           ('soldaki', 'sold'), ('bundaki', 'bund')):
+            with self.subTest(word=word):
+                self.assertFalse(_tokens(word) & _tokens(root))
 
     def test_a_root_in_on_survives_the_locative(self):
         for passages in (True, False):

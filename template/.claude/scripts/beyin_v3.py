@@ -1269,7 +1269,9 @@ _O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro s
 _POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
                           "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste "
                           "sirada basta sonda altta ustte onde arkada ortada yanda karsida karsisinda tarafta tarafinda "
-                          "oncesinde sonrasinda icerisinde iceride disarida ileride yakinda uzakta suanda").split())
+                          "oncesinde sonrasinda icerisinde iceride disarida ileride yakinda uzakta suanda "
+                          "icerde disarda ilerde yukarda aralarinda aramizda aranizda iclerinde "
+                          "sende bende bizde sizde onlarda bunda sunda solda sagda").split())
 
 
 def _attaches(stem, gate):
