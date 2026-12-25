@@ -471,6 +471,8 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
             return True
 
     db_path = Path(state) / "memory.sqlite3"
+    if db_path.is_symlink():
+        raise ValueError("learning source trust check failed")
     if db_path.is_file():
         try:
             from contextlib import closing
