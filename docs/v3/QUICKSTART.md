@@ -150,7 +150,7 @@ python3 beyin.py observation reject KIMLIK --reason "yanlış yorum"
 
 ### Oturum kontrol noktası
 
-`checkpoint` kartı, açık konunun sonraki adımını, öğrenileni ve receipt'i tek çağrıda yazar. Örneği `kontrol.json` olarak kaydet, kaynak yolunu var olan kendi notunla değiştir. Her alan isteğe bağlıdır. Tanınmayan bir alan adı (`body` yerine `text` gibi) hiçbir şey yazmadan hata verir; boş istek de bir şey yazmaz, sonucu `failed` olur ama çıkış kodu 0 kalır.
+`checkpoint` kartı, açık konunun sonraki adımını, öğrenileni ve receipt'i tek çağrıda yazar. Örneği `kontrol.json` olarak kaydet, kaynak yolunu var olan kendi notunla değiştir. Her alan isteğe bağlıdır. Tanınmayan bir alan adı (`body` yerine `text` gibi) ya da metin yerine sayı gelen bir alan hiçbir şey yazmadan hata verir; boş istek de bir şey yazmaz, sonucu `failed` olur ama çıkış kodu 0 kalır.
 
 ```json
 {

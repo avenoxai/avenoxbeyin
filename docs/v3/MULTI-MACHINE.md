@@ -221,8 +221,9 @@ Bir dosyaya hangi kuralın uygulandığını `git check-attr text eol merge -- D
 
 Windows'ta Git genellikle `core.autocrlf=true` ile gelir ve receipt'leri CRLF olarak çıkarabilir. Güncel Beyin yalnız
 satır sonu farkını (ve yalnız hedefi değişmiş [not bağlantısını](RUNTIME.md#receipt-görünümü-çakışması-ve-kurtarma)) aynı receipt sayar; 3.12.0 ve öncesi `event id collision` verebilir. `doctor` uyarısı bilgidir,
-durumu değiştirmez. `.gitattributes` dosyasını ikinci makinede klonlamadan **önce** eklemek en iyisidir; yoksa kasa dışı
-işlerin özetleri bütün makinelerde gizlenebilir.
+durumu değiştirmez. `.gitattributes` dosyasını ikinci makinede klonlamadan **önce** eklemek en iyisidir. 3.37.0 ve
+öncesi, CRLF ile gelen kasa dışı işlerin özetlerini bütün makinelerde gizleyebilir. 3.38.0 öncesinde
+kurulan ikinci makinede günlük sayfa eksikse, güncelledikten sonra bir kez `python3 beyin.py sync --recover-views` çalıştır.
 
 1. `.gitattributes` dosyasına `receipts/** -text` ekle (`eol=lf` de olur).
 2. Receipt klasöründe commit edilmemiş değişiklik varsa önce commit et. Sonra sırayla çalıştır; izlenen receipt'ler
