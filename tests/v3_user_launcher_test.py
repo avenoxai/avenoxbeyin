@@ -156,6 +156,59 @@ class LauncherRecoveryTest(unittest.TestCase):
                 trace = self.launcher.manage(home, ['repair'], report=False)
                 self.assertEqual(Path(trace['command']).read_bytes(), b'complete command')
 
+    def test_repair_and_install_renew_a_command_written_for_another_python(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            config = home / 'config'
+            def manage(*argv, python=b'new python'):
+                with patch.object(self.launcher, 'directories', return_value=(home / 'bin', config)), \
+                        patch.object(self.launcher, 'wrapper', return_value=python), \
+                        patch.object(self.launcher, 'path_command', return_value=None):
+                    return self.launcher.manage(home, list(argv), report=False)
+            command = Path(manage('install', '--default', 'agy', python=b'old python')['command'])
+            manage('configure', '--default', 'codex')  # may run from inside beyin.exe: never replaces it
+            self.assertEqual(command.read_bytes(), b'old python')
+            settings = config.read_bytes()
+            for action in ('repair', 'install'):
+                with self.subTest(action=action):
+                    config.write_bytes(settings)
+                    command.write_bytes(b'old python')
+                    manage(action)
+                    self.assertEqual(command.read_bytes(), b'new python')
+                    config.write_bytes(settings)  # stopped after the command, before its settings
+                    manage(action)
+                    manage('configure', '--default', 'claude')
+            command.write_bytes(b'mine')
+            for action in ('repair', 'install', 'uninstall'):
+                with self.assertRaisesRegex(ValueError, 'Mevcut komut korundu'):
+                    manage(action)
+            self.assertEqual(command.read_bytes(), b'mine')
+
+    @unittest.skipIf(os.name == 'nt', 'the Windows command is an .exe stub; it cannot start without its interpreter')
+    def test_repair_brings_a_command_back_whose_python_was_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            vault = home / 'Kasa'
+            vault.mkdir()
+            env = inherited_env(HOME=str(home), SHELL='/bin/zsh', XDG_CONFIG_HOME=str(home / 'config'),
+                                CODEX_HOME=str(home / 'codex-profile'), CLAUDE_CONFIG_DIR=str(home / 'claude-profile'))
+            def run(*argv):
+                return subprocess.run([str(arg) for arg in argv], env=env, cwd=home, capture_output=True, text=True,
+                                      encoding='utf-8')
+            old = home / 'python-eski'
+            self.assertEqual(run(sys.executable, '-m', 'venv', '--without-pip', old).returncode, 0)
+            done = run(old / 'bin/python', ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state',
+                       '--launcher-default', 'codex')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            command = Path(json.loads(done.stdout)['launcher']['command'])
+            self.assertEqual(run(command, '--version').returncode, 0)
+            old.rename(home / 'kaldirilan')
+            self.assertNotEqual(run(command, '--version').returncode, 0)
+            repaired = run(sys.executable, vault / 'beyin.py', 'launcher', 'repair')
+            self.assertEqual(repaired.returncode, 0, repaired.stderr)
+            self.assertEqual(run(command, '--version').returncode, 0)
+
     @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
     def test_interrupted_profile_removal_keeps_the_profile_and_can_rerun(self):
         from unittest.mock import patch
