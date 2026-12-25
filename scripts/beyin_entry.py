@@ -299,6 +299,11 @@ def state_location_lines(location, *, include_foreign_pin=True):
         lines.append(prefix + 'bu istemci kasadaki .beyin-note-write klasörünü açamıyor; not yazma komutları burada'
                      ' çalışmaz. Klasör yalnız sizin hesabınıza açık oluşturulur, sandbox içindeki istemci bu erişimi'
                      ' almayabilir. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
+    for name, operation in (('backups', 'Mevcut bir notu note-edit ile değiştirmek'),
+                            ('idempotency', 'idempotency_key ile note-edit veya note-create çalıştırmak')):
+        if 'note_' + name + '_refused' in codes:
+            lines.append(prefix + 'bu istemci .beyin-note-write/' + name + ' klasörünü açamıyor. ' + operation +
+                         ' mümkün olmayabilir. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
     if 'journal_folder_refused' in codes:
         lines.append(prefix + 'bu istemci state içindeki markdown-journal klasörünü açamıyor. note-create,'
                      ' task-create, task-update, receipt, observation approve ve checkpoint içindeki makbuz burada yazılamaz;'

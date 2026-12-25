@@ -41,6 +41,7 @@ import os
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -428,6 +429,19 @@ def _listing_refusal(folder):
         return None
 
 
+def _note_folder_access(folder):
+    """Only probe children of a listable directory. The note writer rejects links and junctions."""
+    try:
+        info = folder.lstat()
+    except PermissionError:
+        return "refused"
+    except OSError:
+        return None  # e.g. no backups before the first edit
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+        return None
+    return "refused" if _listing_refusal(folder) is not None else "available"
+
+
 def state_location(vault: Path, state: Path, windows=None) -> dict:
     """Compare the pinned state root with the one this process actually reads.
 
@@ -448,11 +462,20 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
               "pinned_in_package_container": False, "pin_resolves_elsewhere": False,
               "installed_at_pinned_state": None, "sibling_state_roots": [], "warnings": []}
     note_folder = vault / ".beyin-note-write"
-    if _listing_refusal(note_folder) is not None:
+    access = _note_folder_access(note_folder)
+    if access == "refused":
         report["warnings"].append(
             "note_folder_refused: this process may not open " + str(note_folder) + ", so note writes fail here. "
             "Beyin creates it for the owner's account only and a sandboxed client can run without that access. "
             "Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
+    elif access == "available":
+        for name, operation in (("backups", "note-edit on existing notes"),
+                                ("idempotency", "note-edit and note-create with idempotency_key")):
+            child = note_folder / name
+            if _note_folder_access(child) == "refused":
+                report["warnings"].append(
+                    "note_" + name + "_refused: this process may not open " + str(child) + ", so " + operation +
+                    " may fail here. Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
     journal = state / "markdown-journal"
     if _listing_refusal(journal) is not None:
         report["warnings"].append(

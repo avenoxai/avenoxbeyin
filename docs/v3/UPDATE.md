@@ -270,6 +270,10 @@ listeleyemeyebilir. Bu, bozuk kurulum değildir.
 - `state` kapalıysa `doctor` sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
   Yalnız `.beyin-note-write` ya da `markdown-journal` kapalıysa rapor çıkar, klasör `state_location`
   altında uyarı olarak görünür.
+- `.beyin-note-write` açılıyor ama altındaki `backups` veya `idempotency` listelenemiyorsa
+  `doctor` ilgili alt klasörü gösterir. `backups` kapalıysa `note-edit` mevcut notun yedeğini
+  alamayabilir. `idempotency` kapalıysa `idempotency_key` kullanan `note-edit` ve `note-create`
+  işlemleri başarısız olabilir.
 - `note-read`, `.beyin-note-write` ya da `markdown-journal` kapalıyken çalışır; `state` kapalıysa çalışmaz.
 - Yeniden kurma, state dosyası silme ya da klasörün izinlerini genişletme. Komutu istemcinin
   sandbox dışında çalıştırma onayıyla ya da normal bir terminalde çalıştır.

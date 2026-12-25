@@ -310,6 +310,46 @@ class DoctorRefusalTest(_Case):
         self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
         self.assertEqual(self.tree(), before)
 
+    def test_a_refused_note_write_subfolder_is_named(self):
+        spec = importlib.util.spec_from_file_location('note_subfolder_entry', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        source = 'notes/ornek.md'
+        original = self.engine.note_read(source)
+        for name in ('backups', 'idempotency'):
+            with self.subTest(folder=name):
+                folder = self.lock.parent / name
+                folder.mkdir(exist_ok=True)
+                request = {'source': source, 'expected_sha256': original['sha256'],
+                           'edits': [{'old': 'Yerel', 'new': 'Yeni'}]}
+                if name == 'idempotency':
+                    request['idempotency_key'] = 'retry'
+
+                method = 'open' if name == 'backups' else 'lstat'
+                original_method = getattr(Path, method)
+
+                def refuse_child(path, *args, **kwargs):
+                    if path.parent == folder:
+                        raise PermissionError(errno.EACCES, 'Access is denied', str(path))
+                    return original_method(path, *args, **kwargs)
+
+                with patch.object(Path, method, refuse_child), self.assertRaises(PermissionError):
+                    self.engine.note_edit(request)
+                self.assertEqual(self.engine.note_read(source)['sha256'], original['sha256'])
+                before = self.tree()
+                with self.refuse_listing(folder):
+                    result, status = self.doctor()
+                self.assertEqual(self.tree(), before)
+                self.assertEqual(status, 0, result)
+                warnings = result['state_location']['warnings']
+                self.assertEqual(len(warnings), 1, warnings)
+                warning, = warnings
+                self.assertIn(str(folder), warning)
+                line, = entry.state_location_lines(result['state_location'])
+                self.assertIn('.beyin-note-write/' + name, line)
+                self.assertIn('note-edit', line)
+                self.assertIn(line, entry.human_result(result, 'doctor'))
+
     def test_an_unlistable_journal_folder_is_named(self):
         # Simulated: folder modes stop neither Windows nor root, and Codex's own sandbox cannot be started here.
         entry_spec = importlib.util.spec_from_file_location('journal_folder_entry', ROOT / 'scripts/beyin_entry.py')
