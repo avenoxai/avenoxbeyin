@@ -39,7 +39,7 @@ folder that is easy to remove. Notes come whole. Chats bring only the user's own
 found by search until the agent has gone through them with the user.
 
 **Later care.** This is the part most likely to need repair, because four companies can change their export format at any
-time. The formats were rebuilt from public descriptions. **Try one real Notion and one real ChatGPT export before the release.**
+time. All test exports are synthetic. **Try one real Notion and one real ChatGPT export before the release.**
 
 **Install.** 1. Download the export and `aktar.py`. 2. Run `aktar.py export.zip --vault ~/Beynim` and read the list. 3. Run
 it again with `--yaz`.
@@ -48,8 +48,8 @@ it again with `--yaz`.
 
 **What a user gets.** Install, health check, sync and update in English, and English starter notes.
 
-**Why not now.** It is correct today, but it translates sentences that change often: 28 of 99 changed between 3.36.0 and
-3.37.0. A changed sentence falls back to Turkish with a notice, so nothing breaks, but someone has to follow every release.
+**Why not now.** It is correct today, but it translates sentences that change often: 28 of the 99 sentences in the original
+proposal changed between 3.36.0 and 3.37.0. A changed sentence falls back to Turkish with a notice, so nothing breaks, but someone has to follow every release.
 Documents, folder names and release notes stay Turkish. The agent already answers in the user's language.
 
 **Say yes if** people who do not read Turkish are asking for Beyin. Then take it as it is.
