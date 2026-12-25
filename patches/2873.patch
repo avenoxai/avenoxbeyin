@@ -1,0 +1,30 @@
+Problem: after #2873 "yok, lakin ..." and "yok,  ama ..." (two spaces) on a line of their own are no lesson any more; before they were one.
+Fix: lakin and however join the words that go on to a lesson, and the spaces before them are read as a whole.
+Untested: a real client session, Windows, macOS, Python 3.12 and 3.14. "sadece" is left out: "yok, sadece rutin iş" is a reason.
+diff --git a/template/.claude/scripts/beyin_v3_learning.py b/template/.claude/scripts/beyin_v3_learning.py
+--- a/template/.claude/scripts/beyin_v3_learning.py
++++ b/template/.claude/scripts/beyin_v3_learning.py
+@@ -51,8 +51,8 @@
+     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
+ # The reason or the next sentence can follow the answer on its line: "Öğrenilen: yok, rutin iş. Testler geçti."
+ # "No. 5" is a number, not that answer, and "yok, ama ..." goes on to a lesson.
+-_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s+(?!(?<=\bno\. )\d)"
+-                                 r"(?!(?:ama|ancak|fakat|yaln[ıi]z(?:ca)?|but|except)\b).*", re.I)
++_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s++(?!(?<=\bno\. )\d)"
++                                 r"(?!(?:ama|ancak|fakat|lakin|yaln[ıi]z(?:ca)?|but|except|however)\b).*", re.I)
+ _REVIEW_LIMIT = 10
+ _REVIEW_RECEIPT_CHARS = 16 * 1024
+ _OPENING_SOURCE_LIMIT = 8
+diff --git a/tests/v3_learning_review_test.py b/tests/v3_learning_review_test.py
+--- a/tests/v3_learning_review_test.py
++++ b/tests/v3_learning_review_test.py
+@@ -144,6 +144,9 @@
+                 ('**yok** — rutin iş.', ('none', ())), ('none, routine work', ('none', ())),
+                 ('yok. Rutin iş.', ('bare_none', ())), ('yok (rutin iş).', ('none', ())),
+                 ('yok, ama kilidi önce almak gerekiyormuş', ('declared', ('yok, ama kilidi önce almak gerekiyormuş',))),
++                ('yok,  ama önce yedek al', ('declared', ('yok,  ama önce yedek al',))),
++                ('yok, lakin önce yedek al', ('declared', ('yok, lakin önce yedek al',))),
++                ('yok, sadece rutin iş', ('none', ())),
+                 ('Yok sayılan dosya da kilitli.', ('declared', ('Yok sayılan dosya da kilitli.',))),
+                 ('Yok-sayma listesi büyük harfe duyarlı', ('declared', ('Yok-sayma listesi büyük harfe duyarlı',))),
+                 ('No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):
