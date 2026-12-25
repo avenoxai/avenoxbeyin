@@ -2515,8 +2515,14 @@ def human_result(result, command, installed_version=None):
     elif status == 'dismissed':
         message = 'Bu surumun oturum bildirimi susturuldu: ' + result['version']
     elif status in ('uninstalled', 'rolled_back'):
-        message = ('Kurulum geri alindi: Beyin bu klasorden kaldirildi. Notlariniz duruyor.\nYeniden kurmak icin: ' + INSTALL_URL
+        message = ('Kurulum geri alindi: Beyin bu klasorden kaldirildi. Notlariniz duruyor.\nYeniden kurmak icin: ' + INSTALL_URL +
+                   ('\n' + kept_state_text(result['state_folder']) if result.get('state_folder') else '')
                    if status == 'uninstalled' else 'Onceki surume donuldu: ' + str(result.get('version', '?')))
+        kapi = result.get('kapi') if isinstance(result.get('kapi'), dict) else {}
+        if kapi.get('hooks') or kapi.get('skills'):
+            message += '\nKapi da istemcilerden kaldirildi.'
+        if kapi.get('kept'):
+            message += '\nKapidan geride kalan dosyalar: ' + ', '.join(plain_text(name) for name in kapi['kept'])
         if result.get('kept_user_text'):
             message += '\nKendi eklediginiz satirlar bu dosyalarda kaldi: ' + ', '.join(
                 plain_text(name) for name in result['kept_user_text'])
@@ -2984,6 +2990,12 @@ def unknown_command_lines(name):
     return [*lines, '', *help_lines()]
 
 
+def kept_state_text(state):
+    """What a removal leaves outside the vault. Someone removing Beyin for privacy has to know it."""
+    return ('Kayıt klasörü de yerinde kalır; içinde notlarınızın bir kopyası olabilir: ' + plain_text(state) +
+            '. Beyin kaldırıldıktan sonra, yeniden kurmayacaksanız bu klasörü kendiniz silin.')
+
+
 def removal_lines(vault, state):
     """How to take Beyin out, in order. Printing this removes nothing."""
     import shlex
@@ -2996,7 +3008,7 @@ def removal_lines(vault, state):
             '2. Son sürümün beyin-v3-X.Y.Z.zip paketini indirip açın: ' + REPO_URL + '/releases/latest',
             '3. Açtığınız paket klasöründe çalıştırın:',
             '   ' + py + ' scripts/install_v3.py --vault ' + quote(vault) + ' --state ' + quote(state) + ' --uninstall',
-            'Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL]
+            'Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL, kept_state_text(state)]
 
 
 def rollback_removes_beyin(state):
@@ -3016,15 +3028,16 @@ def rollback_removes_beyin(state):
     return False
 
 
-def _confirm_removal(human):
+def _confirm_removal(human, state):
     """Say what this rollback does; in a terminal, ask. False when the user stops it."""
     print_human("Dikkat: bu kasada önceki bir Beyin sürümü yok. rollback ilk kurulumu geri alır, yani Beyin'i bu klasörden "
-                'kaldırır. Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL, sys.stderr)
+                'kaldırır. Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL + '\n' + kept_state_text(state), sys.stderr)
     if not (human and sys.stdin is not None and sys.stdin.isatty()):
         return True  # an agent or a script asked for exactly this command
     try:
         answer = input(safe_stream_text('Beyin kaldırılsın mı? [e/H] '))
-    except EOFError:
+    except (EOFError, KeyboardInterrupt):  # Ctrl-C is how a worried person leaves the question
+        print(file=sys.stderr)
         answer = ''
     if turkish_to_ascii(answer).strip().lower() in ('e', 'evet', 'y', 'yes'):
         return True
@@ -3234,11 +3247,11 @@ def main(argv=None):
                 elif args.plan: result = updater.update(vault, state, args.package, preview=True, **repairs)
                 else: result = updater.update(vault, state, args.package, args.check, **repairs)
             elif args.command == 'rollback':
-                if not force_json and rollback_removes_beyin(state) and not _confirm_removal(human):
+                if not force_json and rollback_removes_beyin(state) and not _confirm_removal(human, state):
                     return 1
                 result = updater.rollback(vault, state)
                 if result.get('status') == 'uninstalled':
-                    result = dict(result, reinstall=INSTALL_URL)
+                    result = dict(result, reinstall=INSTALL_URL, state_folder=str(state))
             else: result = updater.recover(vault, state)
             if human:
                 print_human(human_result(result, command, installed_version))

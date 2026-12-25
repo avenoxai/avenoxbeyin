@@ -561,6 +561,7 @@ class HelpTest(InstalledCase):
                 self.assertIn('hiçbir şeyi kaldırmaz', text)
                 self.assertRegex(text, r'install_v3\.py --vault .*Beynim.* --state .*state.* --uninstall')
                 self.assertLess(text.index('kapi kaldir'), text.index('install_v3.py'))
+                self.assertIn('içinde notlarınızın bir kopyası olabilir: ' + str(self.state), text)
         self.assertIn('--uninstall', self.data('kaldir', '--json')['message'])
         self.assertTrue((self.vault / 'beyin.py').is_file())
 
@@ -583,7 +584,17 @@ class RollbackMessageTest(InstalledCase):
         self.assertIn("Beyin'i bu klasörden kaldırır", notice)
         self.assertIn('Yeniden kurmak için: https://github.com/avenoxai/avenoxbeyin', notice)
         result = json.loads(done.stdout)
-        self.assertEqual((result['status'], result['reinstall']), ('uninstalled', entry.INSTALL_URL))
+        self.assertEqual((result['status'], result['reinstall'], result['state_folder']),
+                         ('uninstalled', entry.INSTALL_URL, str(self.state)))
+        for text in (notice, entry.human_result(result, 'rollback')):  # before the removal and after it
+            self.assertIn('içinde notlarınızın bir kopyası olabilir: ' + str(self.state), text)
+        self.assertTrue(self.state.is_dir())
+
+    def test_a_removal_that_took_kapi_along_says_so(self):
+        text = entry.human_result({'status': 'uninstalled', 'kapi': {
+            'hooks': ['claude'], 'skills': 1, 'links': [], 'kept': ['/h/.codex/hooks.json']}}, 'rollback')
+        self.assertIn('Kapi da istemcilerden kaldirildi.', text)
+        self.assertIn('/h/.codex/hooks.json', text)
 
     def test_json_mode_keeps_stderr_empty(self):
         done = self.run_beyin('rollback', '--json')
@@ -594,10 +605,10 @@ class RollbackMessageTest(InstalledCase):
             def isatty(self):
                 return True
 
-        for answer, goes_on in (('', False), ('h', False), ('E', True), ('evet', True)):
-            with self.subTest(answer=answer), patch.object(sys, 'stdin', Terminal()), patch('builtins.input', return_value=answer), \
-                    contextlib.redirect_stderr(io.StringIO()) as said:
-                self.assertIs(entry._confirm_removal(True), goes_on)
+        for answer, goes_on in (('', False), ('h', False), ('E', True), ('evet', True), (EOFError, False), (KeyboardInterrupt, False)):
+            with self.subTest(answer=answer), patch.object(sys, 'stdin', Terminal()), \
+                    patch('builtins.input', side_effect=[answer]), contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertIs(entry._confirm_removal(True, self.state), goes_on)
                 self.assertEqual('hiçbir şey değişmedi' in said.getvalue(), not goes_on)
 
     def test_a_rollback_to_an_earlier_release_asks_nothing(self):
