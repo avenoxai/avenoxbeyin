@@ -22,7 +22,7 @@ if __name__ == "__main__" and sys.version_info < (3, 11):
 import argparse
 import base64
 from copy import deepcopy
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack, contextmanager
 import hashlib
 import importlib.util
 import io
@@ -1610,6 +1610,39 @@ def _reject_windows_drive_state(state):
         raise ValueError("--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.")
 
 
+@contextmanager
+def _rebind_transaction_lock(updater, vault, state):
+    """Hold update-lock.sqlite3 across journal/drift checks, rebind, and memory.sqlite3 locking.
+
+    updater.locked() locks both update-lock.sqlite3 and memory.sqlite3, which would deadlock
+    against rebind_index()'s own BEGIN IMMEDIATE on memory.sqlite3. Returning a callback lets
+    the caller run rebind_index()/repair_bound_logs() after update-lock.sqlite3, the pending
+    journal check and plan_drift() all succeed, then lock memory.sqlite3 before applying.
+    """
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with ExitStack() as stack:
+        def acquire(path, timeout):
+            connection = sqlite3.connect(path.resolve().as_uri() + '?mode=rw' if path.name == 'memory.sqlite3' else path,
+                                         uri=path.name == 'memory.sqlite3', timeout=timeout)
+            stack.callback(connection.close)
+            try:
+                connection.execute('BEGIN IMMEDIATE')
+            except sqlite3.DatabaseError as exc:
+                code = (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff
+                if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise ValueError('runtime/updater busy; retry after active work finishes') from exc
+                raise
+
+        acquire(state / 'update-lock.sqlite3', 30)
+
+        def lock_memory():
+            memory = state / 'memory.sqlite3'
+            if memory.is_file():
+                acquire(memory, 5)
+
+        yield lock_memory
+
+
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
              keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
@@ -2497,18 +2530,12 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         if settings_notice:
             plan["settings_notice"] = settings_notice
         return plan
-    # Every conflict check above has passed. vault_rebind proved the old binding serves no other
-    # vault, so a rerun after a failure below finds it already moved and needs no flag.
+    # Every conflict check above has passed. Defer rebind_index()/repair_bound_logs() until the
+    # updater lock is held and the pending-journal and plan_drift() checks have passed, so a
+    # refused install never mutates memory.sqlite3 or its bound logs.
     rebound, repaired = None, []
     if rebind is not None and recorded_vault(state) is None:
         rebound = {"from": rebind, "to": str(vault)}  # no index yet: only the files below name the vault
-    elif rebind is not None:
-        backup, unusable = rebind_index(state, rebind, vault)
-        rebound = {"from": rebind, "to": str(vault), "backup": str(backup)}
-        if unusable:
-            rebound["unusable"] = unusable
-    elif rebind_state:
-        repaired = repair_bound_logs(state, vault)
     # Bytecode is a disposable cache that Python rebuilds from the verified source, so it needs
     # no journal: removing it first means the next run cannot load anything but those bytes.
     for path in stale_bytecode:
@@ -2543,7 +2570,9 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
                'migration_plan':migration_plan,'migration_backup':encode(marker.read_bytes() if marker.exists() else None),
                # The registration decision this plan honoured; recovery checks it before resuming.
                'hook_ownership':{key: entry['state'] for key, entry in ownership.items() if entry['state'] != 'on'}}
-    with updater.locked(vault,state):
+    needs_rebind_lock = (rebind is not None and recorded_vault(state) is not None) or (rebind is None and rebind_state)
+    guard = _rebind_transaction_lock(updater, vault, state) if needs_rebind_lock else updater.locked(vault, state)
+    with guard as lock_memory:
         if (state/'update-journal.json').exists():
             raise ValueError('Pending installation; run installed beyin.py recover or rollback first')
         # The plan was made before this lock was held. An update, rollback or other install that
@@ -2555,6 +2584,15 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         if moved:
             raise ValueError('Installation changed while this install was planned (' + ', '.join(moved[:3]) +
                              '); nothing was changed. Run the installer again.')
+        if needs_rebind_lock:
+            if rebind is not None:
+                backup, unusable = rebind_index(state, rebind, vault)
+                rebound = {"from": rebind, "to": str(vault), "backup": str(backup)}
+                if unusable:
+                    rebound["unusable"] = unusable
+            else:
+                repaired = repair_bound_logs(state, vault)
+            lock_memory()
         # First of all: once a hidden file is back, a run after a stop no longer sees that they were lost.
         if lost_parts and not os.path.lexists(vault / ".beyin-parts.json"):
             updater.atomic(vault / ".beyin-parts.json", jbytes({"version": 1, "parts": lost_parts}))
