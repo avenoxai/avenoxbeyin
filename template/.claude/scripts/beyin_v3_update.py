@@ -100,7 +100,8 @@ def encode(data):
 
 
 def decode(data):
-    return base64.b64decode(data) if data is not None else None
+    # Strict: the lenient decoder drops what it does not know, so a damaged value became an empty file.
+    return base64.b64decode(data, validate=True) if data is not None else None
 
 
 def jbytes(value):
@@ -139,10 +140,14 @@ def _read_journal(path):
     """A journal or backup from the state folder. A damaged one is named: the decoder's message
     ("Expecting value: line 1") says neither which file nor what to do."""
     try:
-        journal = json.loads(path.read_bytes().decode('utf-8'))
+        journal = json.loads(path.read_bytes())  # as bytes: a file saved with a BOM is not damaged
         if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
             raise ValueError('not a journal')
-    except (ValueError, RecursionError) as exc:
+        # Every stored file is checked here, before any of them is written back.
+        for operation in journal['operations']:
+            decode(operation['old']), decode(operation['new'])
+        decode(journal.get('migration_backup')), decode(journal.get('migration_result'))
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise ValueError(path.name + ' in the state folder is damaged; restore it from a backup of that folder. ' +
                          ('Without one, move it out of the folder and run the installer of the release that the '
                           'stopped update or rollback was going to'
@@ -770,6 +775,12 @@ def _apply(vault, state, journal, migration=None):
         # Keep the pending journal separate so a stopped reinstall can still be cancelled.
         if previous is not None:
             finalized_bytes = jbytes(_reinstall_backup(previous, journal))
+        elif journal['from_version'] == journal['to_version'] and (state / 'last-update.json').exists():
+            try:
+                _read_journal(state / 'last-update.json')
+            except ValueError:
+                # A reinstall is no newer release: the damaged backup may still be repaired by hand.
+                _set_aside(state, state / 'last-update.json')
         atomic(state / 'last-update.json', finalized_bytes if finalized_bytes is not None else jbytes(journal))
     elif journal.get('source') != 'pending':
         # A rollback that cancelled a stopped update never used last-update.json: that is still
@@ -1119,13 +1130,13 @@ def _merge_json(base, current, target):
 
 
 def _set_aside(state, pending):
-    """Keep a pending journal that is cancelled only in part beside the state, never delete it.
+    """Keep a pending journal that is cancelled only in part, or a damaged backup, beside the state.
 
     It holds the only copy of the bytes it recorded for the files it could not touch."""
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
-    target, number = state / ('update-journal.abandoned-' + stamp + '.json'), 1
+    target, number = state / (pending.stem + '.abandoned-' + stamp + '.json'), 1
     while target.exists():
-        target, number = state / ('update-journal.abandoned-' + stamp + '-' + str(number) + '.json'), number + 1
+        target, number = state / (pending.stem + '.abandoned-' + stamp + '-' + str(number) + '.json'), number + 1
     atomic(target, pending.read_bytes())
     return target.name
 
@@ -1274,6 +1285,6 @@ def _same_backup(state, journal):
     An update stopped after writing it but before removing its journal: cancelling the update
     consumes that backup, as a rollback of the finished update would."""
     try:
-        return json.loads((state / 'last-update.json').read_text(encoding='utf-8')) == journal
+        return json.loads((state / 'last-update.json').read_bytes()) == journal
     except (OSError, ValueError, UnicodeError):
         return False

@@ -193,6 +193,7 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         os.replace(path, self.root / 'record.old')
         again = install(self.vault, self.state, self.env)
         self.assertEqual(again.returncode, 0, again.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual(path.read_bytes(), whole)  # from the backup: uninstall still knows its files
         self.assertNotIn('damaged_files', self.doctor())
         code, out = self.beyin(*update)
         self.assertEqual(code, 0, out)
