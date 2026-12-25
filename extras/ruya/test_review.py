@@ -60,6 +60,14 @@ class Review(unittest.TestCase):
             with self.subTest(opener=opener):
                 self.assertEqual(self.lines(f"{opener}\n{inner}\n- [ ] Örnek\n{closer}\n- [ ] Gerçek iş"),[5])
 
+    def test_code_that_opens_on_a_list_mark_ends_at_its_own_end(self):
+        self.assertEqual(self.lines("1. ```bash\n   - [ ] Örnek\n   ```\n- [ ] Gerçek iş"),[4])
+        self.assertEqual(self.lines("```md\n- ```\n- [ ] Örnek\n```\n- [ ] Gerçek iş"),[5])
+        for before in ("- ```\n- npm i\n- ```\n","1. ```bash\n   npm i\n2. Sonra\n","- ~~~Eski~~~ kalktı\n"):
+            with self.subTest(before=before):
+                self.assertEqual(self.lines(before+"- [ ] Gerçek iş"),[before.count("\n")+1])
+        self.assertEqual(self.lines("- [ ] ```bash\n  - [ ] Örnek\n  ```\n- [ ] Gerçek iş"),[1,4])
+
     def test_sensitive(self):
         packet = dict(self.packet,notes={"a":"Herkese açık.\npassword=birdeneme"})
         with self.assertRaises(ValueError):
