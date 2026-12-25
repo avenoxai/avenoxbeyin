@@ -289,7 +289,7 @@ class PanelCore:
 
 class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = os.name not in ('nt', 'cygwin')
     request_queue_size = 64
 
     def __init__(self, port, core):
@@ -341,6 +341,28 @@ class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
         with self._lock:
             self.launch_token = secrets.token_urlsafe(24)
             return self.launch_token
+
+    def consume_launch_token(self, token):
+        with self._lock:
+            launch = self.launch_token
+            if not launch or not hmac.compare_digest(token.encode(), launch.encode()):
+                return False
+            self.launch_token = None
+            return True
+
+    def lookup_session(self, cookie_value):
+        if not cookie_value:
+            return None
+        needle = cookie_value.encode()
+        with self._lock:
+            for known in self.sessions:
+                if hmac.compare_digest(known.encode(), needle):
+                    return known
+        return None
+
+    def session_csrf(self, cookie):
+        with self._lock:
+            return self.sessions.get(cookie)
 
     def new_session(self):
         cookie = secrets.token_urlsafe(24)
@@ -422,9 +444,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             for part in header.split(';'):
                 key, _, value = part.strip().partition('=')
                 if key == name and value:
-                    for known in list(self.server.sessions):
-                        if hmac.compare_digest(known.encode(), value.encode()):
-                            return known
+                    found = self.server.lookup_session(value)
+                    if found is not None:
+                        return found
         return None
 
     def _bearer(self):
@@ -499,11 +521,9 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _page(self, token):
         if token:
-            launch = self.server.launch_token
-            if not launch or not hmac.compare_digest(token.encode(), launch.encode()):
+            if not self.server.consume_launch_token(token):
                 self._send(401, unlock_page(True).encode('utf-8'), 'text/html; charset=utf-8')
                 return
-            self.server.launch_token = None
             clear_launch_files(self.server.core.state)  # içlerindeki her belirteç artık geçersiz
             cookie = self.server.new_session()
             self.server.touch()
@@ -517,11 +537,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', app)))
             return
         session = self._session()
-        if not session:
+        csrf = self.server.session_csrf(session) if session else None
+        if csrf is None:
             self._send(401, unlock_page(False).encode('utf-8'), 'text/html; charset=utf-8')
             return
         self.server.touch()
-        self._send(200, index_page(self.server.sessions[session]).encode('utf-8'), 'text/html; charset=utf-8')
+        self._send(200, index_page(csrf).encode('utf-8'), 'text/html; charset=utf-8')
 
     def _route(self, handler):
         if handler is None:
@@ -550,7 +571,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._json(200, {'token': self.server.new_launch_token()})
                 return
         session = self._session()
-        if not session:
+        csrf = self.server.session_csrf(session) if session else None
+        if csrf is None:
             self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
             return
         path = '/' + path[len(self.server.app_path):]
@@ -560,7 +582,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
             self._fail(415, 'İstek JSON olmalı')
             return
-        if not hmac.compare_digest(self.headers.get('X-Panel-CSRF', '').encode(), self.server.sessions[session].encode()):
+        if not hmac.compare_digest(self.headers.get('X-Panel-CSRF', '').encode(), csrf.encode()):
             self._fail(403, 'CSRF belirteci geçersiz; sayfayı yenile')
             return
         try:
