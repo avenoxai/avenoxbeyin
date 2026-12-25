@@ -1,0 +1,30 @@
+Problem: a hook in a foreign skill's plugin.yaml is not reported when its key is quoted ("hooks":), a usual way to write YAML.
+Fix: quotes and blanks around the key are ignored; the rest of #2457 (.GIT folders, hooks hidden behind 64 KB) is left out.
+Untested: real Windows and macOS; keys that are indented or written with an escape.
+--- a/template/.claude/scripts/beyin_v3_imports.py
++++ b/template/.claude/scripts/beyin_v3_imports.py
+@@ -216,7 +216,8 @@
+         keys = set(data) if isinstance(data, dict) else set()
+     elif name in ('plugin.yaml', 'plugin.yml'):
+         head = head.removeprefix(b'\xef\xbb\xbf')
+-        keys = {row.partition(b':')[0].decode('ascii', 'replace') for row in head.splitlines() if row[:1].isalpha()}
++        keys = {row.partition(b':')[0].strip(b' "\'').decode('ascii', 'replace') for row in head.splitlines()
++                if row[:1].isalpha() or row[:1] in (b'"', b"'")}
+     if 'mcpServers' in keys:
+         return 'mcp_definition'
+     return 'hook_definition' if keys & {'hooks', 'provides_hooks'} else None
+--- a/tests/v3_imports_plugin_yaml_bom_test.py
++++ b/tests/v3_imports_plugin_yaml_bom_test.py
+@@ -50,6 +50,12 @@
+             self.assertNotIn("hook_definition", codes)
+             self.assertNotIn("mcp_definition", codes)
+ 
++    def test_a_quoted_hook_key_is_reported(self):
++        for row in (b'"hooks":\n', b"'provides_hooks': [x]\n", b'hooks :\n'):
++            with self.subTest(row=row):
++                self.assertEqual(imports._definition(Path('plugin.yaml'), b'name: x\n' + row), 'hook_definition')
++        self.assertIsNone(imports._definition(Path('plugin.yaml'), b'name: x\ndescription: "hooks: none"\n'))
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
