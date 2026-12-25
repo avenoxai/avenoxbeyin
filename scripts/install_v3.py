@@ -1816,7 +1816,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             for groups in data.get("hooks", {}).values():  # what the merge below relies on
                 for group in groups:
                     for handler in group.get("hooks", []):
-                        handler.get("command")
+                        if not isinstance(handler.get("command", ""), str):
+                            raise TypeError("a hook's command must be text")
             return data
 
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and

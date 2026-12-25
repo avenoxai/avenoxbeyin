@@ -305,6 +305,12 @@ class StateFileTest(InstalledVault):
             self.check(self.state / name, lambda: self.beyin('--json', 'journey'),
                        breakages={'cut off': BREAKAGES['cut off']}, step=files.RETRY)
 
+    def test_a_hook_group_without_a_list_is_passed_over(self):
+        self.addCleanup(self.break_file(self.vault / '.codex/hooks.json', b'{"hooks": {"Stop": [{"hooks": null}]}}'))
+        for command in ('hook-reconcile', 'doctor'):
+            done = self.beyin('--json', command)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_hook_reconcile_and_doctor_with_wrong_types(self):
         wrong = {'wrong type': BREAKAGES['wrong type']}
         for path in (self.vault / '.codex/hooks.json', self.state / 'v3-install.json'):
@@ -364,6 +370,8 @@ class InstallerFileTest(InstalledVault):
                            ('.claude/settings.local.json', files.RETRY), ('.codex/hooks.json', files.RETRY)):
             self.check(self.vault / name, lambda: self.installer('--plan'), step=step)
         self.check(self.state / 'v3-install.json', lambda: self.installer('--plan'), step=files.REINSTALL)
+        self.check(self.vault / '.codex/hooks.json', lambda: self.installer('--plan'), breakages={
+            'no command': (b'{"hooks": {"Stop": [{"hooks": [{"command": null}]}]}}', 'geçersiz ya da eksik bir değer içeriyor')})
 
     def test_a_changed_managed_file_comes_with_the_next_step(self):
         path = self.vault / '.beyin-runtime.json'

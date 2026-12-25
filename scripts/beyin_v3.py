@@ -1260,7 +1260,8 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                 for group in groups if isinstance(groups, list) else ():
                     if not isinstance(group, dict):
                         continue
-                    for handler in group.get("hooks", [group]) if "hooks" in group else [group]:
+                    grouped = group.get("hooks", [group])
+                    for handler in grouped if isinstance(grouped, list) else ():
                         for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
                             if isinstance(handler, dict) and isinstance(handler.get(field), str):
                                 if field == "commandWindows" and _windows_side_hook(handler[field]):
@@ -1662,8 +1663,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     for group in groups:
                         if not isinstance(group, dict):
                             continue
-                        handlers = group.get("hooks", [group]) if "hooks" in group else [group]
-                        for handler in handlers:
+                        handlers = group.get("hooks", [group])
+                        for handler in handlers if isinstance(handlers, list) else ():
                             if not isinstance(handler, dict):
                                 continue
                             old_cmd = handler.get("command", "")
