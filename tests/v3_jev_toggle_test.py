@@ -284,7 +284,7 @@ class LayaCommandTest(JevToggleTestCase):
                 self.assertEqual(error['hint'], error['hint'].encode('ascii', 'replace').decode('ascii'))
                 self.assertFalse((self.state / 'jev.json').exists())
                 human = entry.human_result(error, 'jev')
-                self.assertTrue(human.startswith('Islem tamamlanamadi: laya_shadow_only\nLaya yalniz golge modda calisir'), human)
+                self.assertTrue(human.startswith('İşlem tamamlanamadı: laya_shadow_only\nLaya yalnız gölge modda çalışır'), human)
         self.jev('shadow', '--provider', 'laya')
         before = (self.state / 'jev.json').read_bytes()
         result = self.cli('jev', 'on')
@@ -377,7 +377,7 @@ class KillSwitchTest(JevToggleTestCase):
             seen[name] = (current.get('kill_switch_source'), entry.human_result(current, 'jev'),
                           entry.human_result({'status': 'never_seen', 'jev': current}, 'doctor'))
         self.assertEqual((seen['env'][0], seen['file'][0]), ('env', 'file'))
-        self.assertIn('Acil kapatma: acik (yalniz bu kabuk', seen['env'][1])
+        self.assertIn('Acil kapatma: acik (yalnız bu kabuk', seen['env'][1])
         self.assertIn('yalnız bu kabukta', seen['env'][2])
         self.assertNotIn('bu kabuk', seen['file'][1] + seen['file'][2])
 

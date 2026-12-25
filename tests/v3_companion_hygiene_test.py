@@ -486,7 +486,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertIn(live, text)
         self.assertIn('OLD_UPDATE_0', text)
         human = human_entry().human_result(first, 'companion-compact')
-        self.assertIn('hala sinirin (8000) ustunde (tam metin arsive yedeklendi: ', human)
+        self.assertIn('hala sınırın (8000) üstünde (tam metin arşive yedeklendi: ', human)
         again = self.run_cli('companion-compact')
         self.assertEqual((again['files']['Threads.md']['status'], again['files']['Threads.md']['backup']),
                          ('needs_rewrite', 'exists'))
@@ -881,14 +881,14 @@ class HumanOutputTest(unittest.TestCase):
         prefs = self.entry.human_result({'preferences': {'auto_sync': True, 'interval_minutes': 0, 'context_mode': 'turn',
                                                          'context_chars': 5000, 'secret_filter': False},
                                          'companion_limits': {'Last-Session.md': 0, 'Threads.md': 8000}}, 'preferences')
-        self.assertIn('Hafiza dosyasi siniri, Last-Session.md: kapali', prefs)
-        self.assertIn('Hafiza dosyasi siniri, Threads.md: 8000 karakter', prefs)
+        self.assertIn('Hafıza dosyası sınırı, Last-Session.md: kapali', prefs)
+        self.assertIn('Hafıza dosyası sınırı, Threads.md: 8000 karakter', prefs)
         compacted = self.entry.human_result({'status': 'needs_rewrite', 'files': {
             'Last-Session.md': {'status': 'compacted', 'chars': 94000, 'chars_after': 2900, 'moved_chars': 91200,
                                 'limit': 3000, 'within_limit_after': True},
             'Threads.md': {'status': 'needs_rewrite', 'chars': 9000, 'limit': 8000}}}, 'companion-compact')
         self.assertIn('Last-Session.md: 94000 -> 2900 karakter, 91200 karakter arsive tasindi.', compacted)
-        self.assertIn('Threads.md: tasinacak tarihli eski kayit yok', compacted)
+        self.assertIn('Threads.md: taşınacak tarihli eski kayıt yok', compacted)
         self.assertTrue(compacted.endswith('Hiçbir metin silinmedi; model çağrılmadı.'))
         planned = self.entry.human_result({'status': 'dry_run', 'files': {
             'Threads.md': {'status': 'planned', 'chars': 9000, 'chars_after': 8100, 'moved_chars': 900,
@@ -903,7 +903,7 @@ class HumanOutputTest(unittest.TestCase):
         deferred = self.entry.human_result({'status': 'deferred_active_sessions', 'files': {
             'Last-Session.md': {'status': 'deferred_active_sessions', 'chars': 3600, 'limit': 3000,
                                 'protected_cards': 3}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: tasinabilir icerik yok; kartlar calisan oturumlara ait (3 kart), oturumlar kapaninca arsivlenecek.', deferred)
+        self.assertIn('Last-Session.md: taşınabilir içerik yok; kartlar çalışan oturumlara ait (3 kart), oturumlar kapanınca arşivlenecek.', deferred)
         for status in ('planned', 'compacted'):
             mixed = self.entry.human_result({'status': status, 'files': {
                 'Last-Session.md': {'status': status, 'chars': 4200, 'chars_after': 3800, 'limit': 3000,

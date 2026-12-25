@@ -631,7 +631,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual([entry['name'] for entry in doctor['parts_held']], BOTH)
         self.assertNotIn('damaged_files', doctor)
         done = beyin_here(self.vault, self.env, '--human', 'doctor')
-        self.assertIn('Parca ayari: .beyin-parts.json icinde jobs/skill-mirror', done.stdout.decode('utf-8'))
+        self.assertIn('Parça ayarı: .beyin-parts.json icinde jobs/skill-mirror', done.stdout.decode('utf-8'))
 
     def source_skill(self):
         source = self.base / 'kaynak' / 'yeni-skill'

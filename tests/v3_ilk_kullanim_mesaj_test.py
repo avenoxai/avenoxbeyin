@@ -464,7 +464,7 @@ class UpdateMessageTest(unittest.TestCase):
             {'id': 'refresh-yakala', 'text': 'Yakala dinleyicisini yenile.', 'command': 'beyin.py yakala kur'},
             {'id': 'privacy-remote-flags', 'text': 'Büyük harfle yazılmış işaretleri kontrol et.'}]}
         lines = entry.human_result(result, 'update').splitlines()
-        self.assertEqual(lines[1], 'Gizlilik duzeltmesi: Büyük harfle yazılmış işaretleri kontrol et.')
+        self.assertEqual(lines[1], 'Gizlilik düzeltmesi: Büyük harfle yazılmış işaretleri kontrol et.')
         self.assertEqual(lines[2], 'Bu sürümde neler değişti: ' + self.NOTES)
         self.assertEqual(lines[3:], ['Güncelleme sonrası adımlar:', '  - Yakala dinleyicisini yenile. (beyin.py yakala kur)'])
 
@@ -477,7 +477,7 @@ class UpdateMessageTest(unittest.TestCase):
     def test_a_rebound_vault_is_not_called_an_update_to_the_same_version(self):
         text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0',
                                    'rebound': {'from': '/a/Eski', 'to': '/a/Yeni', 'backup': '/s/yedek.sqlite3'}}, 'update')
-        self.assertIn('Kayitlar bu klasore baglandi: /a/Eski -> /a/Yeni', text)
+        self.assertIn('Kayıtlar bu klasöre bağlandı: /a/Eski -> /a/Yeni', text)
         self.assertNotIn('3.34.0 -> 3.34.0', text)
 
     def test_the_launcher_note_of_a_rebind_is_shown(self):
@@ -496,7 +496,7 @@ class UpdateMessageTest(unittest.TestCase):
     def test_restored_files_name_where_the_users_version_is(self):
         text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0', 'restored_changed': {
             'folder': '/s/changed-files/1', 'files': ['AGENTS.md'], 'put_back': ['beyin.py']}}, 'update')
-        self.assertIn('Kurulumdaki haline dondu: AGENTS.md. Sizin degistirdiginiz hali duruyor: /s/changed-files/1', text)
+        self.assertIn('Kurulumdaki haline döndü: AGENTS.md. Sizin değiştirdiğiniz hali duruyor: /s/changed-files/1', text)
         self.assertIn('Silinmisti, geri kondu: beyin.py', text)
 
     def test_an_address_outside_the_project_is_never_printed(self):

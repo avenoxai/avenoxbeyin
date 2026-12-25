@@ -220,7 +220,7 @@ class IndexLockedTest(unittest.TestCase):
         self.assertEqual(self.run_cli('state-compact')[0]['status'], 'compacted')
         # A lock that arrives while it works: the counts stay, and the reason is not "VACUUM: skipped".
         text = human_result({'status': 'busy', 'vacuum': 'skipped', 'events_removed': 3}, 'state-compact')
-        self.assertIn('Silinen eski olay kaydi: 3', text)
+        self.assertIn('Silinen eski olay kaydı: 3', text)
         self.assertIn('İndeks şu an kullanılıyor', text)
 
     def test_every_command_that_opens_the_index_says_who_holds_it(self):

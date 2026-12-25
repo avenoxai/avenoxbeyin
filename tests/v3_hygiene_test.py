@@ -750,7 +750,7 @@ class InboxReportTest(unittest.TestCase):
                  'secret_filter': True}
         shown = entry.human_result({'preferences': prefs, 'inbox_report': {
             'enabled': True, 'max_items': 10, 'max_days': 7, 'folders': ['Yakalama']}}, 'preferences')
-        self.assertIn('Gelen kutusu raporu (varsayilan kapali): acik (10 not / 7 gun; klasorler: Yakalama)', shown)
+        self.assertIn('Gelen kutusu raporu (varsayılan kapalı): açık (10 not / 7 gün; klasörler: Yakalama)', shown)
 
 
 if __name__ == '__main__':

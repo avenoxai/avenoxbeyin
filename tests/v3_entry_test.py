@@ -116,10 +116,10 @@ class EntryPresentationTest(unittest.TestCase):
                 self.assertIn(expected, entry.human_result(result, command))
         # A finished workspace action, a single staged candidate and an error keep their short lines.
         self.assertEqual(entry.human_result({'status': 'created', 'action': 'create', 'workspace': {'id': 'liman'}}, 'workspace'),
-                         'Islem sonucu: created')
-        self.assertEqual(entry.human_result({'status': 'candidate', 'candidate': 'x'}, 'learn'), 'Islem sonucu: candidate')
+                         'İşlem sonucu: created')
+        self.assertEqual(entry.human_result({'status': 'candidate', 'candidate': 'x'}, 'learn'), 'İşlem sonucu: candidate')
         self.assertEqual(entry.human_result({'error': 'ValueError', 'message': 'yok'}, 'workspace'),
-                         'Islem tamamlanamadi: yok')
+                         'İşlem tamamlanamadı: yok')
 
     def test_trust_review_names_only_the_clients_whose_hooks_changed(self):
         spec = importlib.util.spec_from_file_location('v3_entry_trust_review', ROOT / 'scripts/beyin_entry.py')
@@ -157,7 +157,7 @@ class EntryPresentationTest(unittest.TestCase):
             (vault / 'knowledge/iki.md').write_text('# Iki\n', encoding='utf-8')
             self.assertIn('guncellendi: knowledge/MOC.md (2 not', human('moc'))
             self.assertIn('knowledge/iki.md', (vault / 'knowledge/MOC.md').read_text(encoding='utf-8'))
-            self.assertIn('zaten guncel: knowledge/MOC.md (2 not', human('moc'))
+            self.assertIn('zaten güncel: knowledge/MOC.md (2 not', human('moc'))
 
             clean = human('lint', '--folder', 'knowledge')
             self.assertEqual(len(clean.splitlines()), 1, clean)
@@ -168,7 +168,7 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertIn('1 kirik, 0 belirsiz', text)
             self.assertIn('  knowledge/bir.md:3 -> [[olmayan-hedef]]', text.splitlines())
             # A link to a withheld note is counted; its target is never named.
-            self.assertIn('giden 1 baglanti kirik sayilmadi', text)
+            self.assertIn('giden 1 bağlantı kırık sayılmadı', text)
             self.assertNotIn('sakli', text)
 
     def test_human_lint_limits_the_list_and_cleans_note_text(self):
@@ -183,7 +183,7 @@ class EntryPresentationTest(unittest.TestCase):
                   'ambiguous_links': [{'source': 'b.md', 'line': 7, 'target': 'plan', 'candidate_count': 2}],
                   'orphan_count': 3, 'withheld_targets_count': 0}
         lines = entry.human_result(result, 'lint').splitlines()
-        self.assertIn('250 kirik, 1 belirsiz baglanti, 3 yetim not', lines[0])
+        self.assertIn('250 kirik, 1 belirsiz bağlantı, 3 yetim not', lines[0])
         self.assertIn('  a.md:1 -> [[yok?[2J / sahte satir]]', lines)
         self.assertIn('  a.md:2 -> [[iki#Baslik]]', lines)
         self.assertEqual(sum(line.startswith('  a.md:') for line in lines), 5)
@@ -1024,7 +1024,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
             with self.subTest(args=args):
                 result = self.run_entry('--json', *args)
                 self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertIn('bos olamaz', json.loads(result.stderr)['message'])
+                self.assertIn('boş olamaz', json.loads(result.stderr)['message'])
         outside = self.root / 'disarida'
         outside.mkdir()
         for args in (['--state=-cache'], ['--state', os.path.join('.', '-cache')]):

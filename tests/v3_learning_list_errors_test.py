@@ -209,7 +209,7 @@ class LearningListErrorsTest(unittest.TestCase):
                 self.assertEqual(result.stdout, b'')
                 if prefix == ['--human']:
                     self.assertEqual(result.stderr.decode('utf-8').splitlines(),
-                                     ['Islem tamamlanamadi: learning candidate listing failed'])
+                                     ['İşlem tamamlanamadı: learning candidate listing failed'])
                 else:
                     self.assertEqual(json.loads(result.stderr),
                                      {'error': 'OSError', 'message': 'learning candidate listing failed'})

@@ -862,7 +862,7 @@ class CommandTest(unittest.TestCase):
         missing = self.ok('status', TYPESAFE_API_KEY=TS_KEY)
         self.assertEqual((missing['provider'], missing['key_present']), ('openrouter', False))
         self.assertEqual(missing['warning'], 'OPENROUTER_API_KEY is not set; calls degrade to local results.')
-        self.assertIn('OPENROUTER_API_KEY yok: cagrilar yerel sonuca duser.', entry.human_result(missing, 'jev'))
+        self.assertIn('OPENROUTER_API_KEY yok: çağrılar yerel sonuca düşer.', entry.human_result(missing, 'jev'))
         alias = self.ok('on', '--model', '~typesafe/jev-latest', OPENROUTER_API_KEY=OR_KEY)
         self.assertEqual(alias['calibration'], 'checked_per_answer')
         self.assertIn('başka bir sürüme geçebilir', entry.human_result(alias, 'jev'))

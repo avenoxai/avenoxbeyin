@@ -80,7 +80,7 @@ class TogetherTest(unittest.TestCase):
         agents.write_text(text.replace(first, first + ' Benim cümlem.'), encoding='utf-8', newline='\n')
         package = build_package(self.root / 'paket.zip', VERSION, self.env)
         done = self.beyin('update', '--package', package, '--restore-changed', '--human')
-        self.assertIn('Kurulumdaki haline dondu: AGENTS.md', done)
+        self.assertIn('Kurulumdaki haline döndü: AGENTS.md', done)
         folder = Path(done.split('hali duruyor: ', 1)[1].splitlines()[0])
         self.assertIn('Benim cümlem.', (folder / 'AGENTS.md').read_text(encoding='utf-8'))
         self.assertNotIn('Benim cümlem.', agents.read_text(encoding='utf-8'))

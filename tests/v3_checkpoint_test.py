@@ -1898,7 +1898,7 @@ class CheckpointTest(unittest.TestCase):
         with patch.object(sys, "dont_write_bytecode", True):
             entry = runpy.run_path(str(script_path.with_name("beyin_entry.py")))
         human_text = entry["human_result"](data, "checkpoint")
-        self.assertIn("Oturum kontrol noktasi (succeeded):", human_text)
+        self.assertIn("Oturum kontrol noktası (succeeded):", human_text)
 
     def test_antigravity_checkpoint_with_chat_trace_succeeds(self):
         beyin_v3_chat_trace.configure(self.state, True)

@@ -63,7 +63,7 @@ class RemotePolicyMissingFilesTest(unittest.TestCase):
         self.assertEqual(policy['missing_files'], ['Notlar/Taslak.md', 'Kartal'])
         self.assertEqual(policy['files_naming_folders'], ['Kartal'])
         self.assertEqual(cli('doctor')['jev']['remote_policy']['missing_files'], ['Notlar/Taslak.md', 'Kartal'])
-        self.assertIn('Yalniz yerelde kalan (.beyin-remote.json): 0 klasor, 4 dosya; bulunamayan: 2.',
+        self.assertIn('Yalnız yerelde kalan (.beyin-remote.json): 0 klasor, 4 dosya; bulunamayan: 2.',
                       load_entry().jev_lines(status))
 
     def test_matching_follows_the_send_time_folding(self):
@@ -115,7 +115,7 @@ class RemotePolicyMissingFilesTest(unittest.TestCase):
         self.policy({'local_only_files': ['Kök.md']})
         status = advisor.remote_policy_status(self.vault)
         self.assertEqual(status['missing_files'], [])
-        self.assertIn('Yalniz yerelde kalan (.beyin-remote.json): 0 klasor, 1 dosya.',
+        self.assertIn('Yalnız yerelde kalan (.beyin-remote.json): 0 klasor, 1 dosya.',
                       load_entry().jev_lines(dict(remote_policy=status)))
 
 

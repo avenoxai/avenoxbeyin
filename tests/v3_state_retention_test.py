@@ -648,7 +648,7 @@ class StateRetentionTest(unittest.TestCase):
         self.assertIn('Vault dosyalarına dokunulmadı.', text)
         plan = entry.human_result({'status': 'planned', 'events_prunable': 7, 'event_bytes_prunable': 1048576,
                                    'stale_temp_files': 2}, 'state-compact')
-        self.assertIn('Hicbir sey degismedi', plan)
+        self.assertIn('Hiçbir şey değişmedi', plan)
         doctor = entry.human_result({'status': 'observed_metadata', 'state_storage': {
             'compact_suggested': True, 'database_bytes': 219 * 1048576, 'free_bytes': 185 * 1048576}}, 'doctor', '3.12.0')
         self.assertIn('beyin.py state-compact', doctor)
