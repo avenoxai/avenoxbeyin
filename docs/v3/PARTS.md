@@ -235,8 +235,10 @@ bugünkü gibi çalışır. Dosya rollback'te silinmez; yeniden güncelleyince k
 
 ### `.beyin-parts.json`
 
-Kasanın kökünde, kasayla birlikte eşitlenen, kullanıcının elle yazdığı dosya. Beyin bu sürümde
-onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
+Kasanın kökünde, kasayla birlikte eşitlenen, kullanıcının elle yazdığı dosya. `beyin.py parts` ve
+`doctor` yalnız okur. Beyin onu tek durumda yazar: gizli dosyaları silinmiş bir kasa kurucuyla
+onarılırken dosya da yoksa, kurulum kaydının kapalı gösterdiği istemci kancaları (`hooks/claude`,
+`hooks/codex`) yeniden açılmasın diye. Öbür parçaların kararı kayıtta durmaz, onları yeniden yazman gerekir.
 
 ```json
 {"version": 1, "parts": {"seed/person-template": "off", "seed/companion": "off", "jobs/skill-mirror": "off"}}

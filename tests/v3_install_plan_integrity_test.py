@@ -744,6 +744,54 @@ class DeletedManagedFilesTest(InstallerCase):
         self.assertEqual(result['excluded_components'], ['harnesses/antigravity'])
         self.assertTrue((vault / '.opencode').is_dir())
 
+    def test_settings_lost_with_the_hidden_files_are_kept_off_or_said(self):
+        def preferences(vault, *options):
+            result = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'preferences', *options],
+                                    env=self.env, cwd=str(vault), capture_output=True, text=True, encoding='utf-8',
+                                    timeout=300)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)['preferences']
+
+        def hidden(vault):
+            return [path.name for path in vault.iterdir() if path.name.startswith('.')]
+
+        for off in (False, True):
+            with self.subTest(codex_off=off):
+                vault, state = self.fresh()
+                self.assertNotIn('settings_notice', self.installed(vault, state))  # a new vault has lost nothing
+                preferences(vault, '--profile', 'manual', '--secret-filter', 'on')
+                parts = vault / '.beyin-parts.json'
+                if off:
+                    parts.write_bytes(b'{"version": 1, "parts": {"hooks/codex": "off", "jobs/skill-mirror": "off"}}')
+                self.assertNotIn('settings_notice', self.installed(vault, state))
+                self.lose(vault, *hidden(vault))
+                before = tree(vault), tree(state)
+                planned = self.installed(vault, state, '--plan')
+                self.assertEqual((tree(vault), tree(state)), before)
+                self.assertEqual(planned['hook_ownership']['hooks/codex']['state'], 'off' if off else 'on')
+                result = self.installed(vault, state)
+                notice = result['settings_notice']
+                self.assertEqual(notice, planned['settings_notice'])
+                self.assertIn('sır süzgeci kapalı', notice)
+                self.assertIn('beyin.py preferences --secret-filter on', notice)
+                self.assertIn('istemci kancalarıyla geri yazıldı' if off else 'parçalar yeniden açıldı', notice)
+                self.assertFalse(preferences(vault)['secret_filter'])  # what the notice says is so
+                self.assertTrue(preferences(vault, '--secret-filter', 'on')['secret_filter'])
+                self.assertEqual((vault / '.codex/hooks.json').exists(), not off)
+                self.assertTrue((vault / '.claude/settings.local.json').is_file())
+                self.assertEqual('.beyin-parts.json' in result['restored_deleted'], off)
+                if off:
+                    self.assertEqual(json.loads(parts.read_bytes()), {'version': 1, 'parts': {'hooks/codex': 'off'}})
+                again = self.installed(vault, state)
+                self.assertNotIn('settings_notice', again)
+                self.assertEqual((vault / '.codex/hooks.json').exists(), not off)
+                # Without its hidden neighbours the parts file was deleted on purpose: every part is back.
+                if off:
+                    self.lose(vault, parts.name)
+                    self.assertNotIn('settings_notice', self.installed(vault, state))
+                    self.assertTrue((vault / '.codex/hooks.json').is_file())
+                    self.assertFalse(parts.exists())
+
     def test_a_shared_file_saved_in_the_windows_code_page_is_named(self):
         vault, state = self.fresh()
         self.installed(vault, state)
