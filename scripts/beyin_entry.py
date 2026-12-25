@@ -1237,6 +1237,11 @@ def update_conflict_text(message):
     return '\n'.join(lines)
 
 
+def skill_conflict_line(names):
+    return ('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(name) for name in names) +
+            '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
+
+
 def learning_review_line(review):
     return (f"Son 7 günden {review['reviewed']} iş kaydı incelendi. "
             f"Öğrenilen satırı {review['missing_label']} kayıtta eksik, {review['empty_label']} kayıtta boş. "
@@ -1282,7 +1287,9 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(lines)
     if command == 'ingest-server' and status == 'stopped':
         return ''  # the server said it stopped
-    if command == 'devices':
+    if (command == 'devices' or
+            command in ('workspace', 'learn', 'goal', 'chat-trace') and status in ('', 'ok', 'dry_run', 'digest')):
+        # A list, a setting or a preview: the result is the answer, so it prints as `observation list` does.
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'lint':
         return '\n'.join(lint_lines(result))
@@ -1440,6 +1447,8 @@ def human_result(result, command, installed_version=None):
                          'baglam ust siniri kadar'))
         if result.get('companion_context_notice'):
             lines.append(result['companion_context_notice'])
+        if result.get('client_context_notice'):
+            lines.append(result['client_context_notice'])
         for name, value in (result.get('companion_limits') or {}).items():
             lines.append('Hafiza dosyasi siniri, ' + name + ': ' + (str(value) + ' karakter' if value else 'kapali'))
         hygiene = result.get('hygiene') or {}
@@ -1856,8 +1865,7 @@ def human_result(result, command, installed_version=None):
                 plain_text(row['file']) + ' ' + plain_text(row['event']) + ' (' + plain_text(row['handler']) + ')'
                 for row in other_hooks) + '. ' + plain_text(result['katman'].get('diger_hooklar_notu', '')))
         if result.get('skill_conflicts'):
-            lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
-                         '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
+            lines.append(skill_conflict_line(result['skill_conflicts']))
         if result.get('skill_unmanaged'):
             lines.append('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
                          '; bir şey yapmanıza gerek yok.')
@@ -2394,6 +2402,8 @@ def human_result(result, command, installed_version=None):
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
                                 (passage_cache_lines(result['passages']) if command == 'sync' and
                                  isinstance(result.get('passages'), dict) else []))
+    if command == 'skill-sync' and result.get('conflicts'):
+        message = skill_conflict_line(result['conflicts'])
     if command == 'skill-sync' and status == 'off' and result.get('note'):
         message += '\n' + plain_text(result['note'])
     if isinstance(result.get('evidence'), dict):

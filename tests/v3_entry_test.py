@@ -120,6 +120,60 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertNotIn('Codex', older)
         self.assertNotIn('Hook tanimi', entry.human_result(dict(updated, trust_review_required=False), 'update'))
 
+    def test_human_output_of_a_read_command_is_its_answer(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-answers-') as t:
+            root = Path(t); vault = root / 'vault'; (vault / 'Projeler/Tez').mkdir(parents=True)
+            state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+
+            def run(*args):
+                result = run_python(vault / 'beyin.py', args, vault, env)
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+                return result.stdout.decode('utf-8')
+
+            (vault / 'kahve.md').write_text('# Kahve\n', encoding='utf-8')
+            self.assertEqual(run('workspace', 'create', 'tez', '--name', 'Yüksek Lisans', '--source', 'Projeler/Tez',
+                                 '--human').strip(), 'Islem sonucu: created')
+            self.assertEqual(run('learn', '--candidate', 'Kahve 92 derecede demlenir', '--source', 'kahve.md',
+                                 '--human').strip(), 'Islem sonucu: candidate')
+            run('preferences', '--session-goal', 'on')
+            run('goal', '--set', 'Girişi bitir', '--session', 'abc', '--harness', 'claude')
+            for args, answer in ((('workspace', 'list'), '"name": "Yüksek Lisans"'),
+                                 (('workspace', 'inspect', 'tez'), '"id": "tez"'),
+                                 (('workspace', 'plan', 'ev', '--name', 'Ev'), '"workspace_id": "ev"'),
+                                 (('learn', '--list'), '"candidate": "Kahve 92 derecede demlenir"'),
+                                 (('goal', '--session', 'abc', '--harness', 'claude'), '"Girişi bitir"'),
+                                 (('chat-trace', 'status'), '"enabled": false'),
+                                 (('chat-trace', 'backfill'), '"pending": []')):
+                with self.subTest(command=args):
+                    text = run(*args, '--human')
+                    self.assertIn(answer, text)
+                    self.assertEqual(json.loads(text), json.loads(run(*args, '--json')))
+
+    def test_human_skill_sync_and_preferences_do_not_hide_a_conflict_or_a_client_limit(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-skill-conflict-') as t:
+            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+
+            def human(*args):
+                result = run_python(vault / 'beyin.py', [*args, '--human'], vault, env)
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+                return result.stdout.decode('utf-8')
+
+            self.assertEqual(human('skill-sync').strip(), 'Islem sonucu: tamamlandi')
+            for folder in ('.agents', '.claude'):
+                skill = vault / folder / 'skills/cevir/SKILL.md'
+                skill.parent.mkdir(parents=True)
+                skill.write_text(f'---\nname: cevir\ndescription: Çeviri\n---\n{folder}\n', encoding='utf-8')
+            text = human('skill-sync')
+            self.assertIn('kopyaları ayrıştı: cevir.', text)
+            self.assertNotIn('tamamlandi', text)
+
+            self.assertNotIn('9500', human('preferences'))
+            self.assertIn('otomatik baglam 9500 karakterde tutulur', human('preferences', '--companion-context-chars', '24000'))
+
     def test_human_moc_and_lint_say_what_happened(self):
         with tempfile.TemporaryDirectory(prefix='v3-entry-moc-lint-') as t:
             root = Path(t); vault = root / 'vault'; (vault / 'knowledge').mkdir(parents=True)
