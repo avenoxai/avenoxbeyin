@@ -2257,10 +2257,10 @@ class SyncEngine:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT payload FROM records WHERE id=?', (id,)).fetchone()
             if not row:
-                # A task file the last sync could not read has no record; name what was unreadable.
-                unread = ', '.join(sorted(_stored_names(db, UNREADABLE_SOURCES_ROW))[:5])
-                raise ValueError('task not found: ' + repr(id) + (
-                    f'; the last sync could not read {unread} (run sync to see why)' if unread else ''))
+                # A new file, or one sync could not read, has no record. The stored list of unreadable
+                # sources also holds private notes, so no name from it is shown here; sync says what it may.
+                raise ValueError('task not found: ' + repr(id) + '; check the id, then run sync: '
+                                 'it indexes new files and reports the ones it cannot read')
             record = json.loads(row[0])
             if record.get('kind') != 'task':
                 raise ValueError('explicit task source required')
