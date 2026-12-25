@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -197,6 +198,29 @@ class DetectTest(Base):
             self.skipTest(f"symlink not permitted here: {error}")
         found = devices.detect(link, state)["git"]
         self.assertEqual(found, {"repository": True, "git_dir_inside_vault": True, "git_file_in_vault": False})
+
+    @unittest.skipUnless(GIT, "git required")
+    def test_detect_knows_the_vault_repository_in_another_spelling(self):
+        # Git answers with the name on disk; Finder stores it decomposed, a person types it composed.
+        tried = 0
+        turkish = [unicodedata.normalize(form, "İkinci Beyin") for form in ("NFD", "NFC")]
+        for disk, typed in (("Beynim", "beynim"), turkish):
+            folder = self.tmp / "other" / disk
+            folder.mkdir(parents=True)
+            git(folder, "init", "-q", "-b", "main")
+            vault, state = folder.with_name(typed), self.tmp / "state"
+            if not vault.is_dir():
+                continue  # this volume keeps the two spellings apart
+            tried += 1
+            with self.subTest(typed=ascii(typed)):
+                self.assertEqual(devices.detect(vault, state)["git"],
+                                 {"repository": True, "git_dir_inside_vault": True, "git_file_in_vault": False})
+                planned = devices.plan(vault, state, {"level": "phone", "phone_sync": "other"})
+                self.assertTrue(any(".git folder is inside" in warning for warning in planned["warnings"]))
+                (folder / "alt").mkdir()  # a folder of the repository is not a repository of its own
+                self.assertEqual(devices.detect(vault / "alt", state)["git"], {"repository": False})
+        if not tried:
+            self.skipTest("this volume tells letter case and Unicode forms apart")
 
     @unittest.skipUnless(GIT, "git required")
     def test_detect_reports_a_separate_git_dir_file(self):

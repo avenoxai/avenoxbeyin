@@ -327,10 +327,15 @@ def _git_facts(vault, *, timeout=GIT_TIMEOUT):
     vault = Path(vault).resolve()
     top = _git(vault, 'rev-parse', '--show-toplevel', timeout=timeout, local_only=True)
     try:
-        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != vault:
+        root = Path(top.stdout.strip()).resolve()
+        # Git answers in the disk's spelling, the vault path may be typed in another letter case or
+        # Unicode form. A repository above the vault has a shorter path and is not the vault's own.
+        if top.returncode != 0 or (root != vault and (len(root.parts) != len(vault.parts)
+                                                      or not os.path.samefile(root, vault))):
             return {'repository': False}
     except OSError:
         return {'repository': False}
+    vault = root  # the git directory below is spelled like this too
     done = _git(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout, local_only=True)
     git_dir = Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
     return {'repository': True,
