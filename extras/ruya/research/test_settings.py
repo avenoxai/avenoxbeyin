@@ -82,3 +82,21 @@ class ModelGate(unittest.TestCase):
                      patch.object(modelio.settings, "SETTINGS", {"cli_sha256": "0" * 64}):
                     with self.assertRaisesRegex(RuntimeError, "digest changed"):
                         modelio._command()
+
+    def test_command_accepts_bom_codex_config(self):
+        import hashlib
+        import modelio
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            cli = home/"cli"
+            cli.write_bytes(b"fixture")
+            codex = home/".codex"
+            codex.mkdir()
+            (codex/"config.toml").write_bytes("[mcp_servers.demo]\nenabled = true\n".encode("utf-8-sig"))
+            sha = hashlib.sha256(b"fixture").hexdigest()
+            with patch.object(Path, "home", return_value=home), \
+                 patch.object(modelio, "CLI", cli), \
+                 patch.object(modelio.settings, "allowed", return_value=True), \
+                 patch.object(modelio.settings, "SETTINGS", {"cli_sha256": sha}):
+                args = modelio._command()
+            self.assertIn("mcp_servers.demo.enabled=false", args)
