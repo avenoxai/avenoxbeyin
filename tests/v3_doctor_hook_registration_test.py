@@ -108,6 +108,13 @@ class DoctorHookRegistrationTest(unittest.TestCase):
                 bridge = re.sub(r',\s*"commandWindows": "[^"]*"', '', original).replace('beyin_v3_hook.py', 'beyin_v3_bridge.py')
                 path.write_text(bridge, encoding='utf-8')
                 self.assertIn((client, 'removed'), self.missing())
+                path.write_text(bridge.replace('--vault', '--project-root /x/beyin_v3_ornek --vault'), encoding='utf-8')
+                self.assertIn((client, 'removed'), self.missing())
+                # Settings that cannot be read say nothing about a file that is gone: it stays reported.
+                path.write_text('{bozuk', encoding='utf-8')
+                gone = (self.vault / name).rename(self.vault / (name + '.tasindi'))
+                self.assertEqual([row['path'] for row in self.doctor()['katman']['degisen_yonetilen']], [name])
+                gone.rename(self.vault / name)
                 path.write_text('{}', encoding='utf-8')
                 self.assertIn((client, 'removed'), self.missing())
         # The user's own decisions.

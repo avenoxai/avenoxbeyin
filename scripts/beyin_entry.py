@@ -1119,7 +1119,7 @@ def _companion_hygiene_entries(hygiene, sync_warnings=None):
                 project_files[proj['directory'] + '/' + str(name)] = entry
     warnings = sync_warnings.get('warnings') if isinstance(sync_warnings, dict) else None
     conflicted = {row.get('source') for row in warnings or [] if isinstance(row, dict)
-                  and 'git conflict markers' in str(row.get('reason'))}
+                  and isinstance(row.get('source'), str) and 'git conflict markers' in str(row.get('reason'))}
     entries = []
     for name in dict.fromkeys(name for name in hygiene.get('over_limit') or [] if isinstance(name, str)):
         project = '/' in name
