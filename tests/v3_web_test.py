@@ -815,6 +815,28 @@ class WebAssetTest(unittest.TestCase):
     def test_csrf_value_is_escaped_into_the_page(self):
         self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
 
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_receipt_row_does_not_call_a_missing_source_private(self):
+        row = re.search(r'  function makbuzSatiri.*?\n  }\n', ui.APP_JS, re.S).group(0)
+        script = ("""
+            const zaman = v => v;
+            const el = (tag, props, ...kids) => ({ text: (props || {}).text || '', kids: kids.filter(Boolean),
+              append(k) { this.kids.push(k); } });
+            const all = n => [n.text, ...n.kids.flatMap(all)].filter(Boolean);
+        """ + row + """
+            const cases = [{ missing: 1, private: 0 }, { private: 2, missing: 0 }, { private: 1, missing: 1 }, {}];
+            console.log(JSON.stringify(cases.map(g => all(makbuzSatiri({ ozet_gizli: true, kaynaklar: [], gizlenen: g })))));
+        """)
+        completed = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        private = 'Özet gizli bir kaynağa bağlı; gösterilmiyor.'
+        self.assertEqual(json.loads(completed.stdout), [
+            ['1 kaynak artık yok', 'Özet artık bulunamayan bir kaynağa bağlı; gösterilmiyor.'],
+            ['2 gizli kaynak gösterilmiyor', private],
+            ['1 gizli kaynak gösterilmiyor', '1 kaynak artık yok', private],
+            [private],
+        ])
+
     def test_turkish_interface_text(self):
         page = ui.index_page('x', False)
         for text in ('Görevler', 'Hafıza', 'Eşitle', 'Sunucuyu kapat', 'Başlık', 'Açıklama', 'Sıkıştır', 'Önizleme'):
