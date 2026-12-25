@@ -1010,7 +1010,7 @@ def _held_text(section):
             indent = column
         single.append(line)
         last = index
-    return '\n'.join(single + [' '.join(parts) for parts in values + items])
+    return '\n'.join(single + [' '.join(parts) for parts in values + items if len(parts) > 1])
 
 
 def open_items(text, moved_lines, now):
@@ -1097,6 +1097,8 @@ def _carry_policy_allowed(vault, target, source_text, threads_text):
 def _known_open_item(known, item):
     """The whole item at a line, list item, label or sentence start, up to the line end or a
     carried line's `(kart:` suffix; a word inside another sentence is not the same item."""
+    if item not in known:
+        return False
     return re.search(r'(?m)(?:^[ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?(?:\*\*[^*\n]{1,48}\*\*:?[ \t]*)?|[.!?:][ \t]+)'
                      + re.escape(item) + r'(?=[ \t]*(?:\(kart:|$))', known) is not None
 
