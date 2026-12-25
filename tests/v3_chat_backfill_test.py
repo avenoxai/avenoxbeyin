@@ -709,6 +709,21 @@ class BackfillTest(unittest.TestCase):
                          'Ada Hanım [telefon], ofis [telefon], yurt dışı [telefon]. Fiyat 4.500 TL.')
         self.assertEqual(result['redacted'], 3)
 
+    def test_a_phone_number_copied_from_a_page_or_a_signature_is_masked(self):
+        calls = Transcript('e2e2e2e2-aaaa-4aaa-8aaa-0000000000e2', self.vault, '2026-09-13')
+        numbers = ('0532\u00a0123\u00a045\u00a067', '0532\u202f123\u202f45\u202f67', '+90\u00a0532\u00a0123\u00a045\u00a067',
+                   '0532.123.45.67', '0212.555.1234', '+90.532.123.45.67')
+        kept = '212.123.45.67, 10.0.2.15, 05.12.2026, 4.500.000\u00a0TL, 3.37.0, 12\u00a0345\u00a0678 adet'
+        calls.user('; '.join(numbers) + '; ' + kept)
+        session = h(calls.save(self.folder, self.base + 90).stem)
+        self.enable()
+        result = self.backfill.show(self.vault, self.state, session)
+        self.assertEqual(result['messages'][0]['text'], '; '.join(['[telefon]'] * len(numbers)) + '; ' + kept)
+        for number in numbers:
+            with self.subTest(number=number), self.assertRaisesRegex(ValueError, 'a phone'):
+                self.backfill.write(self.vault, self.state, self.s1, f'Usta {number} numarasından arandı.')
+        self.assertFalse((self.vault / 'knowledge').exists())
+
     def test_running_session_is_left_to_receipts_and_live_traces(self):
         self.enable()
         with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': self.latest.stem}):
