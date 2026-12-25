@@ -2338,9 +2338,14 @@ def main(*, grant_origin=None, gate=None):
                 pass  # the sync above has already succeeded
         return
     warnings = []
+    # Copilot reads the project's Claude settings. CLI 1.0.107 documents this variable
+    # for command hooks. VS Code Local sends similar JSON but expects the nested output.
+    copilot = args.harness == 'claude' and 'COPILOT_HOOK_DEPTH' in os.environ
 
     def response(text):
         result = output_context(args.harness, event, text)
+        if copilot and event in ('SessionStart', 'PostToolUse'):
+            return {'additionalContext': result['hookSpecificOutput']['additionalContext']}
         if warnings and args.harness in ('claude', 'codex'):
             result['systemMessage'] = '\n'.join(warnings)
         return result
@@ -2753,6 +2758,10 @@ def main(*, grant_origin=None, gate=None):
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
             query = "" if native_start else _retrieval_query(args.harness, payload)
+            # Use Copilot's first question for the opening lookup only. UserPromptSubmit
+            # still records the turn, so the opening must not queue a second prompt.
+            if copilot and event == 'SessionStart' and isinstance(payload.get('initial_prompt'), str):
+                query = payload['initial_prompt']
             project = payload.get('project')
             project = project if isinstance(project, str) and project.strip() else None
             session = hashlib.sha256(str(payload.get('session_id', 'unknown')).encode()).hexdigest()[:24]

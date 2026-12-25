@@ -296,6 +296,14 @@ Otomatik bağlam (`UserPromptSubmit`) açık aramadan daha seçicidir: notun tam
 
 **Türkçe ekler.** Kelimeler aramadan önce sözlüksüz bir ek ayırıcıyla köke indirgenir: `farkı` `fark` notunu, `kitabı` `kitap` notunu, `kaydı` `kayıt` notunu bulur. Bilinen sınırlar: t/d ve nk/ng yumuşaması (`ümit`/`ümidi`, `renk`/`rengi`), ünsüz ikizleşmesi (`hak`/`hakkı`; açık arama çoğunu bulur) ve kısa köklere gelen çoğu ek (`ev`/`evden`) buluşmaz. Fiil çekimlerinin yalnız bir bölümü buluşur (`kaydediyor`/`kaydetti` evet, `yazıyor`/`yazdım` hayır). Birkaç İngilizce kelime karışır (`quota`/`quote`). Kelime sayıları `token-counts.json` içinde önbelleklenir (en çok 64 MiB, silinebilir).
 
+### GitHub Copilot ile açılış
+
+Copilot CLI ve VS Code'daki Copilot ajanı, güvendiğin depoda `.claude/settings.local.json` dosyasını okur. Aynı komutları `.github/hooks` içine de koyarsan iki kez çalışabilirler. Açılış gelmezse VS Code'da `/hooks` ekranına ve kullanıcı ayarlarındaki `chat.useHooks` seçeneğine bak. CLI'da deponun `disableAllHooks` ayarını kontrol et.
+
+Copilot oturum açılırken ilk mesajını da gönderirse Beyin o mesajla ilgili notları arar. Sonraki mesajlarda arama sonucu ajana ulaşmayabilir. Gerekirse kasa klasöründe `python3 beyin.py context "konu"` çalıştır.
+
+26 Aralık 2026'da [GitHub](https://docs.github.com/en/copilot/reference/hooks-reference) ve [VS Code](https://code.visualstudio.com/docs/agent-customization/hooks) belgelerinde anlatılan olaylarla çevrimdışı denendi. Canlı oturumda doğrulanmadı.
+
 ### Hatırlama sorusunda ilgili notlar
 
 "Nerede kalmıştık", "son oturumda ne yaptık" sorularının yanıtı devir notlarından gelir. İlgili notlar ektir:
