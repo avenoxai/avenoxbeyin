@@ -68,7 +68,8 @@ def kural_metni(yol):
     """Kural dosyasının metni. İşaretler ASCII'dir; ANSI ya da UTF-16 kayıt engeli kapatmasın."""
     veri = yol.read_bytes()
     kodlama = 'utf-16' if veri.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
-    return veri.decode(kodlama, errors='replace')
+    # BOM'suz UTF-16'da her ASCII harfin yanında bir NUL durur; atılınca işaretler yine okunur.
+    return veri.decode(kodlama, errors='replace').replace('\0', '')
 
 
 def parcala(komut, powershell=False):

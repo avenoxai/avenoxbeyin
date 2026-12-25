@@ -267,6 +267,13 @@ class KesinSinirlarTest(unittest.TestCase):
         self.kurallar.write_bytes('- Force-push yok, işaretsiz.\n'.encode('cp1254'))
         self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 0)
 
+    def test_a_utf16_rules_file_without_a_bom_does_not_drop_its_walls_silently(self):
+        push = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
+        for kodlama in ('utf-16-le', 'utf-16-be'):
+            with self.subTest(kodlama):
+                self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz, çünkü.').encode(kodlama))
+                self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 2)
+
     def test_own_failure_is_visible_but_does_not_block(self):
         olay = {'tool_name': 'Bash', 'tool_input': {'command': 'ls'}}
         for ad, sonuc in {
