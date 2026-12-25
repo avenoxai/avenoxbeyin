@@ -71,6 +71,17 @@ class TaskEdgesTest(unittest.TestCase):
                 self.engine.task_create(f'tasks/{name}.md', 'Test body.', dict(self.metadata, id=name, updated_at=value))
                 self.assertEqual(self.engine.update_task(name, 1, {'status': 'waiting'})['updated_at'], value)
 
+    def test_task_update_replaces_an_updated_at_that_is_no_date(self):
+        (self.vault / 'tasks').mkdir()
+        for name, value in (('bad', '2099-99-99'), ('written', '05.01.2026')):
+            with self.subTest(value=value):
+                hand = self.vault / f'tasks/{name}.md'
+                hand.write_text(f'---\nid: {name}\nkind: task\nrevision: 1\nstatus: active\nowner: Tester\n'
+                                f'updated_at: "{value}"\n---\nElle.\n', encoding='utf-8')
+                self.engine.sync()
+                updated = self.engine.update_task(name, 1, {'status': 'waiting'})['updated_at']
+                self.assertRegex(updated, r'\A20\d\d-(?:0\d|1[0-2])-[0-3]\d\Z')
+
     def test_task_update_adds_no_updated_at_to_a_task_without_one(self):
         (self.vault / 'tasks').mkdir()
         hand = self.vault / 'tasks/hand.md'

@@ -2214,9 +2214,13 @@ class SyncEngine:
             # day. A task without the key (hand-written, or dated by an Obsidian alias) gets none.
             if 'updated_at' in metadata and 'updated_at' not in changes:
                 today = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
-                current = metadata['updated_at']
-                # A timestamp of today says more than the day, and recency would rank the bare day below it.
-                if not (isinstance(current, str) and re.match(r'\d{4}-\d{2}-\d{2}', current) and current[:10] >= today):
+                try:
+                    # A timestamp of today says more than the day, and recency would rank the bare day below it.
+                    _check_task_dates({'updated_at': metadata['updated_at']})
+                    current = metadata['updated_at'][:10] >= today
+                except ValueError:
+                    current = False
+                if not current:
                     metadata['updated_at'] = today
             metadata['revision'] = expected_revision + 1
             # The criterion is judged as it stood before completion, so neither it nor the
