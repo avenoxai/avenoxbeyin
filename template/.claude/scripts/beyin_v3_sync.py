@@ -1561,6 +1561,9 @@ class SyncEngine:
         completed, conflicts = [], []
         warnings = [] if warnings is None else warnings
         for entry in sorted(self.journal.glob('*.json')):
+            if entry.is_symlink():
+                conflicts.append({'journal': entry.name, 'reason': 'symlink journal rejected'})
+                continue
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
                 if intent.get('kind') == 'receipt':
