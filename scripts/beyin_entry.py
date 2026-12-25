@@ -410,7 +410,8 @@ def privacy_reason_text(reason):
     return plain_text(reason)
 
 
-REMOTE_ONLY_TEXT = ("Bu yalnız Jev'e gönderimi durdurur; kullandığınız AI istemcisi (Claude, Codex) notu yine görür. "
+REMOTE_ONLY_TEXT = ('Bu işaret notu, metni dışarı gönderen isteğe bağlı parçalardan (Jev, web köprüsü gibi) saklar; '
+                    'kullandığınız AI istemcisi (Claude, Codex) notu yine görür. '
                     'Ondan da gizlemek için üst bilgiye visibility: private yazın.')
 
 

@@ -969,10 +969,10 @@ def remember_privacy_counts(store, warnings):
 
 
 def privacy_records(records, companion=None):
-    """(private notes, sources whose own fields stop only the remote advisor) of the indexed records.
+    """(private notes, sources marked against sending only) of the indexed records.
 
-    `remote_allowed: false` or a restricting `sensitivity` keeps a note from Jev, not from the AI
-    client. Records Beyin itself writes with that mark (chat traces, homepages, the decision ledger
+    `remote_allowed: false` or a restricting `sensitivity` keeps a note from the parts that send text
+    out (Jev, the web bridge, dream research), not from the AI client. Records Beyin itself writes with that mark (chat traces, homepages, the decision ledger
     in the companion folder) are its own design, not a person's wish to hide a note."""
     from beyin_v3 import effective_visibility
     private, remote_only = 0, []

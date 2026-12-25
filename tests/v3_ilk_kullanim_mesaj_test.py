@@ -278,7 +278,7 @@ class SyncMessageTest(InstalledCase):
                                            '(id: teklif); birinin id satırını silin ya da değiştirin')
                 self.assertEqual(len(lines), 4, lines)
 
-    def test_privacy_warnings_are_turkish_and_a_jev_only_mark_is_explained(self):
+    def test_privacy_warnings_are_turkish_and_a_send_only_mark_is_explained(self):
         self.note('Notlar/a.md', '---\ngörünürlük: gizli\n---\nA.\n')
         self.note('Notlar/b.md', '---\nprivate: true\n---\nB.\n')
         self.note('Notlar/c.md', '---\ntags: [private]\n---\nC.\n')
@@ -294,8 +294,12 @@ class SyncMessageTest(InstalledCase):
         line = next(line for line in text.splitlines() if line.startswith('Uzak gönderim (bilgi): '))
         self.assertIn('2 notta', line)
         self.assertIn('(Notlar/e.md, Notlar/f.md)', line)
-        self.assertIn('yalnız Jev', line)
         doctor = self.beyin('doctor', '--human')
+        # The mark also closes the web bridge and dream research: someone told "only Jev" may delete it.
+        for text in (line, doctor):
+            self.assertIn('isteğe bağlı parçalardan (Jev, web köprüsü gibi) saklar', text)
+            self.assertIn('AI istemcisi (Claude, Codex) notu yine görür', text)
+            self.assertNotIn('yalnız Jev', text)
         self.assertIn('Uzak gönderim (bilgi): 2 notta', doctor)
         self.assertNotIn('Notlar/e.md', doctor)
 
