@@ -22,7 +22,6 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / 'scripts/install_v3.py'
 BUILDER = ROOT / 'scripts/build_v3_release.py'
-QUICK_DISK = str(Path(__file__).resolve().with_name('quick_disk'))
 
 
 def windows_runtime_env():
@@ -79,13 +78,7 @@ def isolated_env(home):
            'PATH': isolated_path(Path(sys.executable).parent),
            'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONIOENCODING': 'utf-8', 'BEYIN_V3_NO_SPAWN': '1'}
     env.update(windows_runtime_env())
-    env.update(quick_disk_env())
     return env
-
-
-def quick_disk_env():
-    """The PYTHONPATH a Windows run of the whole suite sets, for a child with an environment of its own."""
-    return {'PYTHONPATH': QUICK_DISK} if QUICK_DISK in os.environ.get('PYTHONPATH', '').split(os.pathsep) else {}
 
 
 def _user_state_roots(original):

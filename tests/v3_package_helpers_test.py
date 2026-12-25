@@ -78,28 +78,5 @@ class InstallationTakenBackTest(unittest.TestCase):
                 os.rename(self.base / 'next', self.base / ('done-' + name.replace('/', '-')))
 
 
-@unittest.skipUnless(sys.platform == 'win32', 'only a Windows run loads tests/quick_disk')
-class QuickDiskTest(unittest.TestCase):
-    PROGRAM = '''
-import os, sqlite3
-print(os.fsync.__module__)
-with open('note.txt', 'wb') as note:
-    note.write(b'x'); note.flush(); print(os.fsync(note.fileno()))
-with open('note.txt', 'rb') as note:
-    for descriptor in (note.fileno(), 987):
-        try: print('flushed', os.fsync(descriptor))
-        except OSError: print('refused')
-db = sqlite3.connect('a.sqlite3')
-db.execute('CREATE TABLE t (n)'); db.execute('INSERT INTO t VALUES (7)'); db.commit()
-print(sqlite3.connect('a.sqlite3').execute('SELECT n FROM t').fetchone()[0])
-'''
-
-    def test_files_and_databases_stay_correct_and_a_refused_flush_stays_refused(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-            run = subprocess.run([sys.executable, '-c', self.PROGRAM], cwd=folder, capture_output=True, text=True,
-                                 env=helpers.inherited_env(PYTHONPATH=helpers.QUICK_DISK), timeout=helpers.HANG_GUARD)
-        self.assertEqual(run.stdout.split(), ['sitecustomize', 'None', 'refused', 'refused', '7'], run.stderr)
-
-
 if __name__ == '__main__':
     unittest.main()
