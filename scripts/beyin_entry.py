@@ -429,9 +429,9 @@ def supersedes_lines(issues, count, private=0):
 
 # beyin_v3_homepages reasons in plain Turkish; a text this release does not know stays as it is.
 _HOMEPAGE_REASONS = (
-    ('an empty fact cannot be filled', 'boş bir bilgi sayfadan doldurulamaz; değeri esas nota yazın'),
+    ('an empty fact cannot be filled', 'boş bir bilgi sayfadan doldurulamaz; değeri esas nota yazın, sayfaya yeniden null yazın'),
     ('keep the selected fact scalar type', 'yeni değer eskisiyle aynı türde olmalı (sayı yerine sayı, true yerine false gibi); '
-     'türü değiştirmek için değeri esas nota yazın'),
+     'sayfadaki eski değeri geri koyun'),
     ('homepage-create did not select this field', 'bu alan bu sayfada düzenlemeye açılmamış; değeri esas nota yazın ve '
      'sayfadaki değişikliği geri alın'),
     ('selected source identity or scope changed', 'esas notun kimliği, projesi, görünürlüğü ya da durumu değişmiş'),

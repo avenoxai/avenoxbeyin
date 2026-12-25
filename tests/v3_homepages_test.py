@@ -238,7 +238,7 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual((warning['homepage'], warning['source'], warning['field']),
                          ('notes/Ana Sayfa.md', 'notes/aksam.md', 'facts.adres'))
         self.assertNotIn('Expecting value', warning['reason'])
-        self.assert_open('"adres"', 'boş', 'notes/aksam.md')
+        self.assert_open('"adres"', 'boş', 'notes/aksam.md', 'yeniden null yazın')
         self.source_edit('adres', 'Olumlu döndüler')  # the advice of that line is enough
         self.assert_settled()
         self.assertIn('-->Olumlu döndüler<!--', self.home.read_text(encoding='utf-8'))
@@ -251,7 +251,7 @@ class HomepageTest(unittest.TestCase):
         self.cli('sync')
         for typed in ('15,5', '"15"'):
             self.home_edit('-->15<!--', '-->' + typed + '<!--')
-            self.assert_open('"adres"', 'aynı türde')
+            self.assert_open('"adres"', 'aynı türde', 'eski değeri geri koyun')
             self.home_edit('-->' + typed + '<!--', '-->15<!--')
         self.assert_settled()
 
