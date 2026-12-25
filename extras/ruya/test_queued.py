@@ -122,6 +122,28 @@ class Queued(unittest.TestCase):
                 with self.subTest(reader=reader, text=text):
                     self.assertEqual(self.read([q], reader), self.read([u], reader))
 
+    def test_a_decision_deferred_on_the_users_row_can_still_be_decided(self):
+        q = {**self.queued('Rapora kaynakları da yaz'), 'uuid': 'kuyruk'}
+        u = dict(type='user', timestamp='2026-12-23T12:00:01Z', sessionId='session', uuid='satir',
+                 message=dict(content='Rapora kaynakları da yaz'))
+        with tempfile.TemporaryDirectory() as root, patch.object(ozet, 'motor', return_value=None):
+            root = Path(root).resolve()
+            (root / 'project').mkdir()
+            path, now = root / 'project/session.jsonl', datetime(2026, 12, 24, tzinfo=timezone.utc)
+            show = lambda: weekly.preview(root / 'project', root / 'state', enabled=True, now=now)
+            path.write_text(json.dumps(u) + '\n', encoding='utf-8')  # how the earlier reader saw the pair
+            decision = dict(topic='Kaynak ekle', kind='learning', reason='İstendi')
+            view = show()
+            weekly.close(root / 'project', root / 'state', view['batch'], [dict(
+                decision, decision='defer', source_ids=[view['messages'][0]['id']])], enabled=True, confirmed=True, now=now)
+            path.write_text(''.join(json.dumps(row) + '\n' for row in (q, u)), encoding='utf-8')
+            view = show()
+            self.assertEqual(view['messages'], [])
+            ids = view['pending'][0]['source_ids']
+            saved = weekly.close(root / 'project', root / 'state', view['batch'], [dict(
+                decision, decision='accept', source_ids=ids)], enabled=True, confirmed=True, now=now)
+            self.assertEqual(saved['decisions'][0]['decision'], 'accept')
+
 
 if __name__ == '__main__':
     unittest.main()

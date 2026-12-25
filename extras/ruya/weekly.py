@@ -133,7 +133,13 @@ def _records(path):
                 row = json.loads(line.decode("utf-8-sig"))
                 if not isinstance(row, dict):
                     raise ValueError
-                row, previous = ozet.sohbet_kaydi(row, previous)
+                given = row
+                row, previous = ozet.sohbet_kaydi(given, previous)
+                # The user's row of a message that was also queued: a decision made before the two were
+                # read as one message points at this row, so its ID has to stay known.
+                copy = row is None and given.get("type") == "user"
+                if copy:
+                    row = given
                 if row is None:
                     continue
                 role = row.get("type")
@@ -152,7 +158,7 @@ def _records(path):
             except (KeyError, TypeError, ValueError, RecursionError):
                 raise ValueError(f"Eksik veya bozuk döküm satırı ({number}). İz ilerletilmedi.") from None
             if text:
-                yield stamp, role, text, row.get("uuid") or number, bool(row.get("kuyruk"))
+                yield stamp, role, text, row.get("uuid") or number, bool(row.get("kuyruk")), copy
         after = path.lstat()
         if not os.path.samestat(before, after) or (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
             raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
@@ -181,13 +187,20 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             continue
         session = _digest(key, file.name)[:20]
         user, marked, part = False, False, []
-        for ts, role, text, uid, queued in _records(file):
+        for ts, role, text, uid, queued, copy in _records(file):
             if ts > now:
                 continue
             if ts <= start and role == "assistant":
                 continue
             text = ozet.HATIRLATMA.sub("", text)  # not the person's words, and never part of the output
             safe = _mask(text)
+            if copy:
+                mid = _digest(session, uid, ts.isoformat(), role, safe)
+                if safe and ts > start and mid in deferred:
+                    retained[mid] = dict(id=mid, session=session, at=ts.isoformat(), role=role)
+                if mid in seen and part and part[-1]["text"] == safe:
+                    part.pop()  # already closed under this ID
+                continue
             if role == "user" and safe != "":
                 # A message added while the answer is being written belongs to the same turn and keeps its mark.
                 marked = queued and marked or safe is None and bool(ozet.KAYDETME.search(text))
