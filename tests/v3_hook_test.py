@@ -1365,6 +1365,30 @@ class HookInstallerTest(unittest.TestCase):
                 stop = {'hookEventName': 'Stop', 'conversationId': session, 'fullyIdle': True, 'lastUserInput': prompt}
                 self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop'])['decision'], decision)
 
+    def test_kaydetme_is_kept_while_the_reminder_or_the_sync_is_off(self):
+        self.seed()
+        preferences = self.vault / '.beyin-preferences.json'
+        saved = preferences.read_bytes() if preferences.exists() else None
+        for harness, event in (('antigravity', 'PreInvocation'), ('claude', 'UserPromptSubmit'), ('codex', 'UserPromptSubmit')):
+            for off in ('reminder', 'sync'):
+                for prompt, kept in (('[KAYDETME] fix the note', True), ('fix the note', False)):
+                    with self.subTest(harness=harness, off=off, prompt=prompt):
+                        session = f'optout-{harness}-{off}-{kept}'
+                        if off == 'reminder':
+                            self.env['BEYIN_V3_NO_RECEIPT_REMINDER'] = '1'
+                        else:
+                            value = json.loads(saved) if saved else {}
+                            preferences.write_text(json.dumps(dict(value, auto_sync=False)), encoding='utf-8')
+                        try:
+                            self.invoke({'hook_event_name': event, 'session_id': session, 'conversationId': session,
+                                         'invocationNum': 0, 'cwd': str(self.vault), 'prompt': prompt,
+                                         'lastUserInput': prompt}, harness, extra=['--event', event])
+                        finally:
+                            self.env.pop('BEYIN_V3_NO_RECEIPT_REMINDER', None)
+                            preferences.unlink(missing_ok=True) if saved is None else preferences.write_bytes(saved)
+                        marker = self.state / 'receipt-reminders' / (hashlib.sha256(session.encode()).hexdigest() + '.optout')
+                        self.assertEqual(marker.exists(), kept)
+
     def test_antigravity_abnormal_stop_respects_termination_reason_and_error(self):
         # Antigravity Stop payloads carry terminationReason and error; abnormal/terminal stops
         # must return {"decision":"stop"} without spawning a worker or clearing .edited.

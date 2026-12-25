@@ -623,6 +623,36 @@ class HermesHarnessTest(unittest.TestCase):
                                            platform=self.CHAT)
         self.assertIsNone(result, 'No adapter context and no reminder due means no injection')
 
+    def test_kaydetme_silences_the_receipt_reminder(self):
+        cadence = patch.object(self.module, 'REMINDER_EVERY', 3)
+        cadence.start()
+        self.addCleanup(cadence.stop)
+        for tagged, reminded in ((1, False), (self.module.REMINDER_EVERY, False), (None, True)):
+            with self.subTest(tagged=tagged):
+                hooks, last = self.hooks(), None
+                for turn in range(1, self.module.REMINDER_EVERY + 1):
+                    last = hooks['pre_llm_call'](session_id=f'optout-{tagged}', turn_id=str(turn), is_first_turn=turn == 1,
+                                                 user_message='[Kaydetme] devam' if turn == tagged else 'devam',
+                                                 platform=self.CHAT)
+                self.assertEqual('[Hafıza]' in ((last or {}).get('context') or ''), reminded)
+
+    def test_kaydetme_marker_needs_no_sync_and_is_never_swept(self):
+        (self.vault / '.beyin-preferences.json').write_text(json.dumps({'auto_sync': False}), encoding='utf-8')
+        hooks = self.hooks()
+        def send(session, message, first=False):
+            return hooks['pre_llm_call'](session_id=session, user_message=message, is_first_turn=first, platform=self.CHAT)
+        with patch.object(self.module, 'REMINDER_EVERY', 2):
+            send('uzun', '[nosave] devam', True)
+            marker, = self.state.glob('receipt-reminders/*.optout')
+            os.utime(marker, (1, 1))
+            with patch.object(sys, 'path', [str(SCRIPTS), str(ROOT / 'scripts'), *sys.path]):
+                from beyin_v3_retention import sweep_session_markers
+                sweep_session_markers(self.state)
+            self.assertIsNone(send('uzun', 'devam'))
+            # A worker's quoted output is not the person's wish.
+            send('alinti', '<task-notification>[kaydetme]</task-notification>', True)
+            self.assertIn('[Hafıza]', send('alinti', 'devam')['context'])
+
     def test_reminder_cadence_survives_gateway_restart(self):
         # A gateway restart rebuilds the hooks; the session's turn count must carry over, or a
         # chat that spans restarts never reaches the reminder turn.

@@ -934,10 +934,12 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
     the external project, so vault-external edits open the window, and the Stop reasons name
     that command line and note-create instead of a relative `beyin.py`.
     """
-    if harness not in ("claude", "codex", "pi", "antigravity") or event not in ("UserPromptSubmit", "PostToolUse", "Stop"):
+    if harness == "hermes":  # its plugin reminds by itself; only [kaydetme] is kept here, also from the first message
+        event, gate = "UserPromptSubmit" if event == "SessionStart" else event, False
+    if harness not in ("claude", "codex", "pi", "antigravity", "hermes") or event not in ("UserPromptSubmit", "PostToolUse", "Stop"):
         return None
     if os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
-        return None
+        gate = False  # no reminder, but [kaydetme] below is still kept for chat trace
     if gate is None:
         from beyin_v3_preferences import receipt_gate_enabled
         gate = receipt_gate_enabled(vault)
@@ -949,7 +951,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             try:
                 folder = Path(state) / 'receipt-reminders'
                 folder.mkdir(parents=True, exist_ok=True)
-                (folder / (hashlib.sha256(session.encode()).hexdigest() + '.optout')).touch()
+                digest = hashlib.sha256(session.encode()).hexdigest()
+                (folder / (digest + '.optout')).touch()
+                (folder / (digest + '.pending-context-fill')).unlink(missing_ok=True)
             except (OSError, UnicodeError):
                 pass
         return None
@@ -989,6 +993,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 edited.unlink(missing_ok=True)
                 pending_receipt.unlink(missing_ok=True)
                 pending_knowledge.unlink(missing_ok=True)
+                (folder / (digest + ".pending-context-fill")).unlink(missing_ok=True)
                 return None
             if not deferred or not (pending_receipt.is_file() or pending_knowledge.is_file()):
                 return None
@@ -2454,6 +2459,8 @@ def main(*, grant_origin=None, gate=None):
                 warnings.append(held)
                 notice = held + '\n' + notice
         if not settings['auto_sync']:
+            if not args.metadata_only:
+                receipt_reminder(payload, state, args.harness, event, vault=vault, gate=False)  # only [kaydetme]
             print(json.dumps(response(notice)) if notice else quiet(args.harness, event))
             return
         if gate is None:

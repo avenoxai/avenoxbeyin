@@ -1991,8 +1991,9 @@ def _main(argv=None):
             payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
             if not isinstance(payload, dict):
                 raise ValueError('Invalid hook payload')
+        opt_out = opened = False
         if args.harness == 'antigravity':
-            from beyin_v3_hook import (antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
+            from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
                                        antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
             native = args.native_event or payload.get('hookEventName')
             if native == 'Stop':
@@ -2007,7 +2008,9 @@ def _main(argv=None):
             if native == 'SessionStart':
                 first = not _antigravity_nonhuman_start(payload)
             elif native == 'PreInvocation':
-                first = (payload.get('invocationNum') == 0 and not (marker is not None and marker.exists())
+                opened = marker is not None and marker.exists()
+                opt_out = has_opt_out(payload.get('lastUserInput'))
+                first = (payload.get('invocationNum') == 0 and (opt_out or not opened)
                          and not _antigravity_nonhuman_turn(payload, native))
             elif native == 'PostToolUse':
                 payload['tool_input'] = antigravity_tool_input(payload)
@@ -2095,6 +2098,13 @@ def _main(argv=None):
         from beyin_v3_hook import main as hook_main, output_context, receipt_reminder
         from beyin_v3_preferences import receipt_gate_enabled
         gate = receipt_gate_enabled(vault)
+        if opt_out:
+            # Antigravity has no UserPromptSubmit: its PreInvocation carries the person's [kaydetme].
+            receipt_reminder(dict(payload, hook_event_name='UserPromptSubmit', prompt=payload['lastUserInput']),
+                             state, args.harness, 'UserPromptSubmit', vault=vault, bridge_cli=command,
+                             grant_origin=grant_origin, gate=gate)
+            if opened:
+                print(quiet); return 0  # the conversation already had its opening
         if event == EDIT_EVENT:
             # Opens this session's receipt edit window, like the vault's own PostToolUse hook, but
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
