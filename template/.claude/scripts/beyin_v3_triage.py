@@ -891,8 +891,11 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         rules_file = comp_dir / 'Kurallar.md'
         if eligible(rules_file):
             try:
-                text = rules_file.read_text(encoding='utf-8-sig')
-                info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
+                from beyin_v3_compact import _frontmatter_end
+                lines = rules_file.read_text(encoding='utf-8-sig').splitlines()
+                # Frontmatter lists (Obsidian writes tags that way) and fenced examples are not rules.
+                info['rules_count'] = sum(1 for line in _unfenced_thread_lines(lines[_frontmatter_end(lines):])
+                                          if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
             except (OSError, UnicodeDecodeError):
                 unreadable.add(rules_file.name)
 

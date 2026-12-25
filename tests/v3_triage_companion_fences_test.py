@@ -78,6 +78,18 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.count(text), expected)
 
+    def test_rules_count_skips_frontmatter_lists_and_fenced_examples(self):
+        rules = self.folder / 'Kurallar.md'
+        body = ('# Kurallar\n\n- bir\n  - alt madde\n\n```md\n- ornek\n1. ornek\n```\n1. iki\n')
+        front = '---\ntags:\n- companion\n- kurallar\naliases:\n- kural\n---\n'
+        for prefix, newline in (('', '\n'), (front, '\n'), ('\ufeff' + front, '\r\n')):
+            with self.subTest(prefix=prefix, newline=newline):
+                rules.write_bytes((prefix + body).replace('\n', newline).encode('utf-8'))
+                self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 3)
+        # A leading rule line without a closing fence is a horizontal rule, not frontmatter.
+        rules.write_text('---\n- bir\n- iki\n', encoding='utf-8')
+        self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 2)
+
     def test_closed_section_headings_match_the_opening(self):
         # The same titles close the active section in the opening (companion.thread_section).
         for title in ('Closed Threads', 'Kapanan Konular', 'Kapalı Konular', 'KAPALI KONULAR', 'kapalı'):
