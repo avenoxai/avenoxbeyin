@@ -32,6 +32,7 @@ if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", F
 
 import argparse
 import base64
+from contextlib import contextmanager
 import errno
 import hashlib
 import importlib.util
@@ -1244,6 +1245,10 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
+        if not isinstance(data, dict):
+            error = ValueError(name + " must hold a JSON object")
+            error.beyin_file = str(path)
+            raise error
         handlers = []
         if name == ".kiro/hooks/beyin-v3.json":
             for item in data.get("hooks", []) if isinstance(data.get("hooks"), list) else ():
@@ -1405,7 +1410,9 @@ def _local_hook_file(root, path):
     cursor = path
     while cursor != root:
         if cursor.is_symlink():
-            raise ValueError('hook configuration paths must not be symlinks')
+            error = ValueError('hook configuration paths must not be symlinks')
+            error.beyin_file = str(cursor)
+            raise error
         cursor = cursor.parent
     return path
 
@@ -1508,6 +1515,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                               for name, info in manifest.get("files", {}).items() if isinstance(info, dict)}
     except (OSError, ValueError):
         pass
+    except AttributeError as exc:  # a list where an object belongs
+        exc.beyin_file = str(state / "v3-install.json")
+        raise
     launcher_script = vault / ".claude/scripts/beyin_v3_launchers.py"
     if not launcher_script.is_file():
         launcher_script = Path(__file__).resolve().parent / "beyin_v3_launchers.py"
@@ -1885,7 +1895,47 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     return result
 
 
+def explain_file(exc, state=None):
+    """{file, hint} when an error is about one settings, state or input file; {} otherwise."""
+    try:
+        _ensure_scripts_path()
+        from beyin_v3_files import explain
+        database = Path(state or "") / "memory.sqlite3"
+        if (state is not None and str(exc) in ("unable to open database file", "read-only runtime is not initialized")
+                and (database.is_dir() or database.exists() and not os.access(database, os.R_OK))):
+            exc.beyin_file = str(database)
+        return explain(exc, state)
+    except Exception:  # an interrupted update: the error itself is still reported
+        return {}
+
+
+def input_file(exc, args):
+    """{file, hint} for a refused request that came from --file: which file was read. The reason
+    can also lie elsewhere (a changed note), so the hint does not blame the file."""
+    name = getattr(args, "file", None)
+    if (name in (None, "-") or args.command == "moc" or type(exc) not in (ValueError, KeyError, TypeError, AttributeError)
+            or str(exc).startswith(("chat trace is off", "mutation queue is off"))):
+        return {}
+    return {"file": str(name), "hint": "Okunan girdi dosyası: " + Path(name).name +
+            ". Yukarıdaki neden bu dosyadaysa orada düzeltip komutu yeniden çalıştırın."}
+
+
+@contextmanager
+def reading_input(name):
+    """Errors raised in this block are about the input file `name` ('-' for standard input)."""
+    try:
+        yield
+    except (OSError, ValueError, RecursionError) as exc:
+        exc.beyin_file, exc.beyin_input = str(name), True
+        raise
+
+
 def read_json(filename: str):
+    with reading_input(filename):
+        return _read_json(filename)
+
+
+def _read_json(filename: str):
     try:
         if filename == "-":
             if hasattr(sys.stdin, "reconfigure"):
@@ -1935,17 +1985,22 @@ def _outside_inputs(args, receipt_flags):
     return None
 
 
+def read_summary(path):
+    """A receipt summary file as text."""
+    with reading_input(path), path.open(encoding="utf-8-sig", newline="") as stream:
+        return stream.read()
+
+
 def _read_input(args, option, kind):
     """Read one input exactly as its command does; the command then uses this value, never a second read."""
     if kind == "json":
         return read_json(args.file if args.file is not None else "-")
     if kind == "text":
         # Same as receipt flag mode: utf-8-sig drops a PowerShell BOM, line endings are kept.
-        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
-            return stream.read()
+        return read_summary(args.summary_file)
     if args.file == "-":
         return sys.stdin.read(4097)
-    with Path(args.file).open(encoding="utf-8") as handle:
+    with reading_input(args.file), Path(args.file).open(encoding="utf-8") as handle:
         return handle.read(4097)
 
 
@@ -3121,7 +3176,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 try:  # a refused value from this command needs no hint; a damaged file gets the way out
                     preferences.read(vault)
                 except (ValueError, OSError):
-                    exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
+                    path = vault / '.beyin-preferences.json'
+                    exc.beyin_file = str(path)
+                    if path.is_file() and not path.is_symlink():  # a profile replaces only a plain file
+                        exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
                 raise
             if args.exclude_component or args.include_component:  # saved only after every value above is valid
                 result_excluded = exclusions.save_exclusions(vault, current_excluded)
@@ -3474,6 +3532,9 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # a location report must never hide the rest of doctor
                 result['state_location'] = {'status': 'unavailable', 'error': type(exc).__name__, 'warnings': []}
             manifest_data = doctor_state_json(state / 'v3-install.json', damaged) or {}
+            if not isinstance(manifest_data.get('files', {}), dict):
+                damaged.append(damaged_entry('v3-install.json', 'state', ValueError('"files" is not a JSON object')))
+                manifest_data = {}
             # Only its one optional list is read on every sync; a damaged marker leaves receipt views as they are.
             doctor_state_json(state / 'v2-migration.json', damaged)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])
@@ -3970,7 +4031,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     return inputs.pop('--file')
                 if args.file == '-':
                     return sys.stdin.read(4097)  # main() already reads stdin as utf-8-sig
-                with Path(args.file).open(encoding='utf-8-sig') as handle:
+                with reading_input(args.file), Path(args.file).open(encoding='utf-8-sig') as handle:
                     return handle.read(4097)
 
             backfill_only = (args.show or args.skip or args.page is not None
@@ -4525,7 +4586,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.file == "-":
                 raw = sys.stdin.read(max_chars + 1)
             else:
-                with Path(args.file).open(encoding="utf-8") as handle:
+                with reading_input(args.file), Path(args.file).open(encoding="utf-8") as handle:
                     raw = handle.read(max_chars + 1)
             if len(raw) > max_chars:
                 raise ValueError("proposal_too_large")
@@ -4536,7 +4597,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.command == "jev-memory":
                 from beyin_v3_memory_assessment import assess_memory
                 handler = assess_memory
-            result = handler(sync.store, json.loads(raw), project=args.project)
+            with reading_input(args.file):
+                proposal = json.loads(raw)
+            result = handler(sync.store, proposal, project=args.project)
         elif args.command == "receipt-forget":
             _ensure_scripts_path()
             from beyin_v3_receipt_forget import apply, plan
@@ -4556,8 +4619,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     if "--summary-file" in inputs:
                         summary = inputs.pop("--summary-file")
                     else:
-                        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
-                            summary = stream.read()
+                        summary = read_summary(args.summary_file)
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
                 if args.evidence:
                     payload.update(evidence=args.evidence, reason=args.reason)
@@ -4768,7 +4830,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["file"] = str(state / "memory.sqlite3")
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
         elif isinstance(getattr(exc, "beyin_hint", None), str):
-            error["hint"] = exc.beyin_hint
+            error.update(explain_file(exc) or {"hint": exc.beyin_hint})
         elif args.command in ("recap", "history", "journey", "observation", "learn", "audit") and index_locked(exc):
             error["hint"] = INDEX_LOCKED_HINT
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
@@ -4779,6 +4841,8 @@ def main(argv=None, return_result=False, outside_check=True):
             for key, value in RECOVERY_REQUIRED.items():
                 error.setdefault(key, value)  # a note command keeps its status: error contract
             error["hint"] = RECOVERY_REQUIRED_HINT
+        if "hint" not in error:
+            error.update(explain_file(exc, state) or input_file(exc, args))
         if return_result:
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)

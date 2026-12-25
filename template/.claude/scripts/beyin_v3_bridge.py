@@ -41,17 +41,22 @@ import subprocess
 import sys
 import time
 
-sys.dont_write_bytecode = True
-
 try:
-    from beyin_v3_files import remove_file, write_file
+    from beyin_v3_files import about, explain, remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from contextlib import nullcontext as about
+
+    def explain(_exc):
+        return {}
+
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
+
+sys.dont_write_bytecode = True
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # Edit observation for the Stop receipt reminder (#500). It is not an --event choice: the
@@ -1217,8 +1222,9 @@ def _check_snapshot(path, snapshot):
 
 
 def _settings_snapshot(path):
-    snapshot = _global_json_snapshot(path)
-    settings = _read_global_settings(snapshot[0])
+    with about(path):
+        snapshot = _global_json_snapshot(path)
+        settings = _read_global_settings(snapshot[0])
     _check_snapshot(path, snapshot)
     return snapshot, settings
 
@@ -1638,7 +1644,8 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     if harness != 'antigravity':
         hooks = data.get('hooks', {})
         if not isinstance(hooks, dict) or any(not isinstance(groups, list) for groups in hooks.values()):
-            raise ValueError('Invalid global hooks configuration; preserved')
+            with about(settings_file):
+                raise ValueError('Invalid global hooks configuration; preserved')
 
     if harness == 'antigravity':
         data['beyin-v3-bridge'] = antigravity_groups(command, events)
@@ -1905,17 +1912,19 @@ def _main(argv=None):
         if args.state:
             state = args.state
         else:
-            # A file that does not parse names itself (#587); the exception type is kept.
-            try:
-                runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
-            except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
-                raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
-            except json.JSONDecodeError as exc:
-                raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
-            except UnicodeDecodeError as exc:
-                raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
-                                         exc.reason + ' (.beyin-runtime.json is not UTF-8)') from None
-            state = _resolve_runtime_state(vault, runtime['state'])
+            with about(vault / '.beyin-runtime.json'):
+                # A file that does not parse names itself (#587); the exception type is kept.
+                try:
+                    runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
+                except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
+                except json.JSONDecodeError as exc:
+                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+                except UnicodeDecodeError as exc:
+                    raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
+                                             exc.reason + ' (.beyin-runtime.json is not UTF-8)') from None
+                pinned = runtime['state']
+            state = _resolve_runtime_state(vault, pinned)
         if not state.is_absolute():
             raise ValueError('Runtime state must be absolute')
         state = state.resolve()
@@ -2228,7 +2237,8 @@ def _main(argv=None):
         return 0
     except Exception as exc:
         if args.print_config or args.install or args.uninstall:
-            print(f'Bridge error: {exc}', file=sys.stderr)
+            found = explain(exc)
+            print(f'Bridge error: {exc}' + ('\n' + found['hint'] + '\nDosya: ' + found['file'] if found else ''), file=sys.stderr)
             return 1
         print(quiet)  # Never block the host or expose a path/payload in an error.
         return 0

@@ -1,4 +1,4 @@
-"""Verbatim beyin_v3_files.py: Rüya runs outside the vault too. tests/v3_file_writes_test.py compares them."""
+"""The writing half of beyin_v3_files.py, verbatim: Rüya runs outside the vault too. tests/v3_file_writes_test.py compares them."""
 import errno
 import os
 import stat

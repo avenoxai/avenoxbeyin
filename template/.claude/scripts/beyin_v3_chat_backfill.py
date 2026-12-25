@@ -26,6 +26,11 @@ import time
 import unicodedata
 
 from beyin_v3_hook import HOOK_BUDGET, OPT_OUT_TAGS, has_opt_out, recent_timeouts
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
 
 LEDGER = 'chat-trace-backfill.json'
 MAX_LEDGER = 20_000
@@ -449,6 +454,7 @@ def _session(path, vault_keys, explicit, state, collect=False):
     return info
 
 
+@names_file(LEDGER)
 def _read_ledger(state):
     from beyin_v3_notes import _unlinked
     path = Path(state) / LEDGER
@@ -520,8 +526,7 @@ def _current():
 
 def _require_enabled(state):
     import beyin_v3_chat_trace as trace
-    if not trace.settings(state)['enabled']:
-        raise ValueError('chat trace is off; run "chat-trace on" before reading or writing a backfill session')
+    trace.require_enabled(state, 'chat trace is off; run "chat-trace on" before reading or writing a backfill session')
 
 
 def plan(vault, state, projects_dir=None, limit=LIST_DEFAULT):

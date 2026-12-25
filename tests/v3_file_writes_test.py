@@ -1096,7 +1096,7 @@ NEW_FILE_ONLY = {
     'beyin_v3_migrate.py:finalize_migration': 'a copy in the state folder; removed when the migration fails',
     'beyin_v3_update.py:_download': 'a temporary folder',
     'beyin_v3_update.py:_preflight': 'a temporary folder',
-    'beyin_v3_update.py:_recover_locked': 'a temporary folder',
+    'beyin_v3_update.py:_resume': 'a temporary folder',
     'beyin_v3_yakala.py:youtube_tracks': 'a temporary folder',
     'beyin_v3_yakala.py:clipboard_image': 'a temporary folder',
     'beyin_v3_yakala.py:window_image': 'a temporary folder',
@@ -1122,8 +1122,8 @@ def _up(node):
 
 
 def _guarded(node):
-    """True in a `try:` with an `except ImportError:`, or inside that fallback."""
-    return any(isinstance(up, ast.Try) and any(getattr(name, 'id', '') == 'ImportError' for handler in up.handlers
+    """True in a `try:` with an `except ImportError:` (or `except Exception:`), or inside that fallback."""
+    return any(isinstance(up, ast.Try) and any(getattr(name, 'id', '') in ('ImportError', 'Exception') for handler in up.handlers
                                                if handler.type is not None for name in ast.walk(handler.type))
                for up in _up(node))
 

@@ -3,7 +3,11 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
 import hashlib,json,os,sqlite3,time,uuid
-import ruya_settings as settings
+try:
+    import ruya_settings as settings
+except ValueError as exc:
+    if __name__!='__main__':raise
+    raise SystemExit(str(exc))
 from ruya_files import write_file
 ROOT=settings.ROOT
 HOME=settings.path("trial")
@@ -112,7 +116,26 @@ def status():
     with closing(db(HOME,'ro')) as c:
         print(dumps(dict(version=VERSION,mode=get(c,'mode'),active=gate(c),continuous=get(c,"continuous",False),start=get(c,'start'),end=get(c,'end'),
                          runs=[dict(x) for x in c.execute('SELECT id,day,status,started,ended FROM runs')])))
+def problem(exc):
+    """One sentence for the terminal. A refusal keeps its own text, a broken trial.db is named."""
+    file=HOME/'trial.db'
+    if file.is_dir():reason='bir dosya değil, klasör'
+    elif file.is_symlink():reason='bir bağlantı'
+    elif not file.exists():reason='yok'
+    elif not os.access(file,os.R_OK):return f'{file} okunamıyor, okuma izni yok. Dosyanın iznini düzeltin.'
+    elif 'locked' in str(exc):return f'{file} başka bir işlem tarafından kullanılıyor. Biraz sonra yeniden deneyin.'
+    elif 'not a database' in str(exc) or 'malformed' in str(exc):reason='bozuk ya da bir deney veritabanı değil'
+    elif 'no such table' in str(exc) or isinstance(exc,json.JSONDecodeError):reason='beklenen biçimde bir deney veritabanı değil'
+    elif isinstance(exc,sqlite3.Error):
+        return f'{file} açılamıyor ya da yazılamıyor ({exc}). Dosyanın ve klasörünün iznini, diskteki yeri kontrol edin.'
+    else:return f'{type(exc).__name__}: {exc}'
+    # kur.py start never replaces an existing trial.db.
+    move='Onu başka yere taşıyın, sonra' if os.path.lexists(file) else 'Dosyayı'
+    return f'{file} {reason}. {move} yedeğinden geri yükleyin ya da kur.py start --apply ile yeni deney başlatın.'
 if __name__=='__main__':
     import sys
-    if not settings.SETTINGS: raise SystemExit("Configure the trial first")
-    {'init':init,'start':start,'stop':stop,'status':status}[sys.argv[1]]()
+    if not settings.SETTINGS: raise SystemExit(settings.missing())
+    try:
+        {'init':init,'start':start,'stop':stop,'status':status}[sys.argv[1]]()
+    except (sqlite3.Error,OSError,ValueError,RecursionError) as exc:
+        raise SystemExit(problem(exc))

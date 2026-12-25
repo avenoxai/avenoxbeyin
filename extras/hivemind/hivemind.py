@@ -641,7 +641,10 @@ def kovan_yolu(deger):
         raise Hata("kovan bir kasanın içinde olamaz (" + str(kasa) + ")")
     bare = git(kovan, "rev-parse", "--is-bare-repository", izin=True)
     if bare.returncode or bare.stdout.strip() != "true" or not ayar(kovan, "hivemind.adres"):
-        raise Hata("bu klasör 'kur' ile açılmış bir kovan değil: " + str(kovan))
+        config = kovan / "config"
+        # HEAD duruyorsa klasör bir git deposudur; eksik olan büyük olasılıkla hivemind ayarlarını taşıyan config'tir.
+        raise Hata("bu klasör 'kur' ile açılmış bir kovan değil: " + str(kovan) + (
+            "; %s okunamıyor ya da hivemind ayarı taşımıyor. Kullanıcıya haber ver" % config if (kovan / "HEAD").exists() else ""))
     return kovan
 
 
@@ -885,6 +888,27 @@ def sifre_coz(kok, yol, onceki, ham, kimlik=ESKI_KIMLIK):
     return sifre_ac(kok, parca), parca[4]
 
 
+def dosya_nedeni(yol, hata=None):
+    """Yerel bir dosya neden okunamadı. İçeriği yazılmaz; ayrıştırma hatasından yalnız satır numarası alınır."""
+    if os.path.isdir(yol):
+        return "bir dosya değil, klasör"
+    if os.path.islink(yol) and not os.path.exists(yol):
+        return "olmayan bir dosyaya bağlantı"
+    if os.path.islink(yol) and hata is None:  # bağlantı kabul edilen yerde asıl neden hatadadır
+        return "bir bağlantı"
+    if isinstance(hata, PermissionError):
+        return "okuma izni yok"
+    if isinstance(hata, UnicodeError):
+        return "UTF-8 değil"
+    if isinstance(hata, json.JSONDecodeError):
+        return "geçerli JSON değil (satır %d)" % hata.lineno if hata.doc.strip() else "boş"
+    if isinstance(hata, RecursionError):
+        return "geçerli JSON değil, çok derin iç içe"
+    if isinstance(hata, OSError):
+        return type(hata).__name__
+    return "alanları eksik ya da geçersiz"
+
+
 def anahtar_oku(kovan):
     """Bu makinedeki anahtarlık: girildiği sırayla [{"kimlik", "kok", "uretildi"}]; anahtar girilmemişse boş.
 
@@ -909,8 +933,9 @@ def anahtar_oku(kovan):
         if (not halka or any(len(a["kimlik"]) != 4 or len(a["kok"]) != 32 for a in halka)
                 or len({a["kimlik"] for a in halka}) != len(halka)):
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        raise Hata("bu kovanın anahtar dosyası okunamıyor; şifresiz devam edilmedi. Kullanıcıya haber ver")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as hata:
+        raise Hata("bu kovanın anahtar dosyası okunamıyor: %s (%s); şifresiz devam edilmedi. Kullanıcıya haber ver"
+                   % (yol, dosya_nedeni(yol, None if yol.is_symlink() else hata)))
     return halka
 
 
@@ -975,8 +1000,9 @@ def zincir_oku(kovan):
         veri = json.loads((kovan / ZINCIR).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
-        raise Hata("zincir kaydı (%s) okunamıyor; kovanın geri alınıp alınmadığı bilinemez. Kullanıcıya haber ver" % ZINCIR)
+    except (OSError, ValueError, RecursionError) as hata:
+        raise Hata("zincir kaydı okunamıyor: %s (%s); kovanın geri alınıp alınmadığı bilinemez. Kullanıcıya haber ver"
+                   % (kovan / ZINCIR, dosya_nedeni(kovan / ZINCIR, hata)))
     if not isinstance(veri, dict):
         return {}
     return {k: v for k, v in veri.items() if isinstance(v, dict) and isinstance(v.get("no"), int)
@@ -1173,9 +1199,17 @@ def konu_oku(kovan, halka, konu, girdiler, istenen=None):
     return k
 
 
+def cok_derin(yol):
+    """Boş sayılsaydı bir sonraki yazma kaydı ezerdi."""
+    return Hata("kayıt okunamıyor: %s (%s); üzerine yazılmadı. Kullanıcıya haber ver"
+                % (yol, dosya_nedeni(yol, RecursionError())))
+
+
 def okundu_oku(kovan):
     try:
         veri = json.loads((kovan / OKUNDU).read_text(encoding="utf-8"))
+    except RecursionError:
+        raise cok_derin(kovan / OKUNDU)
     except (OSError, ValueError):
         return {"okunan": {}, "uyari": [], "gonderilen": {}, "defter": {}}
     if not isinstance(veri, dict) or not isinstance(veri.get("okunan"), dict):
@@ -1209,6 +1243,8 @@ def yerine_koy(gecici, hedef):
 
 def json_yaz(hedef, veri):
     """Dosyayı tek adımda değiştirir; yarım yazılmış dosya hiçbir an görünmez."""
+    if os.path.isdir(hedef) and not os.path.islink(hedef):
+        raise Hata("%s bir dosya değil, klasör; kayıt yazılamadı. Klasörü başka yere taşı" % hedef)
     no, gecici = tempfile.mkstemp(prefix=hedef.name + ".", dir=str(hedef.parent))
     try:
         with os.fdopen(no, "w", encoding="utf-8") as cikti:
@@ -1516,7 +1552,7 @@ def taslak_oku(kaynak, kimlik):
         taslak = json.loads(sabirla(lambda: kaynak.read_text(encoding="utf-8")))
     except OSError as hata:
         raise Hata("taslak dosyası açılamadı: %s (%s). Biraz sonra yeniden dene" % (kimlik, type(hata).__name__))
-    except ValueError:
+    except (ValueError, RecursionError):
         taslak = None
     taslak = taslak if isinstance(taslak, dict) else {}
     bozuk = "taslak bozuk: %s. '--iptal' ile sil ve yeniden oluştur" % kimlik
@@ -1550,9 +1586,10 @@ def kayit_oku(yol, kimlik):
                 and (YOL.fullmatch(veri["yol"]) or DEFTER_YOL.fullmatch(veri["yol"]))
                 and re.fullmatch("[0-9a-f]{64}", veri["ozet"])):
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError):
-        raise Hata("bu taslağın gönderim kaydı okunamıyor; mesaj kovana gitmiş olabilir. 'oku --hepsi' "
-                   "ile bak, sonra 'gonder --taslak %s --iptal' ile taslağı sil" % kimlik)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as hata:
+        raise Hata("bu taslağın gönderim kaydı okunamıyor: %s (%s); mesaj kovana gitmiş olabilir. 'oku --hepsi' "
+                   "ile bak, sonra 'gonder --taslak %s --iptal' ile taslağı sil"
+                   % (yol, dosya_nedeni(yol, None if yol.is_symlink() else hata), kimlik))
     return veri
 
 
@@ -1828,7 +1865,7 @@ def taslak_olustur(kovan, ham, baslik=None):
     try:
         metin, atilan = temizle(ham.decode("utf-8") if isinstance(ham, bytes) else ham)
     except UnicodeDecodeError:
-        raise Hata("mesaj UTF-8 değil")
+        raise Hata("mesaj UTF-8 değil; dosyayı UTF-8 olarak kaydedip yeniden dene")
     metin = metin.strip()
     if not metin:
         raise Hata("mesaj boş")
@@ -1852,8 +1889,7 @@ def komut_yaz(a):
         kaynak = Path(a.dosya).expanduser()
         if not duz_dosya(kaynak):
             raise Hata("mesaj dosyası yok ya da düz dosya değil: " + str(kaynak))
-        with open(kaynak, "rb") as girdi:
-            ham = girdi.read(4 * YAZMA_SINIRI + 1)
+        ham = dosya_bas(kaynak, 4 * YAZMA_SINIRI + 1, "mesaj dosyası")
     kimlik, metin, atilan = taslak_olustur(kovan, ham, baslik)
     yaz_satir("--- TASLAK %s | hat%s | %d karakter | henüz gönderilmedi ---" % (
         kimlik, " | başlık: " + baslik if baslik else "", len(metin)))
@@ -2378,6 +2414,15 @@ def anahtar_giris_ipucu(metin):
     return "Ortak anahtarı başındaki HM3- veya HM2- dahil, tırnaksız ve tek satır halinde gir."
 
 
+def dosya_bas(kaynak, sinir, ne):
+    """Kullanıcının verdiği dosyanın ilk `sinir` baytı."""
+    try:
+        with open(kaynak, "rb") as girdi:
+            return girdi.read(sinir)
+    except OSError as hata:
+        raise Hata("%s okunamadı: %s (%s). Dosyanın iznini düzelt" % (ne, kaynak, dosya_nedeni(kaynak, hata)))
+
+
 def anahtar_al(a):
     """Girilecek anahtarı okur: panodan, bir dosyadan ya da yankısız sorarak. Hatalı girişte yeniden sorar."""
     if a.pano or a.dosya:
@@ -2387,8 +2432,7 @@ def anahtar_al(a):
             kaynak = Path(a.dosya).expanduser()
             if not duz_dosya(kaynak):
                 raise Hata("anahtar dosyası yok ya da düz dosya değil: " + str(kaynak))
-            with open(kaynak, "rb") as girdi:
-                metin = girdi.read(400).decode("ascii", errors="ignore")
+            metin = dosya_bas(kaynak, 400, "anahtar dosyası").decode("ascii", errors="ignore")
         cozulen = anahtar_coz(metin)
         if not cozulen:
             raise Hata("%s geçerli bir anahtar yok; anahtar 'HM3-' ile başlar" % ("panoda" if a.pano else "dosyada"))
@@ -2515,6 +2559,8 @@ def nobet_oku(kovan):
     """Nöbetçinin yerel durumu: "gorulen" konu başına görülen son numara ve o numaradaki adlar."""
     try:
         veri = json.loads((kovan / NOBET).read_text(encoding="utf-8"))
+    except RecursionError:
+        raise cok_derin(kovan / NOBET)
     except (OSError, ValueError):
         veri = None
     if not isinstance(veri, dict) or not isinstance(veri.get("gorulen"), dict):

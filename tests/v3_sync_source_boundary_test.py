@@ -367,8 +367,10 @@ class NestingBoundTest(unittest.TestCase):
                     module.read_project_scopes(self.vault)
             self.cli('sync')
             context = self.cli('context', 'Zirkon toplantisi', returncode=1)
-            outputs.append(context.stdout + context.stderr)
-        self.assertIn('invalid project scopes file', outputs[1])
+            error = json.loads(context.stderr)
+            self.assertIn('.beyin-projects.json geçerli JSON değil', error.pop('hint'))  # only the position differs
+            outputs.append((context.stdout, error))
+        self.assertIn('invalid project scopes file', outputs[1][1]['message'])
         self.assertEqual(outputs[0], outputs[1])
 
 

@@ -266,6 +266,23 @@ class KesinSinirlarTest(unittest.TestCase):
                 self.assertEqual(sonuc.returncode, 1)
                 self.assertTrue(sonuc.stderr)
 
+    def test_unreadable_rules_name_the_file_and_the_next_step(self):
+        olay = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
+        kodlama, klasor = self.root / 'kodlama.md', self.root / 'klasor.md'
+        kodlama.write_bytes('gizli-metin ş <!-- beyin-guard: git-destructive -->'.encode('cp1254'))
+        klasor.mkdir()
+        for yol, neden in ((kodlama, 'UTF-8 değil. Dosyayı UTF-8 olarak kaydet.'), (klasor, 'klasör.'),
+                           (self.root / 'yok.md', 'bulunamadı.')):
+            durum = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(yol)],
+                                   capture_output=True, env=inherited_env(), timeout=60)
+            for sonuc in (durum, self.kanca(olay, '--kasa', str(self.kasa), kurallar=yol)):
+                with self.subTest(yol.name):
+                    hata = sonuc.stderr.decode('utf-8')
+                    self.assertEqual(sonuc.returncode, 1)  # 2 olsaydı araç çağrısı engellenirdi
+                    self.assertIn(f'{yol} ', hata)
+                    self.assertIn(neden, hata)
+                    self.assertNotIn('codec', hata)
+
     def test_status_lists_walls_and_unknown_names(self):
         def durum():
             return subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(self.kurallar)],

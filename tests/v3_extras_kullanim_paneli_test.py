@@ -523,6 +523,47 @@ class PanelServerAndCliTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def ozet(self):
+        result = subprocess.run([sys.executable, '-I', str(PACK / 'panel.py'), 'ozet', '--json', '--state', str(self.state),
+                                 '--projects-dir', str(self.projects)], capture_output=True, timeout=30)
+        self.assertNotIn(b'Traceback', result.stderr)
+        return result.returncode, json.loads(result.stdout)
+
+    def test_broken_store_and_log_are_named_with_a_next_step(self):
+        store, log = usage.db_path(self.state), self.state / 'jev-calls.jsonl'
+        store.write_bytes(b'GIZLI-METIN' * 200)
+        code, out = self.ozet()
+        self.assertEqual((code, out['durum']), (1, 'hata'))
+        self.assertTrue(out['mesaj'].startswith(f'{store} bozuk'), out)
+        self.assertIn('taşıyıp', out['mesaj'])
+        self.assertNotIn('GIZLI-METIN', out['mesaj'])
+        store.unlink()
+        store.mkdir()
+        code, out = self.ozet()
+        self.assertEqual((code, out['mesaj']), (1, f'{store} bir dosya değil, klasör. Klasörü başka yere taşıyın.'))
+        store.rmdir()
+        log.write_bytes('{"at": 1, "purpose": "GIZLI-METIN ş"}'.encode('cp1254'))
+        code, out = self.ozet()
+        self.assertEqual(code, 1)
+        self.assertTrue(out['mesaj'].startswith(f'{log} UTF-8 değil.'), out)
+
+    def test_a_dangling_store_link_is_not_called_a_permission_problem(self):
+        store = usage.db_path(self.state)
+        try:
+            store.symlink_to(self.state / 'yok' / 'usage.sqlite3')
+        except OSError:
+            self.skipTest('no links here')
+        code, out = self.ozet()
+        self.assertEqual((code, out['mesaj']), (1, f'{store} olmayan bir dosyaya bağlantı. Bağlantıyı düzeltin ya da kaldırın.'))
+
+    def test_deeply_nested_state_counts_as_malformed(self):
+        deep = '{"a":' * 60000 + '1' + '}' * 60000
+        for path in (self.state / 'jev-calls.jsonl', panel._running_path(self.state)):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(deep, encoding='utf-8')
+        self.assertEqual(self.ozet()[0], 0)
+        self.assertIsNone(panel.read_running(self.state))
+
     def test_cli_common_options_survive_both_positions(self):
         cmd = [sys.executable, '-I', str(PACK / 'panel.py')]
         common = ['--state', str(self.state), '--projects-dir', str(self.projects), '--vault', str(self.vault), '--json']

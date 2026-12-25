@@ -366,11 +366,26 @@ def jpg_yap(src, dst, width, height, alpha, kirp=False, zemin='0a0a0a', sinir=No
 # ---------------------------------------------------------------------------------------------
 # İş tanımı
 # ---------------------------------------------------------------------------------------------
+def okuma_nedeni(path, exc):
+    """Dosya neden okunamadı ve ne yapmalı; içeriği yazılmaz."""
+    if os.path.isdir(path):
+        return 'bir dosya değil, klasör; dosyanın yolunu ver'
+    if os.path.islink(path) and not os.path.exists(path):
+        return 'olmayan bir dosyaya bağlantı; bağlantıyı düzelt'
+    if isinstance(exc, FileNotFoundError):
+        return 'dosya yok; yolu düzelt'
+    if isinstance(exc, PermissionError):
+        return 'okuma izni yok; dosyanın iznini düzelt'
+    if isinstance(exc, UnicodeError):
+        return 'UTF-8 değil; dosyayı UTF-8 olarak kaydet'
+    return f'{type(exc).__name__}; diski ve yolu denetle'
+
+
 def read_text(path):
     try:
         return Path(path).expanduser().read_text(encoding='utf-8-sig').strip()  # Windows Not Defteri BOM'u
     except (OSError, UnicodeDecodeError) as exc:
-        die(f'okunamadı: {path} ({type(exc).__name__})')
+        die(f'okunamadı: {path} ({okuma_nedeni(os.path.expanduser(path), exc)})')
 
 
 def ref_sorunu(path):
@@ -388,7 +403,7 @@ def ref_sorunu(path):
         finally:
             os.close(fd)
     except OSError as exc:
-        return f'okunamadı ({type(exc).__name__})'
+        return f'okunamadı: {okuma_nedeni(path, exc)}'
     if head[:8] == PNG_IMZA or head[:2] == b'\xff\xd8' or (head[:4] == b'RIFF' and head[8:12] == b'WEBP'):
         return ''
     return 'PNG, JPEG ya da WebP görseli değil'
@@ -455,8 +470,8 @@ def build_jobs(args, yol):
                 continue
             try:
                 row = json.loads(line)
-            except ValueError:
-                die(f'{jsonl.name}:{n} JSON değil')
+            except (ValueError, RecursionError):
+                die(f'{jsonl.name}:{n} JSON değil; o satıra tek bir JSON nesnesi yaz')
             if not isinstance(row, dict):
                 die(f'{jsonl.name}:{n} bir JSON nesnesi olmalı')
             for field in ('id', 'prompt', 'prompt_file', 'model', 'size', 'quality'):
@@ -500,7 +515,7 @@ def build_jobs(args, yol):
     else:
         die('iş tanımı yok: --prompts, --temel/--acilar ya da --jobs ver')
     if not jobs:
-        die('hiç iş çıkmadı (dosyalar boş mu?)')
+        die('hiç iş çıkmadı (dosyalar boş mu?): ' + ', '.join(map(str, args.prompts or [args.acilar or args.jobs])))
     seen = {}
     for job in jobs:
         name = unicodedata.normalize('NFC', job['id'])  # macOS dosya adları NFD olabilir: İ = I + birleşik nokta
@@ -513,7 +528,7 @@ def build_jobs(args, yol):
         seen[key] = safe
         job['id'] = safe
         if not job['prompt'].strip():
-            die(f'{safe}: istek boş')
+            die(f"{safe}: istek boş; metni şuraya yaz: {job.get('istek_kaynagi') or args.jobs or args.acilar or f'{safe}.txt'}")
         if len(job['refs']) > MAX_REFS:
             die(f'{safe}: en çok {MAX_REFS} referans')
         for ref in job['refs']:
@@ -554,6 +569,9 @@ class Cikti:
                 old = json.loads(path.read_text(encoding='utf-8'))
                 self.rows = {r['id']: r for r in old.get('isler', []) if isinstance(r, dict) and r.get('id')}
                 self.runs = list(old.get('kosular', []))
+            except RecursionError:  # yenisi yazılsaydı biten işlerin kaydı silinirdi
+                raise SystemExit(f'uret: {path} okunamadı (geçerli JSON değil, çok derin iç içe); üzerine yazılmadı. '
+                                 'Dosyayı başka yere taşı ya da yeni bir --out ver') from None
             except (OSError, ValueError, TypeError, AttributeError):
                 print('uyarı: eski manifest.json okunamadı, yenisi yazılacak', file=sys.stderr)
 
@@ -704,6 +722,8 @@ def bitir_satir(cikti, row, png, started):
 def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     """Ortak koşu döngüsü: atlama, paralellik, anında kayıt, kopya denetimi, galeri."""
     out = cikti.out
+    if (out / 'manifest.json').is_dir():
+        die(f"{out / 'manifest.json'} bir dosya değil, klasör; başka yere taşı ya da yeni bir --out ver")
     out.mkdir(parents=True, exist_ok=True)
     (out / 'istek').mkdir(exist_ok=True)
     todo, rows_done = [], 0
@@ -1907,6 +1927,10 @@ def oran_coz(text):
     die(f'oran 16:9 ya da 2048x1152 biçiminde, sıfırdan büyük olmalı: {text}')
 
 
+def gorsel_nedeni(path, exc):
+    return okuma_nedeni(path, exc) if isinstance(exc, OSError) else exc
+
+
 def cmd_denetle(args):
     folder = Path(args.klasor).expanduser()
     if not folder.is_dir():
@@ -1914,8 +1938,9 @@ def cmd_denetle(args):
     manifest = {}
     if (folder / 'manifest.json').is_file():
         try:
-            manifest = {r['id']: r for r in json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))['isler']}
-        except (OSError, ValueError, KeyError, TypeError):
+            manifest = {r['id']: r for r in json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))['isler']
+                        if isinstance(r['id'], str)}
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             print('uyarı: manifest.json okunamadı, yalnız dosyalar denetlenir', file=sys.stderr)
     findings = []  # (seviye, id, mesaj)
     files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in ('.png', '.jpg', '.jpeg'))
@@ -1925,12 +1950,14 @@ def cmd_denetle(args):
         try:
             info = gorsel_bilgi(path)
         except (OSError, ValueError) as exc:
-            findings.append(('hata', rid, f'geçerli görsel değil: {exc}'))
+            findings.append(('hata', rid, f'geçerli görsel değil: {gorsel_nedeni(path, exc)}'))
             continue
         by_md5.setdefault(info['md5'], []).append(rid)
         rows.append({'id': rid, 'dosya': path.name, **info})
         size = f"{info['genislik']}x{info['yukseklik']}"
         wanted = manifest.get(rid, {}).get('istenen_boyut')
+        if not isinstance(wanted, str):
+            wanted = None
         if args.oran:
             target = oran_coz(args.oran)
         elif wanted == 'auto':
@@ -1971,7 +1998,7 @@ def cmd_denetle(args):
             try:
                 info = gorsel_bilgi(path)
             except (OSError, ValueError) as exc:
-                findings.append(('hata', rid, f'geçerli görsel değil: {exc}'))
+                findings.append(('hata', rid, f'geçerli görsel değil: {gorsel_nedeni(path, exc)}'))
                 continue
             if info['bicim'] != 'jpeg':
                 findings.append(('hata', rid, 'teslim kopyası JPG değil'))
@@ -2030,7 +2057,7 @@ def cmd_teslim(args):
         try:
             info = gorsel_bilgi(src)
         except (OSError, ValueError) as exc:
-            print(f'  {rid}: HATA geçerli görsel değil ({exc})')
+            print(f'  {rid}: HATA geçerli görsel değil ({gorsel_nedeni(src, exc)})')
             failed += 1
             continue
         ratio, target = info['genislik'] / info['yukseklik'], width / height

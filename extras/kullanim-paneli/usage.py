@@ -115,6 +115,15 @@ def connect(state):
     _private_store(db_path(state_dir))
     con = sqlite3.connect(str(db_path(state_dir)), timeout=30)
     con.row_factory = sqlite3.Row
+    try:
+        _prepare_store(con)
+    except BaseException:
+        con.close()  # açık kalan bağlantı Windows'ta bozuk dosyanın taşınmasını engeller
+        raise
+    return con
+
+
+def _prepare_store(con):
     row = None
     try:
         row = con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
@@ -139,7 +148,6 @@ def connect(state):
         con.execute('UPDATE files SET mtime=-1')
         con.execute("UPDATE meta SET value=? WHERE key='schema'", (str(SCHEMA_VERSION),))
         con.commit()
-    return con
 
 
 def _project_name(folder):

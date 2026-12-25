@@ -40,6 +40,10 @@ def _num(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+class DosyaHatasi(Exception):
+    """Hangi dosyanın nesi bozuk ve tek sonraki adım; içeriği yazılmaz."""
+
+
 def read_calls(state):
     """Geçerli Jev çağrı satırlarını okur; bozuk satırı, kalibrasyon olaylarını ve yokluğu atlar."""
     path = Path(state) / LOG_NAME
@@ -47,11 +51,13 @@ def read_calls(state):
         lines = path.read_text(encoding='utf-8').splitlines()
     except OSError:
         return []
+    except UnicodeError:
+        raise DosyaHatasi(f'{path} UTF-8 değil. Dosyayı başka bir klasöre taşıyın; panel yeni kayıtlarla sürer.') from None
     calls = []
     for line in lines:
         try:
             row = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(row, dict) and _num(row.get('at')) is not None and row.get('purpose'):
             calls.append(row)
@@ -69,7 +75,7 @@ def _read_status(state_path):
         try:
             if cfg_path.stat().st_size <= MAX_CONFIG_BYTES:
                 raw = json.loads(cfg_path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             raw = None
     if not isinstance(raw, dict):
         return {
@@ -134,7 +140,7 @@ def load_price(price_path=None):
     target = Path(price_path) if price_path is not None else (Path(__file__).resolve().parent / PRICE_NAME)
     try:
         raw = json.loads(target.read_text(encoding='utf-8-sig'))  # PowerShell 5.1 BOM yazar
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raw = {}
     if not isinstance(raw, dict):
         raw = {}

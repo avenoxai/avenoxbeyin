@@ -13,11 +13,14 @@ except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interr
     def read_settings_bytes(path):
         return Path(path).read_bytes()
 try:
-    from beyin_v3_files import write_file
+    from beyin_v3_files import names_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
 
@@ -148,6 +151,7 @@ def _classify_scope_entries(vault_root, folders, warn):
             "invalid_entries": invalid, "duplicate_folders": duplicate, "missing_folders": missing}
 
 
+@names_file(PROJECT_SCOPES_FILE)
 def read_project_scopes(vault_root):
     """None when the vault has no scope file: every gate keeps its exact-field behavior.
 
@@ -277,24 +281,13 @@ def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
         return _manage(vault_root, action, folder, project, shared_unscoped)
 
 
-def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
-    """CLI handler for beyin.py project-scope list|add|remove|prune."""
-    if shared_unscoped is not None and action != "add":
-        raise ValueError("--shared-unscoped is only supported with project-scope add; "
-                         "use project-scope add --folder <existing-folder> --project <project> "
-                         "--shared-unscoped on|off")
-    vault_root = Path(vault_root)
+@names_file(PROJECT_SCOPES_FILE)
+def _check_before_edit(vault_root, action):
+    """Never replace malformed user configuration with an empty object."""
     path = vault_root / PROJECT_SCOPES_FILE
-
-    if action == "list":
-        report = check_project_scopes(vault_root)
-        report["action"] = "list"
-        return report
-
     if path.is_symlink():
         raise ValueError('project scopes must be a regular vault-local file')
     if path.exists():
-        # Never replace malformed user configuration with an empty object.
         data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
         if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
                 not isinstance(data.get('folders', {}), dict) or
@@ -312,6 +305,23 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
                 raise ValueError(f"project scope names must be non-empty strings: "
                                  f"{_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
                                  "fix it or run project-scope prune")
+
+
+def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
+    """CLI handler for beyin.py project-scope list|add|remove|prune."""
+    if shared_unscoped is not None and action != "add":
+        raise ValueError("--shared-unscoped is only supported with project-scope add; "
+                         "use project-scope add --folder <existing-folder> --project <project> "
+                         "--shared-unscoped on|off")
+    vault_root = Path(vault_root)
+    path = vault_root / PROJECT_SCOPES_FILE
+
+    if action == "list":
+        report = check_project_scopes(vault_root)
+        report["action"] = "list"
+        return report
+
+    _check_before_edit(vault_root, action)
 
     if action == "add":
         if not folder or not isinstance(project, str) or not project.strip():

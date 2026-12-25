@@ -73,6 +73,40 @@ class Hata(SystemExit):
         super().__init__(mesaj)
 
 
+class DosyaHatasi(ValueError):
+    """Bir dosyanın yolunu, nesinin bozuk olduğunu ve sonraki adımı söyleyen ileti.
+
+    İçerik taşımaz; ruya.py ve otomasyon onu olduğu gibi gösterebilir.
+    """
+
+
+def dosya_nedeni(yol, hata=None):
+    """Dosya neden kullanılamadı. Dosyanın içeriği yazılmaz; ayrıştırma hatasından yalnız satır numarası alınır."""
+    if os.path.isdir(yol):
+        return "bir dosya değil, klasör"
+    if os.path.islink(yol) and not os.path.exists(yol):
+        return "olmayan bir dosyaya bağlantı"
+    if os.path.islink(yol) and hata is None:  # bağlantı kabul edilen yerde asıl neden hatadadır
+        return "bir bağlantı"
+    if isinstance(hata, PermissionError):
+        return "okunamıyor, okuma izni yok"
+    if isinstance(hata, FileNotFoundError) or not os.path.exists(yol):
+        return "bulunamadı"
+    if isinstance(hata, UnicodeError):
+        return "UTF-8 değil"
+    if isinstance(hata, json.JSONDecodeError):
+        return f"geçerli JSON değil (satır {hata.lineno})" if hata.doc.strip() else "boş"
+    if isinstance(hata, RecursionError):
+        return "geçerli JSON değil, çok derin iç içe"
+    if isinstance(hata, OSError):
+        return f"okunamıyor ({type(hata).__name__})"
+    return "beklenen biçimde değil"
+
+
+def dosya_hatasi(yol, hata=None, adim="Dosyayı düzeltip yeniden deneyin."):
+    return DosyaHatasi(f"{yol} {dosya_nedeni(yol, hata)}. {adim}")
+
+
 def varsayilan_kok():
     taban = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(taban) / "projects" if taban else Path.home() / ".claude" / "projects"
@@ -352,6 +386,19 @@ def _zaman(ts):
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
+def _anlik(ts):
+    """Kayıttan okunan, saat dilimi belli zaman; değilse ValueError."""
+    an = _zaman(ts)
+    if an.utcoffset() is None:
+        raise ValueError("saat dilimi yok")
+    return an
+
+
+def _satir_hatasi(yol, sira):
+    return Hata(f"{yol} dökümünün {sira}. satırı beklenen biçimde değil; özet çıkarılmadı, iz ilerlemedi. "
+                "O satırı düzelt ya da sil, sonra yeniden çalıştır.")
+
+
 def mesajlar(since, proje, kok=None, sayac=None):
     """Seçilen projede, `since` sonrasındaki her oturum için (dosya, [(ts, rol, metin)]) üretir.
 
@@ -366,23 +413,35 @@ def mesajlar(since, proje, kok=None, sayac=None):
         parca = []
         kullanici_var = isaretli = False
         previous = None
-        with f.open(encoding="utf-8", errors="replace") as akis:
-            for line in akis:
+        try:
+            akis = f.open(encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise Hata(f"{f} {dosya_nedeni(f, e)}; özet çıkarılmadı. Dosyanın okuma iznini düzelt, sonra yeniden çalıştır.")
+        with akis:
+            for sira, line in enumerate(akis, 1):
                 try:
                     d = json.loads(line)
                 except ValueError:
                     continue
-                d, previous = sohbet_kaydi(d, previous)
+                except RecursionError:
+                    raise _satir_hatasi(f, sira) from None
+                try:
+                    d, previous = sohbet_kaydi(d, previous)
+                except (AttributeError, TypeError):
+                    raise _satir_hatasi(f, sira) from None
                 if d is None:
                     continue
                 ts = d.get("timestamp")
                 tur = d.get("type")
                 if not ts or tur not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
                     continue
-                yeni = _zaman(ts) > since
-                if not yeni and tur == "assistant":
-                    continue
-                ham = HATIRLATMA.sub("", govde(d))
+                try:
+                    yeni = _zaman(ts) > since
+                    if not yeni and tur == "assistant":
+                        continue
+                    ham = HATIRLATMA.sub("", govde(d))
+                except (AttributeError, TypeError, ValueError):  # atlanırsa iz bu mesajı geçer, kullanıcı hiç görmez
+                    raise _satir_hatasi(f, sira) from None
                 # "/komut [kaydetme] ..." dökümde <command-args> içindedir ve aşağıda atlanır; işareti yine geçerlidir.
                 isaret = tur == "user" and bool(KAYDETME.search(ham))
                 isaretli |= isaret
@@ -434,11 +493,17 @@ def iz_oku(ruya, proje):
     if not (yol.exists() or yol.is_symlink()):
         return None
     if not _duz_dosya(yol):
-        raise Hata(f"{yol} düz bir dosya değil; dokunulmadı.")
+        raise Hata(f"{yol} düz bir dosya değil, {dosya_nedeni(yol)}; dokunulmadı. Onu başka yere taşı.")
     try:
         deger = json.loads(yol.read_text(encoding="utf-8"))
-    except ValueError:
+        if isinstance(deger, dict) and deger.get("schema") == 1:
+            _anlik(deger["zaman"])
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as e:
+        raise Hata(f"{yol} {dosya_nedeni(yol, e)}; bu projenin izi okunamadı, dokunulmadı. Elle gözden geçir.")
+    except (AttributeError, KeyError, TypeError, ValueError):
         deger = None
+    if isinstance(deger, dict) and type(deger.get("schema")) is int and deger["schema"] > 1:
+        raise Hata(f"{yol} daha yeni bir Rüya sürümünden kalmış; dokunulmadı. Rüya paketini güncelle.")
     if (not isinstance(deger, dict) or deger.get("schema") != 1 or deger.get("proje") != proje
             or not isinstance(deger.get("zaman"), str)):
         raise Hata(f"{yol} bu projenin izi değil ya da biçimi bozuk; dokunulmadı, elle gözden geçir.")
@@ -559,19 +624,24 @@ def kimlik(yol):
     return [bilgi.st_dev, bilgi.st_ino] if bilgi.st_ino else None
 
 
+KOSU_ADIMI = "Özeti yeniden oluştur."  # klasörün bu koşuya ait olduğu kanıtlanamadı: silinmesi önerilmez
+
+
 def kosu_klasoru(ozet_yolu):
     """Özet yolundan koşu klasörünü ve işaretini doğrular. Konuma değil, işaret dosyasına bakar."""
     dosya = Path(ozet_yolu)
     klasor = dosya.parent
     isaret_yolu = klasor / ISARET
+    if dosya.name == OZET and klasor.name.startswith("ruya-") and os.path.lexists(isaret_yolu) and not _duz_dosya(isaret_yolu):
+        raise Hata(f"İşaret dosyası okunamadı, dokunulmadı: {isaret_yolu} {dosya_nedeni(isaret_yolu)}. {KOSU_ADIMI}")
     if dosya.name != OZET or not klasor.name.startswith("ruya-") or not _duz_dosya(isaret_yolu):
         raise Hata(f"Bu yol bir rüya koşusunun özeti değil, dokunulmadı: {dosya}")
     if hasattr(os, "getuid") and isaret_yolu.lstat().st_uid != os.getuid():
         raise Hata(f"Koşu klasörü başka bir kullanıcıya ait, dokunulmadı: {klasor}")
     try:
         isaret = json.loads(isaret_yolu.read_text(encoding="utf-8"))
-    except ValueError:
-        raise Hata(f"İşaret dosyası okunamadı, dokunulmadı: {isaret_yolu}")
+    except (OSError, ValueError, RecursionError) as e:
+        raise Hata(f"İşaret dosyası okunamadı, dokunulmadı: {isaret_yolu} {dosya_nedeni(isaret_yolu, e)}. {KOSU_ADIMI}")
     if not isinstance(isaret, dict) or isaret.get("klasor_kimlik") != kimlik(klasor):
         raise Hata(f"İşaret dosyası bu klasörde oluşturulmamış, dokunulmadı: {klasor}")
     return klasor, isaret
@@ -601,7 +671,7 @@ def temizle(ozet_yolu, vazgec=False):
             hatalar.append(f"{klasor.name}: {e.strerror or e}")
     sonuc = {"klasor": str(klasor), "silinen": silinen, "kalan": kalan, "hatalar": hatalar,
              "klasor_silindi": not klasor.exists()}
-    if vazgec and isaret.get("not"):
+    if vazgec and all(isinstance(isaret.get(k), str) and isaret[k] for k in ("ruya", "not")):
         sonuc["inceleme_notu"] = {"not": str(Path(isaret["ruya"]) / isaret["not"]), "durum": "korundu"}
     if kalan or hatalar:
         sonuc["uyari"] = "Klasörde bu koşuya ait olmayan dosya ya da silme hatası var; klasör bırakıldı."
@@ -634,9 +704,16 @@ def kapat(ozet_yolu):
 
     Her projenin izi kendi dosyasındadır; iki proje aynı anda kapanırsa birbirinin kaydına dokunmaz.
     """
-    _, isaret = kosu_klasoru(ozet_yolu)
+    klasor, isaret = kosu_klasoru(ozet_yolu)
     aday, ruya, proje = isaret.get("aday"), isaret.get("ruya"), isaret.get("proje")
     iz = None
+    if aday and ruya and proje:
+        try:
+            if not (isinstance(ruya, str) and isinstance(proje, str)):
+                raise TypeError
+            _anlik(aday["zaman"])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise Hata(f"İşaret dosyası beklenen biçimde değil, dokunulmadı: {klasor / ISARET}. {KOSU_ADIMI}")
     if aday and ruya and proje:
         with iz_kilidi(ruya, proje):
             onceki = iz_oku(ruya, proje)

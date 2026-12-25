@@ -171,33 +171,49 @@ def _patiently(operation, *paths, waits=WAITS, recheck=None):
         time.sleep(wait)
 
 
+class DosyaHatasi(Exception):
+    pass
+
+
+def ayar_hatasi(yol, hata):
+    """Hangi dosyanın nesi bozuk ve tek sonraki adım; dosyanın içeriği yazılmaz."""
+    if os.path.isdir(yol):
+        neden = 'bir dosya değil, klasör. Klasörü başka yere taşıyın.'
+    elif isinstance(hata, PermissionError):
+        neden = 'için izin yok. Dosyanın iznini düzeltin.'
+    elif isinstance(hata, UnicodeError):
+        neden = 'UTF-8 değil. Dosyayı UTF-8 olarak kaydedin.'
+    elif isinstance(hata, json.JSONDecodeError):
+        neden = (f'geçerli JSON değil (satır {hata.lineno}). Dosyayı düzeltin.' if hata.doc.strip()
+                 else 'boş. İçine {} yazın ya da dosyayı silin.')
+    elif isinstance(hata, RecursionError):
+        neden = 'geçerli JSON değil (çok derin iç içe). Dosyayı düzeltin.'
+    elif isinstance(hata, OSError):
+        neden = f'açılamadı ({type(hata).__name__}). Diski ve yolu denetleyin.'
+    else:
+        neden = "beklenen biçimde değil. 'hooks' alanını Claude Code belgesindeki biçime getirin."
+    return DosyaHatasi(f'{yol} {neden}')
+
+
 def ayarla(kur):
     """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
     yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
     ayar, onceki = {}, None
     if os.path.exists(yol):
-        with open(yol, 'rb') as dosya:
-            onceki = dosya.read()
-        ayar = json.loads(onceki.decode('utf-8-sig'))
+        try:
+            with open(yol, 'rb') as dosya:
+                onceki = dosya.read()
+            ayar = json.loads(onceki.decode('utf-8-sig'))
+        except (OSError, ValueError, RecursionError) as hata:
+            raise ayar_hatasi(yol, hata) from None
         if not kur and 'uzun-cikti/kisalt.py' not in json.dumps(ayar):
             return
     elif not kur:
         return
-    kancalar = ayar.setdefault('hooks', {})
-    gruplar = []
-    for grup in kancalar.get('PostToolUse', []):
-        kalan = [k for k in grup['hooks'] if 'uzun-cikti/kisalt.py' not in str(k.get('command'))]
-        if kalan or not grup['hooks']:
-            gruplar.append({**grup, 'hooks': kalan})
-    if kur:
-        betik = os.path.abspath(__file__).replace('\\', '/')
-        komut = f'py -3 "{betik}"' if os.name == 'nt' else shlex.join([sys.executable, betik])
-        gruplar.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'timeout': 5, 'command': komut}]})
-    kancalar['PostToolUse'] = gruplar
-    if not gruplar:
-        del kancalar['PostToolUse']
-    if not kancalar:
-        del ayar['hooks']
+    try:
+        kancalari_yaz(ayar, kur)
+    except (AttributeError, KeyError, TypeError) as hata:
+        raise ayar_hatasi(yol, hata) from None
     os.makedirs(os.path.dirname(yol), exist_ok=True)
     gecici = f'{yol}.{os.getpid()}.tmp'
 
@@ -223,6 +239,24 @@ def ayarla(kur):
         raise
 
 
+def kancalari_yaz(ayar, kur):
+    kancalar = ayar.setdefault('hooks', {})
+    gruplar = []
+    for grup in kancalar.get('PostToolUse', []):
+        kalan = [k for k in grup['hooks'] if 'uzun-cikti/kisalt.py' not in str(k.get('command'))]
+        if kalan or not grup['hooks']:
+            gruplar.append({**grup, 'hooks': kalan})
+    if kur:
+        betik = os.path.abspath(__file__).replace('\\', '/')
+        komut = f'py -3 "{betik}"' if os.name == 'nt' else shlex.join([sys.executable, betik])
+        gruplar.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'timeout': 5, 'command': komut}]})
+    kancalar['PostToolUse'] = gruplar
+    if not gruplar:
+        del kancalar['PostToolUse']
+    if not kancalar:
+        del ayar['hooks']
+
+
 def main(argv):
     for akis in (sys.stdout, sys.stderr):
         akis.reconfigure(encoding='utf-8', errors='replace')
@@ -239,6 +273,9 @@ def main(argv):
             print('Kuruldu. Yeni oturumlarda çalışır.' if argv == ['kur'] else f'Kaldırıldı, {silindi}')
         else:
             print(__doc__)
+    except DosyaHatasi as hata:
+        print(f'uzun-cikti: yapılamadı. {hata}', file=sys.stderr)
+        return 1
     except Exception as hata:  # çıkış 1: çıktı olduğu gibi kalır, istemci uyarıyı gösterir
         print(f'uzun-cikti: yapılamadı ({type(hata).__name__}: {hata})', file=sys.stderr)
         return 1

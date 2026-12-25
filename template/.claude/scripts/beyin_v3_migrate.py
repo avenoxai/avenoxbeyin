@@ -11,8 +11,10 @@ import shutil
 import stat
 import time
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import about, remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from contextlib import nullcontext as about
+
     def remove_file(path):
         Path(path).unlink(missing_ok=True)
 
@@ -248,17 +250,19 @@ def migration_guard(vault_root, state_dir):
             try:
                 plan['previous'] = json.loads(prior.read_text(encoding='utf-8'))
             except ValueError as exc:
-                raise RuntimeError('invalid v2-migration.json in the state folder; '
-                                   'run beyin.py doctor for its repair step') from exc
+                with about(prior):
+                    raise RuntimeError('invalid v2-migration.json in the state folder; '
+                                       'run beyin.py doctor for its repair step') from exc
         # Runners the user kept at install time stay theirs on every later update.
         manifest = state/'v3-install.json'
         if manifest.exists():
-            try:
-                manifest_data = json.loads(manifest.read_text(encoding='utf-8'))
-            except (OSError, ValueError) as exc:
-                raise RuntimeError('invalid v3-install.json; reconcile the install manifest before migration') from exc
-            if not isinstance(manifest_data, dict):
-                raise RuntimeError('invalid v3-install.json; expected an object')
+            with about(manifest):
+                try:
+                    manifest_data = json.loads(manifest.read_text(encoding='utf-8'))
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError('invalid v3-install.json; reconcile the install manifest before migration') from exc
+                if not isinstance(manifest_data, dict):
+                    raise RuntimeError('invalid v3-install.json; expected an object')
             kept = manifest_data.get('kept_legacy', [])
             if not isinstance(kept, list) or any(not isinstance(name, str) for name in kept):
                 raise RuntimeError('invalid v3-install.json kept_legacy; expected a list of runner paths')

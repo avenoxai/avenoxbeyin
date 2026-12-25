@@ -6,6 +6,12 @@ from pathlib import Path
 import stat
 from types import SimpleNamespace
 
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
+
 # Never add a name here without a rollback plan: the vault-local .beyin-exclusions.json is read by
 # every installed version (rollback, another device on the same vault), and released 3.12.0 and
 # older reject an unknown name, so their update stops until the user edits the file. The Pi
@@ -54,6 +60,7 @@ def _regular_bytes(path):
         return stream.read()
 
 
+@names_file('.beyin-exclusions.json')
 def read_exclusions(vault):
     path = exclusions_path(vault)
     if not path.exists():

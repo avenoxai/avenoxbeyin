@@ -37,6 +37,46 @@ class Consent(unittest.TestCase):
                     path.write_text("{")
                     self.assertFalse(cfg.allowed("astra"))
 
+    def test_broken_settings_are_named_without_their_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve()/"settings.json"
+            base = dict(version=cfg.VERSION, research_dir=str(cfg.ROOT))
+            deep = b"[" * 15_000 + b"]" * 15_000  # within the size limit; newer Pythons may read it, still as a wrong type
+            with patch.object(cfg, "CONFIG", path):
+                self.assertIn(f"{path} yok", cfg.missing())
+                for data, reason in ((b"", "boş"), (b'{"version":\n"gizli-metin', "(satır 2)"), (deep, "değil"),
+                                     ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"),
+                                     (b'["gizli-metin"]', "beklenen biçimde değil"),
+                                     (json.dumps(base).encode(), "'vault' alanı eksik"),
+                                     (json.dumps(dict(base, vault="gizli-metin")).encode(), "'vault'")):
+                    with self.subTest(reason=reason):
+                        path.write_bytes(data)
+                        with self.assertRaises(ValueError) as raised:
+                            cfg.read()
+                        self.assertTrue(str(raised.exception).startswith(f"{path} "), raised.exception)
+                        self.assertIn(reason, str(raised.exception))
+                        self.assertNotIn("gizli-metin", str(raised.exception))
+                path.unlink()
+                path.mkdir()
+                self.assertEqual(cfg.read(), {})
+                self.assertIn("klasör", cfg.missing())
+
+    def test_a_trial_database_is_called_damaged_only_when_it_is(self):
+        import sqlite3
+        import trial
+        with tempfile.TemporaryDirectory() as tmp, patch.object(trial, "HOME", Path(tmp)):
+            step = trial.problem(sqlite3.OperationalError("x"))
+            self.assertIn("trial.db yok. Dosyayı yedeğinden", step)
+            (Path(tmp)/"trial.db").write_bytes(b"x")
+            for text in ("attempt to write a readonly database", "unable to open database file"):
+                answer = trial.problem(sqlite3.OperationalError(text))
+                self.assertIn("iznini", answer)
+                self.assertNotIn("bozuk", answer)
+            for text in ("file is not a database", "database disk image is malformed"):
+                answer = trial.problem(sqlite3.DatabaseError(text))
+                self.assertIn("bozuk", answer)
+                self.assertIn("Onu başka yere taşıyın, sonra", answer)  # start refuses while the file is there
+
     def test_only_literal_true_grants_and_private_storage_stays_out_of_git(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

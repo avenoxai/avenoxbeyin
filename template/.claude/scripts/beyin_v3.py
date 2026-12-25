@@ -23,6 +23,14 @@ from types import SimpleNamespace
 import unicodedata
 import urllib.parse
 
+try:
+    from beyin_v3_files import about, names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
+    def names_file(_name):
+        return lambda read: read
+
 
 # Every supported client. "manual" is accepted for receipts only.
 HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
@@ -1056,6 +1064,7 @@ def _settings_bytes(path):
     return read_settings_bytes(path)
 
 
+@names_file(PROJECT_SCOPES_FILE)
 def read_project_scopes(vault_root):
     """None when the vault has no scope file: every gate keeps its exact-field behavior.
 
@@ -1606,6 +1615,7 @@ def _name_expansion(word, names):
     return None
 
 
+@names_file('knowledge/v3/query-aliases.json')
 def _dictation_aliases(vault):
     path = vault / 'knowledge/v3/query-aliases.json'
     if not path.exists():
@@ -2278,7 +2288,8 @@ class MemoryStore:
             raise ValueError("runtime must be outside vault")
         self.database = self.state_dir / "memory.sqlite3"
         if self.database.is_symlink():
-            raise ValueError("database must not be a symlink")
+            with about(self.database):
+                raise ValueError("database must not be a symlink")
         if self.read_only:
             if not self.state_dir.is_dir() or not self.database.is_file():
                 raise ValueError("read-only runtime is not initialized")

@@ -20,6 +20,14 @@ import tempfile
 from types import SimpleNamespace
 import zipfile
 
+try:
+    from beyin_v3_files import about, explain
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
+    def explain(_exc):
+        return {}
+
 CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
 MODES = {'codex': {'read-only': ['--sandbox', 'read-only'], 'workspace-write': ['--sandbox', 'workspace-write']},
          'claude': {'plan': ['--permission-mode', 'plan'], 'default': ['--permission-mode', 'default']}}
@@ -330,8 +338,11 @@ def manage_locked(vault, opt, directory, config, report):
     if config.is_symlink():
         raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
     exists = config.is_file()
-    data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
-    if exists and (not isinstance(data, dict) or data.get('vault') != str(vault)):
+    with about(config):
+        data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
+        if not isinstance(data, dict):
+            raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
+    if exists and data.get('vault') != str(vault):
         raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(config))
     if opt.action == 'status':
         print(json.dumps({'installed': exists and command.is_file(), 'command': str(command), **data}, ensure_ascii=False))
@@ -398,13 +409,16 @@ def entry(vault, argv):
         if argv[:1] == ['launcher']:
             return manage(vault, argv[1:])
         _, config = directories()
-        data = json.loads(config.read_text(encoding='utf-8'))
-        if data['vault'] != str(vault):
+        with about(config):
+            data = json.loads(config.read_text(encoding='utf-8'))
+            bound = data['vault']
+        if bound != str(vault):
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
             # Project binding and external-write privacy are derived from the caller's cwd.
             return subprocess.call([sys.executable, '-I', '-X', 'utf8', str(vault / 'beyin.py'), *argv])
-        client = argv[0] if argv else data['default']
+        with about(config):
+            client = argv[0] if argv else data['default']
         if client not in CLIENTS:
             raise ValueError('Geçersiz istemci')
         mode = data.get('permissions', {}).get(client, 'inherit')
@@ -422,5 +436,6 @@ def entry(vault, argv):
                                  'İstemcinin .exe veya standart npm kurulumunu kullanın.')
         return subprocess.call([*program, *args], cwd=vault, env=client_environment())
     except (OSError, KeyError, ValueError, StopIteration) as exc:
-        print(f'Beyin launcher: {exc}', file=sys.stderr)
+        found = explain(exc)
+        print(f'Beyin launcher: {exc}' + ('\n' + found['hint'] + '\nDosya: ' + found['file'] if found else ''), file=sys.stderr)
         return 1

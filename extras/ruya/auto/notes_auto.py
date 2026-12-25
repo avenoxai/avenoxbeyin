@@ -72,6 +72,11 @@ def _plain_file(path):
         raise ValueError("unsafe source file")
 
 
+def _identity_error(exc):
+    return weekly.ozet.dosya_hatasi(
+        IDENTITIES, None if IDENTITIES.is_symlink() else exc, "Yalnız 'hard' ve 'aliases' metin listelerini içeren geçerli bir JSON dosyası yapın.")
+
+
 class _Index(Corpus):
     """Persist locator, title for ambiguous dependency checks, hashes and spans.
     Unlike daily research, there is no local need for a searchable body index.
@@ -85,12 +90,15 @@ class _Index(Corpus):
         return CHOSEN is True
 
     def _identities(self):
-        _plain_file(IDENTITIES)
-        if IDENTITIES.resolve(strict=True) != IDENTITIES or IDENTITIES.name != "remote-identities.json":
-            raise ValueError("invalid local identity configuration")
-        proxy = copy(self)
-        proxy.index_path = IDENTITIES.parent / "unused"
-        return Corpus._identities(proxy)
+        try:
+            _plain_file(IDENTITIES)
+            if IDENTITIES.resolve(strict=True) != IDENTITIES or IDENTITIES.name != "remote-identities.json":
+                raise ValueError("invalid local identity configuration")
+            proxy = copy(self)
+            proxy.index_path = IDENTITIES.parent / "unused"
+            return Corpus._identities(proxy)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise _identity_error(exc) from exc
 
     def _store(self, row, lines, blocked, identities):
         self._remove_doc(row["id"])
@@ -120,7 +128,10 @@ def _open(vault, state, work):
     if any(work.is_relative_to(root) for root in (vault, state, V3)):
         raise ValueError("index requires independent private storage")
     _plain_file(state / "memory.sqlite3")
-    _plain_file(IDENTITIES)
+    try:
+        _plain_file(IDENTITIES)
+    except (OSError, ValueError) as exc:
+        raise _identity_error(exc) from exc
     work.mkdir(parents=True, mode=0o700, exist_ok=True)
     index = work / "ruya04.sqlite3"
     for suffix in ("", "-wal", "-shm", "-journal"):
@@ -132,6 +143,8 @@ def _open(vault, state, work):
 
 def _session(index):
     session = index.remote_session()
+    if session[4] is None:
+        index._identities()  # the session only says that they are unusable; this names the file and the reason
     if session[0][2] or not session[1] or session[4] is None:
         raise ValueError("remote permission unavailable")
     return session
