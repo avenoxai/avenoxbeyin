@@ -1635,7 +1635,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
     `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
     prose: the value is the header of a note, where a map of one-word values is a word list to learn
-    and a number is a year. Only a label, a key with a number and the wallet check count there.
+    and one number is a year. A label, numbered words and the wallet check still count there.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
@@ -1708,7 +1708,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
             last = index
         # A number between the first and the last string of the run.
         return entries >= _PHRASE_MIN_WORDS or (
-            not prose and first is not None and leaves[last][4] > leaves[first][4])
+            first is not None and leaves[last][4] - leaves[first][4] > prose)
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
             for match in _RECOVERY_PHRASE.finditer(probe, whole)]
