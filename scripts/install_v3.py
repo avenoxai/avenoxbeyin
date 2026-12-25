@@ -2350,31 +2350,90 @@ On an empty local context search, use a configured note-language hint to retry w
     return result
 
 
+def _is_reparse_or_symlink(path):
+    info = os.lstat(path)
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    )
+
+
+def _check_extracted_path(root, rel_name):
+    if (not isinstance(rel_name, str) or not rel_name or '\x00' in rel_name or '\\' in rel_name
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in rel_name)):
+        raise ValueError('Extracted package path escapes root')
+    if rel_name.startswith('/') or (len(rel_name) >= 2 and rel_name[1] == ':' and rel_name[0].isalpha()):
+        raise ValueError('Extracted package path escapes root')
+    parts = rel_name.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise ValueError('Extracted package path escapes root')
+    resolved_root = root.resolve()
+    current = root
+    for index, part in enumerate(parts):
+        current = current / part
+        info = os.lstat(current)
+        if _is_reparse_or_symlink(current):
+            raise ValueError('Extracted package path escapes root')
+        if index < len(parts) - 1:
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError('Extracted package path escapes root')
+        elif not stat.S_ISREG(info.st_mode):
+            raise ValueError('Extracted package path is not a regular file')
+    if not current.resolve().is_relative_to(resolved_root):
+        raise ValueError('Extracted package path escapes root')
+    return current
+
+
+def _read_bounded_bytes(path, limit):
+    with path.open('rb') as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('Extracted package oversized')
+    return data
+
+
 def package_defaults():
     """Validate an extracted release before trusting its version or legacy list."""
+    max_package = 32 * 1024 * 1024
     manifest_path = ROOT / 'manifest.json'
-    if not manifest_path.exists(): return None
-    raw = manifest_path.read_bytes()
-    manifest = json.loads(raw)
+    if not manifest_path.exists() and not manifest_path.is_symlink():
+        return None
+    manifest_path = _check_extracted_path(ROOT, 'manifest.json')
+    raw = _read_bounded_bytes(manifest_path, max_package)
+    def no_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate key in extracted package manifest')
+            result[key] = value
+        return result
+    manifest = json.loads(raw, object_pairs_hook=no_duplicates)
     files = manifest.get('files') if isinstance(manifest, dict) else None
     if not isinstance(files, dict): raise ValueError('Invalid extracted package manifest')
     updater_name = 'template/.claude/scripts/beyin_v3_update.py'
-    updater_path = ROOT / updater_name
-    if digest(updater_path.read_bytes()) != files.get(updater_name):
+    updater_path = _check_extracted_path(ROOT, updater_name)
+    updater_bytes = _read_bounded_bytes(updater_path, max_package)
+    if digest(updater_bytes) != files.get(updater_name):
         raise ValueError('Extracted updater checksum mismatch')
     spec = importlib.util.spec_from_file_location('beyin_extract_validator', updater_path)
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    total = len(raw)
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, 'w') as output:
         output.writestr('manifest.json', raw)
         for name in files:
             if not updater.allowed(name): raise ValueError('Extracted package path outside allowlist')
-            path = ROOT / name
-            if path.is_symlink() or not path.resolve().is_relative_to(ROOT.resolve()):
-                raise ValueError('Extracted package path escapes root')
-            output.writestr(name, path.read_bytes())
-    for path in (ROOT / 'template/.claude/scripts').glob('beyin_v3*.py'):
-        if path.relative_to(ROOT).as_posix() not in files:
+            path = _check_extracted_path(ROOT, name)
+            remaining = max_package - total
+            if remaining < 0:
+                raise ValueError('Extracted package oversized')
+            data = _read_bounded_bytes(path, remaining)
+            total += len(data)
+            output.writestr(name, data)
+    scripts_dir = ROOT / 'template/.claude/scripts'
+    if _is_reparse_or_symlink(scripts_dir) or not scripts_dir.resolve().is_relative_to(ROOT.resolve()):
+        raise ValueError('Extracted package path escapes root')
+    for path in scripts_dir.glob('beyin_v3*.py'):
+        if _is_reparse_or_symlink(path) or path.relative_to(ROOT).as_posix() not in files:
             raise ValueError('Unlisted extracted runtime module')
     archive.seek(0)
     return updater.validate_package(archive)[0]
