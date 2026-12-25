@@ -63,10 +63,24 @@ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
         yield db
 
 
+def _is_reparse(path):
+    """True when an existing path is a symlink or Windows NTFS reparse point/junction."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    reparse_attr = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, 'st_reparse_tag', 0))
+            or bool(getattr(info, 'st_file_attributes', 0) & reparse_attr))
+
+
 @contextmanager
 def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
     """Bind a dedicated local SQLite file to this index and vault."""
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    if _is_reparse(path) or _is_reparse(path.parent) or (path.exists() and not path.is_file()):
         raise ValueError('write log must be a regular file')
     if not path.exists():
         if not write:
@@ -203,12 +217,12 @@ def check_source(source):
 
 
 def inside(vault, source):
-    """The regular file at `source` with no symlink on its way down from the vault, or None."""
+    """The regular file at `source` with no symlink or junction on its way down from the vault, or None."""
     root = Path(vault).resolve()
     path = root
     for part in PurePosixPath(source).parts:
         path = path / part
-        if path.is_symlink():
+        if _is_reparse(path):
             return None
     return path if path.is_file() and path.resolve().is_relative_to(root) else None
 
@@ -345,12 +359,12 @@ def _backup(vault, source, sha256, allowed):
     root = Path(vault).resolve()
     folder = root / '.beyin-note-write' / 'backups'
     # A symlink or a Windows junction resolves elsewhere: the backup folder must be where it is named.
-    if not folder.is_dir() or folder.resolve() != folder or any(p.is_symlink() for p in (folder, folder.parent)):
+    if not folder.is_dir() or folder.resolve() != folder or any(_is_reparse(p) for p in (folder, folder.parent)):
         return 'none', None
     unreadable = False
     for path in sorted(folder.glob('*.json')):
         try:
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != folder:
+            if _is_reparse(path) or not path.is_file() or path.resolve().parent != folder:
                 continue
             data = json.loads(_regular_bytes(path, BACKUP_LIMIT).decode('utf-8'))
         except (OSError, ValueError, UnicodeError):
