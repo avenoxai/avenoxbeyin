@@ -1514,6 +1514,17 @@ class SecretFilterTest(unittest.TestCase):
                 content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
                 self.assertEqual([word for word in words if f'"{word}"' in content], [])
 
+    def test_a_phrase_laid_out_in_columns_in_a_note_header_is_masked(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        for name, card in (('iki', [[words[n], words[n + 6]] for n in range(6)]),
+                           ('uc', [[words[n], words[n + 4], words[n + 8]] for n in range(4)]),
+                           ('yan', [{'sol': words[n], 'sag': words[n + 6]} for n in range(6)])):
+            with self.subTest(name):
+                self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata={'kart': card})
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if f'"{word}"' in content], [])
+
     def test_a_receipt_an_earlier_release_stored_can_be_sent_again(self):
         self.engine.note_create('notes/el.md', 'Gövde.')
         summary = 'npm ayarı //registry.npmjs.org/:_authToken=Zq7Xw9Kt2Lm4Pq8R yapıldı'

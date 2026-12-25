@@ -1660,8 +1660,9 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
     `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
     prose: the value is the header of a note, where a map of one-word values is a word list to learn
-    and a number can be a year or a level. There a number counts once, as a place on a card (1 to 24),
-    and more than four of them stand between the words of a phrase.
+    and a number can be a year or a level. Unless the run is as long as a wallet makes it (12, 15, 18, 21
+    or 24 words), a number there counts once, as a place on a card (1 to 24), and more than four of them
+    stand between the words of a phrase.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
@@ -1690,8 +1691,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
             if len(bare) <= 64:
                 bare = _without_format(bare).strip()
             if bare and not _PHRASE_NUMBER.fullmatch(bare):
-                leaves.append((path, item, named, numbered or (not prose and entry and len(bare.split()) == 1),
-                               marks))
+                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1), marks, numbered))
             elif bare:
                 marks += counts(bare)
         elif isinstance(item, (int, float)) and not isinstance(item, bool):
@@ -1731,8 +1731,11 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
 
     def whole(start, end):
         entries, first, last = 0, None, None
+        words = prose and len(_PHRASE_TOKEN.findall(probe, start, end)) not in _PHRASE_BIP39_SIZES
         for index, _, _ in touched(start, end):
-            _, _, named, entry, _ = leaves[index]
+            _, _, named, entry, _, numbered = leaves[index]
+            if words:
+                entry = numbered
             if named:
                 return True
             if entry:
@@ -1743,7 +1746,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
             last = index
         # A number between the first and the last string of the run.
         return entries >= _PHRASE_MIN_WORDS or (
-            first is not None and (len(set(numbers[leaves[first][4]:leaves[last][4]]) - {None}) > 4 if prose
+            first is not None and (len(set(numbers[leaves[first][4]:leaves[last][4]]) - {None}) > 4 if words
                                   else leaves[last][4] > leaves[first][4]))
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
