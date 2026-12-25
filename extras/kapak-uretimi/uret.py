@@ -1122,7 +1122,16 @@ def arac_bul(ad, explicit, ortam):
         path = Path(candidate).expanduser()
         if not os.path.dirname(str(path)):
             return yoldan_bul(str(path))
-        return str(path.resolve()) if path.is_file() else shutil.which(candidate)
+        if path.is_file():
+            return str(path.resolve())
+        if os.name == 'nt':
+            uzantilar = [u for u in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if u.strip()]
+            if not any(path.name.lower().endswith(u.lower()) for u in uzantilar):
+                for uzanti in uzantilar:
+                    aday = path.with_name(path.name + uzanti)
+                    if aday.is_file() and os.access(aday, os.X_OK):
+                        return str(aday.resolve())
+        return None
     return yoldan_bul(ad)
 
 
