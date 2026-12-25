@@ -46,7 +46,7 @@ class UserLauncherTest(unittest.TestCase):
                 self.assertNotIn(secret, refusal.stdout + refusal.stderr)
                 self.assertFalse((vault / 'notes/caller.md').exists())
             if os.name != 'nt':
-                profile = home / '.bashrc'
+                profile = home / ('.bash_profile' if sys.platform == 'darwin' else '.bashrc')
                 profile.write_bytes(b'# existing\n')
                 run(*entry, 'configure', '--add-path')
                 run(*entry, 'configure', '--add-path')
@@ -254,6 +254,51 @@ class LauncherRecoveryTest(unittest.TestCase):
                         stream.write(later)
                     self.launcher.update_path(directory, data, config, remove=True)
                 self.assertEqual(profile.read_bytes() if profile.exists() else None, expected)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
+    def test_bash_on_macos_gets_the_file_its_login_shell_reads(self):
+        from unittest.mock import patch
+        cases = [('darwin', (), '.bash_profile'), ('darwin', ('.bashrc',), '.bash_profile'),
+                 ('darwin', ('.bashrc', '.profile'), '.profile'), ('darwin', ('.bash_login', '.profile'), '.bash_login'),
+                 ('darwin', ('.bash_profile', '.bash_login', '.profile'), '.bash_profile'),
+                 ('linux', ('.bash_profile',), '.bashrc')]
+        for platform, present, expected in cases:
+            with self.subTest(platform=platform, present=present), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp).resolve()
+                for name in present:
+                    (home / name).write_bytes(b'# mine\n')
+                directory, config, data = home / '.local/bin', home / 'launcher.json', {}
+                directory.mkdir(parents=True)
+                (directory / 'beyin').write_bytes(b'#!/bin/sh\n')
+                (directory / 'beyin').chmod(0o700)
+                with patch.dict(os.environ, {'HOME': str(home), 'SHELL': '/bin/bash'}), \
+                        patch.object(self.launcher.sys, 'platform', platform):
+                    self.launcher.update_path(directory, data, config)
+                    marked = [path.name for path in home.iterdir() if path.is_file() and path != config
+                              and b'# Beyin user launcher' in path.read_bytes()]
+                    self.assertEqual((marked, data['path_setup']), ([expected], expected))
+                    if sys.platform == platform == 'darwin':
+                        found = subprocess.run(['/bin/bash', '-l', '-c', 'command -v beyin'], capture_output=True, text=True,
+                                               env={'HOME': str(home), 'PATH': '/usr/bin:/bin'}, cwd=home, timeout=60)
+                        self.assertEqual(found.stdout.strip(), str(directory / 'beyin'), found.stderr)
+                    self.launcher.update_path(directory, data, config, remove=True)
+                self.assertEqual({path.name: path.read_bytes() for path in home.iterdir() if path.is_file() and path != config},
+                                 dict.fromkeys(present, b'# mine\n'))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
+    def test_an_older_install_keeps_and_removes_its_bashrc_block(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            directory, config = home / '.local/bin', home / 'launcher.json'
+            data = {'path_setup': '.bashrc', 'created_profile': True}
+            with patch.dict(os.environ, {'HOME': str(home), 'SHELL': '/bin/zsh'}), \
+                    patch.object(self.launcher.sys, 'platform', 'darwin'):
+                self.launcher.update_path(directory, data, config)
+                self.assertIn(b'# Beyin user launcher', (home / '.bashrc').read_bytes())
+                os.environ['SHELL'] = '/bin/bash'
+                self.launcher.update_path(directory, data, config, remove=True)
+            self.assertFalse((home / '.bashrc').exists() or (home / '.bash_profile').exists())
 
     def test_windows_user_path_uses_an_isolated_registry(self):
         from unittest.mock import MagicMock

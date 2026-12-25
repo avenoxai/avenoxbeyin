@@ -64,8 +64,13 @@ def update_path(directory, data, config, remove=False):
         return
     shell = Path(os.environ.get('SHELL', 'sh')).name
     profiles = {'zsh': '.zshrc', 'bash': '.bashrc', 'fish': '.config/fish/config.fish', 'sh': '.profile'}
+    # A terminal window on macOS is a login shell. There bash skips .bashrc and reads only the first of
+    # these that exists, so a new .bash_profile beside the user's .profile would hide that one.
+    login = ('.bash_profile', '.bash_login', '.profile')
+    if shell == 'bash' and sys.platform == 'darwin':
+        profiles['bash'] = next((name for name in login if (Path.home() / name).exists()), login[0])
     profile = data.get('path_setup') or profiles.get(shell)
-    if profile not in profiles.values():
+    if profile not in (*profiles.values(), '.bashrc', *login):
         raise ValueError('PATH kurulumu için desteklenen kabuklar: bash, zsh, fish, sh')
     path = Path.home() / profile
     block = ('\n# Beyin user launcher\n' + ('fish_add_path --path --append "$HOME/.local/bin"' if
