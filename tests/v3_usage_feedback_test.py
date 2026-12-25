@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "template" / ".claude" / "scripts"))
@@ -51,6 +52,58 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         raw_db = (self.state_path / beyin_v3_usage.DATABASE).read_bytes()
         self.assertNotIn(b"SYNTHETIC_NOTE_BODY", raw_db)
         self.assertNotIn(b"SYNTHETIC_INTERNAL_BODY", raw_db)
+
+    def test_key_and_token_are_sensitive_as_words_not_as_letters(self):
+        ordinary = ("kargo.md", "keyword-arastirmasi.md", "Keyif listesi.md", "KEYFİ/harcamalar.md", "jokey-kulubu.md",
+                    "keynote.md", "tokenizer.md")
+        sensitive = ("key.md", "API-Keys.md", "api_key2.md", "apikey.md", "SSHKey.md", "Keyler/liste.md", "token.md",
+                     "Tokenlarım.md", "github-token.md", "accesstoken.md", "mysecrets.md", "wifi-password.md", "prod.env.md")
+        for group, turn in ((sensitive, "one"), (ordinary, "two")):
+            beyin_v3_usage.record_injected(self.state_path, [
+                {"id": name, "source": "knowledge/" + name} for name in group], session="session", turn=turn)
+        self.assertEqual(set(self.rows()), set(ordinary))
+
+    def test_feedback_on_a_note_the_counters_leave_out_names_the_reason(self):
+        ordinary, excluded = "notes/keyword-listesi.md", "notes/api-key-plani.md"
+        self.note(ordinary, "ordinary", "Zeytin aramaları: ayda sekiz bin sentetik arama")
+        self.note(excluded, "excluded", "Menfez bakımı: her ekim ayında sentetik usta")
+        self.assertEqual(self.cli("sync").returncode, 0)
+
+        def refused():
+            result = self.cli("feedback", excluded, "wrong", CLAUDE_CODE_SESSION_ID="session")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Adı veya klasörü hassas", result.stderr)
+            self.assertNotIn("--session", result.stderr)
+
+        self.assertIn(excluded, self.hook("session", "e-1", "Menfez bakımı"))
+        refused()  # nothing was ever counted
+        self.assertIn(ordinary, self.hook("session", "e-2", "Zeytin aramaları"))
+        refused()  # another note was delivered
+        self.assertIn(ordinary, self.hook("session", "e-3", "yanlış"))
+        result = self.cli("feedback", ordinary, "wrong", CLAUDE_CODE_SESSION_ID="session")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(excluded, self.hook("session", "e-4", "Menfez bakımı"))
+        refused()  # this turn delivered nothing that is counted
+        self.assertEqual(self.rows(), {"ordinary": (1, 0, 0, 1, 0)})
+
+    def test_feedback_finds_a_note_whose_stored_name_is_decomposed(self):
+        # The same visible path: other programs and archives can store NFD, a keyboard types NFC.
+        stored, typed = (unicodedata.normalize(form, "notes/görüşme özeti.md") for form in ("NFD", "NFC"))
+        self.assertNotEqual(stored, typed)
+        records = [{"id": "one", "source": stored}, {"id": "plain", "source": "notes/gorusme ozeti.md"}]
+        beyin_v3_usage.record_injected(self.state_path, records, session="session", turn="one")
+        for target in (typed, stored, typed.replace("/", "\\")):
+            result = beyin_v3_usage.record_feedback(self.state_path, target, "wrong", session="session")
+            self.assertEqual(result["target"], "one")
+        # Linux can hold both spellings: the exact one wins, and a third spelling of both stays an error.
+        beyin_v3_usage.record_injected(self.state_path, [*records, {"id": "two", "source": typed}],
+                                       session="session", turn="two")
+        for target, note_id in ((stored, "one"), (typed, "two")):
+            result = beyin_v3_usage.record_feedback(self.state_path, target, "ok", session="session")
+            self.assertEqual(result["target"], note_id)
+        mixed = unicodedata.normalize("NFD", "notes/görüşme") + unicodedata.normalize("NFC", " özeti.md")
+        with self.assertRaisesRegex(ValueError, "tek bir notla"):
+            beyin_v3_usage.record_feedback(self.state_path, mixed, "ok", session="session")
 
     def test_unknown_or_malformed_visibility_stays_out_of_counters(self):
         records = [

@@ -169,6 +169,28 @@ class CorrectionCueTest(unittest.TestCase):
         self.assertTrue(old.exists())
         self.assertNotIn('Earlier sessions', self.hook('UserPromptSubmit', 'session-y', 'next task'))
 
+    def test_a_codex_exec_prompt_is_no_correction(self):
+        # Codex's UserPromptSubmit payload has no originator field; only the first line of the session file names it.
+        def turn(session, meta, prompt=CORRECTION):
+            log = Path(self.temp.name).resolve() / f'rollout-{session}.jsonl'
+            if meta is not None:
+                log.write_text(json.dumps({'type': 'session_meta', 'payload': meta}) + '\n', encoding='utf-8')
+            self.hook('UserPromptSubmit', session, prompt, harness='codex', transcript_path=str(log))
+
+        turn('exec', {'id': 'exec', 'originator': 'codex_exec', 'source': 'exec'})
+        self.assertFalse(self.cue_file('exec', 'codex').exists())
+        self.assertNotIn('Earlier sessions', self.opening())
+        # The person's own terminal turn, another session's file, a missing one and an unreadable one still count.
+        turn('tui', {'id': 'tui', 'originator': 'codex-tui', 'source': 'cli'})
+        turn('other', {'id': 'exec', 'originator': 'codex_exec', 'source': 'exec'})
+        turn('missing', None)
+        turn('damaged', ['codex_exec'])
+        for session in ('tui', 'other', 'missing', 'damaged'):
+            self.assertTrue(self.cue_file(session, 'codex').exists(), session)
+        # An opt-out holds from an unattended turn too.
+        turn('exec', {'id': 'exec', 'originator': 'codex_exec', 'source': 'exec'}, '[kaydetme]')
+        self.assertTrue(self.cue_file('exec', 'codex').with_suffix('.optout').exists())
+
     def test_a_message_from_another_session_is_no_correction(self):
         # The prompt as Claude Code hands it to the hook: the envelope alone, no origin field (#1795).
         peer = f'<cross-session-message from="uds:/tmp/cc-socks/1.sock">\n{CORRECTION}\n</cross-session-message>'

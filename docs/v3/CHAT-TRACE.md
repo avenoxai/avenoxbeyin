@@ -48,7 +48,7 @@ sıfırlanmaz. Event/turn kimliği varsa anlık tekrar teslim sayılmaz.
 | İstemci | Sayılan köken | Sessiz kalan |
 | --- | --- | --- |
 | Claude | `CLAUDE_CODE_ENTRYPOINT=claude-desktop` veya attended=`1/true` | `sdk-cli`, `cli`, attended=`0/false`, bilinen sentetik istemler ve belirsiz köken |
-| Codex | Hook'un verdiği dosyanın ilk `session_meta` satırında eşleşen `id`, `originator=codex_cli_rs`, `source=cli` | `codex_exec`, alt ajan, diğer/belirsiz köken, yok/bozuk/aşırı büyük metadata |
+| Codex | Hook'un verdiği dosyanın ilk `session_meta` satırında eşleşen `id` ile `originator=codex-tui` ve `source=cli` ya da `vscode` (ortak app-server), veya eski ad `originator=codex_cli_rs` ve `source=cli` | `codex_exec`, alt ajan, diğer/belirsiz köken, yok/bozuk/aşırı büyük metadata |
 | Antigravity | `transcriptPath` dosyasının ilk ya da son 64 KiB'ında `type=USER_INPUT`, `source=USER_EXPLICIT` satırı | iç içe ajan ve uyanma turu, bağlantılı/kanonik olmayan yol, yok/bozuk metadata |
 
 Antigravity'de turu açan `PreInvocation` `UserPromptSubmit` sayılır; olay kimliği
@@ -90,10 +90,12 @@ Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki ka
 - Kapsam `~/.claude/projects/<vault klasörü>/*.jsonl` dosyalarıdır (`CLAUDE_CONFIG_DIR`
   tanımlıysa onun altındaki `projects/`). Klasör adı kullanım raporundaki Claude Code
   kuralıyla türetilir; ayrıca dosyadaki ilk `cwd` bu vault olmalıdır (NFC, büyük/küçük harf
-  duyarsız). Başka bir klasördeki oturumlar yalnız `--projects-dir` ile açıkça seçilince okunur.
+  duyarsız). Başka bir klasördeki oturumlar yalnız `--projects-dir` ile açıkça seçilince okunur;
+  o durumda basılan komutlardaki `AYNI_KLASOR` yerine aynı klasör yazılır.
   Alt ajan kayıtları, `isSidechain`/`isMeta` kayıtları, araç sonuçları, `system-reminder` ve
-  komut sarmalayıcıları ile kancanın sentetik saydığı turlar atlanır. Çalışan oturum geri
-  aktarılmaz; onu receipt ve normal iz kapsar.
+  komut sarmalayıcıları, VS Code eklentisinin mesajın önüne koyduğu açık dosya ve seçim blokları
+  (`ide_opened_file`, `ide_selection`) ile kancanın sentetik saydığı turlar atlanır. Çalışan oturum
+  geri aktarılmaz; onu receipt ve normal iz kapsar.
 - `--show` yalnız iz açıkken çalışır ve hiçbir şey saklamaz. Kullanıcı mesajı 1.500, asistan
   mesajı 700 karakterde kırpılır. Sayfa, CLI'nin bastığı girintili JSON biçiminde ve Claude
   Code'un saydığı gibi UTF-16 birimiyle ölçülür: mesajlar en çok 20.000 birim, sayfanın tamamı
@@ -117,8 +119,8 @@ Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki ka
   atlanan 1 MiB'den uzun bir satırın herhangi bir yeri (örneğin ekran görüntüsüyle aynı mesaj;
   burada kimin yazdığı ayırt edilmez, fazla dışlamak güvenli taraftır), kancanın oturum sayacı
   veya receipt hatırlatmasının `state/receipt-reminders/` altındaki `[kaydetme]` işareti. Bu son
-  işaret, iz kapalıyken geçen eski oturumları da kapsar. İstemcinin eklediği `system-reminder`
-  bloklarındaki alıntı opt-out sayılmaz.
+  işaret, iz kapalıyken geçen eski oturumları da kapsar. İstemcinin eklediği `system-reminder`,
+  `ide_opened_file` ve `ide_selection` bloklarındaki alıntı opt-out sayılmaz.
 - Yazılan veya atlanan oturumlar yalnız hash olarak `state/chat-trace-backfill.json` içinde
   tutulur; komut yeniden çalışınca bunlar atlanır. Çalışırken `chat-trace write` veya checkpoint
   `chat_trace` ile izini yazan Claude oturumu da deftere yazılmış olarak girer. Bozuk defterin
