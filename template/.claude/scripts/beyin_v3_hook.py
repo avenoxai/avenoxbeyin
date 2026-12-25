@@ -2652,7 +2652,10 @@ def main(*, grant_origin=None, gate=None):
                     coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
                                        f'check {sources} for unfinished work.\n')
             topic_session = payload.get('session_id', 'unknown')
-            dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
+            # OpenCode's plugin sends the opening and the latest turn's context only: what an earlier turn
+            # was given is no longer in the request, so nothing there counts as already delivered.
+            dedupe_enabled = args.harness != 'opencode' and (
+                (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1')
             # The coverage notice is once per session regardless of context-dedupe (#960):
             # keyed by category so parallel-session churn in N does not repeat it every turn,
             # and cleared on compaction or session end with the session ledger.

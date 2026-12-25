@@ -146,6 +146,33 @@ process.exit(0)
 """
 
 
+# A question, then a follow-up about the same note, through both plugin APIs. Prints the
+# system text of every turn's model request.
+DRIVER_FOLLOW_UP = r"""
+import { pathToFileURL } from "node:url"
+const [plugin, , directory] = process.argv.slice(1)
+const mod = await import(pathToFileURL(plugin).href)
+const prompts = ["merhaba", "klima kargo DHL", "klima kargo neden yasak"]
+const one = await mod.BeyinV3({ directory })
+const hooks = {}
+const register = async (name, callback) => { hooks[name] = callback }
+await mod.default.setup({ session: { hook: register }, tool: { hook: async () => {} },
+  event: { subscribe: async function* () {} }, location: { directory } })
+const result = { one: [], two: [] }
+for (const text of prompts) {
+  await one["chat.message"]({ sessionID: "v1" }, { parts: [{ type: "text", text }] })
+  const output = { system: [] }
+  await one["experimental.chat.system.transform"]({ sessionID: "v1" }, output)
+  result.one.push(output.system)
+  await hooks.prompt({ sessionID: "v2", prompt: { text } })
+  const event = { sessionID: "v2", system: [] }
+  await hooks.context(event)
+  result.two.push(event.system.map((part) => part.text))
+}
+console.log(JSON.stringify(result))
+"""
+
+
 def load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -293,6 +320,22 @@ class OpenCodeHarnessTest(unittest.TestCase):
                          'The session directory names the project, not the service directory')
         for event in done:
             self.assertNotIn('prompt', event, 'Hook metadata must never persist transcript text')
+
+    @unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
+    def test_a_follow_up_gets_the_note_again_with_context_dedupe_on(self):
+        # The plugin replaces the previous turn's text, so that note is no longer in the request.
+        patient_install(self.vault)
+        saved = self.cli('receipt', '--harness', 'opencode', '--event-id', 'zebra-makbuz', '--summary',
+                         'Zebra işi bitti.', '--ref', 'notes/klima.md')
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        self.assertEqual(self.cli('preferences', '--context-dedupe', 'on').returncode, 0)
+        for api, turns in self.drive(driver=DRIVER_FOLLOW_UP).items():
+            with self.subTest(api=api):
+                self.assertEqual([len(parts) for parts in turns], [1, 2, 2])
+                self.assertEqual({parts[0] for parts in turns}, {turns[0][0]}, 'The opening stays')
+                for parts in turns[1:]:
+                    self.assertIn('Klima kargo DHL yasak listesinde.', parts[1])
+                    self.assertIn('Zebra işi bitti.', parts[1], 'The receipt went away with the earlier turn too')
 
     @unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
     def test_plugin_fails_open(self):
