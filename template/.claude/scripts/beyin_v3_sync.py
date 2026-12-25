@@ -28,7 +28,7 @@ from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_for
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
-from beyin_v3_hygiene import read_head, sensitive_excluded, sensitive_source
+from beyin_v3_hygiene import _nfc, read_head, sensitive_excluded, sensitive_source
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
@@ -300,6 +300,7 @@ COMMA_LIST_KEYS = ('tags', 'aliases')
 # A property name starts with a letter. `\w` does not match the combining marks of a decomposed
 # (NFD) `görev`, as text pasted from a macOS file name or a PDF holds it.
 _KEY = r'[^\W\d][\w\u0300-\u036f-]*'
+_MARK = re.compile(r'[\u0300-\u036f]')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
 _SPACED_PROPERTY = re.compile(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
@@ -354,6 +355,12 @@ def _says_private(name, value):
                or _ACCESS_NAME.search(name) and word in _NO for word in words)
 
 
+def _applied_gate(key):
+    """Whether sync itself applies a top-level key of this name, so its value needs no second reading."""
+    return not _MARK.search(key) and _privacy_name(key) in ('visibility', 'trust', 'trusted', 'remoteallowed',
+                                                            'private', 'gizli', 'untrusted')
+
+
 def _mapping_value(sub_key, value):
     """One `key: value` line of a single-level nested mapping."""
     parsed = _parse_yaml_value(value)
@@ -394,7 +401,7 @@ def _json_nested_gate_key(metadata):
 def _repeated_field(lines, header_lines, again, key):
     """The refusal of a field written twice. Neither value may win silently: one `visibility` could
     hide the note and the other show it. Line numbers only, so the reason carries nothing of the note."""
-    first = next(i for i, line in enumerate(header_lines) if line.startswith(key + ':'))
+    first = next(i for i, line in enumerate(header_lines) if _nfc(line).startswith(_nfc(key) + ':'))
     offset = 1 + next(i for i, line in enumerate(lines) if i and line.strip())  # blank lines were stripped
     return ValueError(f'unsupported YAML metadata: line {again + offset} repeats the field of line {first + offset}; '
                       'keep the right one')
@@ -435,7 +442,7 @@ def _parse_frontmatter(text):
             raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
         normalized, warnings, conflict = _normalized_privacy(metadata, top_pairs)
         return normalized, body, warnings, conflict
-    metadata = {}
+    metadata, seen, decomposed = {}, set(), False
     header_lines = header.splitlines()
     index = 0
     while index < len(header_lines):
@@ -448,9 +455,11 @@ def _parse_frontmatter(text):
         match = re.fullmatch(r'(%s):[ \t]*(.*)' % _KEY, line) or _spaced_property(line)
         if not match:
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-        if match[1] in metadata:
+        if _nfc(match[1]) in seen:
             raise _repeated_field(lines, header_lines, index - 1, match[1])
         key, value = match.groups()
+        seen.add(_nfc(key))
+        decomposed = decomposed or _MARK.search(key)
         if not value.strip():
             # Obsidian writes empty properties as `key:` and lists as indented `- item` blocks.
             # Single-level nested mapping (e.g. Claude Code auto-memory `metadata:`) writes indented `key: val` lines.
@@ -490,6 +499,9 @@ def _parse_frontmatter(text):
             if mode == 'list':
                 metadata[key] = items
             elif mode == 'mapping':
+                if len({_nfc(name) for name in mapping}) < len(mapping):
+                    raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+                decomposed = decomposed or any(map(_MARK.search, mapping))
                 metadata[key] = mapping
             else:
                 metadata[key] = None
@@ -503,9 +515,9 @@ def _parse_frontmatter(text):
             if len(items) > 1:
                 parsed = items
         metadata[key] = parsed
-    # A name with a space or a decomposed letter was refused before it was read at all: what says
-    # "private" must not open now.
-    if any((' ' in key or key != unicodedata.normalize('NFC', key)) and _says_private(key, value)
+    # A header with a decomposed letter in any name, nested ones included, was refused before it was read
+    # at all, and so was a name with a space: what says "private" must not open now.
+    if any((' ' in key or decomposed and (isinstance(value, dict) or not _applied_gate(key))) and _says_private(key, value)
            for key, value in metadata.items()):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     normalized, warnings, conflict = _normalized_privacy(metadata)
