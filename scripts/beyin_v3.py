@@ -4417,7 +4417,8 @@ def main(argv=None, return_result=False, outside_check=True):
         elif skill_plan:
             _ensure_scripts_path()
             import beyin_v3_imports as imports
-            result = imports.review(args.source, name=args.name, vault=vault, replace=args.replace)
+            result = imports.review(args.source, name=args.name, vault=vault,
+                                    replace=load_skills().check_replace if args.replace else None)
         elif args.command == "skill-import":
             # The import mirrors every skill across the roots, the user's own too: not while that part is off.
             if skill_mirror_stopped(vault) == 'off':

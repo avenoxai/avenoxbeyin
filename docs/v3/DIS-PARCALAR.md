@@ -58,6 +58,7 @@ Bulgu kodları:
 | `missing_skill_md` | Kökte `SKILL.md` yok; içe aktarma reddeder |
 | `invalid_name` | Ad içe aktarmanın kabul etmediği biçimde ya da tek ad için 255 baytı (Windows'ta 255 karakteri) aşıyor; içe aktarma reddeder |
 | `name_taken` | Skill köklerinden birinde aynı adlı bir öğe var (skill, dosya ya da kırık sembolik bağ); içe aktarma reddeder. `--replace` ile yazılmaz |
+| `not_replaceable` | `--replace` bu ad için çalışmaz: kurulu değil, Beyin'in kendi skill'i ya da kurulu kopyalar eksik veya farklı; içe aktarma reddeder |
 | `skill_root` | Kasadaki bir skill kökü ya da onu taşıyan klasör (`.agents` gibi) klasör değil, okunamıyor ya da kasa dışına çıkıyor; içe aktarma reddeder |
 | `frontmatter` | `SKILL.md` başlığı yok ya da `name` ve `description` alanları eksik |
 | `frontmatter_capability` | `SKILL.md` başlığında `hooks` ya da `allowed-tools` anahtarı ya da incelemenin anahtar olarak okuyamadığı bir üst düzey satır (`? hooks`, `"h\x6foks"` gibi) var; değeri gösterilmez. Sıradan bir skill'de de çıkabilir; ne istediğini içe aktarmadan önce başlıktan oku |
@@ -90,10 +91,11 @@ python3 beyin.py skill-import --source "/tam/yol/yeni-klasor" --replace
 ```
 
 - Yalnız klasörle aynı adlı skill değişir. Kurarken başka ad verdiysen aynı `--name ad` seçeneğini ekle.
-- Eski klasör silinmez, `.skill-backups/` altına taşınır. Komut tam yolunu yazar. Skill'in içinde değiştirdiğin
-  ya da eklediğin bir dosya varsa oradan geri al.
-- Geri dönmek için eski klasörü aynı komutla ver.
-- Kopyalar birbirinden farklıysa hiçbir şey değişmez. Komut önce `skill-sync` çalıştırmanı ister.
+- Eski klasör silinmez, `.skill-backups/` altına taşınır. Komut kasa içindeki yerini yazar. Skill'in içinde değiştirdiğin
+  ya da eklediğin bir dosya (örneğin `web-kopru` ayarı `kopru-config.json`) varsa oradan geri al.
+- Geri dönmek için komutun yazdığı eski klasörü ve skill'in adını ver:
+  `python3 beyin.py skill-import --source ".agents/.skill-backups/.v3-backup-ad-..." --name ad --replace`
+- Kopyalar eksik ya da birbirinden farklıysa hiçbir şey değişmez. Komut önce `skill-sync` çalıştırmanı ister.
 - [Rüya](../../extras/ruya/README.md) ve [Hivemind](../../extras/hivemind/README.md) klasör dışında da parça kurar.
   Onlarda paketin kendi güncelleme adımlarını izle.
 

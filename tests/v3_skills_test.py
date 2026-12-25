@@ -210,6 +210,17 @@ class SkillsTest(unittest.TestCase):
         shipped=self.write(".agents","beyin","ürün")
         with self.assertRaisesRegex(ValueError,"beyin.py update"):m.import_skill(self.vault,self.state,source,name="beyin",replace=True)
         self.assertEqual((shipped.read_text(encoding="utf-8"),self.backups()),("ürün",[]))
+    def test_replace_refuses_a_missing_copy_until_a_way_out_that_works(self):
+        m=module();source=Path(self.tmp.name)/"ornek";source.mkdir();(source/"SKILL.md").write_text("iki")
+        self.write(".claude","ornek","bir")  # only one side has it: a sync brings the others
+        with self.assertRaisesRegex(ValueError,"skill-sync"):m.import_skill(self.vault,self.state,source,mode="copy",replace=True)
+        m.sync_skills(self.vault,self.state,mode="copy")
+        shutil.move(str(self.vault/".claude/skills/ornek"),str(Path(self.tmp.name)/"alinan"))
+        with self.assertRaisesRegex(ValueError,"eksik"):m.import_skill(self.vault,self.state,source,mode="copy",replace=True)
+        self.assertEqual((self.vault/".agents/skills/ornek/SKILL.md").read_text(),"bir")
+        for side in (".agents",".kiro"):shutil.move(str(self.vault/side/"skills/ornek"),str(Path(self.tmp.name)/("alinan"+side)))
+        self.assertEqual(m.import_skill(self.vault,self.state,source,mode="copy")["conflicts"],[])
+        with self.assertRaisesRegex(ValueError,"adı ornek"):m.import_skill(self.vault,self.state,source,name="ORNEK",mode="copy",replace=True)
     def test_import_skill_after_full_removal_without_intermediate_sync_succeeds(self):
         m = module()
         src1 = Path(self.tmp.name) / "src-v1"

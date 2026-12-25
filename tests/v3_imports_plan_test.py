@@ -626,12 +626,18 @@ class ReadOnlyAndInstalledTest(Base):
         (newer / 'SKILL.md').write_text('---\nname: gorsel-tasarim\ndescription: yeni\n---\n', encoding='utf-8')
         plan = json.loads(beyin('--json', 'skill-import', '--source', newer, '--replace', '--plan'))
         self.assertEqual((plan['importable'], plan['id']['taken']), (True, True))
+        for name in ('beyin', 'kurulu-degil'):  # the plan refuses what the command refuses
+            plan = json.loads(beyin('--json', 'skill-import', '--source', newer, '--name', name, '--replace', '--plan'))
+            self.assertEqual((plan['importable'], plan['findings'][0]['code']), (False, 'not_replaceable'))
         old = tree(vault / '.agents/skills/gorsel-tasarim')
         text = beyin('--human', 'skill-import', '--source', newer, '--replace')
         self.assertIn('Üzerine yazıldı: .agents/skills/gorsel-tasarim (yeni içerik: ' + str(newer) + '). Eski hali: ', text)
         backup = re.search(r'Eski hali: (\.agents/\.skill-backups/\S+)', text)[1]
         self.assertEqual(tree(vault / backup), old)
         self.assertIn('description: yeni', (vault / '.claude/skills/gorsel-tasarim/SKILL.md').read_text(encoding='utf-8'))
+        # The way back of docs/v3/DIS-PARCALAR.md: the printed folder and the name of the skill.
+        beyin('skill-import', '--source', backup, '--name', 'gorsel-tasarim', '--replace')
+        self.assertEqual(tree(vault / '.agents/skills/gorsel-tasarim'), old)
 
 
 if __name__ == '__main__':

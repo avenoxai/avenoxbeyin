@@ -366,12 +366,24 @@ def _replaceable(roots, name, vault):
     from beyin_v3_parts import SKILLS
     if name.casefold() in SKILLS:
         raise ValueError("Bu skill Beyin'in parçası; onu beyin.py update günceller.")
-    if name not in [p.name for p in roots[0].iterdir()]:  # as written on disk, also where letter case is ignored
-        raise ValueError('Bu adla kurulu bir skill yok. İlk kurulum için --replace yazmayın.')
-    found=[root/name for root in roots if _entry_identity(root/name) is not None]
-    if not all(_inside(p,vault) for p in found) or len(hashes:={_tree(p,vault) for p in found})!=1:
-        raise ValueError('Kurulu kopyalar birbirinden farklı; hiçbir şey değişmedi. Önce beyin.py skill-sync çalıştırın.')
+    listed=[{p.name for p in root.iterdir()} for root in roots]  # as written on disk, also where letter case is ignored
+    if not any(name in names for names in listed):
+        near=sorted(n for n in set().union(*listed) if n.casefold()==name.casefold())
+        raise ValueError('Bu adla kurulu bir skill yok. '+('Kurulu olanın adı '+near[0]+'; onu --name ile yazın.' if near
+                         else 'İlk kurulum için --replace yazmayın.'))
+    found=[root/name for root,names in zip(roots,listed) if name in names]
+    if (any(name not in names for names in listed[:2]) or not all(_inside(p,vault) for p in found)
+            or len(hashes:={_tree(p,vault) for p in found})!=1):
+        raise ValueError('Kurulu kopyalar eksik ya da birbirinden farklı; hiçbir şey değişmedi. Önce beyin.py skill-sync '
+                         "çalıştırın. O da çakışma bildirirse skill'in .agents, .claude ve .kiro altındaki klasörlerini "
+                         'kasanın dışına taşıyın, sonra --replace yazmadan kurun.')
     return hashes.pop()
+
+
+def check_replace(vault, name):
+    """Raise what `skill-import --replace` would refuse about the installed skill. Reads only."""
+    vault=Path(vault).resolve()
+    _replaceable([vault/side/'skills' for side in ('.agents','.claude','.kiro')],name,vault)
 
 
 def sync_skills(vault, state, mode=None):
