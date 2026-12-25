@@ -683,9 +683,10 @@ def _parse_header(text):
         raise ValueError('unterminated frontmatter')
     if not lines[end].startswith('---'):
         # To Obsidian an indented one is text of the field above: a `visibility: private` below it must count.
-        real = next((i for i in range(end + 1, len(lines)) if lines[i].rstrip() == '---'), None)
-        if real and header_hides(''.join(line for i, line in enumerate(lines[:real + 1])
-                                         if i in (0, real) or line.strip() != '---')):
+        # So when nothing but more header stands between it and a real one, it does not end the header.
+        real = next((i for i in range(end + 1, len(lines)) if lines[i].rstrip() == '---'), end)
+        between = [line for line in lines[end + 1:real] if line.strip() and line[0] not in ' \t\xa0#-']
+        if between and all(re.match(r'[^:]+:(?:\s|$)', line) for line in between):
             raise ValueError(f'unsupported YAML metadata: line {end + 1}; write the closing --- at the start of its line')
     header = ''.join(lines[1:end]).strip()
     body = ''.join(lines[end + 1:])
