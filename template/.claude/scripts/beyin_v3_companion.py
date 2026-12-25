@@ -740,7 +740,8 @@ def _withheld_sources(vault, state, sources):
             from contextlib import closing
             try:
                 from beyin_v3_projections import _hidden_ref_sources
-                with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+                from beyin_v3_files import sqlite_uri
+                with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)) as db:
                     withheld |= _hidden_ref_sources(db, sources, vault)
             except Exception:
                 return set(sources)
@@ -1497,7 +1498,7 @@ def scope_key(value):
 
 # The rules template shows the tag in backticks, and people copied it so: right at the start it is the tag.
 # A checkbox, a pin and the marks of bold text may stand before it.
-OPENING_TAG = re.compile(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
+OPENING_TAG = _pattern(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
 
 
 def _masked_item(item):

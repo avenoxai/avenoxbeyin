@@ -81,7 +81,8 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
             yield None
             return
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
-    uri = path.resolve().as_uri() + ('?mode=rw' if write else '?mode=ro')
+    from beyin_v3_files import sqlite_uri
+    uri = sqlite_uri(path.resolve(), 'rw' if write else 'ro')
     with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
         if not write:
             db.execute('PRAGMA query_only=ON')

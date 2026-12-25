@@ -1488,7 +1488,7 @@ _CASE_AFTER_POSSESSIVE = _pattern(
 # The genitive of a four-letter vowel root is one letter short of the "nin" floor: kiranın -> "kiran",
 # beside kira. Folded it also reads as a consonant stem (balonun, balon+un), so the passage search
 # tries the root only where more passages use it than the inflected stem (as _query_roots does).
-_GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
+_GENITIVE_ON_FOUR = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
 # Here the root itself ends in n (gold, not six; novel, not Rome), however often the vault writes the other.
 _ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin insan zaman roman koyun neden düzen "
                          "duzen kalan gelen bayan aslan yılan yilan yasin selin baran turan").split())
@@ -1512,7 +1512,7 @@ def _case_roots(query):
 
 # A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
 # adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
-_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+_ROOT_IN_S = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
 
 
 # Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
@@ -1537,7 +1537,7 @@ def _s_roots(query):
 # A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
 # where the text spells the whole number.
 # A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
-_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+_PLAIN_NUMBER = _pattern("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
 
 
 def _grouped_numbers(query):
@@ -1961,10 +1961,11 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+_CASE_ENDING = r"['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
+_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _CASE_ENDING)
 
 
-_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+_LONG_NAME_CASE = _pattern(r"(?<=[a-z0-9]{3})" + _CASE_ENDING)  # not A'la, Ta'un
 
 
 def drop_name_endings(folded):
@@ -2570,7 +2571,8 @@ class MemoryStore:
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
         if self.read_only:
-            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+            from beyin_v3_files import sqlite_uri
+            db = sqlite3.connect(sqlite_uri(self.database.resolve()), uri=True, timeout=timeout)
             db.execute("PRAGMA query_only=ON")
         else:
             db = sqlite3.connect(self.database, timeout=timeout)

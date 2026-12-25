@@ -33,6 +33,13 @@ import time
 WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)  # seconds between the attempts; under one second in all
 
 
+def sqlite_uri(path, mode='ro'):
+    """The address of an absolute path for sqlite3.connect(uri=True). Path.as_uri loads an address parser for
+    this in every hook process, from Python 3.14 on the whole HTTP client. SQLite needs only these three quoted."""
+    text = path.as_posix().replace('%', '%25').replace('?', '%3f').replace('#', '%23')
+    return 'file://' + '/' * (not text.startswith('/')) + text + '?mode=' + mode
+
+
 def _read_only(path):
     """True only for a file that carries the Windows read-only attribute.
 

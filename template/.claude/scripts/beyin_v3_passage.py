@@ -36,7 +36,7 @@ import unicodedata
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
     _name_candidates, _name_match_score, _query_compounds, _query_roots, _short_root, _status_allowed,
-    _strict_terms, _tokens, pack_context, pack_widened,
+    _pattern, _strict_terms, _tokens, pack_context, pack_widened,
 )
 import beyin_v3_passage_store as index_store
 
@@ -203,8 +203,8 @@ def _passage_tokens(text):
 
 
 _SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))
-_URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
-_DOTTED_RUN = re.compile(r"[\w.-]+")
+_URL_USERINFO = _pattern(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
+_DOTTED_RUN = _pattern(r"[\w.-]+")
 
 
 def _dotted_text(text):
@@ -282,7 +282,7 @@ def dotted_record_scores(query, ranked):
 
 
 # watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
-_URL_PAGE_ID = re.compile(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
+_URL_PAGE_ID = _pattern(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
 
 
 def _clean_query_urls(query):
@@ -353,7 +353,7 @@ def _query_terms(query, ignored):
     return terms, compounds
 
 
-_MARKS = re.compile("[çğıöşü]")
+_MARKS = _pattern("[çğıöşü]")
 _UNMARKED = str.maketrans("ıâîû", "iaiu")
 
 
@@ -468,12 +468,12 @@ class IndexPending(RuntimeError):
 # Only the opening "#" run is a pattern; the title and its optional closing "#" sequence are
 # trimmed in _heading. One pattern for both let a heading line with a long run of spaces or
 # tabs backtrack quadratically (about 10 s for 40,000 spaces), inside a hook turn.
-_HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
+_HEADING = _pattern(r" {0,3}(#{1,6})(?=[ \t]|$)")
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
 # It may stand after the marker of a list item: "- ```sh".
-_FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})")
-_QUOTE = re.compile(r"(?:[ \t]*>)+ ?")
-_SENTENCE = re.compile(r"[.!?…][\"')\]]*\s+")
+_FENCE = _pattern(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})")
+_QUOTE = _pattern(r"(?:[ \t]*>)+ ?")
+_SENTENCE = _pattern(r"[.!?…][\"')\]]*\s+")
 
 
 def _heading(bare):

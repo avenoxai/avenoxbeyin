@@ -284,9 +284,9 @@ def _parse_yaml_value(value):
             return _plain_scalar(value)
 
 
-_LINKS = re.compile(_LINK + r'(?:[ \t]*,[ \t]*' + _LINK + ')*')
+_LINKS = _pattern(_LINK + r'(?:[ \t]*,[ \t]*' + _LINK + ')*')
 _TITLE_KEYS = frozenset(('title', 'baslik', 'name', 'isim', 'ad'))
-_BLOCK_START = re.compile(r'[|>][-+]?')
+_BLOCK_START = _pattern(r'[|>][-+]?')
 
 
 def _tag_words(value):
@@ -356,7 +356,7 @@ COMMA_LIST_KEYS = ('tags', 'aliases')
 # A property name starts with a letter. `\w` does not match the combining marks of a decomposed
 # (NFD) `görev`, as text pasted from a macOS file name or a PDF holds it.
 _KEY = r'[^\W\d][\w\u0300-\u036f-]*'
-_MARK = re.compile(r'[\u0300-\u036f]')
+_MARK = _pattern(r'[\u0300-\u036f]')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
 _SPACED_PROPERTY = _pattern(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
@@ -601,7 +601,7 @@ def _normalized_privacy(metadata, pairs=None):
     return normalized, warnings + trust_warnings, conflict
 
 
-_VISIBILITY_LINE = re.compile(r'^[ \t]*(?:[-*+>][ \t]+)?[*_"\']*([vV]\w{7,11})[*_"\']*[ \t]*:[ \t*_"\']*(\w+)', re.M)
+_VISIBILITY_LINE = _pattern(r'^[ \t]*(?:[-*+>][ \t]+)?[*_"\']*([vV]\w{7,11})[*_"\']*[ \t]*:[ \t*_"\']*(\w+)', re.M)
 
 
 def _hides(line):
@@ -1153,7 +1153,7 @@ def _has_conflict_markers(text):
 
 
 # [[target]] up to its |alias, and [text](target) without a URL scheme.
-_NOTE_LINK_TARGET = re.compile(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')
+_NOTE_LINK_TARGET = _pattern(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')
 
 
 def _without_link_targets(summary):

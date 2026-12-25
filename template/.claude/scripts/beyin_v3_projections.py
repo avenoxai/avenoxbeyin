@@ -10,7 +10,6 @@ import re
 import sqlite3
 import stat
 import time
-import tempfile
 import unicodedata
 import math
 
@@ -1468,6 +1467,7 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
     archive_dir.mkdir(parents=True, exist_ok=True)
     engine._path((archive_dir / 'probe.md').relative_to(engine.root).as_posix())
     stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+    import tempfile
     fd, filename = tempfile.mkstemp(prefix=path.stem + '-' + stamp + '-', suffix=path.suffix, dir=archive_dir)
     with os.fdopen(fd, 'wb') as out:
         out.write(raw)
