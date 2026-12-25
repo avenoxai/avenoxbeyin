@@ -454,7 +454,7 @@ def _read_ledger(state):
     path = Path(state) / LEDGER
     try:
         _unlinked(path)
-        with path.open(encoding='utf-8') as handle:
+        with path.open(encoding='utf-8-sig') as handle:
             raw = handle.read(MAX_LEDGER_BYTES + 1)
     except FileNotFoundError:
         return {}
