@@ -87,9 +87,11 @@ export default function (pi) {
   }
   const state = runtimeState()
   if (!state) return
-  let pinned = ""
-  let firstPromptSeen = false
-  let compactedSession = null
+  const sessions = new Map()
+  const sessionState = (id) => {
+    if (!sessions.has(id)) sessions.set(id, { pinned: "", firstPromptSeen: false, compacted: false })
+    return sessions.get(id)
+  }
 
   function scope(ctx) {
     if (getFlag("beyin-no-memory") === true) return null
@@ -160,19 +162,27 @@ export default function (pi) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
-    firstPromptSeen = false
-    compactedSession = null
-    pinned = context(await send("SessionStart", ctx))
+    const id = sessionOf(ctx)
+    const entry = id ? sessionState(id) : null
+    if (entry) {
+      entry.firstPromptSeen = false
+      entry.compacted = false
+      entry.pinned = ""
+    }
+    const text = context(await send("SessionStart", ctx))
+    if (entry && sessions.get(id) === entry) entry.pinned = text
   })
 
   pi.on("before_agent_start", async (event, ctx) => {
     // Custom-message runs are not user prompts and must not start retrieval.
-    if (event.messageType !== "user" || !scope(ctx) || !sessionOf(ctx)) return
+    const id = sessionOf(ctx)
+    if (event.messageType !== "user" || !scope(ctx) || !id) return
+    const entry = sessionState(id)
     let text = context(await send("UserPromptSubmit", ctx, { prompt: event.prompt }))
-    if (!firstPromptSeen) {
-      firstPromptSeen = true
-      if (pinned && pinned !== text) text = pinned + (text ? "\n\n" + text : "")
-      pinned = ""
+    if (!entry.firstPromptSeen) {
+      entry.firstPromptSeen = true
+      if (entry.pinned && entry.pinned !== text) text = entry.pinned + (text ? "\n\n" + text : "")
+      entry.pinned = ""
     }
     if (text) return { message: { customType: "beyin-v3-context", content: text, display: false } }
   })
@@ -201,13 +211,17 @@ export default function (pi) {
 
   pi.on("session_compact", (_event, ctx) => {
     const target = scope(ctx)
-    compactedSession = target && !target.external && existsSync(join(state, "session-goal.enabled")) ? sessionOf(ctx) : null
+    const id = sessionOf(ctx)
+    if (!id) return
+    const entry = sessionState(id)
+    entry.compacted = Boolean(target && !target.external && existsSync(join(state, "session-goal.enabled")))
   })
 
   pi.on("context", async (event, ctx) => {
-    const session = sessionOf(ctx)
-    if (!compactedSession || compactedSession !== session) return
-    compactedSession = null
+    const id = sessionOf(ctx)
+    const entry = id ? sessions.get(id) : undefined
+    if (!entry || !entry.compacted) return
+    entry.compacted = false
     const target = scope(ctx)
     if (!target || target.external || !Array.isArray(event.messages)) return
     const text = context(await send("SessionStart", ctx, { source: "compact", goal_replay_only: true }))
@@ -216,8 +230,9 @@ export default function (pi) {
   })
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    const id = sessionOf(ctx)
     await send("SessionEnd", ctx)
-    pinned = ""
+    if (id) sessions.delete(id)
   })
 }
 '''
