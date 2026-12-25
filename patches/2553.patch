@@ -1,0 +1,92 @@
+Problem: #2553 (and more rarely #2529) shows passwords the earlier release masked: a decoded %20 or %2C cuts the value when the label itself is escaped (https:\/\/, api\_key, a Mac "s" with a separate cedilla).
+Fix: the text is read as written first, as before; only then the new decoding looks at what is left. IMPORTANT: apply before the release.
+Untested: Windows and macOS. A text with such codes is read twice, so it takes about twice as long.
+
+diff --git a/template/.claude/scripts/beyin_v3_secrets.py b/template/.claude/scripts/beyin_v3_secrets.py
+index 721c82d9..b5267c6c 100644
+--- a/template/.claude/scripts/beyin_v3_secrets.py
++++ b/template/.claude/scripts/beyin_v3_secrets.py
+@@ -1064,7 +1064,7 @@ def _entity_value(match):
+     return c if c.isprintable() else None
+ 
+ 
+-def _without_format(text, positions=None):
++def _without_format(text, positions=None, coded=True):
+     """The probe text: what a reader sees, with a map back to the original.
+ 
+     Format (Cf) and other default-ignorable characters are dropped; then a Markdown
+@@ -1073,6 +1073,7 @@ def _without_format(text, positions=None):
+     a space), and a decomposed Turkish letter is composed. positions receives the original
+     index of every probe character (a decoded reference maps to its '&', a composed letter to
+     its base letter) only when the probe differs from text. Linear in the text length.
++    coded=False leaves \\uXXXX, %XX and \\xNN as written.
+     """
+     if text.isascii():
+         if '\\' not in text and '&#' not in text and '%' not in text:
+@@ -1089,7 +1090,7 @@ def _without_format(text, positions=None):
+             value = (_entity_value(match)
+                      if match[1] is not None or match[2] is not None or match[3] is not None
+                      else '')
+-            if value is None:
++            if value is None or (match[3] is not None and not coded):
+                 continue
+             start = match.start()
+             parts.append(visible[end:start])
+@@ -1102,7 +1103,8 @@ def _without_format(text, positions=None):
+             parts.append(visible[end:])
+             mapped.extend(index[end:])
+             visible, index = ''.join(parts), mapped
+-    visible, index = _decode_percent_or_hex(visible, index)
++    if coded:
++        visible, index = _decode_percent_or_hex(visible, index)
+     marks = [match.end() - 1 for match in _DECOMPOSED.finditer(visible)]
+     if marks:
+         mapped, end = [], 0
+@@ -1119,6 +1121,7 @@ def _without_format(text, positions=None):
+ 
+ 
+ _PERCENT_OR_HEX_ESCAPE = re.compile(r"(?:%|\\{1,2}x)([0-9A-Fa-f]{2})")
++_CODED = re.compile(r"(?:%|\\x)[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}")
+ 
+ 
+ def _decode_percent_or_hex(visible, index):
+@@ -1483,12 +1486,21 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
+ 
+ 
+ def redact(text, state, *, preserve_status=False, late=True):
++    """Mask secrets. A decoded %20 or \\u002c can cut a value in two, so the text is read as written first."""
++    result, count = _redact_probe(text, state, preserve_status, late, coded=False)
++    if _CODED.search(result):
++        result, more = _redact_probe(result, state, preserve_status, late, coded=True)
++        count += more
++    return result, count
++
++
++def _redact_probe(text, state, preserve_status, late, coded):
+     # late=False leaves out the two rules of 3.34.0 that run last on what the others left (_redact_secrets).
+     if not isinstance(text, str):
+         raise ValueError('secret filter input must be text')
+     preserve_status = preserve_status and ': ' in text and '.' in text
+     normalized_positions = []
+-    probe = _without_format(text, normalized_positions)
++    probe = _without_format(text, normalized_positions, coded)
+     prepared = probe, normalized_positions
+     early_curl = []
+     # Find curl credentials before another mask can consume an argument's quote.
+diff --git a/tests/v3_secrets_percent_hex_escape_test.py b/tests/v3_secrets_percent_hex_escape_test.py
+index 3ff3067e..29579f87 100644
+--- a/tests/v3_secrets_percent_hex_escape_test.py
++++ b/tests/v3_secrets_percent_hex_escape_test.py
+@@ -73,6 +73,12 @@ class SecretsPercentHexEscapeTest(unittest.TestCase):
+                 self.assertEqual(count, 0)
+                 self.assertEqual(out, text)
+ 
++    def test_a_coded_blank_in_the_value_does_not_uncover_it(self):
++        for text in ('{"url":"https:\\/\\/ali:Zeytin%2099Agac@db.test\\/x"}', 's\u0327ifre: Zeytin%2C99Agaci',
++                     '{"api\\_key": "Gizli%2099Parola"}', '{"api\\_key": "Gizli\\u002099Parola"}'):
++            with self.subTest(text=text):
++                self._assert_redacted(text, '99')
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
