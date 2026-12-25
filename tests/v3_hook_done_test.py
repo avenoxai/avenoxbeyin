@@ -68,6 +68,28 @@ class HookDoneLedgerTest(unittest.TestCase):
         self.assertEqual(row, (key, "claude", "SessionStart"))
         self.assertNotIn("private-session", str(row))
 
+    def test_a_new_ledger_stores_the_key_once_and_an_old_one_keeps_working(self):
+        key, _ = self.marker("first")
+        self.assertEqual(ledger.prune(self.store), 1)
+        with closing(sqlite3.connect(self.store.database)) as db:
+            # The automatic index would hold every 64 character key a second time.
+            self.assertEqual(db.execute("PRAGMA index_list(hook_done_ledger)").fetchall()[0][3], "pk")
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute("SELECT rowid FROM hook_done_ledger")
+        self.assertTrue(ledger.acknowledged(self.state, key))
+
+        old = runtime.MemoryStore(self.root / "old-state", self.vault)
+        self.addCleanup(old.close)
+        with closing(sqlite3.connect(old.database)) as db, db:
+            db.execute("CREATE TABLE hook_done_ledger (key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL)")
+            db.execute("INSERT INTO hook_done_ledger VALUES(?,'claude','Stop')", ("a" * 64,))
+        self.done = self.root / "old-state" / "hook-done"
+        self.done.mkdir()
+        second, _ = self.marker("second")
+        self.assertEqual(ledger.prune(old), 1)
+        self.assertTrue(ledger.acknowledged(self.root / "old-state", "a" * 64))
+        self.assertTrue(ledger.acknowledged(self.root / "old-state", second))
+
     def test_recent_files_remain_and_empty_scan_is_throttled(self):
         key, recent = self.marker("recent", old=False)
         self.assertEqual(ledger.prune(self.store), 0)

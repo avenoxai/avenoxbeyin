@@ -19,8 +19,9 @@ CHECK_INTERVAL_SECONDS = 86400
 BATCH_SIZE = 256
 MAX_EVENT_BYTES = 65536
 _KEY_RE = re.compile(r"[a-f0-9]{64}\.json\Z")
+# WITHOUT ROWID: the digest is most of a row and is stored once, not again in an index. An older table stays.
 _CREATE = ("CREATE TABLE IF NOT EXISTS hook_done_ledger ("
-           "key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL)")
+           "key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL) WITHOUT ROWID")
 
 
 def recover_index(state):
