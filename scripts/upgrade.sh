@@ -163,13 +163,17 @@ for rel in sys.argv[2:]:
         current = os.path.join(current, part)
         shown = "/".join(parts[:index + 1])
         try:
-            mode = os.lstat(current).st_mode
+            info = os.lstat(current)
+            mode = info.st_mode
         except FileNotFoundError:
             break
         except OSError as exc:
             problem = "okunamadı (%s)" % exc.__class__.__name__
         else:
-            if stat.S_ISLNK(mode):
+            if (stat.S_ISLNK(mode)
+                    or getattr(info, "st_reparse_tag", 0)
+                    or (getattr(info, "st_file_attributes", 0)
+                        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))):
                 problem = "bağlantı"
             elif index < len(parts) - 1 and not stat.S_ISDIR(mode):
                 problem = "klasör olmalı"
