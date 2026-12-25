@@ -221,6 +221,25 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertEqual([ask('two', p) for p in (both, both, address, hours)],
                          [(True, True), (False, False), (False, False), (False, False)])
 
+    def test_the_other_section_comes_when_the_budget_holds_only_the_given_one(self):
+        # Other matching notes left this record room for one passage: its text was exactly the one given
+        # before, so the whole note counted as given and the second section was lost.
+        self.cli('preferences', '--context-dedupe', 'on')
+        filler = 'The rest of this section lists older entries one after another. ' * 11
+        extra = ''.join(f'\n\n## Extra {n}\n\n{filler * 2}' for n in range(6))
+        self.note_a_path.write_text(
+            '# Depot guide\n\n## Depot address\n\nThe depot address is Harbour Street, gate three. ' + filler
+            + '\n\n## Delivery hours\n\nDelivery hours run from nine to five on weekdays. ' + filler + extra, encoding='utf-8')
+        for n in range(4):
+            (self.note_a_path.parent / f'older{n}.md').write_text(
+                f'# Older {n}\n\n## Entry\n\nStreet delivery hours, entry {n}. ' + filler + extra, encoding='utf-8')
+        self.sync_engine(self.vault, self.state).sync()
+        seen = []
+        for prompt in ('depot address harbour gate', 'depot address harbour street, delivery hours weekdays'):
+            context = self.invoke('UserPromptSubmit', 'one', prompt).get('hookSpecificOutput', {}).get('additionalContext', '')
+            seen.append(('gate three' in context, 'nine to five' in context))
+        self.assertEqual(seen, [(True, False), (False, True)])
+
     def test_dedupe_reinjects_when_source_sha256_changes(self):
         self.cli('preferences', '--context-dedupe', 'on')
         # Turn 1: delivers Note A

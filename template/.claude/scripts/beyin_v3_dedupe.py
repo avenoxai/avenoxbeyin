@@ -244,7 +244,7 @@ def drop_delivered(state, harness, session, context, now=None):
         for r in duplicates:
             windows = delivered[r['id']]['windows']
             missing = [p for p in passages.get(r['id'], ()) if _window(p) not in windows]
-            if missing and WHOLE not in windows and _exact(r) not in windows:
+            if missing and WHOLE not in windows and (_exact(r) not in windows or not _holds(r, missing[0])):
                 unseen[r['id']] = missing[0]
         if unseen:
             context = _swapped(context, unseen)
