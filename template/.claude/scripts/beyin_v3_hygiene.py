@@ -683,6 +683,8 @@ def touch_log(state, vault, payload):
     if not rows:
         return
     log = state / 'touch-log.tsv'
+    if log.is_symlink():
+        return
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open('a', encoding='utf-8') as out:
