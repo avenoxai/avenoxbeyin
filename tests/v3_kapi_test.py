@@ -184,6 +184,7 @@ class ResolverTest(Base):
         for folder in (self.worktree(self.root / 'ağaç'), self.worktree(self.app / '.claude' / 'worktrees' / 'iki')):
             result = kapi.link(self.vault, self.state, folder / 'src', confirm=lambda text: self.fail('pencere açılmamalı'))
             self.assertEqual((result['status'], result['project']), ('already', self.app.name))
+            self.assertIn(result['root'], kapi._lines('bagla', result)[0])  # `ayir` here would end that grant
         self.assertEqual(len(kapi.read_links(self.state)), 1)
 
     def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
@@ -202,6 +203,8 @@ class ResolverTest(Base):
                 self.assertEqual(kapi.match(folder / 'src', links), (None, 'worktree'))
                 self.assertIsNone(kapi.linked_root([folder], self.vault, links))
             self.assertEqual(kapi.linked_root([self.app / 'src'], self.vault, links), links[0])
+        with self.assertRaisesRegex(kapi.KapiError, 'bu bağdan bir şey almaz'):
+            kapi.link(self.vault, self.state, folders[1], confirm=lambda text: self.fail('pencere açılmamalı'))
         result = kapi.status(self.vault, self.state, folders[0])
         self.assertIn('ayir, sonra bagla', '\n'.join(kapi._lines('durum', result)))
         # `ayir` there names no grant of that folder; in the project it does, and a new window covers both.
@@ -517,6 +520,26 @@ class LinkTest(Base):
         self.assertEqual(caught.exception.code, 'nested')
         self.assertIn('ayrı bir git deposu', str(caught.exception))
         self.assertNotIn('o projeye sayılır', str(caught.exception))
+        # A worktree of another linked repository is not called a worktree of the folder around it.
+        tree = ResolverTest.worktree(self, parent / 'ağaç')
+        kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
+        registry = self.state / kapi.REGISTRY
+        data = json.loads(registry.read_text(encoding='utf-8'))
+        for entry in data['links']:
+            entry.pop('worktrees', None)  # both grants from before 3.33.0
+        registry.write_text(json.dumps(data), encoding='utf-8')
+        with self.assertRaisesRegex(kapi.KapiError, 'ayrı bir git deposu'):
+            kapi.link(self.vault, self.state, tree, confirm=no_window)
+        # The same holds under a folder that was replaced, and the printed way out works.
+        (repo / '.git').rename(self.root / 'eski-git')
+        parent.rename(self.root / 'eski')
+        repo.mkdir(parents=True)
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(self.vault, self.state, repo, confirm=no_window)
+        self.assertIn('artık başka bir klasör var', str(caught.exception))
+        self.assertIn('ayir', str(caught.exception))
+        self.assertEqual(kapi.unlink(self.state, parent, self.vault)['status'], 'unlinked')
+        self.assertEqual(kapi.link(self.vault, self.state, repo, confirm=self.answer('yes'))['status'], 'linked')
 
     def test_links_never_nest_so_ayir_ends_what_it_names(self):
         # KR1 #2: with a linked parent and child, ayir on the child left it served by the parent.
