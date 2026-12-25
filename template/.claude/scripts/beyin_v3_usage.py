@@ -87,7 +87,10 @@ def _connect(state, *, mode="rw", timeout=0):
     uri = path.absolute().as_uri() + "?mode=" + mode
     db = closing(sqlite3.connect(uri, uri=True, timeout=timeout))
     if mode != "ro":
-        path.chmod(0o600)  # SQLite creates with the umask; an earlier 0644 file is closed here too
+        try:
+            path.chmod(0o600)  # SQLite creates with the umask; an earlier 0644 file is closed here too
+        except OSError:
+            pass  # another account's file: still writable, and the state folder is private
     return db
 
 

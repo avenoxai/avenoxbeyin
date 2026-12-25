@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from v3_package_helpers import clean_environ, inherited_env, install
 
@@ -148,6 +149,23 @@ class BackupPrivateModesTest(unittest.TestCase):
         self.assertEqual(modes(names), dict.fromkeys(names, '0o600'))
         self.run_cli('learn', '--resolve', 'discarded', '--session', session)  # replaces the whole ledger
         self.assertEqual(modes(names), dict.fromkeys(names, '0o600'))
+
+    @unittest.skipUnless(POSIX_MODES, 'POSIX file modes')
+    def test_a_refused_mode_change_does_not_stop_the_write(self):
+        self.run_cli('init')
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import beyin_v3_learning as learning
+        import beyin_v3_usage as usage
+        ledger = self.state / 'learning-state.jsonl'
+        with mock.patch('os.chmod', side_effect=PermissionError), \
+                mock.patch.object(Path, 'chmod', side_effect=PermissionError):
+            learning._atomic_append(ledger, {'id': 'a', 'session': 's', 'status': 'candidate'})
+            learning.resolve_candidates(self.state, session='s', target_status='discarded')
+            with usage._connect(self.state, mode='rwc') as db:
+                db.execute('CREATE TABLE deneme (a)')
+        self.assertIn('discarded', ledger.read_text(encoding='utf-8'))
+        self.assertTrue((self.state / usage.DATABASE).is_file())
 
     def test_gemini_md_backup_is_private(self):
         gemini = self.home / '.gemini/config/GEMINI.md'

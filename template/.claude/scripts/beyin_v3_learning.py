@@ -279,6 +279,13 @@ def _ledger_lock(state_dir: Path, timeout: float = 10.0, step: float = 0.05, *, 
         handle.close()
 
 
+def _owner_only(path):
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass  # another account's file: still writable, and the state folder is private
+
+
 def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) -> dict:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
@@ -296,7 +303,7 @@ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) 
             except FileNotFoundError:
                 pass
         with open(file_path, "a+b") as f:
-            os.chmod(file_path, 0o600)  # also closes a ledger an earlier version left at 0644
+            _owner_only(file_path)  # also closes a ledger an earlier version left at 0644
             if f.seek(0, os.SEEK_END):
                 f.seek(-1, os.SEEK_END)
                 if f.read(1) != b"\n":
@@ -853,7 +860,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
             # Same byte-preserving resolver contract as the independent #493 fix.
             temp = ledger.parent / (ledger.name + ".tmp")
             with open(temp, "w", encoding="utf-8", newline="") as out:
-                os.chmod(temp, 0o600)
+                _owner_only(temp)
                 out.writelines(records)
                 out.flush()
                 os.fsync(out.fileno())
