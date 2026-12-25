@@ -99,6 +99,22 @@ class AdvisorTest(unittest.TestCase):
         self.assertEqual([r['id'] for r in selected['citations']], ['a', 'b'])
         self.assertEqual(selected['used_chars'], shadow['used_chars'])
 
+    def test_on_delivers_the_answering_passage_of_a_long_note_like_plain_context(self):
+        # Longer than the delivery budget, with the answer at the end.
+        text = '# Board meeting\n\n' + ''.join(
+            f'## Agenda {i}\n\n' + 'Office plants were watered. ' * 30 + '\n\n' for i in range(14))
+        text += '## Storage rent\n\nIt is 42.500 TL a month from January.\n'
+        path = self.vault / 'minutes.md'
+        path.write_text(text, encoding='utf-8')
+        self.store.ingest(dict(id='minutes', text=text, source=path.name, project='quartz'))
+        plain = self.store.retrieve('storage rent', project='quartz')
+        self.assertIn('42.500 TL', plain['records'][0]['text'])
+        self.config('on')
+        result = advisor.advise_context(self.store, 'storage rent', project='quartz', transport=self.transport)
+        self.assertEqual((result['jev']['mode'], result['jev']['degraded']), ('on', False))
+        self.assertIn('42.500 TL', result['records'][0]['text'])
+        self.assertEqual(result['records'], plain['records'])
+
     def test_scope_visibility_trust_and_stale_excluded_before_send(self):
         self.record('foreign', project='elsewhere')
         self.record('private', visibility='private')

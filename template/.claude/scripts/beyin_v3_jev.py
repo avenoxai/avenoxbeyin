@@ -539,7 +539,9 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
             groups.append(sorted([r for r in remote if scores.get(r['id'], 0) >= 1.0],
                                  key=lambda r: (-scores.get(r['id'], 0), r['id'])))
         ranked = _interleave([_interleave(groups), local_only])
-        result = pack_context(ranked, limit, budget_chars, result.get('stale_count', 0))
+        # The question goes along, as in retrieve: without it a long note is clipped to its opening.
+        result = pack_context(ranked, limit, budget_chars, result.get('stale_count', 0),
+                              query=query, project=project)
     result['jev'] = advice
     return result
 
@@ -635,22 +637,29 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
         if not blocks:
             return text[:limit]
 
-        best_score = 0
+        best_score = (0, 0, 0)
         best_block = None
         for head, start, end in blocks:
             # Score only the bounded window that will actually reach the advisor.
             # Reserve up to a third for headings; long paragraphs are split above.
             head_limit = limit // 3 - 2
             head = _card_heading(head, head_limit, overlap)
-            # fill: the explicit manual path keeps its full budget, so continue past the block.
-            body = text[start:] if fill else text[start:end]
-            passage = (head + '\n\n' + body if head else body)[:limit]
-            score = overlap(passage)
+            lead = head + '\n\n' if head else ''
+            passage = (lead + text[start:end])[:limit]
+            score = (overlap(passage), 0, 0)
+            if fill:
+                # The explicit manual path keeps its full budget, so continue past the block. Rank by
+                # what the whole window holds: the words may be spread over neighbouring sections. An
+                # earlier window that only just reaches the matching section ties with that section,
+                # so the block's own words decide next, then a heading that names the question.
+                own = score[0]
+                passage = (lead + text[start:])[:limit]
+                score = (overlap(passage), own, overlap(head))
             if score > best_score:
                 best_score = score
                 best_block = passage
 
-        if best_block is not None and best_score > 0:
+        if best_block is not None:
             return best_block
     except Exception:
         pass

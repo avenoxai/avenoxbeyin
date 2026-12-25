@@ -142,7 +142,8 @@ Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin i
 
 ## Görmek ve geri almak
 
-- `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler.
+- `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler. Köprü
+  komutundaki Python kaldırıldıysa o istemciyi ayrıca söyler; `kapi kur` onu yeniden yazar.
   Bütün bağlı klasörlerin yollarıyla listesi yalnız `beyin.py durum --hepsi` ile (sana göre;
   skill bunu ajana önermez).
 - `beyin.py ayir`: bulunduğun klasörün Kapı bağını kaldırır: Beyin'in kendiliğinden gönderdiği
