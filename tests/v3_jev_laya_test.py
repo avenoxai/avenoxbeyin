@@ -528,6 +528,19 @@ class FailClosedTest(LayaCase):
         time.sleep(0.5)
         self.assertEqual(len(self.laya.hits), 1)  # no request after the deadline
 
+    def test_time_spent_before_the_first_request_counts_toward_the_deadline(self):
+        # On a busy machine the checks and the worker's start take time. The worker counted from its own
+        # start, so it still had some left when the caller had given up, and sent one more request.
+        self.config()
+        self.laya.wait = threading.Event()
+        self.addCleanup(self.laya.wait.set)
+        advice = client.evaluate(self.state, 'q', self.cards(5), timeout_cap=1,
+                                 source_guard=lambda: time.sleep(0.2) or True)
+        self.degraded(advice, 'deadline_exceeded')
+        self.laya.wait.set()
+        time.sleep(0.5)
+        self.assertEqual(len(self.laya.hits), 1)
+
 
 class CacheTest(LayaCase):
     def test_providers_never_share_cache_and_laya_hits_are_free(self):
