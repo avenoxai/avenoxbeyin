@@ -3,7 +3,7 @@ from functools import cache
 import hashlib
 import importlib.util
 import io
-from itertools import chain
+from itertools import chain, count
 import json
 import os
 from pathlib import Path
@@ -234,9 +234,27 @@ class ScratchDirectory(tempfile.TemporaryDirectory):
             return
         known.append(self.name)
 
+    def cleanup(self):
+        """Delete the folder; one that holds a repeatable installation is kept for the next one."""
+        key = _INSTALLED_IN.pop(os.path.realpath(self.name), None)
+        if key is not None and key not in _USED:
+            used = os.path.join(_STASH.name, f'used-{next(_NUMBERS)}')
+            try:
+                os.rename(self.name, used)
+            except OSError:
+                pass  # Windows: a file in it is still open, which the usual deletion below reports
+            else:
+                self._finalizer.detach()
+                _USED[key] = used
+                return
+        super().cleanup()
+
 
 _INSTALLED = {}
 _STASH = None
+_NUMBERS = count()
+_INSTALLED_IN = {}  # the installation a ScratchDirectory in use holds
+_USED = {}  # what the last finished test with this installation left of it
 
 
 def _tree(root):
@@ -294,7 +312,9 @@ def _run_installer(vault, state, args, env, cwd, bytecode, timeout):
                             for path, entry in inside.items())))
     if key in _INSTALLED:
         saved, added, result = _INSTALLED[key]
-        _copy_paths(added, saved, root)
+        used = _USED.pop(key, None)
+        _copy_paths(added if used is None else _take_back(added, saved, used, root), saved, root)
+        _INSTALLED_IN[root] = key
     else:
         result = run_python(INSTALLER, args, cwd, env, timeout=timeout)
         if result.returncode:
@@ -311,6 +331,7 @@ def _run_installer(vault, state, args, env, cwd, bytecode, timeout):
             saved = os.path.join(_STASH.name, str(len(_INSTALLED)))
             _copy_paths(added, root, saved)
             _INSTALLED[key] = saved, added, result
+            _INSTALLED_IN[root] = key
     return subprocess.CompletedProcess(result.args, result.returncode, result.stdout, result.stderr)
 
 
@@ -327,6 +348,70 @@ def _copy_paths(names, source, target):
             shutil.copy2(old, new, follow_symlinks=False)
     for old, new in reversed(folders):
         shutil.copystat(old, new)
+
+
+def _take_back(names, saved, used, root):
+    """Move what the last test left of an installation back in place; return the paths still to copy.
+
+    To create and delete the same 170 files and folders for each test costs a Windows runner more than a
+    second. Every file is compared with the saved installation (bytes, time, mode, no second name); what
+    differs is copied again and what a test added is dropped, so the next test finds what a new copy gives.
+    """
+    missing, wanted, base = [], set(names), os.path.realpath(used)
+    for top in names:
+        if os.path.dirname(top) in wanted:
+            continue  # moves with its folder
+        below = [name for name in names if name == top or name.startswith(top + os.sep)]
+        old, new = os.path.join(base, top), os.path.join(root, top)
+        try:
+            if os.path.realpath(os.path.dirname(old)) != os.path.dirname(old) or os.path.lexists(new):
+                raise OSError('a link on the way, or the place is taken')
+            left = _entries(base, top)
+            right = {name for name in below if name in left and left[name] == _saved_entry(os.path.join(saved, name))}
+            for name in sorted(left.keys() - right):
+                path = os.path.join(base, name)
+                if os.path.isdir(path) and left[name] is not None:
+                    shutil.rmtree(path)
+                elif os.path.lexists(path):
+                    os.unlink(path)
+            _copy_paths([name for name in below if not os.path.lexists(os.path.join(base, name))], saved, base)
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.rename(old, new)
+            for name in reversed(below):
+                if os.path.isdir(os.path.join(saved, name)):
+                    shutil.copystat(os.path.join(saved, name), os.path.join(root, name))
+        except OSError:
+            missing += below
+    shutil.rmtree(used, ignore_errors=True)
+    return sorted(missing)
+
+
+def _entries(base, top):
+    """_entry of top and of every path below it, by the path relative to base; never through a link."""
+    found, names = {}, [top] if os.path.lexists(os.path.join(base, top)) else []
+    while names:
+        name = names.pop()
+        found[name] = entry = _entry(os.path.join(base, name))
+        if isinstance(entry, int):
+            names += (os.path.join(name, child) for child in os.listdir(os.path.join(base, name)))
+    return found
+
+
+def _entry(path):
+    """What a copy of this path has to match: a folder's mode, all of a file, None for any kind of link."""
+    info = os.lstat(path)
+    attributes = getattr(info, 'st_file_attributes', 0)
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or attributes & 0x400:  # a reparse point
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return info.st_mode
+    return (info.st_mode, info.st_mtime_ns, info.st_nlink, attributes,
+            hashlib.sha256(Path(path).read_bytes()).digest())
+
+
+@cache
+def _saved_entry(path):
+    return _entry(path) or 'a link is always copied'
 
 
 def install(vault, state, env):
