@@ -152,6 +152,41 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         clean_human = self.beyin('doctor', '--human')
         self.assertNotIn('Okunamayan', clean_human)
 
+    def test_search_and_sync_on_a_terminal_say_that_a_note_was_left_out(self):
+        notes = self.vault / 'notes'
+        notes.mkdir()
+        garden, coffee = notes / 'bahce.md', notes / 'kahve.md'
+        coffee.write_text('# Kahve\n\nFiltre kahve doksan iki derece.\n', encoding='utf-8', newline='\n')
+        # Obsidian shows this header; Beyin does not index a note with a folded field.
+        garden.write_text('---\nozet: >\n  Sulama ve\n  gubre\n---\n# Bahce\n\nDamla sulama hortumu garajda.\n',
+                          encoding='utf-8', newline='\n')
+        python = 'py -3' if sys.platform == 'win32' else 'python3'
+        left_out = '1 kaynak okunamadı veya indekslenmedi. Ayrıntı: ' + python + ' beyin.py doctor'
+
+        nothing = self.beyin('context', 'damla sulama', '--human').splitlines()
+        self.assertEqual(nothing, ['Eslesen kaynak bulunamadi.', 'Arama eksik olabilir: ' + left_out])
+        some = self.beyin('context', 'filtre kahve', '--human').splitlines()
+        self.assertEqual(some[0], 'notes/kahve.md')
+        self.assertEqual(some[-1], 'Arama eksik olabilir: ' + left_out)
+        self.assertIn(left_out, self.beyin('sync', '--human').splitlines())
+        self.assertIn('notes/bahce.md', self.beyin('doctor', '--human'), 'the line sends the reader to the name')
+
+        garden.write_text('# Bahce\n\nDamla sulama hortumu garajda.\n', encoding='utf-8', newline='\n')
+        (notes / 'kahve 2.md').write_text('# Kahve\n\nTurk kahvesi.\n', encoding='utf-8', newline='\n')  # listed, but indexed
+        for command in (('context', 'damla sulama'), ('sync',)):
+            text = self.beyin(*command, '--human')
+            self.assertNotIn('indekslenmedi', text)
+        self.assertEqual(self.beyin('context', 'zirkonyum', '--human').splitlines(), ['Eslesen kaynak bulunamadi.'])
+
+    def test_a_kept_view_edit_does_not_make_a_search_incomplete(self):
+        entry = load_entry()
+        view = {'source': 'daily/v3/2026-12-01.md', 'reason': 'manual receipt view edit preserved', 'kind': 'receipt_view'}
+        result = {'records': [], 'partial': True, 'source_sync': {'status': 'degraded', 'warnings': [view], 'truncated': False}}
+        self.assertEqual(entry.human_result(result, 'context'), 'Eslesen kaynak bulunamadi.')
+        # The result carries the first 20 warnings: what lies behind them is unknown, so no number is given.
+        result['source_sync'].update(warnings=[view] * 20, truncated=True)
+        self.assertIn('\nArama eksik olabilir. Ayrıntı: ', entry.human_result(result, 'context'))
+
     def test_unreadable_notes_bounded_to_five_in_doctor_human_and_session_start(self):
         notes = self.vault / 'notes'
         notes.mkdir()

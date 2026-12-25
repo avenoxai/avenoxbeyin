@@ -1145,6 +1145,17 @@ def unreadable_note_reason(reason):
 COMPANION_FILES = ('Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
 
 
+def left_out_warnings(warnings):
+    """The sync warnings that kept a source out of the index: neither information nor a receipt view."""
+    return [
+        w for w in (warnings or [])
+        if isinstance(w, dict)
+        and not str(w.get('reason', '')).startswith('possible file sync copy')
+        and w.get('kind') not in ('missing_receipt_source', 'receipt_view', 'privacy_frontmatter')
+        and w.get('reason') not in ('manual receipt view edit preserved', 'untracked receipt view preserved')
+    ]
+
+
 def unreadable_notes_lines(result):
     """Doctor lines for unreadable/warning notes from sync health (#964)."""
     sw = result.get('sync_warnings')
@@ -1155,14 +1166,7 @@ def unreadable_notes_lines(result):
     else:
         health = result.get('hook-health.json')
         sync_data = health.get('sync') if isinstance(health, dict) else None
-        raw = sync_data.get('warnings') if isinstance(sync_data, dict) else None
-        items = [
-            w for w in (raw or [])
-            if isinstance(w, dict)
-            and not str(w.get('reason', '')).startswith('possible file sync copy')
-            and w.get('kind') not in ('missing_receipt_source', 'receipt_view', 'privacy_frontmatter')
-            and w.get('reason') not in ('manual receipt view edit preserved', 'untracked receipt view preserved')
-        ]
+        items = left_out_warnings(sync_data.get('warnings') if isinstance(sync_data, dict) else None)
         count = len(items)
     if not count:
         return []
@@ -1241,6 +1245,7 @@ def learning_review_line(review):
 
 def human_result(result, command, installed_version=None):
     status = result.get('status', '')
+    py_cmd = 'py -3' if sys.platform == 'win32' else 'python3'
     if command == 'scheduled-check' and 'status' in result:
         # Exit 4 (needs attention) prints here like a finished check: the check ran and found something.
         texts = {'ok': 'Zamanlanmis denetim: saglikli.',
@@ -1649,7 +1654,6 @@ def human_result(result, command, installed_version=None):
             return ('Kuyruk kaydi ' + plain_text(result['mutation_id']) + ': ' + plain_text(result.get('status', '')) +
                     (' (zaten kuyrukta)' if result.get('duplicate') else '') + '.')
     if command == 'doctor':
-        py_cmd = 'py -3' if sys.platform == 'win32' else 'python3'
         attention_count = doctor_attention_count(result)
         summary_line = (
             'Her şey yolunda; yapmanız gereken bir şey yok.'
@@ -2262,6 +2266,15 @@ def human_result(result, command, installed_version=None):
         records = result.get('records', [])
         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
                                 for r in records) or 'Eslesen kaynak bulunamadi.'
+        if result.get('partial'):
+            # Only a count: doctor names the sources and says what to do about each.
+            source_sync = result.get('source_sync') or {}
+            left_out = left_out_warnings(source_sync.get('warnings'))
+            if source_sync.get('truncated'):  # the first 20 warnings do not give the number
+                message += '\nArama eksik olabilir. Ayrıntı: ' + py_cmd + ' beyin.py doctor'
+            elif left_out:
+                message += ('\nArama eksik olabilir: ' + str(len(left_out)) + ' kaynak okunamadı veya indekslenmedi. '
+                            'Ayrıntı: ' + py_cmd + ' beyin.py doctor')
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
     elif command == 'project-scope':
@@ -2371,6 +2384,10 @@ def human_result(result, command, installed_version=None):
                 for item in result['recovered_views']:
                     recovered_lines.append('  - ' + plain_text(item['source']) + ' -> ' + plain_text(item['archive']))
                 message = '\n'.join([message] + recovered_lines)
+            left_out = left_out_warnings(result.get('warnings'))
+            if left_out:
+                message += ('\n' + str(len(left_out)) + ' kaynak okunamadı veya indekslenmedi. '
+                            'Ayrıntı: ' + py_cmd + ' beyin.py doctor')
             message = '\n'.join([message] + index_exclusion_lines(result.get('index_exclusions'), pruned=True) +
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +

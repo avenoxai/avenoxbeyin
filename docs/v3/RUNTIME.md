@@ -480,7 +480,9 @@ ve `kind: receipt_view` uyarısı görünür kalır (`sync.status: degraded`). S
 bağlamı, lifecycle kayıtları ve yeni receipt yazımı devam eder; gerçek kaynak
 çakışmaları bağlamı ve geçmişi engellemeye devam eder. `receipt`, `task-update`,
 `context` ve `recap` JSON çıktıları ilgili tanıyı `source_sync.warnings` altında
-bildirir. `history` JSON liste biçimini korur ve uyarıyı stderr'e yazar.
+bildirir. Bir not okunamadığı için indekse girmediyse `context` terminalde de aramanın
+eksik olabileceğini söyler; notun adını `doctor` verir. `history` JSON liste biçimini
+korur ve uyarıyı stderr'e yazar.
 
 Yalnız CRLF/CR/LF farkı elle düzenleme sayılmaz. Yeni receipt özetleri LF kullanır;
 eski kaynak dosyalar ve indeks özetleri yeniden yazılmaz. CRLF çıkışlı bir receipt
