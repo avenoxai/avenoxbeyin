@@ -802,6 +802,14 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertNotIn(value, redact(command % value, self.state)[0])
         self.assertEqual(redact('mysql -u root -pRofile app', self.state)[1], 1)
+        # A password can be such a word itself. 3.34.0 masked it, and a login option before it says that the tool runs.
+        for text in ('mysql -u root -perm app', 'mysql -perm app', 'mysql.exe -h db -u root -print', 'sshpass -print ssh a@b',
+                     'sqlcmd -S s -U sa -Path', '& "%ssqlcmd.exe" -S s -U sa -Profile' % base,
+                     'osql.exe -S s -U sa -Program', 'bcp db.dbo.t out f.txt -S s -U sa -Path'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state)[1], 1)
+        for text in ('find . -name "mysql.exe" -type f -print', 'Get-ChildItem -Filter "sqlcmd.exe" -Recurse -Path C:\\'):
+            self.assert_flag_text_kept(text)
 
     def test_status_exception_in_free_text_metadata_only(self):
         save(self.vault, {'secret_filter': True})

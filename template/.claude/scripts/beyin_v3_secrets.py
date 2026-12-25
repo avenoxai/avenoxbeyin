@@ -429,9 +429,11 @@ _EXE = r"(?:\.exe)?" + _PATH_QUOTE
 # it is then what the command looks for or handles: find -name "mysql.exe" -print, Test-Path
 # "...\sqlcmd.exe" -PathType Leaf. A quote or a backslash that goes on (-print'x9') is a password.
 _OPTION_END = r"""(?=[\s;|&<>]|\\{1,8}(?-i:[nr])|["'\x60\\)}]+(?:[\s;|&<>,:\]]|\Z)|\Z)"""
-_FIND_OPTION = r"(?-i:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END
-_CMDLET_OPTION = (r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
-                  + _OPTION_END)
+# The same word is a password when no .exe stands before it or when a login option does: mysql -u root -perm.
+_FIND_OPTION = re.compile(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
+_CMDLET_OPTION = re.compile(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
+                            + _OPTION_END)
+_LOGIN_OPTION = re.compile(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
 # curl -u / --user and proxy credentials of one command (user:password, quoted
 # or unquoted, with optional preceding flags). The short option may end a cluster
 # of flags that take no value (-sSu) and may hold its value (-uNAME:PASS).
@@ -504,11 +506,11 @@ _FLAG_VALUE = (
 _SHORT_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
     r"sshpass" + _EXE + "(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
-    + _ARG_GAP + "(?-i:-p)(?!" + _FIND_OPTION + ")(?:" + _ARG_GAP + ")?"
+    + _ARG_GAP + "(?-i:-p)(?:" + _ARG_GAP + ")?"
     r"|(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|slap|pump|binlog|upgrade|sh)|_upgrade)?" + _EXE +
     # Several words (mysqldump db table -u root) need a client option after them.
     r"(?:(?:" + _ARG_WORD + "){2,6}(?=" + _ARG_GAP + "(?-i:-[uh]|--user|--host))|" + _ARG_WORD + ")?"
-    + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort|" + _FIND_OPTION + "))"
+    + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))"
     r"|(?:docker|podman)(?:\.exe)?" + _own_options("-p", 1, 6) + _ARG_GAP + "login(?:" + _ARG_WORD + ")?"
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))(?:" + _ARG_GAP + ")?"
     r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")" + _FLAG_VALUE)
@@ -518,7 +520,7 @@ _SHORT_PASSWORD_FLAG = re.compile(
 _SQL_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:(?:sqlcmd|osql)(?:\.exe)?"
     r"|bcp" + _EXE + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
-    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola|" + _CMDLET_OPTION + "))(?:" + _ARG_GAP + ")?"
+    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola))(?:" + _ARG_GAP + ")?"
     + _FLAG_VALUE)
 # An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
 # the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
@@ -1272,6 +1274,11 @@ def _match_span(pattern, text, match):
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
     if pattern is _SHORT_PASSWORD_FLAG or pattern is _SQL_PASSWORD_FLAG:
         start, stop = match.span('redact')
+        option = _FIND_OPTION if pattern is _SHORT_PASSWORD_FLAG else _CMDLET_OPTION
+        if text[start - 1] in 'pP' and option.match(text, start):
+            before = text[match.start():start]
+            if '.exe' in before.lower() and not _LOGIN_OPTION.search(before):
+                return None
         return None if _is_flag_text(text[start:stop], text[start - 1] in 'pP') else (start, stop)
     if pattern is _QUOTED_AUTHORIZATION:
         value = match['redact'].split(None, 1)[1]
