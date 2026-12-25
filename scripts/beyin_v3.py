@@ -3162,7 +3162,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 try:  # a refused value from this command needs no hint; a damaged file gets the way out
                     preferences.read(vault)
                 except (ValueError, OSError):
-                    exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
+                    path = vault / '.beyin-preferences.json'
+                    exc.beyin_file = str(path)
+                    if path.is_file() and not path.is_symlink():  # a profile replaces only a plain file
+                        exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
                 raise
             if args.exclude_component or args.include_component:  # saved only after every value above is valid
                 result_excluded = exclusions.save_exclusions(vault, current_excluded)
@@ -4813,7 +4816,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["file"] = str(state / "memory.sqlite3")
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
         elif isinstance(getattr(exc, "beyin_hint", None), str):
-            error["hint"] = exc.beyin_hint
+            error.update(explain_file(exc) or {"hint": exc.beyin_hint})
         elif args.command in ("recap", "history", "journey", "observation", "learn", "audit") and index_locked(exc):
             error["hint"] = INDEX_LOCKED_HINT
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:

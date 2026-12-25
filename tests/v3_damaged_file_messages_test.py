@@ -178,6 +178,15 @@ class SettingsFileTest(InstalledVault):
             self.check(self.vault / name, lambda: self.beyin('--json', *args), step=step,
                        skip=('wrong encoding',) if name.startswith('knowledge') else ())  # that reader takes UTF-16
 
+    def test_preferences_that_a_profile_cannot_replace(self):
+        path = self.vault / '.beyin-preferences.json'
+        self.check(path, lambda: self.beyin('--json', 'preferences', '--profile', 'normal'),
+                   breakages={'folder': BREAKAGES['folder']}, step='başka bir yere taşıyın, sonra')
+        self.addCleanup(self.break_file(path, b'{'))
+        error = json.loads(self.beyin('--json', 'preferences').stderr)
+        self.assertEqual(error['file'], str(path))
+        self.assertIn('--profile normal', error['hint'])
+
     def test_runtime_pin(self):
         self.check(self.vault / '.beyin-runtime.json', lambda: self.beyin('--json', 'sync'), step=files.REINSTALL,
                    skip=('wrong type',))  # without a state path the default folder is used, as before
