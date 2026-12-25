@@ -603,14 +603,25 @@ def collect_journey(
             if external_work_reason(event):
                 refs = []  # The compatibility self-reference is not a cited source; recap drops it too.
             candidates.append((filename, source, event, refs))
+        ref_allowed_cache: dict[str, bool] = {}
+
+        def ref_allowed(ref: str, *, reference: bool = True) -> bool:
+            if not reference:
+                return allowed(ref)
+            cached = ref_allowed_cache.get(ref)
+            if cached is None:
+                cached = bool(allowed(ref, reference=True))
+                ref_allowed_cache[ref] = cached
+            return cached
+
         hidden = _hidden_ref_sources(db, [ref for _, source, _, refs in candidates for ref in [source, *refs]])
         import beyin_v3_projections as projections
         protected = (projections.protected_receipt_refs(db, (event for _, _, event, _ in candidates), vault, hidden,
-                                                         source_allowed=allowed)
+                                                         source_allowed=ref_allowed)
                      if hasattr(projections, 'protected_receipt_refs') else {})
         for filename, source, event, refs in candidates:
             if (event['event_id'] in protected or source in hidden or
-                    any(ref in hidden or not allowed(ref, reference=True) for ref in refs)):
+                    any(ref in hidden or not ref_allowed(ref) for ref in refs)):
                 continue
             if filename not in present_names:
                 try:
