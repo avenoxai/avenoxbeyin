@@ -189,7 +189,8 @@ class Flow(unittest.TestCase):
             return json.dumps(dict(type="user",timestamp=at.isoformat(),message=dict(content=text)))+"\n"
         later=row("Yarın hava nasıl?",minutes=6)
         cases=(("quiet",None,None,True),("later message","ask",later,True),("message without text","ask",row("",minutes=6),True),
-               ("while scanning","scan",later,True),("new session","new",later,True),
+               ("while scanning","scan",later,True),
+               ("during every scan","every",later,True),("while a transcript is read","read",later,True),("new session","new",later,True),
                ("late arrival","ask",row("Vazgeçtim, cuma olsun.",hours=-3),False),("damaged row","ask","{\n",False))
         for name,when,line,kept in cases:
             with self.subTest(name),tempfile.TemporaryDirectory() as tmp:
@@ -204,11 +205,12 @@ class Flow(unittest.TestCase):
                 def preview(*args,**kwargs):
                     found=real(*args,**kwargs)
                     scans.append(1)
-                    if when=="scan" and len(scans)==1:write()
+                    if when=="every" or when=="scan" and len(scans)==1:write()
+                    if when=="read" and 1<len(scans)<4:raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
                     return found
                 reader=MagicMock(stats=[dict(seconds=3)])
                 def ask(prompt,schema):
-                    if when in ("ask","new"):write()
+                    if when in ("ask","new","read"):write()
                     return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
                                 reason="Günü kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
                 reader.ask.side_effect=ask
@@ -216,7 +218,7 @@ class Flow(unittest.TestCase):
                      patch.object(r.notes_auto,"collect",return_value=([],{},dict(eligible_passages=0,undated_documents=0,source_read_errors=0))), \
                      patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:[dict(m) for m in rows]), \
                      patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.weekly,"preview",side_effect=preview), \
-                     patch.object(r.modelio,"Session",return_value=reader):
+                     patch.object(r.modelio,"Session",return_value=reader),patch.object(r,"sleep",create=True):
                     if kept:
                         self.assertEqual(r.run_review("weekly",date(2026,12,20),self.now,self.dest)["selected_messages"],1)
                     else:

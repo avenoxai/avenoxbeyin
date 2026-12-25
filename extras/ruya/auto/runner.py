@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from datetime import date, datetime, timezone, timedelta, time
 from contextlib import contextmanager
+from time import sleep
 import hashlib, os, sys, json, uuid, re, argparse
 
 HERE = Path(__file__).resolve().parent
@@ -180,13 +181,15 @@ def run_review(mode,end,now,dest,*,probe=False):
         # The user may keep writing while the answer is on its way. A message later than the scan waits for the
         # next week and must not discard the paid report. A change in the scanned batch still stops the run.
         nonlocal stamp
-        for _ in range(3): # a transcript can grow while it is read
+        for wait in (0,1,1,1,1): # the reader refuses a transcript that grows while it is read
+            sleep(wait)
             current=snapshot()
             if stamp==current: return True
-            try:
-                if weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now)["batch"]!=view["batch"]: return False
-                stamp=current
+            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now)
             except (OSError,ValueError,ozet.Hata): continue
+            # Rows that land during this scan are later than the batch too. The next look scans them.
+            stamp=current
+            return found["batch"]==view["batch"]
         return False
     def guard():
         return ((probe and config.permitted(stops=(HERE,PRIVATE)) or permitted())
