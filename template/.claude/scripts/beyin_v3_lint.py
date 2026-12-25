@@ -218,11 +218,18 @@ def extract_wikilinks(text):
                 target_part = raw_inside
                 display_part = None
 
-            # Split heading: [[target#heading]]
+            # Split heading / block reference: [[target#heading]], [[target#heading^block]], [[target^block]]
             if "#" in target_part:
                 file_target, heading_part = target_part.split("#", 1)
                 file_target = file_target.strip()
                 heading_part = heading_part.strip()
+                if heading_part and not heading_part.startswith("^") and "^" in heading_part:
+                    heading_part = heading_part.split("^", 1)[0].strip()
+            elif "^" in target_part:
+                file_target, block_part = target_part.split("^", 1)
+                file_target = file_target.strip()
+                block_id = block_part.strip()
+                heading_part = f"^{block_id}" if block_id else None
             else:
                 file_target = target_part
                 heading_part = None
