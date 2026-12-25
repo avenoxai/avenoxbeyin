@@ -2079,6 +2079,23 @@ def one_line(text):
     return text.translate(_ONE_LINE)
 
 
+def _task_line(record):
+    """A task's title, due date and next step on one line; its body alone does not say that it is due."""
+    from beyin_v3 import _is_closed_task, _is_task
+    if not _is_task(record) or _is_closed_task(record):  # a finished task would read as an overdue one
+        return ''
+
+    def field(name, limit):
+        value = record.get(name)
+        value = ' '.join(one_line(value).split()) if isinstance(value, str) else ''
+        return value if len(value) <= limit else value[:limit - 1] + '…'
+
+    due, action = field('due_at', 40)[:10], field('next_action', 200)
+    parts = (field('title', 160), due and 'due ' + due, action and 'next: ' + action)
+    line = ' · '.join(filter(None, parts))
+    return f'Task: {line}\n' if line else ''
+
+
 def _omitted_section(total_chars, budget):
     """Single-line omission pointer when a section's share cannot hold a usable excerpt (#916)."""
     if budget <= 0:
@@ -3156,7 +3173,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
-            addition = label + clip(inert_retrieved(record, uncut), room)
+            task = _task_line(record)
+            addition = label + clip(task + inert_retrieved(record, uncut), room)
             extra += addition
             related_records.append(record)
             retrieval_used += len(addition)
