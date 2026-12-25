@@ -121,6 +121,18 @@ class LearningReviewTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(receipt_learning(summary), expected)
 
+    def test_no_lesson_before_another_sentence_of_the_same_line_stays_no_lesson(self):
+        from beyin_v3_learning import receipt_learning
+        for summary, expected in (
+                ('Yedek alındı. Öğrenilen: yok. Testler geçti.', ('bare_none', ())),
+                ('Yedek alındı. Öğrenilen: yok (rutin). Sonraki iş: fatura.', ('none', ())),
+                ('Done. Learned: none. Next: docs.', ('bare_none', ())),
+                ('Yedek alındı. Öğrenilen: Yok sayılan dosya da kilitli. Ölç.',
+                 ('declared', ('Yok sayılan dosya da kilitli. Ölç.',))),
+                ('Priz takıldı. Öğrenilen: No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):
+            with self.subTest(summary=summary):
+                self.assertEqual(receipt_learning(summary), expected)
+
     def test_review_groups_exact_claims_and_retains_scope_and_unrelated_lessons(self):
         lesson = 'Öğrenilen: Dosya kilidini önce al.'
         self.submit('old', lesson)

@@ -38,13 +38,15 @@ _NO_LEARNING = re.compile(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
     r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
+# On a one-line summary the next sentence follows the answer: "Öğrenilen: yok. Testler geçti."
+_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*[.;!]\s+\D.*", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
 _OPENING_SOURCE_LIMIT = 8
 _OPENING_SOURCE_BYTES = 64 * 1024
 
 
-def receipt_learning(summary):
+def receipt_learning(summary, *, inline=False):
     """Return (classification, declared lines). Empty headings never borrow the next line.
 
     Keep original case and punctuation in the transient identity. Turkish I, İ, i and ı
@@ -71,6 +73,8 @@ def receipt_learning(summary):
             # or a template into a lesson. Keep the original for exact grouping.
             content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
             content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
+            if inline and (alone := _INLINE_NO_LEARNING.fullmatch(content)):
+                content = alone[1]
             if not content or content.lower().startswith(('<one sentence>', '<tek cümle>')):
                 kinds.add('empty_label')
             elif none := _NO_LEARNING.fullmatch(content):
@@ -80,7 +84,7 @@ def receipt_learning(summary):
     if lessons:
         return 'declared', tuple(lessons)
     if not kinds and (split := _INLINE_LABEL.sub('\n', summary)) != summary:
-        return receipt_learning(split)  # A split label starts a line, so this happens once.
+        return receipt_learning(split, inline=True)  # A split label starts a line, so this happens once.
     kind = next((name for name in ('bare_none', 'none', 'empty_label') if name in kinds), 'missing_label')
     return kind, ()
 
