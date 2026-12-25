@@ -208,7 +208,7 @@ Pi kullaniliyorsa vault klasorunde Pi'yi ac, `.pi/extensions/beyin-v3.ts` dosyas
 kullaniciya gosterip Pi'nin proje guveni sorusunu kullaniciya biraktir ve yeni oturum
 baslat; `~/.pi/agent/trust.json` dosyasina elle yazma. Vault disindaki projelerde Pi
 yalniz acik `--beyin-project-root` kapsamiyla baglanir (`docs/v3/PI.md`).
-Ardindan yeni bir istemci oturumu acilmasini iste. Codex Desktop otomatik hook baglami
+Yeni oturumu simdi isteme, once 5. bolumu bu sohbette tamamla. Codex Desktop otomatik hook baglami
 gorunmezse bu bir kurulum basarisi iddiasi degildir; kurulu `beyin.py context` ve `sync`
 komutlariyla dogrudan tazeleme kullanilabilir.
 

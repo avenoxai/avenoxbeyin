@@ -128,6 +128,8 @@ class FirstAnswerTest(Case):
         request = message[message.index('Bu klasore'):]
         self.assertIn(request, plain((ROOT / 'beyin.md').read_text(encoding='utf-8')))
         self.assertIn('ayni sohbette', request)
+        before = (ROOT / 'beyin.md').read_text(encoding='utf-8').split('\n## 5.', 1)[0]
+        self.assertNotIn('Ardindan yeni bir istemci oturumu', before)  # it would come before the first answer
 
     def test_the_commands_of_the_recipe_find_the_example_with_its_source(self):
         recipe = (ROOT / 'beyin.md').read_text(encoding='utf-8')
