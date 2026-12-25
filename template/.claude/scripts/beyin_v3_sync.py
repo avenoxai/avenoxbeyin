@@ -1618,6 +1618,13 @@ class SyncEngine:
                 completed.append(entry)
             except (ValueError, OSError, KeyError, NoteConflict) as exc:
                 conflicts.append({'journal': entry.name, 'reason': str(exc)})
+        for entry in self.journal.glob('*.diverged'):
+            try:  # a receipt's kept journal holds its whole summary: it goes with the receipt
+                intent = json.loads(entry.read_text(encoding='utf-8'))
+                if intent.get('kind') == 'receipt' and receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+                    completed.append(entry)
+            except (ValueError, OSError, KeyError, TypeError, AttributeError):
+                continue  # kept for inspection
         return completed, conflicts
 
     def _receipt_event(self, relative, expected_summary=None, *, raw=None):
