@@ -209,6 +209,12 @@ class KanitDenetcisiTest(unittest.TestCase):
         kanit.ekle(ev / 'kanit', kanit.OLAY_DOSYASI, {'kural': 'posta', 'sonuc': 'eksik'})
         self.assertEqual(json.loads(kos('rapor', '--durum', '~/kanit'))['posta']['eksik'], 1)
 
+    def test_acilamayan_tilde_kancayi_cokertmez(self):
+        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', '~boyle-kullanici-yok/kanit',
+                                '--kurallar', str(self.kurallar)], input='{}', cwd=self.root,
+                               capture_output=True, text=True, env=inherited_env(), timeout=30)
+        self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}), sonuc.stderr)
+
     def test_kaydet_dogrular_ve_yazar(self):
         kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam', 'Outlook=hata'])
         kayit = kanit.satirlar(self.durum / kanit.KANIT_DOSYASI)[-1]

@@ -221,7 +221,8 @@ def rapor(durum):
 
 def ev_yolu(deger):
     # PowerShell `~` işaretini programa açmadan verir; açılmazsa çalışılan klasörde `~` adlı klasör aranır.
-    return Path(deger).expanduser()
+    # Path.expanduser() ev klasörünü bulamayınca hata verir; Stop kancası bu yüzden çökmesin.
+    return Path(os.path.expanduser(deger))
 
 
 def main(argv=None):
