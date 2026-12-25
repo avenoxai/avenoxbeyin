@@ -91,15 +91,18 @@ iPhone veya iPad'inizden Safari'de gezinirken veya herhangi bir metni seçtiğin
 
 1. **Kestirmeler (Shortcuts)** uygulamasını açın ve **+ (Yeni Kestirme)** oluşturun.
 2. Sağ alt köşedeki ayar simgesine basıp **"Paylaşma Sayfasında Göster" (Show in Share Sheet)** seçeneğini açın.
-3. Şu eylemleri ekleyin:
-   - **Metin:** `{"text": "[Kestirme Girdisi]", "title": "Mobil Paylaşım"}`
+3. Şu eylemi ekleyin:
    - **URL İçeriğini Al (Get Contents of URL):**
      - URL: `http://<bilgisayar-tailscale-ip>:8484/ingest`
      - Yöntem: `POST`
      - Başlıklar:
        - `Content-Type`: `application/json`
        - `Authorization`: `Bearer <token-dosyasındaki-değer>`
-     - İstek Gövdesi: `JSON`
+     - İstek Gövdesi: `JSON`. Altına iki metin alanı ekleyin:
+       - `text`: **Kestirme Girdisi** değişkeni
+       - `title`: `Mobil Paylaşım`
+
+   JSON'u ayrı bir Metin eyleminde elle yazmayın: paylaşılan metindeki tırnak ya da satır sonu onu bozar ve sunucu notu HTTP 400 ile reddeder. Alanları Kestirmeler kendisi JSON'a çevirir.
 4. Kestirmeyi kaydedin. Artık iOS paylaşım menüsünden herhangi bir link veya metni seçip doğrudan kasanıza atabilirsiniz.
 
 ---
@@ -112,10 +115,11 @@ iPhone veya iPad'inizden Safari'de gezinirken veya herhangi bir metni seçtiğin
 yakala() {
   curl -X POST "http://100.x.y.z:8484/ingest" \
     -H "Authorization: Bearer <token-dosyasındaki-değer>" \
-    -H "Content-Type: application/json" \
-    -d "{\"text\": \"$*\"}"
+    -H "Content-Type: text/plain; charset=utf-8" \
+    --data-raw "$*"
 }
 ```
+Metin düz metin olarak gider; satır sonu, tırnak ve ters bölü içeren notlar da olduğu gibi kaydedilir. Komut satırında böyle bir metni tek tırnak içine alın: `yakala 'Ali "salı gel" dedi'`.
 
 ---
 

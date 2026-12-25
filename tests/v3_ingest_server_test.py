@@ -3,6 +3,9 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -269,6 +272,29 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn("--host", proc.stdout)
         self.assertIn("--port", proc.stdout)
         self.assertIn("--token", proc.stdout)
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash') and shutil.which('curl'), 'needs bash and curl')
+    def test_documented_phone_recipes_save_any_text(self):
+        guide = (ROOT / 'docs/v3/INGEST-SERVER.md').read_text(encoding='utf-8')
+        token = 'deneme-' + 'q9Zr' * 6
+        server = ingest_server.create_server(self.vault, port=0, token=token)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        recipe = re.search(r'^yakala\(\) \{$.*?^\}$', guide, re.S | re.M)[0]
+        for shown, value in (('100.x.y.z:8484', f'127.0.0.1:{server.server_address[1]}'), ('<token-dosyasındaki-değer>', token)):
+            self.assertIn(shown, recipe)
+            recipe = recipe.replace(shown, value)
+        for text in ('yarın ekmek al', 'Alışveriş\n\nsüt al', 'Ali "salı gel" dedi', r'C:\yeni\not.txt', '@ahmet aradı'):
+            with self.subTest(text=text):
+                sent = subprocess.run(['bash', '-c', recipe + '\nyakala "$1"', 'bash', text], capture_output=True, timeout=30,
+                                      env={'PATH': os.environ['PATH'], 'HOME': self.tmp.name, 'NO_PROXY': '*'})
+                answer = json.loads(sent.stdout)
+                self.assertEqual(answer.get('status'), 'accepted', answer)
+                self.assertIn(text, (self.vault / answer['file']).read_text(encoding='utf-8'))
+        # Shared text pasted into hand-written JSON breaks at the first quote or line break in the same way.
+        self.assertNotIn('"[Kestirme Girdisi]"', guide)
 
     def test_stress_http_socket_resilience(self):
         import socket
