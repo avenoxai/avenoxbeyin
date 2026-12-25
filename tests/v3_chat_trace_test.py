@@ -640,12 +640,13 @@ class InstalledTraceTest(unittest.TestCase):
         session = hashlib.sha256(b'synthetic-chat').hexdigest()[:24]
         summary = self.root / 'iz.txt'
         summary.write_bytes(b'\xef\xbb\xbf' + 'Sentetik BOM özeti.'.encode('utf-8'))
-        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'),
-                               'chat-trace', 'write', '--harness', 'claude', '--session', session,
-                               '--file', str(summary)],
-                              capture_output=True, text=True, encoding='utf-8', env=self.env,
-                              cwd=self.vault, timeout=30)
-        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        for cwd in (self.vault, self.root):  # outside the vault the secret check reads the file first
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'),
+                                   'chat-trace', 'write', '--harness', 'claude', '--session', session,
+                                   '--file', str(summary)],
+                                  capture_output=True, text=True, encoding='utf-8', env=self.env,
+                                  cwd=cwd, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         notes = list((self.vault / 'knowledge/conversations').glob('*.md'))
         self.assertEqual(len(notes), 1)
         text = notes[0].read_text(encoding='utf-8')

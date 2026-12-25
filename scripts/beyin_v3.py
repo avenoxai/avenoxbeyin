@@ -1895,10 +1895,10 @@ def read_json(filename: str):
                              + "; nothing was written, send standard UTF-8 (lone surrogates and CESU-8 are rejected)") from exc
 
 
-def read_text_input(path, option, limit=-1, encoding="utf-8-sig", newline=None):
-    """One caller-named text file. A decode error names the option and the file."""
+def read_text_input(path, option, limit=-1, newline=None):
+    """One caller-named text file, without a PowerShell BOM. A decode error names the option and the file."""
     try:
-        with Path(path).open(encoding=encoding, newline=newline) as stream:
+        with Path(path).open(encoding="utf-8-sig", newline=newline) as stream:
             return stream.read(limit)
     except UnicodeDecodeError as exc:
         _ensure_scripts_path()
@@ -1946,7 +1946,7 @@ def _read_input(args, option, kind):
         return read_text_input(args.summary_file, "--summary-file", newline="")
     if args.file == "-":
         return sys.stdin.read(4097)
-    return read_text_input(args.file, "--file", 4097, encoding="utf-8")
+    return read_text_input(args.file, "--file", 4097)
 
 
 def state_inside_vault(state, vault):
