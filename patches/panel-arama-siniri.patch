@@ -1,0 +1,39 @@
+Sorun: panel araması önce 20 sonuç alıp sonra yeni hariç tutulan klasörü süzüyor; o klasör ilk 20'yi doldurursa bir sonraki eşitlemeye kadar sonuç boş kalıyor.
+Düzeltme: motorun izin verdiği en çok aday (128) alınır, süzülür, yine en fazla 20 gösterilir; testi içinde.
+Denenmeyen: 128'den fazla güçlü eşleşmesi olan hariç klasör ve çok büyük kasada süre.
+
+diff --git a/template/.claude/scripts/beyin_v3_web.py b/template/.claude/scripts/beyin_v3_web.py
+index 1011975..8af574f 100644
+--- a/template/.claude/scripts/beyin_v3_web.py
++++ b/template/.claude/scripts/beyin_v3_web.py
+@@ -331,7 +331,9 @@ class Core:
+         if len(query) < 2:
+             return {'sonuclar': []}
+         store = self.store()
+-        found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=SEARCH_LIMIT, due_tiebreak=True))
++        # More than are shown: notes of a folder excluded since the last sync drop out here.
++        found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=128, due_tiebreak=True))
++        found = found[:SEARCH_LIMIT]
+         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
+                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
+                               'ozet': _snippet(r.get('text'), query)} for r in found]}
+diff --git a/tests/v3_web_test.py b/tests/v3_web_test.py
+index ae1ba6f..64a2b09 100644
+--- a/tests/v3_web_test.py
++++ b/tests/v3_web_test.py
+@@ -472,6 +472,15 @@ class WebPrivacyTest(WebFixture):
+                 self.core.record(ident)
+         self.assertIsNone(self.core.visible_task('terapi-ara'))
+ 
++    def test_an_excluded_folder_does_not_use_up_the_result_list(self):
++        for number in range(web.SEARCH_LIMIT + 5):
++            self.write(f'Terapi/s{number}.md', f'---\ntitle: Kiraz {number}\n---\nKiraz kiraz\n')
++        self.write('notes/m.md', '---\nid: m\ntitle: Bahce\n---\nAksam kiraz toplandi, sonra eve donuldu.\n')
++        self.core.run('sync')
++        self.assertEqual(len(self.core.search('kiraz')['sonuclar']), web.SEARCH_LIMIT)
++        self.core.run('preferences', '--index-exclude-dir', 'Terapi')  # no sync yet
++        self.assertEqual([item['id'] for item in self.core.search('kiraz')['sonuclar']], ['m'])
++
+     def test_search_snippet_centers_on_turkish_folded_matches(self):
+         cookie, _ = self.login()
+         intro = 'Giris paragrafi genel bilgi icerir. ' * 15
