@@ -942,6 +942,10 @@ def format_human(result: dict) -> str:
     return '\n\n'.join(sections)
 
 
+# A decision note with one of these statuses is not decided (yet), or no longer holds.
+_NOT_DECIDED = frozenset(('rejected', 'reddedildi', 'cancelled', 'canceled', 'iptal', 'draft', 'taslak', 'proposed', 'oneri'))
+
+
 def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> dict:
     """The last seven local days for `beyin.py hafta`.
 
@@ -949,7 +953,7 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
     shown first and cited later need not have been the reason."""
     from collections import Counter
     from datetime import timedelta
-    from beyin_v3 import _list_title
+    from beyin_v3 import RETIRED_STATUSES, _list_title, _status_word
     from beyin_v3_journey import _companion_dirs, _is_companion_structural, _verifiable_date
     from beyin_v3_learning import receipt_learning
     from beyin_v3_projections import recent_receipts
@@ -962,8 +966,10 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
 
     def decided(record):
         """The day of a decision note of this week; a decision without a date of its own is left out."""
+        if record.get('kind') != 'decision' or _status_word(record) in RETIRED_STATUSES | _NOT_DECIDED:
+            return None
         days = (_verifiable_date(record.get(key)) for key in ('date', 'tarih', 'created', 'created_at'))
-        day = next(filter(None, days), None) if record.get('kind') == 'decision' else None
+        day = next(filter(None, days), None)
         return day if day and start <= day <= today else None
 
     records, retired, companions = store._records(), store._superseded_ids(), _companion_dirs(vault, state, None)
@@ -973,7 +979,7 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
     cited = Counter(ref for item in receipts for ref in set(item['refs']) if ref in notes)
     try:
         shown = len(shown_since(state, start))
-    except (sqlite3.Error, OSError, ValueError, OverflowError):
+    except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
         shown = None  # locked or damaged: doctor names it, the week does not guess
     open_tasks, overdue, incomplete = _collect_tasks(store, db, today, allowed)
 
@@ -983,7 +989,7 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
     return {
         'status': 'ok', 'from': start.isoformat(), 'through': today.isoformat(),
         'receipts': len(receipts), 'receipts_withheld': len(found['items']) - len(receipts),
-        'receipts_citing_a_note': sum(any(ref in notes for ref in item['refs']) for item in receipts),
+        'receipts_citing_a_note': sum(bool(item['refs']) for item in receipts),
         'most_cited': [{'title': title(notes[ref]), 'source': ref, 'receipts': count}
                        for ref, count in sorted(cited.items(), key=lambda item: (-item[1], item[0]))[:3] if count > 1],
         'notes_shown': shown,
@@ -1010,6 +1016,7 @@ def format_week(week: dict) -> str:
     work = [f"Son 7 gün ({day(week['from'])} ile {day(week['through'])} arası)"]
     if count:
         work.append(f'Ajanlar {count} iş kaydı bıraktı. ' + (
+            f"Bu kayıtta notların kaynak {'gösterildi' if citing else 'gösterilmedi'}." if count == 1 else
             'Hiçbirinde notların kaynak gösterilmedi.' if not citing else
             f"{'Hepsinde' if citing == count else f'{citing} tanesinde'} notların kaynak gösterildi."))
     else:
@@ -1017,7 +1024,7 @@ def format_week(week: dict) -> str:
     if week['receipts_withheld']:
         work.append(f"Gizli ya da artık bulunmayan bir kaynağa dayanan {week['receipts_withheld']} kayıt sayılmadı.")
     if week['notes_shown']:
-        work.append(f"Beyin bu cihazda ajanlara {week['notes_shown']} farklı not gösterdi.")
+        work.append(f"Beyin bu cihazda ajanlara kendiliğinden {week['notes_shown']} farklı not gösterdi.")
     if citing:
         work.append('Kaynak gösterilen not, o işte düzenlenen not da olabilir.')
     if citing or week['notes_shown']:

@@ -69,9 +69,14 @@ class WeekTest(unittest.TestCase):
         self.show('notes/eski.md', 'eski', ago=9)
         self.core.run_json('receipt', dict(event_id='kod', summary='Bitti.', evidence='none', reason='kod'))
         text = self.text()
-        self.assertIn('Ajanlar 1 iş kaydı bıraktı. Hiçbirinde notların kaynak gösterilmedi.', text)
-        self.assertIn('ajanlara 1 farklı not gösterdi.\n' + CAUTION, text)
+        self.assertIn('Ajanlar 1 iş kaydı bıraktı. Bu kayıtta notların kaynak gösterilmedi.', text)
+        self.assertIn('ajanlara kendiliğinden 1 farklı not gösterdi.\n' + CAUTION, text)
         self.assertNotIn('Gösterilen başlık', text)
+        db = usage.sqlite3.connect(self.state / usage.DATABASE)
+        with db:
+            db.execute("UPDATE notes SET recent = '[null]'")
+        db.close()
+        self.assertNotIn('not gösterdi', self.text())
         (self.state / usage.DATABASE).write_bytes(b'broken')
         self.assertNotIn('not gösterdi', self.text())
 
@@ -111,6 +116,18 @@ class WeekTest(unittest.TestCase):
         self.write('🔮 850-Companion/Threads.md', '# Konular\n')
         self.receipt('a', [card])
         self.assertEqual(self.week()['most_cited'], [])
+        self.assertIn('Bu kayıtta notların kaynak gösterildi.', self.text())  # still a source of the work
+
+    def test_a_replaced_note_still_was_a_source_and_only_real_decisions_are_named(self):
+        self.write('notes/a.md', '# A\n')
+        self.write('notes/b.md', '---\nsupersedes: notes/a.md\n---\n# B\n')
+        for name in 'xy':
+            self.receipt(name, ['notes/a.md'])
+        for status in ('active', 'rejected', 'draft', 'Taslak', 'proposed', 'iptal', 'archived'):
+            self.write(f'notes/k-{status}.md', f'---\nkind: decision\nstatus: {status}\ndate: {self.today}\n---\n# Karar {status}\n')
+        week = self.week()
+        self.assertEqual((week['receipts_citing_a_note'], week['most_cited']), (2, []))
+        self.assertEqual(week['decisions'], ['Karar active'])
 
 
 if __name__ == '__main__':
