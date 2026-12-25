@@ -708,32 +708,40 @@ class _SignatureCache:
     hit, it only lets a later read of the same signature settle it. Rows of sources the walk
     did not reach (deleted, renamed, in a directory that became excluded) are removed, so a
     source that comes back is read.
+
+    What sync says about the frontmatter of an indexed source (`isPrivate: true` hides nothing) is
+    kept beside its row, so a hit still says it: one such note must not make every sync read it
+    again, and with it walk the whole vault the slow way.
     """
 
     COLUMNS = 'source, id, size, mtime_ns, ctime_ns, ino, payload_sha256, seen_ns'
+    REASONS = 'source_signature_reasons'  # metadata key: {source: [reason, ...]}
 
     def __init__(self, db, sources, payloads, full=False):
         self.db, self.sources, self.payloads = db, sources, payloads
         self.started = time.time_ns()
         self.rows, self.kept, self.pending = {}, {}, {}
+        self.reasons, self.found = {}, {}  # as stored, and of the sources read now
         self.full = full
         try:
             epoch = _signature_epoch()
         except (OSError, AttributeError, KeyError, TypeError):
             epoch = None
         self.enabled = epoch is not None
-        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?)",
-                                 (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW)))
+        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?,?)",
+                                 (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW, self.REASONS)))
         # What the last sync kept out of the index, read with the epoch so that the fast
         # walk compares it without a statement of its own.
         self.excluded = stored.get(EXCLUDED_DIRS_ROW), stored.get(EXCLUDED_ROOT_DIRS_ROW)
         if epoch is not None and stored.get('source_signature_epoch') == epoch:
             try:
+                self.reasons = json.loads(stored.get(self.REASONS, '{}'))
                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
                 return
-            except sqlite3.OperationalError:
-                pass
+            except (sqlite3.OperationalError, ValueError):
+                self.reasons = {}
         # New or unknown code, or no table yet: no stored signature is trusted.
+        db.execute('DELETE FROM metadata WHERE key=?', (self.REASONS,))
         db.execute('DROP TABLE IF EXISTS source_signatures')
         db.execute('CREATE TABLE source_signatures(source TEXT PRIMARY KEY, id TEXT NOT NULL, size INTEGER NOT NULL, '
                    'mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, ino TEXT NOT NULL, payload_sha256 TEXT NOT NULL, '
@@ -754,10 +762,12 @@ class _SignatureCache:
         self.kept[relative] = row
         return id
 
-    def read(self, relative, st, id):
+    def read(self, relative, st, id, reasons=()):
         """Note a source that was just read into a record; `st` was taken before its bytes."""
         if not self.enabled:
             return
+        if reasons:
+            self.found[relative] = list(reasons)
         signature, now, row = _stat_signature(st), time.time_ns(), self.rows.get(relative)
         # When this signature was first seen. A time ahead of the clock (it was set back) starts over.
         seen = row[6] if row is not None and row[1:5] == signature and row[6] <= now else now
@@ -776,6 +786,11 @@ class _SignatureCache:
         for source, (id, signature, seen, settled) in self.pending.items():
             if id in indexed:
                 rows[source] = (id, *signature, _hash(indexed[id]) if settled else '', seen)
+        reasons = {source: said for source, said in {**{source: self.reasons[source] for source in self.kept
+                                                        if source in self.reasons}, **self.found}.items() if source in rows}
+        if reasons != self.reasons:
+            self.db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
+                            (self.REASONS, json.dumps(reasons, ensure_ascii=False, sort_keys=True)))
         stale = sorted(self.rows.keys() - rows.keys())
         changed = [[source, *row] for source, row in sorted(rows.items()) if self.rows.get(source) != row]
         try:
@@ -1345,7 +1360,12 @@ class SyncEngine:
             return None
         self.index_exclusions = report
         self.source_ids = sources
-        return dict.fromkeys(sources.values()), [], []
+        return dict.fromkeys(sources.values()), [self._frontmatter_warning(relative, reason) for relative in sources
+                                                 for reason in cache.reasons.get(relative, ())], []
+
+    @staticmethod
+    def _frontmatter_warning(relative, reason):
+        return {'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason}
 
     def _scan(self, cache=None, receipt_views=(), alias_identities=()):
         """Read every source. With sync's signature cache, an unchanged indexed source is not read
@@ -1454,6 +1474,8 @@ class SyncEngine:
                                 duplicate.add(id)
                             source_ids[relative] = id
                             records[id] = None
+                            warnings.extend(self._frontmatter_warning(relative, reason)
+                                            for reason in cache.reasons.get(relative, ()))
                             continue
                     raw, metadata, body, privacy_warnings = self._read_source(path, st)
                     if metadata.get('kind') == 'receipt' or metadata.get('generated') is True:
@@ -1476,14 +1498,13 @@ class SyncEngine:
                     except UnicodeEncodeError:
                         raise ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
                                          'write the intended character instead') from None
-                    for reason in privacy_warnings:
-                        warnings.append({'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason})
+                    warnings.extend(self._frontmatter_warning(relative, reason) for reason in privacy_warnings)
                     if record['id'] in records:
                         duplicate.add(record['id'])
                     source_ids[relative] = record['id']
                     records[record['id']] = record
-                    if cache is not None and not privacy_warnings:
-                        cache.read(relative, st, record['id'])
+                    if cache is not None:
+                        cache.read(relative, st, record['id'], privacy_warnings)
                 except (ValueError, OSError, UnicodeError, RecursionError) as exc:
                     # Whatever this source's bytes cause stays this source's warning; deeply
                     # nested frontmatter JSON raises RecursionError, not ValueError.
