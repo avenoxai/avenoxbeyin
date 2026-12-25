@@ -1272,8 +1272,11 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
             '---', '{"kind": "note", "visibility": "internal", "remote_allowed": false, "title": "Kararlar"}', '---', '# Kararlar', '',
             '`beyin.py companion-compact` arşive taşıdığı kartlardaki karar satırlarını buraya, kartın başlığı '
             've arşiv yoluyla kelimesi kelimesine ekler. Dosya yalnız eklenerek büyür; elle düzenleyebilirsin.', ''])
-    elif not existing.endswith('\n'):
-        existing += newline
+    else:
+        # Preserve an existing ledger's own line endings across Windows/macOS/Linux machines.
+        newline = '\r\n' if '\r\n' in existing else '\n'
+        if not existing.endswith('\n'):
+            existing += newline
     added, groups = [], []
     for heading, line, key in fresh:
         if not groups or groups[-1][0] != heading:
