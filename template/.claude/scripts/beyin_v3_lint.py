@@ -33,6 +33,7 @@ MOC_START_MARKER = "<!-- beyin-moc:start -->"
 MOC_END_MARKER = "<!-- beyin-moc:end -->"
 
 # A heading line; [ \t] instead of \s so a lone "#" never joins the next line into a heading.
+BLOCK_ID = re.compile(r'(?:^|[ \t])(\^[A-Za-z0-9-]+)[ \t]*$')
 HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
 # An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
@@ -116,7 +117,11 @@ def _lines_outside_code(text, *, blank_inline_code=True):
 
 
 def _headings(text):
+    """The targets after `#`: heading titles, and block ids as Obsidian writes them (`… ^fiyat`)."""
     headings = set()
+    for _, line in _lines_outside_code(text):
+        if block := BLOCK_ID.search(line):
+            headings.add(_norm_key(block[1]))
     for _, line in _lines_outside_code(text, blank_inline_code=False):
         # Match the raw line: a masked `a` span must not pass for heading indentation.
         match = HEADING_PATTERN.fullmatch(line)

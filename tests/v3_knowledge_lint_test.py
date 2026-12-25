@@ -173,6 +173,17 @@ class KnowledgeLintTest(unittest.TestCase):
         broken = linter.lint_vault(self.vault)['broken_links']
         self.assertEqual({link['raw'] for link in broken}, {'[[b#Dili]]', '[[b#Notlar]]'})
 
+    def test_block_links_match_the_block_id_at_the_line_end(self):
+        (self.vault / 'b.md').write_text('Fiyat 100 lira. ^fiyat\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n^tablo-1\n\n'
+                                         '- madde ^a1b2c3  \n\n2^on ve ^orta sözcük\n\n```\nkod ^cit\n```\n'
+                                         '`kod ^satir`\nx^bitisik\n# ^\n', encoding='utf-8')
+        good = ['[[b#^fiyat]]', '[[b#^tablo-1|tablo]]', '[[b#^A1B2C3]]', '![[b#^fiyat]]', '[f](b.md#^fiyat)']
+        bad = ['[[b#^yok]]', '[[b#fiyat]]', '[[b#^on]]', '[[b#^orta]]', '[[b#^cit]]', '[[b#^satir]]', '[[b#^bitisik]]']
+        (self.vault / 'a.md').write_text(' '.join(good + bad), encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual([link['raw'].strip() for link in result['broken_links']], bad)
+        self.assertNotIn('b.md', result['orphans'])
+
     def test_heading_link_needs_the_heading_on_one_line(self):
         (self.vault / 'b.md').write_text('#\nMissing\n## Var Olan\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#Missing]] [[b#Var Olan]]', encoding='utf-8')
