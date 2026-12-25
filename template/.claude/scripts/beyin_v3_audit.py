@@ -413,8 +413,10 @@ def _index_excluded_predicate(state: Path | None, vault: Path):
         from beyin_v3_index import dir_key, exclusions, root_keys
         keys, report = exclusions(state, vault)
         rkeys = root_keys(report)
-    except Exception:
-        keys, rkeys = frozenset(), frozenset()
+    except Exception as exc:
+        raise ValueError('index exclusions cannot be read; fix or remove index.json before auditing') from exc
+    if report and report.get('error'):
+        raise ValueError('index exclusions cannot be read; fix or remove index.json before auditing')
     if not keys and not rkeys:
         return lambda name, at_root=False: False
     return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
@@ -672,7 +674,11 @@ def audit_memory(
 
         if target_candidate is None:
             # A folder the scan skips by name (daily/, archive/) may still be audited on request,
-            # but never a note the context itself would not show.
+            # but never a note under an index-excluded folder or one the context itself would not show.
+            is_index_excluded = _index_excluded_predicate(state, vault)
+            if any(is_index_excluded(part, at_root=(idx == 0))
+                   for idx, part in enumerate(Path(target_rel).parts[:-1])):
+                raise ValueError("audit target is under a directory excluded from the index")
             checked = _auditable(given, target_rel, strict=True)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
