@@ -265,7 +265,8 @@ class SilmeKapisiTest(unittest.TestCase):
         self.hepsi(['git worktree remove --force', 'git worktree remove --force /tmp', 'git worktree remove --force /tmp/wt ~/wt',
                     'cd /tmp/a && git worktree remove --force wt', 'git worktree remove --force /tmp/../home/x', 'git worktree remove --force "$D"',
                     'echo "DROP SCHEMA public" | psql', "psql <<'E'\nDROP SCHEMA public;\nE", 'ssh ev \'psql -c "DROP SCHEMA public"\'',
-                    'docker exec db psql -c "DROP SCHEMA public CASCADE"'], True)
+                    'docker exec db psql -c "DROP SCHEMA public CASCADE"', 'psql -c "TRUNCATE users, orders"'], True)
+        self.hepsi(['mysql -e "SELECT TRUNCATE(fiyat, 1) FROM k"', 'echo "truncate long lines"'], False)
 
     def test_harmless_commands_pass(self):
         self.hepsi(['ls -la', 'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f',

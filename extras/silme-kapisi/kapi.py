@@ -32,7 +32,7 @@ EV = os.path.expanduser('~').replace('\\', '/')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
-SEMA = re.compile(r'\bDROP\s+SCHEMA\b', re.IGNORECASE)  # yalnız veritabanı istemcisinde aranır
+ISTEMCI_SQL = re.compile(r'\b(?:DROP\s+SCHEMA|TRUNCATE\s+["\w])', re.IGNORECASE)  # yalnız veritabanı istemcisinde aranır
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
@@ -625,7 +625,7 @@ def git(args, d, giris):
 def sql_argumani(yazilar):
     """Argümanlarda silen SQL var mı; seçeneğe bitişik yazılan ifade (psql -c"...") seçeneksiz okunur."""
     metin = ' '.join(BITISIK_SQL.sub('', y) for y in yazilar)
-    return SQL.search(metin) or SEMA.search(metin)
+    return SQL.search(metin) or ISTEMCI_SQL.search(metin)
 
 
 def veritabani(args, d, giris):
