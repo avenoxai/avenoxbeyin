@@ -629,23 +629,37 @@ def _relink_variant(committed, raw, folder):
     )
 
 
+def _comment_masked_lines(lines):
+    """Lines with HTML/Obsidian comments NUL-masked in document order while keeping fenced code lines."""
+    from beyin_v3_passage import visible_lines
+    bares = [line.rstrip('\r\n') for line in lines]
+    return [raw if shown is None else shown for raw, shown in zip(bares, visible_lines(bares))]
+
+
+def _clean_masked(shown, bare):
+    """Collapse NUL comment masks to spaces without altering files that already contain literal NULs."""
+    return re.sub(r'\x00+', ' ', shown) if '\x00' in shown and '\x00' not in bare else shown
+
+
 def _checkpoint_ranges(lines, start):
     """Pair exact, unfenced writer delimiters, without crossing the next checkpoint."""
     ranges = {}
     pending = fence = None
-    in_item = item_line_fence(lines)
+    masked = _comment_masked_lines(lines)
+    in_item = item_line_fence(masked)
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
+        shown = masked[index]
         if fence:
-            if _close_fence(bare, fence):
+            if _close_fence(shown, fence):
                 fence = None
             continue
         if in_item(index):
             continue
-        fence = _open_fence(bare)
+        fence = _open_fence(shown)
         if fence or 'beyin-checkpoint:' not in bare:
             continue
-        opening = CHECKPOINT_CARD_START.fullmatch(bare)
+        opening = CHECKPOINT_CARD_START.fullmatch(bare) if _clean_masked(shown, bare).lstrip().startswith('## ') else None
         if opening:
             pending = index, opening[1].lower(), opening[2]
         elif pending and (ending := CHECKPOINT_CARD_END.fullmatch(bare)):
@@ -664,26 +678,31 @@ def _topic_fields(lines, start):
     The opening shows that field as the topic's current card, so it is not part of the dated update
     above it. Several fields of one kind belong to their updates; then none is singled out.
     """
-    found, topic, fence, boundary, in_item = {}, None, None, True, item_line_fence(lines)
+    masked = _comment_masked_lines(lines)
+    found, topic, fence, boundary, in_item = {}, None, None, True, item_line_fence(masked)
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
+        shown = masked[index]
         if fence:
-            if _close_fence(bare, fence):
+            if _close_fence(shown, fence):
                 fence = None
             continue
         inside = in_item(index)
-        fence = None if inside else _open_fence(bare)
+        fence = None if inside else _open_fence(shown)
         if inside or fence:
             boundary = False
             continue
-        heading = HEADING.match(bare)
+        clean = _clean_masked(shown, bare)
+        if '\x00' in shown and '\x00' not in bare and not clean.strip():
+            continue
+        heading = HEADING.match(clean)
         if heading and len(heading[1]) <= CONTAINER['Threads.md']:
             topic = index
-        elif field := THREAD_FIELD.match(bare):
+        elif field := THREAD_FIELD.match(clean):
             kind = 'status' if field[1].lower() in ('status', 'durum') else 'next'
-            own = boundary and (bare.startswith('**') or bare[0].isalpha())
+            own = boundary and (clean.startswith('**') or clean[0].isalpha())
             found.setdefault((topic, kind), []).append(index if own else None)
-        boundary = not bare.strip() or bool(heading)
+        boundary = not clean.strip() or bool(heading)
     return {rows[0] for rows in found.values() if len(rows) == 1 and rows[0] is not None}
 
 
@@ -695,7 +714,8 @@ def blocks(lines, name):
     fence = None
     in_history = in_parked = False
     boundary = True
-    in_item = item_line_fence(lines)
+    masked = _comment_masked_lines(lines)
+    in_item = item_line_fence(masked)
 
     def begin(kind, index, key=None, level=None):
         if found:
@@ -713,27 +733,31 @@ def blocks(lines, name):
         if index <= checkpoint_end:
             continue  # All body headings are content through the matching owner close.
         bare = lines[index].rstrip('\r\n')
+        shown = masked[index]
         if fence:
-            if _close_fence(bare, fence):
+            if _close_fence(shown, fence):
                 fence = None
             continue
         inside = in_item(index)
-        fence = None if inside else _open_fence(bare)
+        fence = None if inside else _open_fence(shown)
         if inside or fence:
             boundary = False
+            continue
+        clean = _clean_masked(shown, bare)
+        if '\x00' in shown and '\x00' not in bare and not clean.strip():
             continue
         # A dated heading opens a card (#118): up to the next heading of its own or a higher
         # level, every line is that one entry, dated lines and sub-headings included, so a
         # card moves or stays whole and an older date quoted inside it never splits it.
         card = found[-1]['level'] if found[-1]['kind'] == 'entry' else None
-        heading = HEADING.match(bare)
+        heading = HEADING.match(clean)
         if heading:
             level = len(heading[1])
             if (in_history or in_parked) and level > 2:
                 continue
             in_history = False
-            in_parked = name == 'Threads.md' and bool(PARKED_THREADS.match(bare))  # stays whole (#1284)
-            if level == 2 and history.match(bare):
+            in_parked = name == 'Threads.md' and bool(PARKED_THREADS.match(clean))  # stays whole (#1284)
+            if level == 2 and history.match(clean):
                 in_history = True
                 begin('history', index)
             elif level <= top:
@@ -741,7 +765,7 @@ def blocks(lines, name):
                 begin('static', index)
             elif card and level > card:
                 pass  # A deeper heading, dated or not, stays inside the card.
-            elif key := stamp(bare, heading=True):
+            elif key := stamp(clean, heading=True):
                 begin('entry', index, key, level)
                 if index in checkpoints:
                     checkpoint_end, session_key, owner_key = checkpoints[index]
@@ -755,7 +779,7 @@ def blocks(lines, name):
             continue
         if in_history or in_parked:
             continue
-        key = stamp(bare) if bare.strip() and not card else None
+        key = stamp(clean) if clean.strip() and not card else None
         if index in fields and not card and (key or found[-1]['kind'] == 'entry'):
             # The topic's current field, not the end of the update above it. The blank line between
             # them stays too, or the next run would read the field as part of the update left above.
@@ -764,9 +788,9 @@ def blocks(lines, name):
             found[-1]['field'] = True
             boundary = False
             continue
-        if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
+        if key and (boundary or ITEM.match(clean) or LEADING.match(unicodedata.normalize('NFC', clean))):
             begin('entry', index, key)
-        boundary = not bare.strip()
+        boundary = not clean.strip()
     if fence and name == 'Threads.md' and found[-1]['kind'] == 'entry':
         found[-1]['field'] = True  # a block that never closes can hide current topics: the entry stays
     found[-1]['end'] = len(lines)
@@ -913,14 +937,15 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
 
 
 def _moved_card_lines(lines, moved, checkpoint_cards):
-    """Yield line index, card heading and text for moved lines outside fences.
+    """Yield line index, card heading and text for moved lines outside fences and comments.
 
     A dated card keeps its heading through deeper subsections; otherwise use the nearest
     level-2+ heading. With checkpoint_cards, a checkpoint card also keeps
     its heading through a level-2 heading in its body, as blocks() moves it whole,
     and a REPLACED_CARD yields nothing.
     """
-    heading, fence, card_level, in_item = None, None, None, item_line_fence(lines)
+    masked = _comment_masked_lines(lines)
+    heading, fence, card_level, in_item = None, None, None, item_line_fence(masked)
     body, replaced = set(), set()
     if checkpoint_cards:
         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
@@ -929,26 +954,30 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
                 replaced.update(range(first, last + 1))
     for index, line in enumerate(lines):
         bare = line.rstrip('\r\n')
+        shown = masked[index]
         if fence:  # same fence rule as blocks()
-            if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', bare):
+            if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', shown):
                 fence = None
             continue
         if in_item(index):
             continue
-        opened = FENCE.match(bare)
-        if opened and not (opened[1][0] == '`' and '`' in bare[opened.end():]):
+        opened = FENCE.match(shown)
+        if opened and not (opened[1][0] == '`' and '`' in shown[opened.end():]):
             fence = opened[1]
             continue
-        level = HEADING.match(line)
+        clean = _clean_masked(shown, bare)
+        if '\x00' in shown and '\x00' not in bare and not clean.strip():
+            continue
+        level = HEADING.match(clean)
         if level and len(level[1]) >= 2:
             if index in body:
                 continue
             depth = len(level[1])
             if not card_level or depth <= card_level:
                 heading = line.strip()
-                card_level = depth if stamp(heading, heading=True) else None
+                card_level = depth if stamp(clean.strip(), heading=True) else None
         elif index in moved and index not in replaced:
-            yield index, heading, bare
+            yield index, heading, clean
 
 
 def _decision_block(lines, index, line, moved, dated=False):

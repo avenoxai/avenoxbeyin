@@ -88,7 +88,8 @@
 
   // --- oturum detay çekmecesi -------------------------------------------------
   let cekmece = null;
-  function kapatCekmece() { if (cekmece) { cekmece.remove(); cekmece = null; } }
+  let sonOturumIstek = 0;
+  function kapatCekmece() { sonOturumIstek += 1; if (cekmece) { cekmece.remove(); cekmece = null; } }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { kapatCekmece(); } });
   function ac(baslik, alanlar) {
     kapatCekmece();
@@ -137,13 +138,19 @@
       el('button', { type: 'button', class: 'ikincil', text: 'Süzgeci temizle', on: { click: temizle } }),
       not ? el('small', { class: 'aciklama', text: ' ' + not }) : null);
   }
+  let sonUsageIstek = 0;
   async function usageYukle(yenile) {
+    const istek = ++sonUsageIstek;
     const kap = $('usage-icerik');
     if (!USAGE) { bosalt(kap).append(el('p', { class: 'bos', text: 'Transkript metrikleri okunuyor…' })); }
     try {
-      USAGE = await api('api/usage?gun=' + encodeURIComponent(ayar.gun) + '&proje=' + encodeURIComponent(ayar.proje) + suzSorgu(suz) + (yenile ? '&yenile=1' : ''));
+      const veri = await api('api/usage?gun=' + encodeURIComponent(ayar.gun) + '&proje=' + encodeURIComponent(ayar.proje) + suzSorgu(suz) + (yenile ? '&yenile=1' : ''));
+      if (istek !== sonUsageIstek) { return; }
+      USAGE = veri;
       usageCiz();
-    } catch (e) { hataGoster(kap, e); }
+    } catch (e) {
+      if (istek === sonUsageIstek) { hataGoster(kap, e); }
+    }
   }
   function olc(r) { return ayar.olcu === 'taze' ? taze(r) : (ayar.olcu === 'out' ? (r.out || 0) : (r.toplam || 0)); }
   const OLCU_AD = { taze: 'taze token (input + output + cache yazma)', toplam: 'toplam (cache okuma dahil)', out: 'output' };
@@ -155,9 +162,13 @@
       degerler.forEach(function (d) { const o = el('option', { value: d[0], text: d[1] }); if (String(d[0]) === String(deger)) { o.selected = true; } s.append(o); });
       return el('label', {}, ad + ' ', s);
     };
+    const projeSecenekleri = [['', 'Tümü']].concat(v.projeler.map(function (p) { return [p, p]; }));
+    if (ayar.proje && v.projeler.indexOf(ayar.proje) < 0) {
+      projeSecenekleri.push([ayar.proje, ayar.proje + ' (kayıt yok)']);
+    }
     kap.append(el('div', { class: 'arac-cubugu' },
       secim('Dönem', [['1', 'Bugün'], ['7', '7 gün'], ['14', '14 gün'], ['30', '30 gün'], ['90', '90 gün'], ['0', 'Tümü']], ayar.gun, function (x) { ayar.gun = x; kaydet(); usageYukle(); }),
-      secim('Proje', [['', 'Tümü']].concat(v.projeler.map(function (p) { return [p, p]; })), ayar.proje, function (x) { ayar.proje = x; kaydet(); usageYukle(); }),
+      secim('Proje', projeSecenekleri, ayar.proje, function (x) { ayar.proje = x; kaydet(); usageYukle(); }),
       secim('Ölçü', [['taze', 'Taze token'], ['toplam', 'Toplam'], ['out', 'Output']], ayar.olcu, function (x) { ayar.olcu = x; kaydet(); usageCiz(); }),
       el('button', { type: 'button', class: 'ikincil', text: 'Yenile', on: { click: function () { usageYukle(true); } } }),
       el('span', { class: 'aciklama', text: 'Son okuma ' + tarih(v.son_okuma) + ' · ambardaki ilk gün ' + (v.ilk_gun || '?') })));
@@ -394,9 +405,11 @@
 
   async function oturumDetay(r) {
     const govde = ac('Oturum ' + String(r.session || '').slice(0, 12), [['Oturum', r.session], ['Proje', r.project]]);
+    const istek = ++sonOturumIstek;
     govde.append(el('p', { class: 'bos', text: 'Yükleniyor…' }));
     try {
       const d = await api('api/oturum?id=' + encodeURIComponent(r.session));
+      if (istek !== sonOturumIstek) { return; }
       bosalt(govde);
       const ist = d.istekler;
       if (ist.length > 1) {
@@ -432,16 +445,27 @@
           { ad: '~Token', sayi: true, deger: function (x) { return x.karakter / 4; } },
         ], d.araclar, null, '~Token'));
       }
-    } catch (e) { hataGoster(govde, e); }
+    } catch (e) {
+      if (istek === sonOturumIstek) { hataGoster(govde, e); }
+    }
   }
 
   // --- Kullanım-Jev -----------------------------------------------------------
   const jevSuz = { tarih: '', saat: null };
   let JEV = null;
+  let sonJevIstek = 0;
   async function jevYukle() {
+    const istek = ++sonJevIstek;
     const kap = $('jev-icerik');
     if (!JEV) { bosalt(kap).append(el('p', { class: 'bos', text: 'Yükleniyor…' })); }
-    try { JEV = await api('api/jev?x=1' + suzSorgu(jevSuz)); jevCiz(); } catch (e) { hataGoster(kap, e); }
+    try {
+      const veri = await api('api/jev?x=1' + suzSorgu(jevSuz));
+      if (istek !== sonJevIstek) { return; }
+      JEV = veri;
+      jevCiz();
+    } catch (e) {
+      if (istek === sonJevIstek) { hataGoster(kap, e); }
+    }
   }
   function yuzde(x) { return x === null || x === undefined ? '?' : (100 * x).toFixed(1).replace('.', ',') + '%'; }
   function ms(x) { return x === null || x === undefined ? '?' : Math.round(x).toLocaleString('tr-TR') + ' ms'; }

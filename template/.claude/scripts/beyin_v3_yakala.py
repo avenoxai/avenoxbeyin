@@ -12638,9 +12638,15 @@ def _agent_worker(vault, state):
                     if agent_settings(vault, state)['client'] == 'kapali':
                         _agent_end(vault, state, job, 'approval_required', 'Ajan kapali; is baslatilmadi.')
                         continue
+                    try:
+                        _agent_update_card(vault, job, 'ajanda', ajan_asama='calisiyor')
+                    except (OSError, ValueError) as exc:
+                        _agent_end(vault, state, job, 'approval_required',
+                                   'Kart calismaya alinmadan once degisti veya okunamadi: ' +
+                                   type(exc).__name__ + ': ' + str(exc)[:500])
+                        continue
                     job['state'] = 'running'
                     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
-                    _agent_update_card(vault, job, 'ajanda', ajan_asama='calisiyor')
                 _agent_run_job(vault, state, job)
     except Exception as exc:
         _agent_log(state, 'worker', type(exc).__name__ + ': ' + str(exc))
@@ -14762,14 +14768,18 @@ def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
             raise ValueError('Yerel muzik araci basarisiz; guvenlik bayraklari kaldirilmadi.')
         return bytes(output)
     finally:
+        exceeded.set()
         if process.poll() is None:
             process.kill()
         process.wait(timeout=2)
         if feeder:
             feeder.join(0.5)
         reader.join(0.5)
-        process.stdout.close()
-        if process.stdin is not None:
+        # Do not close a buffered stream while its I/O thread still owns the lock
+        # (for example, a descendant process keeping the inherited pipe FD open).
+        if not reader.is_alive():
+            process.stdout.close()
+        if process.stdin is not None and (feeder is None or not feeder.is_alive()):
             process.stdin.close()
 
 

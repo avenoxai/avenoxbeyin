@@ -189,6 +189,14 @@ class SlowClientTest(Base):
                                  {'Authorization': 'Bearer ' + server.token})
         self.assertEqual(status, 200)
 
+    def test_a_port_in_use_is_never_shared(self):
+        # Windows'ta SO_REUSEADDR, dinlenen bir portu ikinci bir sunucuya da açardı (#2829).
+        with socket.socket() as other:
+            other.bind(('127.0.0.1', 0))
+            other.listen()
+            with self.assertRaises(panel.PanelError):
+                panel.bind(self.core, other.getsockname()[1]).server_close()
+
     def test_a_reset_connection_is_not_reported_as_a_server_error(self):
         server = self.start()
         with mock.patch.object(server, 'handle_error') as handle_error:

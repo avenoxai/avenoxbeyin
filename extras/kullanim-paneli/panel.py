@@ -289,7 +289,8 @@ class PanelCore:
 
 class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # Windows'ta bu seçenek, başka bir programın kullandığı portu da açar.
+    allow_reuse_address = os.name != 'nt'
     request_queue_size = 64
 
     def __init__(self, port, core):

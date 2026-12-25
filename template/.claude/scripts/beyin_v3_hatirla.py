@@ -901,7 +901,7 @@ def window(vault, state, ui, graphical=False):
         pill.bind('<Button-1>', lambda event: do_copy(event))
     else:
         button.pack(side='right')
-    found = {'query': None, 'results': [], 'shown': False}
+    found = {'query': None, 'results': [], 'shown': False, 'searching': False}
 
     def say(text, colour=None):
         status.configure(text=text, fg=colour or P['muted'])
@@ -941,10 +941,13 @@ def window(vault, state, ui, graphical=False):
             found['query'] = query
         if not query:
             if not again:
+                asked['number'] += 1
+                found['searching'] = False
                 clear('Önce bir şey yaz', P['accent'])
             return
         if not again:
-            say('Aranıyor…')
+            found['searching'] = True
+            clear('Aranıyor…')
         asked['number'] += 1
         number, box = asked['number'], {}
 
@@ -960,6 +963,7 @@ def window(vault, state, ui, graphical=False):
             if thread.is_alive():
                 root.after(30, arrived)
             elif number == asked['number']:  # an older answer never replaces a newer question
+                found['searching'] = False
                 apply(query, again, box)
         root.after(30, arrived)
 
@@ -1052,11 +1056,14 @@ def window(vault, state, ui, graphical=False):
         return 'break'
 
     def on_enter(_event=None):
-        if found['results'] and clean_query(entry.get()) == found['query']:
-            if not selected():
-                say('Önce bir sonuç seç.', P['accent'])
+        if clean_query(entry.get()) == found['query']:
+            if found['searching']:
                 return 'break'
-            return do_copy()
+            if found['results']:
+                if not selected():
+                    say('Önce bir sonuç seç.', P['accent'])
+                    return 'break'
+                return do_copy()
         run_search()
         return 'break'
 
