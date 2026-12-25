@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from datetime import date, datetime, timezone, timedelta, time
 from contextlib import contextmanager
-import hashlib, os, sys, json, uuid, re, argparse
+import hashlib, os, stat, sys, json, uuid, re, argparse
 
 HERE = Path(__file__).resolve().parent
 V3 = HERE.parent / "research"
@@ -62,7 +62,22 @@ def period(mode, now):
     return due, due-timedelta(days=1)
 
 
+def _plain_file(p):
+    try:
+        info = p.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and not stat.S_ISLNK(info.st_mode)
+        and not getattr(info, "st_reparse_tag", 0)
+    )
+
+
 def atom(p, obj):
+    p = Path(p)
+    if os.path.lexists(p) and not _plain_file(p):
+        raise ValueError("unsafe target")
     tmp = p.with_name(uuid.uuid4().hex+".tmp")
     with tmp.open("x",encoding="utf8") as f:
         f.write(obj if isinstance(obj,str) else json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False))
@@ -72,14 +87,19 @@ def atom(p, obj):
 
 
 def load(p):
-    if p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1: raise ValueError("invalid state")
+    p = Path(p)
+    if p.resolve(strict=True) != p or not _plain_file(p) or p.lstat().st_nlink != 1:
+        raise ValueError("invalid state")
     return json.loads(p.read_text("utf-8-sig"))
 
 
 @contextmanager
 def lock(folder):
+    folder = Path(folder)
+    weekly._directory(folder)
     path = folder / "runner.lock"
-    if path.is_symlink() or (path.exists() and path.stat().st_nlink!=1): raise ValueError("lock")
+    if os.path.lexists(path) and (not _plain_file(path) or path.lstat().st_nlink != 1):
+        raise ValueError("lock")
     with path.open("a+b") as f:
         f.seek(0)
         if os.name=="nt":
@@ -128,7 +148,12 @@ def summary_weekly(check, scope):
 def knowledge_check(fact):
     # Only the local index is checked. An unmatched sentence is not proof of absence.
     path=VAULT/"knowledge/index.md"
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > 5_000_000: return None
+    try:
+        weekly._directory(VAULT/"knowledge", optional=True)
+        if not _plain_file(path) or path.resolve(strict=True) != path or path.lstat().st_size > 5_000_000:
+            return None
+    except (OSError, ValueError):
+        return None
     text=weekly._topic(path.read_text("utf8"))
     phrase=weekly._topic(fact)
     if phrase and phrase in text: return True
@@ -279,7 +304,7 @@ def execute(mode,action,now,*,local_compare=False):
         weekly._directory(PRIVATE)
         with lock(PRIVATE):
             if local_compare:
-                if not config.allowed("research") or (TRIAL/"DUR").exists():
+                if not config.allowed("research") or os.path.lexists(TRIAL/"DUR"):
                     raise PermissionError("comparison disabled")
                 from embedding import EmbeddingIndex
                 with EmbeddingIndex(TRIAL/"embeddings.bin",model="e5-base",timeout=30) as encoder:
@@ -308,7 +333,7 @@ def execute(mode,action,now,*,local_compare=False):
                 return previous
             if previous["status"]=="running" and now-datetime.fromisoformat(previous["start"])<timedelta(minutes=40):
                 return previous
-        if (HERE/"DUR").exists() or (PRIVATE/"DUR").exists(): return dict(**base,status="stopped")
+        if os.path.lexists(HERE/"DUR") or os.path.lexists(PRIVATE/"DUR"): return dict(**base,status="stopped")
         dest.mkdir(exist_ok=True)
         base.update(start=now.isoformat(),attempt=(previous["attempt"]+1 if status.exists() else 1))
         atom(status,dict(**base,status="running"))
