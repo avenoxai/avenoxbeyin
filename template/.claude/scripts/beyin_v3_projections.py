@@ -2087,16 +2087,26 @@ def knowledge_freshness(vault, db, now=None):
     latest_mtime = None
     latest_source = None
 
+    from beyin_v3 import _path_redirected
+    vault_root = vault.resolve()
     for root in DISTILLATION_ROOTS:
         knowledge_dir = vault / root
-        if not knowledge_dir.is_dir():
+        if not knowledge_dir.is_dir() or _path_redirected(knowledge_dir):
             continue
-        for path in sorted(knowledge_dir.rglob('*')):  # '*.md' is case-sensitive on Linux; is_distilled_note filters
-            if path.is_symlink() or not path.is_file():
+        candidates = []
+        for dirpath, dirnames, filenames in os.walk(knowledge_dir, followlinks=False):
+            current_dir = Path(dirpath)
+            dirnames[:] = sorted(name for name in dirnames if not _path_redirected(current_dir / name))
+            for filename in sorted(filenames):
+                candidates.append(current_dir / filename)
+        for path in sorted(candidates):  # '*.md' is case-sensitive on Linux; is_distilled_note filters
+            if _path_redirected(path) or not path.is_file():
                 continue
             try:
+                if not path.resolve().is_relative_to(vault_root):
+                    continue
                 relative = path.relative_to(vault).as_posix()
-            except ValueError:
+            except (OSError, ValueError):
                 continue
             if not is_distilled_note(relative):
                 continue
