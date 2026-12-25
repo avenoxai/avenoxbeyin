@@ -228,6 +228,18 @@ class IngestServerTest(unittest.TestCase):
             ingest_server.save_capture(self.vault, 'capture')
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_inbox_junction_to_another_disk_does_not_lose_the_capture(self):
+        outside = Path(self.tmp.name) / 'outside'
+        outside.mkdir()
+        try:
+            (self.vault / 'Inbox').symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest('symlinks unavailable on host')
+        with patch.object(Path, 'is_symlink', lambda path: False):  # as for a junction
+            target, _ = ingest_server.save_capture(self.vault, 'capture')
+        self.assertEqual(target.parent, self.vault / '000-Inbox')
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_concurrent_captures_are_append_only(self):
         from concurrent.futures import ThreadPoolExecutor
         from datetime import datetime, timezone

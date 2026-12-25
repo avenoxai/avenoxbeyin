@@ -46,8 +46,8 @@ def _find_inbox_dir(vault: Path) -> Path:
     vault = Path(vault).resolve()
     for candidate in INBOX_CANDIDATES:
         candidate_path = vault / candidate
-        if candidate_path.is_symlink():
-            continue
+        if candidate_path.is_symlink() or not candidate_path.resolve().is_relative_to(vault):
+            continue  # also a junction to another disk
         if candidate_path.is_dir():
             return candidate_path
     target = vault / "000-Inbox"
