@@ -354,6 +354,13 @@ class SyncMessageTest(InstalledCase):
 
 
 class DoctorMessageTest(InstalledCase):
+    def test_manual_profile_does_not_promise_a_skill_sync_on_session_start(self):
+        self.beyin('ayarlar', '--profile', 'manual')
+        self.note('.agents/skills/kahve/SKILL.md', 'Öğütme ayarı.\n')
+        line = next(line for line in self.beyin('doktor', '--human').splitlines() if 'kahve' in line)
+        self.assertIn('beyin.py skill-sync', line)
+        self.assertNotIn('bir sonraki oturum', line)
+
     def test_before_the_first_sync_the_notes_are_not_called_fine(self):
         lines = self.beyin('doctor', '--human').splitlines()
         self.assertEqual(lines[0], 'Notlarınız henüz okunmadı. Okumak için: ' + PY + ' beyin.py sync')
@@ -537,6 +544,11 @@ class SkillSyncMessageTest(InstalledCase):
 
 
 class HelpTest(InstalledCase):
+    def test_bugun_help_explains_its_json_default(self):
+        help_text = ' '.join(self.beyin('bugün', '--help').split())
+        self.assertIn('bugün yerel saate göre yalnızca bugünü', help_text)
+        self.assertIn('JSON çıktısında son 7 UTC gününü', help_text)
+
     def test_help_is_a_short_turkish_list_and_the_full_one_stays_reachable(self):
         for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'), ('--human', '--help')):
             with self.subTest(args=args):

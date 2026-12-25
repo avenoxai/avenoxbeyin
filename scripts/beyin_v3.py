@@ -2622,9 +2622,11 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale, and replace "
                                "a state pin and Windows commands that belong to another operating system")
     sub.add_parser("hafta", help="Son yedi günün iş kayıtlarını, öğrenilenleri ve açık görevleri göster")
-    recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
-    recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7); "
-                                                "not allowed with --since/--until")
+    recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call",
+                           description="Aralık belirtmezseniz beyin.py bugün yerel saate göre yalnızca bugünü gösterir. "
+                                       "beyin.py recap ise --human ile bugünü, JSON çıktısında son 7 UTC gününü gösterir.")
+    recap.add_argument("--days", type=int, help="Bugün dahil gün sayısı (1 ile 366). Günler --human ile yerel saate, JSON çıktısında "
+                                                "UTC'ye göre sayılır. --since veya --until ile birlikte kullanılamaz.")
     recap.add_argument("--limit", type=int, default=20, help="Maximum recent receipts to return (1..100)")
     recap.add_argument("--since", type=recap_bound, metavar="DATE",
                        help="Explicit range start: YYYY-MM-DD (local calendar day, as daily/v3 is named) or an "
@@ -4080,8 +4082,7 @@ def main(argv=None, return_result=False, outside_check=True):
             result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
             # Entries beside the skills that this vault never owned. Information only.
             result['skill_unmanaged'] = health.get('sync', {}).get('skill_unmanaged', [])
-            # The two above are what the last hook run saw. An edit made since then, or outside a vault
-            # session, leaves clients on the old copy until the next one. Information only: it heals itself.
+            # The last hook run can predate an edit. Copies stay behind until the next skill sync.
             try:
                 result['skill_copies_behind'] = ([] if skill_mirror_stopped(vault)
                                                  else load_skills().copies_behind(vault, state))

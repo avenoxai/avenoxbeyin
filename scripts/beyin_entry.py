@@ -2291,8 +2291,7 @@ def human_result(result, command, installed_version=None):
             lines.append(skill_conflict_line(result['skill_conflicts'], py_cmd))
         if result.get('skill_copies_behind'):
             lines.append('Kopyası geride kalan beceriler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_copies_behind']) +
-                         '. İstemciler eski metni okuyor olabilir; kasada açılan bir sonraki oturum eşitler, hemen eşitlemek için: ' +
-                         py_cmd + ' beyin.py skill-sync')
+                         '. İstemciler eski metni okuyor olabilir. Eşitlemek için ' + py_cmd + ' beyin.py skill-sync çalıştırın.')
         if result.get('skill_unmanaged'):
             lines.append('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
                          '; bir şey yapmanıza gerek yok.')
