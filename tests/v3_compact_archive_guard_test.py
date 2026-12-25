@@ -588,6 +588,24 @@ class ConflictedSourceTest(Base):
         self.assertEqual(self.threads.read_bytes(), text.encode('utf-8'))
         self.assertFalse((self.directory / 'Arşiv' / 'Threads-2026-09.md').exists())
 
+    def test_nothing_moves_into_an_archive_that_is_in_conflict(self):
+        self.write(self.last, cards())
+        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+        archive = self.archive.read_text(encoding='utf-8')
+        start = archive.index('## ', archive.index('---', 4))
+        conflicted = (archive[:start] + '<<<<<<< HEAD\n' + archive[start:] + '=======\n' +
+                      archive[start:].replace('b0000002', 'e0000005') + '>>>>>>> b\n')
+        self.write(self.archive, conflicted)
+        live = cards().replace('PRIVATE_MOVED', 'LATER')
+        self.write(self.last, live)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'needs_attention', report)
+        self.assertIn('conflict markers in the archive', report['reason'])
+        self.assertEqual(self.last.read_bytes(), live.encode('utf-8'))
+        self.assertEqual(self.archive.read_bytes(), conflicted.encode('utf-8'))
+        self.write(self.archive, archive)  # resolved
+        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+
     def test_a_lone_separator_line_does_not_stop_the_move(self):
         self.write(self.threads, THREADS + ('### 2026-09-01 eski\n' + FILLER * 20 + '\n') * 8 + 'Başlık\n=======\n')
         self.assertEqual(self.compact()['files']['Threads.md']['status'], 'compacted')

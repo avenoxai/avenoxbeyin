@@ -1297,6 +1297,23 @@ def _archive_private(text):
     return effective_visibility(metadata) == 'private'
 
 
+def _archive_in_conflict(text):
+    """True when a merge stopped in this archive: two computers' records stand between git's markers.
+
+    A merge example quoted in moved text holds no record, so it does not count."""
+    inside = record = False
+    for line in text.splitlines():
+        if line.startswith('<<<<<<<'):
+            inside, record = True, False
+        elif inside and line.startswith(RECORD_START):
+            record = True
+        elif inside and line.startswith('>>>>>>>'):
+            if record:
+                return True
+            inside = False
+    return False
+
+
 def _archive_text(vault, relative):
     path = vault / relative
     _inside(path, vault)
@@ -1644,6 +1661,10 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             existing = previous.decode('utf-8') if previous is not None else None
         except UnicodeDecodeError:
             files[name] = dict(report, status='needs_attention', reason='existing archive is not UTF-8; nothing moved')
+            continue
+        if existing and _archive_in_conflict(existing):
+            files[name] = dict(report, status='needs_attention',
+                               reason='unresolved git conflict markers in the archive; nothing moved, resolve the merge first')
             continue
         newline = result['newline'] if result else '\r\n' if '\r\n' in text else '\n'
         utc_now = now.astimezone(timezone.utc) if now.tzinfo else now
