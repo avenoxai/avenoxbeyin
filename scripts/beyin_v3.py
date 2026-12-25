@@ -4790,7 +4790,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("note-create 'metadata' must be a JSON object")
             result = sync.note_create(source, body, metadata,
                                       idempotency_key=payload.get("idempotency_key"),
-                                      evidence_refs=payload.get("evidence_refs"))
+                                      evidence_refs=payload.get("evidence_refs"), dated=True)
         elif args.command == "homepage-create":
             _ensure_scripts_path()
             from beyin_v3_homepages import create

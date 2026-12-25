@@ -4428,7 +4428,7 @@ def optional_provider(enabled=False, factory=None):
 
 
 # Index bookkeeping the reader does not need: source hashes and revisions verify freshness,
-# created/modified are file dates beside updated_at, and the rest are defaults. Each costs every
+# created/modified repeat updated_at (without it `created` stays), and the rest are defaults. Each costs every
 # delivered record its share of the budget, so the envelope leaves them out and the note text
 # keeps that room. A reader that needs a revision (task-update) reads it with `beyin.py context`.
 # local_feedback is reserved for local votes and can never come from a note.
@@ -4439,8 +4439,11 @@ _DEFAULTS = {"kind": "note", "facts": {}, "project": None}
 
 def _delivery_view(record):
     """The part of a record the reader is shown; identity, citation and text stay whole."""
-    return {k: v for k, v in record.items()
+    view = {k: v for k, v in record.items()
             if k not in _BOOKKEEPING and not (k in _DEFAULTS and v == _DEFAULTS[k])}
+    if not view.get("updated_at") and (day := iso_date_text(record.get("created"))):
+        view["created"] = day[:10]  # the only date of many notes: without it an old price reads like today's
+    return view
 
 
 def render_context(context, budget_chars, prefix="", suffix=""):

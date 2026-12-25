@@ -60,6 +60,8 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t�
 
 - `updated_at` yoksa `updated`, `modified`, `last_modified` veya `date_modified` okunur. Bu beş
   alanda da `2026-12-20`, `2026/12/20` ve `20.12.2026` biçimleri geçer.
+- Otomatik bağlam notun tarihini de gösterir. `updated_at` yoksa `created` günü görünür, böylece ajan iki kayıttan hangisinin
+  yeni olduğunu anlar. `note-create`, tarih vermediğin nota `created_at` alanıyla bugünü yazar.
 - Boş `project`, `kind`, `status` ve `updated_at` yok sayılır (`project: []` de boştur). Tek öğeli liste (`status: [aktif]`)
   o değer olarak okunur. Uzun liste veya sayı yazılırsa not indekse girmez.
 - `id` ve `supersedes` içindeki tam sayı metin sayılır: `id: 202300005` ile `id: "202300005"` aynıdır.

@@ -23,7 +23,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, RECENCY_ALIASES, _check_record_depth,  # the bounds MemoryStore._validate applies
                       _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
@@ -3166,7 +3166,8 @@ class SyncEngine:
             raise ValueError('record id already in use; edit that note or choose another id '
                              '(run sync first if its id was just changed)')
 
-    def note_create(self, source, text, metadata=None, idempotency_key=None, evidence_refs=None):
+    def note_create(self, source, text, metadata=None, idempotency_key=None, evidence_refs=None, *, dated=False):
+        """dated: a note whose metadata names no day gets today's, as task_create does."""
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
         if not isinstance(text, str) or not text.strip() or (metadata is not None and not isinstance(metadata, dict)):
@@ -3231,6 +3232,9 @@ class SyncEngine:
                                     _request_digest, _seal_idempotency)
         fingerprint = _request_digest({'operation': 'note-create', 'source': source,
                                        'text': text, 'metadata': metadata})
+        # After the fingerprint: a retry on the next day is still the same request.
+        if dated and not any(metadata.get(key) for key in ('created_at', 'created', 'date', 'tarih', 'updated_at', *RECENCY_ALIASES)):
+            metadata['created_at'] = datetime.now().strftime('%Y-%m-%d')
         text, redacted = self._protect(text)
         metadata, meta_redacted = self._protect_metadata(metadata)
         redacted += meta_redacted
