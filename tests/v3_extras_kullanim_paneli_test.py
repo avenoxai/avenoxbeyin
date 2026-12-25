@@ -547,6 +547,15 @@ class PanelServerAndCliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(out['mesaj'].startswith(f'{log} UTF-8 değil.'), out)
 
+    def test_a_dangling_store_link_is_not_called_a_permission_problem(self):
+        store = usage.db_path(self.state)
+        try:
+            store.symlink_to(self.state / 'yok' / 'usage.sqlite3')
+        except OSError:
+            self.skipTest('no links here')
+        code, out = self.ozet()
+        self.assertEqual((code, out['mesaj']), (1, f'{store} olmayan bir dosyaya bağlantı. Bağlantıyı düzeltin ya da kaldırın.'))
+
     def test_deeply_nested_state_counts_as_malformed(self):
         deep = '{"a":' * 60000 + '1' + '}' * 60000
         for path in (self.state / 'jev-calls.jsonl', panel._running_path(self.state)):

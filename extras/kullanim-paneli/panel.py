@@ -593,6 +593,8 @@ def _file_problem(exc, state):
     path = usage.db_path(state)
     if path.is_dir():
         return f'{path} bir dosya değil, klasör. Klasörü başka yere taşıyın.'
+    if path.is_symlink() and not path.exists():
+        return f'{path} olmayan bir dosyaya bağlantı. Bağlantıyı düzeltin ya da kaldırın.'
     if 'locked' in str(exc):
         return f'{path} başka bir işlemde açık. Biraz sonra yeniden deneyin.'
     if 'readonly' in str(exc) or 'unable to open' in str(exc):
