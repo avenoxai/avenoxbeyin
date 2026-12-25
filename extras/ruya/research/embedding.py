@@ -249,7 +249,8 @@ class _Worker:
 
     def _save(self, ids, keys, matrix):
         import win32crypt
-        from ruya_files import write_file  # here: the -I worker cannot import neighbours
+        sys.path.append(str(Path(__file__).resolve().parent))  # the worker runs with -I
+        from ruya_files import write_file
 
         header = json.dumps([self.generation, ids, keys], ensure_ascii=False).encode("utf-8")
         data = len(header).to_bytes(8, "little") + header + matrix.tobytes(order="C")
