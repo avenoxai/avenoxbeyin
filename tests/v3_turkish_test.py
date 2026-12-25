@@ -382,6 +382,40 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
         self.assertEqual(runtime.query_term_coverage('e-postasını taşı', [{'text': 'e-postası'}])[1], ['tasi'])
 
 
+class TurkishRootInSTest(VaultTestCase):
+    """adresi reads as adre+si, like kapısı: "adresi" and "adres" have to find each other's notes."""
+
+    def context(self, query):
+        return [record['id'] for record in self.store.context_for('claude', query, strict=True)['records']]
+
+    def test_the_possessive_and_the_bare_root_find_each_other(self):
+        self.ingest('yalin', 'Depo adres: Rıhtım Caddesi 4.', 'knowledge/yalin.md')
+        self.ingest('ekli', 'Şantiye adresi: Çınar Sokak 9.', 'knowledge/ekli.md')
+        self.ingest('siparis', 'Toptancı sipariş takvimi: her salı.', 'knowledge/siparis.md')
+        self.assertEqual(self.context('depo adresi neydi'), ['yalin'])
+        self.assertEqual(self.context('depo adresinde kim var'), ['yalin'])
+        self.assertEqual(self.context('şantiye adres'), ['ekli'])
+        self.assertEqual(self.context('şantiye adresimiz'), ['ekli'])
+        self.assertEqual(self.context('toptancı siparişi ne zaman'), ['siparis'])
+        self.assertEqual(self.context('toptanci siparisi ne zaman'), ['siparis'])
+
+    def test_a_note_without_the_word_stays_out(self):
+        # The second stem of konusu is another word's, konuş.
+        self.ingest('cit', 'Bahçe ekibiyle konuş, çit yarım kaldı.', 'knowledge/cit.md')
+        self.assertEqual(self.context('Bahçe çiçeği konusu ne oldu'), [])
+        self.assertEqual(self.context('bahçe konusu neydi'), [])
+
+    def test_coverage_counts_the_word_as_found(self):
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime.query_term_coverage('depo adresi', [{'text': 'Depo adres: Rıhtım'}])[1], [])
+        # A stem alone holds other words too: kuru beside kuruş, elma beside elmas.
+        for query, text, missing in (('depo kuruş hesabı', 'Depo kuru temizleme hesabı', ['kurus']),
+                                     ('elmas yüzük', 'Elma ve yüzük masada', ['elmas'])):
+            self.assertEqual(runtime.query_term_coverage(query, [{'text': text}])[1], missing)
+        self.assertEqual(runtime._s_roots('adresi, siparişler, sitesi, istasyonu ve telefonu'),
+                         {'adre': ('adres', 'adres'), 'siparis': ('sipar', 'sipariş'), 'site': ('sites', 'sites')})
+
+
 class TurkishVerbIssueTest(VaultTestCase):
     """Issue #430: the question and the note conjugate the same verb differently."""
 
