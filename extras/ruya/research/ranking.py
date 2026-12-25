@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import inspect
 import json
 import sys
 import tempfile
@@ -41,15 +42,31 @@ def _dedup(values):
     return list(dict.fromkeys(values))
 
 
+def _search_batch(embedding, queries, limit, allowed_ids):
+    if not embedding:
+        return [[] for _ in queries]
+    try:
+        sig = inspect.signature(embedding.search_batch)
+        accepts_allowed = "allowed_ids" in sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_allowed = False
+    if accepts_allowed:
+        return embedding.search_batch(queries, limit, allowed_ids=allowed_ids)
+    return embedding.search_batch(queries, limit)
+
+
 def _local(corpus, embedding, focus_ids, retry_ids):
     chunks = {chunk.id: chunk for chunk in corpus.chunks()}
+    eligible = set(corpus.candidate_ids()) if hasattr(corpus, "candidate_ids") else set(chunks)
     session = corpus.remote_session()
     shown = {ident: corpus.get_chunk(ident, True, session=session) for ident in _dedup(focus_ids) if ident in chunks}
     anchors = [chunks[ident] for ident, safe in shown.items() if safe and safe.text.strip()]
     if not anchors:
         return chunks, {}, {}, None
 
-    path_docs, docs, links = defaultdict(set), defaultdict(list), {}
+    path_docs, docs, links, reverse_links = defaultdict(set), defaultdict(list), {}, defaultdict(list)
     for chunk in chunks.values():
         docs[chunk.doc_id].append(chunk)
         for name in (chunk.title, chunk.path):
@@ -61,22 +78,26 @@ def _local(corpus, embedding, focus_ids, retry_ids):
             if len(doc_ids) == 1:
                 resolved.update(doc_ids)
         links[chunk.id] = resolved
+        if chunk.id in eligible:
+            for doc_id in resolved:
+                reverse_links[doc_id].append(chunk.id)
 
     width = max(8, min(24, round(len(chunks) ** .30)))
     queries = [_query(shown[chunk.id]) for chunk in anchors]
+    anchor_ids = {anchor.id for anchor in anchors}
+    excluded = anchor_ids
+    allowed_ids = sorted(eligible - excluded)
     semantic_error = None
     try:
-        vector_rows = embedding.search_batch(queries, width + len(anchors)) if embedding else [[] for _ in anchors]
+        vector_rows = _search_batch(embedding, queries, width + len(anchors), allowed_ids)
     except (EmbeddingError, OSError, ValueError) as exc:
         vector_rows = [[] for _ in anchors]
         semantic_error = type(exc).__name__
 
-    anchor_ids = {anchor.id for anchor in anchors}
-    excluded = anchor_ids
     scores, lanes = {}, {}
     for anchor, query, nearest in zip(anchors, queries, vector_rows, strict=True):
         def valid(ident):
-            return ident in chunks and ident not in excluded
+            return ident in chunks and ident in eligible and ident not in excluded
 
         word_hits = corpus.search(shown[anchor.id].title + " " + query[:180], limit=width + len(anchors))
         text_ids = _dedup(hit.id for hit in word_hits if valid(hit.id))[:width]
@@ -84,8 +105,8 @@ def _local(corpus, embedding, focus_ids, retry_ids):
         vectors = dict(list(vectors.items())[:width])
         linked_docs = links[anchor.id]
         outgoing = [chunk.id for doc in sorted(linked_docs) for chunk in docs.get(doc, ())]
-        incoming = [ident for ident, siblings in links.items() if anchor.doc_id in siblings]
-        linked = [ident for ident in _dedup(outgoing + incoming) if valid(ident)][:width]
+        incoming = reverse_links.get(anchor.doc_id, ())
+        linked = [ident for ident in _dedup(outgoing + list(incoming)) if valid(ident)][:width]
         nearby = sorted(docs[anchor.doc_id], key=lambda chunk: (abs(chunk.start - anchor.start), chunk.id))
         neighbors = [chunk.id for chunk in nearby if valid(chunk.id)][:3]
         retry = [ident for ident in _dedup(retry_ids)
