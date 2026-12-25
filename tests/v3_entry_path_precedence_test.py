@@ -14,10 +14,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import INSTALLER, ROOT, inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 # An older or unrelated copy of the runtime, as a source checkout or another vault would hold it.
 FOREIGN = ('beyin_v3', 'beyin_v3_sync', 'beyin_v3_hook', 'beyin_v3_import_guard')
@@ -41,7 +40,7 @@ raise ImportError('planted ' + __name__)
 class EntryPathPrecedenceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='v3-entry-precedence-')
+        cls.tmp = ScratchDirectory(prefix='v3-entry-precedence-')
         cls.root = Path(cls.tmp.name).resolve()
         cls.vault = cls.root / 'Oncelik Kasası'
         cls.state = cls.root / 'state'
@@ -56,8 +55,7 @@ class EntryPathPrecedenceTest(unittest.TestCase):
                             BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', BROWSER='true')
         for key in ('PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONSAFEPATH', 'BEYIN_V3_SKIP'):
             env.pop(key, None)
-        installed = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(cls.vault), '--state', str(cls.state)],
-                                   capture_output=True, text=True, encoding='utf-8', cwd=ROOT, env=env, timeout=300)
+        installed = run_installer(cls.vault, cls.state, env, timeout=300, text=True)
         if installed.returncode:
             cls.tmp.cleanup()
             raise AssertionError('install failed: ' + installed.stderr[-2000:])

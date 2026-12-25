@@ -7,16 +7,15 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 
 class ReceiptCliTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-receipt-cli-')
+        self.tmp = ScratchDirectory(prefix='v3-receipt-cli-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'Beyin Ölçüm'

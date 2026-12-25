@@ -6,11 +6,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from v3_package_helpers import inherited_env, install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -518,7 +517,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         scheduled = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(scheduled)
         finished = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 7200))
-        with tempfile.TemporaryDirectory(prefix='v3-doctor-human-scheduled-') as tmp:
+        with ScratchDirectory(prefix='v3-doctor-human-scheduled-') as tmp:
             record = Path(tmp) / scheduled.RECORD_FILE
             for status, issues, expected in (('needs_attention', {'sync_conflict': 1, 'sync_degraded': 2}, 1),
                                              ('error', {}, 1), ('ok', {}, 0)):
@@ -649,7 +648,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
 
 class DoctorHumanInstalledCliTest(unittest.TestCase):
     def test_only_managed_root_bytecode_is_exempt_from_code_directory_warning(self):
-        with tempfile.TemporaryDirectory(prefix='v3-doctor-bytecode-') as tmp:
+        with ScratchDirectory(prefix='v3-doctor-bytecode-') as tmp:
             root = Path(tmp)
             vault = root / 'vault'
             vault.mkdir()
@@ -684,7 +683,7 @@ class DoctorHumanInstalledCliTest(unittest.TestCase):
             self.assertTrue(any(finding.startswith('code_inside_vault:') for finding in mixed['findings']))
 
     def test_installed_doctor_human_vs_json_healthy_and_over_limit(self):
-        with tempfile.TemporaryDirectory(prefix='v3-doctor-human-tr-') as tmp:
+        with ScratchDirectory(prefix='v3-doctor-human-tr-') as tmp:
             root = Path(tmp)
             vault = root / 'vault'
             vault.mkdir()
@@ -735,7 +734,7 @@ class DoctorHumanInstalledCliTest(unittest.TestCase):
     def test_installed_queue_conflict_is_counted_until_dismissed(self):
         # A queued note_create on a path that already exists replays as a conflict; doctor's own
         # status stays never_seen, so only the queue report says something is waiting.
-        with tempfile.TemporaryDirectory(prefix='v3-doctor-human-queue-') as tmp:
+        with ScratchDirectory(prefix='v3-doctor-human-queue-') as tmp:
             root = Path(tmp)
             vault = root / 'vault'
             vault.mkdir()

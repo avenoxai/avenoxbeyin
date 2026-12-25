@@ -9,16 +9,15 @@ failed when #229 moved the entry point's JSON error object to stdout.
 import json
 from pathlib import Path
 import shutil
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 
 class EntryStdoutContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-entry-contract-')
+        tmp = ScratchDirectory(prefix='v3-entry-contract-')
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
         cls.vault, cls.state = cls.root / 'vault', cls.root / 'state'

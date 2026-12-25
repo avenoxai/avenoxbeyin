@@ -3,17 +3,16 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReviewTriageTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = ScratchDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault, self.state = root / 'vault', root / 'state'

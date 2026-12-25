@@ -9,14 +9,13 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
-import tempfile
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import urllib.error
 
-from v3_package_helpers import ROOT, clean_environ, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_releases as releases
 import beyin_v3_update as updater
@@ -33,7 +32,7 @@ def fixture(v='3.1.0', data=b'synthetic ZIP'):
 
 class ReleasesTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.vault = self.root / 'Synthetic Vault Ölçüm'; self.vault.mkdir()

@@ -2,19 +2,18 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tests'))
-from v3_package_helpers import inherited_env, install, isolated_env, snapshot
+from v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env, snapshot
 
 
 class CliJsonModeTest(unittest.TestCase):
     """Issue #417: CLI usage errors keep exit 2 and emit JSON on stderr when --json is passed."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-cli-json-test-')
+        self.tmp = ScratchDirectory(prefix='v3-cli-json-test-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = Path(self.tmp.name) / 'vault'
         self.vault.mkdir()
@@ -140,7 +139,7 @@ class InstalledEntryJsonModeTest(unittest.TestCase):
     """Issue #417: The installed entrypoint beyin.py formats argument errors as JSON when --json is passed."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-installed-entry-test-')
+        self.tmp = ScratchDirectory(prefix='v3-installed-entry-test-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = Path(self.tmp.name) / 'vault'
         self.vault.mkdir()

@@ -10,13 +10,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
-from v3_package_helpers import install, isolated_env  # noqa: E402
+from v3_package_helpers import ScratchDirectory, install, isolated_env  # noqa: E402
 
 # Loaded only by a child that names this folder in PYTHONPATH: the process ends at once, without any
 # cleanup handler, right before the rename whose source matches KILL_ON_REPLACE, as a hook timeout kill,
@@ -67,7 +66,7 @@ def _age_windows_link(path, when):
 
 class VaultStagingSweepTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='v3-staging-sweep-')
+        self.temp = ScratchDirectory(prefix='v3-staging-sweep-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'vault-state'

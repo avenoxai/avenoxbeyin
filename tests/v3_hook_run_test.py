@@ -5,11 +5,10 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from v3_package_helpers import install, isolated_env, patient_install, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, patient_install, run_python
 
 
 def snapshot(root):
@@ -20,7 +19,7 @@ def snapshot(root):
 class PromptJobTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = ScratchDirectory()
         cls.addClassCleanup(tmp.cleanup)
         root = Path(tmp.name)
         cls.vault, cls.state = root / 'vault', root / 'state'

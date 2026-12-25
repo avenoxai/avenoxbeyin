@@ -5,11 +5,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 import zlib
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +62,7 @@ class PdfWarningCliTest(unittest.TestCase):
                                         'put Poppler first on PATH')
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='yakala-pdf-warning-')
+        tmp = ScratchDirectory(prefix='yakala-pdf-warning-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.vault, self.state = root / 'vault', root / 'state'
@@ -72,9 +71,7 @@ class PdfWarningCliTest(unittest.TestCase):
                                  HOME=str(root / 'home'), USERPROFILE=str(root / 'home'),
                                  APPDATA=str(root / 'appdata'), LOCALAPPDATA=str(root / 'localappdata'),
                                  XDG_STATE_HOME=str(root / 'xdg'))
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, timeout=120)
+        result = run_installer(self.vault, self.state, self.env, timeout=120, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def cli(self, *args):

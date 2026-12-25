@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.v3_package_helpers import install, isolated_env, snapshot
+from tests.v3_package_helpers import ScratchDirectory, install, isolated_env, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -18,7 +18,7 @@ import beyin_v3_triage as triage
 
 class TaskScanErrorsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='triage-task-errors-')
+        self.tmp = ScratchDirectory(prefix='triage-task-errors-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -232,7 +232,7 @@ class TaskScanErrorsTest(unittest.TestCase):
 
 class TaskFixturePathTest(unittest.TestCase):
     def test_fault_injections_work_under_a_symlinked_temporary_directory(self):
-        with tempfile.TemporaryDirectory(prefix='triage-fixture-path-') as temporary:
+        with ScratchDirectory(prefix='triage-fixture-path-') as temporary:
             root = Path(temporary).resolve()
             real = root / 'real'
             real.mkdir()

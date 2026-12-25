@@ -13,7 +13,6 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
-import tempfile
 import textwrap
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +27,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import beyin_v3_hatirla as hatirla  # noqa: E402
 import beyin_v3_yakala as yakala  # noqa: E402
-from v3_package_helpers import inherited_env, isolate_user_state  # noqa: E402
+from v3_package_helpers import ScratchDirectory, inherited_env, isolate_user_state, run_installer  # noqa: E402
 import v3_yakala_pano_test as pano  # noqa: E402  (the scripted tkinter stand-in)
 
 isolate_user_state(yakala)
@@ -70,7 +69,7 @@ def cli(vault, state, *args):
 
 class IndexedVault(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name).resolve()
         self.vault, self.state = root / 'Örnek Beyin', root / 'state'
@@ -177,7 +176,7 @@ class SearchTest(IndexedVault):
 
 class CapturedCardTest(unittest.TestCase):
     def test_a_yakala_card_is_found_after_sync_and_tagged_private(self):
-        with tempfile.TemporaryDirectory(prefix='v3-hatirla-kart-') as tmp:
+        with ScratchDirectory(prefix='v3-hatirla-kart-') as tmp:
             root = Path(tmp).resolve()
             vault, state = root / 'Örnek Beyin', root / 'state'
             vault.mkdir()
@@ -195,7 +194,7 @@ class CapturedCardTest(unittest.TestCase):
             self.assertEqual(copied, [results[0]['alinti']])
 
     def test_a_card_named_after_its_text_keeps_the_text_out_of_the_log(self):
-        with tempfile.TemporaryDirectory(prefix='v3-hatirla-kart-') as tmp:
+        with ScratchDirectory(prefix='v3-hatirla-kart-') as tmp:
             root = Path(tmp).resolve()
             vault, state = root / 'Örnek Beyin', root / 'state'
             vault.mkdir()
@@ -529,7 +528,7 @@ class ClipboardTest(unittest.TestCase):
         self.assertIn('xclip', str(raised.exception))
 
     def test_which_ignores_relative_path_and_cwd(self):
-        tmp = tempfile.TemporaryDirectory(prefix='hatirla-which-')
+        tmp = ScratchDirectory(prefix='hatirla-which-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         cwd = root / 'vault'
@@ -616,7 +615,7 @@ class DurableReplaceTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'the real MoveFileExW call')
     def test_the_real_windows_replacement(self):
-        with tempfile.TemporaryDirectory(prefix='v3-hatirla-yaz-') as tmp:
+        with ScratchDirectory(prefix='v3-hatirla-yaz-') as tmp:
             source, target = Path(tmp) / 'yeni.tmp', Path(tmp) / 'kopyalar.jsonl'
             target.write_text('eski\n', encoding='utf-8')
             source.write_text('yeni\n', encoding='utf-8')
@@ -743,7 +742,7 @@ class WindowCallbackTest(unittest.TestCase):
     """The window's own callbacks with a recording tkinter; search and refresh are stand-ins."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-cb-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-cb-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = self.state = Path(self.tmp.name)
         self.release = threading.Event()
@@ -893,7 +892,7 @@ class WindowChromeTest(unittest.TestCase):
     """Windows custom title row, drag, close, Escape and managed chrome; non-Windows keeps the single label."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-chrome-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-chrome-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = self.state = Path(self.tmp.name)
 
@@ -1015,7 +1014,7 @@ class WindowChromeTest(unittest.TestCase):
 
 class LaunchTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-launch-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-launch-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name).resolve()
         self.vault, self.state = root / 'Örnek Beyin', root / 'state'
@@ -1296,7 +1295,7 @@ def read_clipboard():
 
 class InstalledEntryTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-entry-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-entry-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name).resolve()
         self.root, self.vault, self.state, self.stub = root, root / 'Örnek Beyin', root / 'state', root / 'stub'
@@ -1304,9 +1303,7 @@ class InstalledEntryTest(unittest.TestCase):
         (self.stub / 'tkinter').mkdir(parents=True)
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                                  HOME=str(root / 'home'), APPDATA=str(root / 'appdata'))
-        installed = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                    '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                                   env=self.env, timeout=120)
+        installed = run_installer(self.vault, self.state, self.env, timeout=120, text=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def entry(self, *args, **extra):

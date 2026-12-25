@@ -8,11 +8,10 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import HANG_GUARD, inherited_env, patient_hook
+from v3_package_helpers import HANG_GUARD, ScratchDirectory, inherited_env, patient_hook, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -21,7 +20,7 @@ import beyin_v3_preferences as prefs
 
 class PreferencesTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = ScratchDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'Örnek Vault'; self.vault.mkdir()
@@ -145,8 +144,7 @@ class PreferencesTest(unittest.TestCase):
         self.assertFalse((self.vault / '.beyin-exclusions.json').exists())
 
     def test_invalid_release_preferences_refuse_before_any_installed_cli_write(self):
-        r = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                            '--state', str(self.state)], capture_output=True, env=inherited_env(), timeout=HANG_GUARD)
+        r = run_installer(self.vault, self.state, inherited_env())
         self.assertEqual(r.returncode, 0, r.stderr)
         release = self.state / 'release-preferences.json'
         release.write_bytes(b'{"schema":1,"notifications":"yes"}')
@@ -430,8 +428,7 @@ class PreferencesTest(unittest.TestCase):
         prefs.save_daily_layout(self.vault, 'flat')
         layout_before = (self.vault / '.beyin-daily-layout.json').read_bytes()
         before = (self.vault / '.beyin-preferences.json').read_bytes()
-        r = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault',
-                            str(self.vault), '--state', str(self.state)], capture_output=True, timeout=HANG_GUARD)
+        r = run_installer(self.vault, self.state, None)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(before, (self.vault / '.beyin-preferences.json').read_bytes())
         self.assertEqual(layout_before, (self.vault / '.beyin-daily-layout.json').read_bytes())
@@ -615,9 +612,7 @@ class PreferencesTest(unittest.TestCase):
             'BEYIN_V3_FILTER_HARNESS_TURNS',
             'BEYIN_V3_NO_SPAWN',
         )
-        installed = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault), '--state', str(self.state)],
-            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
+        installed = run_installer(self.vault, self.state, inherited_env(), text=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         for cmd in (
             [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), 'preferences', '--help'],

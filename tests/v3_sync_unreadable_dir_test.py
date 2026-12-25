@@ -15,11 +15,10 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 from v3_receipt_unreadable_source_test import PRIVATE_NOTE, RECEIPT_READER
 from v3_sync_test import load_module
 
@@ -31,7 +30,7 @@ class UnreadableDirectoryTest(unittest.TestCase):
     FOLDER, SOURCE = 'notlar', 'notlar/gizli.md'
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-unreadable-dir-')
+        tmp = ScratchDirectory(prefix='beyin-unreadable-dir-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state, home = root / 'vault', root / 'state', root / 'home'

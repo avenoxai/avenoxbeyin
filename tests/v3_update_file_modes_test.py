@@ -10,11 +10,10 @@ import os
 from pathlib import Path
 import stat
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, changed_runtime_release, install, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, changed_runtime_release, install, isolated_env, run_python
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 PRIVATE = {
@@ -40,7 +39,7 @@ def mode(path):
 @unittest.skipIf(os.name == 'nt', 'POSIX permission bits; Windows only has a read-only flag')
 class UpdateFileModesTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-update-modes-')
+        self.tmp = ScratchDirectory(prefix='v3-update-modes-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Synthetic Vault'

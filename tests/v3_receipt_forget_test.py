@@ -5,17 +5,16 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 
 class ReceiptForgetTest(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
+        scratch = ScratchDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
         self.env = isolated_env(self.root / 'home')

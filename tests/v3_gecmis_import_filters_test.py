@@ -13,13 +13,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from v3_package_helpers import ROOT, inherited_env, patient_hook, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, patient_hook, run_installer, run_python
 
 SKILL = ROOT / 'template/.claude/skills/gecmis-import/SKILL.md'
 SETUP = ROOT / 'SETUP.md'
@@ -70,7 +69,7 @@ def gemini(prompt, when):
 
 class GecmisImportFiltersTest(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = ScratchDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
         self.script = self.base / 'import-gecmis.py'
@@ -233,7 +232,7 @@ class GecmisImportFiltersTest(unittest.TestCase):
         home.mkdir()
         env = inherited_env(HOME=str(home), USERPROFILE=str(home), BEYIN_V3_NO_SPAWN='1',
                             BEYIN_UPDATES_OFF='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        installed = run_python(ROOT / 'scripts/install_v3.py', ['--vault', vault, '--state', state], vault, env)
+        installed = run_installer(vault, state, env, cwd=vault)
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
 
         daily_dir = vault / 'daily'

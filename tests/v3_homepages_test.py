@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -13,13 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine, parse, render
 from beyin_v3_homepages import CELL
-from v3_package_helpers import inherited_env, isolated_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env
 
 
 class HomepageTest(unittest.TestCase):
     installed = False
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = ScratchDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.vault = Path(self.tmp.name) / 'vault'
         self.vault.mkdir()

@@ -18,10 +18,9 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,7 +51,7 @@ class MovedPrivateRefTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-moved-refs-')
+        cls.tmp = ScratchDirectory(prefix='beyin-moved-refs-')
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
         cls.vault.mkdir()
@@ -151,7 +150,7 @@ class LatestReceiptWalkTest(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(ROOT / 'template/.claude/scripts'))
         import beyin_v3_projections
         self.projections = beyin_v3_projections
-        temp = tempfile.TemporaryDirectory(prefix='receipt-walk-')
+        temp = ScratchDirectory(prefix='receipt-walk-')
         self.addCleanup(temp.cleanup)
         self.vault = Path(temp.name).resolve()
         (self.vault / 'receipts').mkdir()

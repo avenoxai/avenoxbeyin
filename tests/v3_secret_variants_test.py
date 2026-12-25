@@ -9,10 +9,9 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -27,7 +26,7 @@ ENCODED = base64.b64encode(KEY.encode()).decode('ascii')
 
 class SecretVariantsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-secret-variants-')
+        self.tmp = ScratchDirectory(prefix='beyin-secret-variants-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault = root / 'vault'

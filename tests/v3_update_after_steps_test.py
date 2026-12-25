@@ -5,11 +5,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 import zipfile
 
-from v3_package_helpers import ROOT, build_package, install, isolated_env, rewrite_zip, run_python, snapshot
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, install, isolated_env, rewrite_zip,
+                                 run_python, snapshot)
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -25,7 +25,7 @@ def load_updater():
 class UpdateAfterStepsTest(unittest.TestCase):
     def setUp(self):
         self.module = load_updater()
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-after-test-')
+        self.tmp = ScratchDirectory(prefix='v3-after-test-')
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Vault'
         self.vault.mkdir(parents=True, exist_ok=True)

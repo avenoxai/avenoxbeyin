@@ -11,11 +11,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 import zipfile
 
-from v3_package_helpers import ROOT, build_package, inherited_env, run_python, snapshot
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, inherited_env, run_installer,
+                                 run_python, snapshot)
 
 SKILL = ROOT / 'template/.agents/skills/beyin-kontrol/SKILL.md'
 ROOTS = ('.agents', '.claude', '.kiro')
@@ -78,7 +78,7 @@ class KontrolSkillTextTest(unittest.TestCase):
 
 class KontrolSkillInstallTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-kontrol-skill-')
+        self.tmp = ScratchDirectory(prefix='beyin-kontrol-skill-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Örnek Kasa'
@@ -95,7 +95,9 @@ class KontrolSkillInstallTest(unittest.TestCase):
         return json.loads(result.stdout)
 
     def install(self, *args):
-        return self.run_ok(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, *args)
+        result = run_installer(self.vault, self.state, self.env, *args)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        return json.loads(result.stdout)
 
     def beyin(self, *args):
         return self.run_ok(self.vault / 'beyin.py', *args, cwd=self.vault)

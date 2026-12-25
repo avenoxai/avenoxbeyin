@@ -5,12 +5,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import HANG_GUARD, inherited_env, patient_hook, without_hook_clock
+from v3_package_helpers import (HANG_GUARD, ScratchDirectory, inherited_env, patient_hook, run_installer,
+                                 without_hook_clock)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -29,7 +29,7 @@ def marker_name(harness, session_id):
 
 class ParallelSessionsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-parallel-')
+        self.tmp = ScratchDirectory(prefix='v3-parallel-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault, self.state = self.root / 'Örnek Beyin', self.root / 'state'
@@ -39,9 +39,7 @@ class ParallelSessionsTest(unittest.TestCase):
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
         self.env.pop('BEYIN_V3_FILTER_HARNESS_TURNS', None)
         # A real install: the hook under test is the installed copy, not the template.
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, timeout=HANG_GUARD)
+        result = run_installer(self.vault, self.state, self.env, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.launcher = patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')
 
@@ -374,7 +372,7 @@ class ParallelModuleTest(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(SCRIPTS))
         import beyin_v3_parallel
         self.module = beyin_v3_parallel
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-parallel-module-')
+        self.tmp = ScratchDirectory(prefix='v3-parallel-module-')
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
 
@@ -469,7 +467,7 @@ class ParallelModuleTest(unittest.TestCase):
         from beyin_v3 import MemoryStore
         from beyin_v3_continuity import resolve
 
-        temporary = tempfile.TemporaryDirectory(prefix='v3-continuity-invalid-id-')
+        temporary = ScratchDirectory(prefix='v3-continuity-invalid-id-')
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         vault = root / 'vault'

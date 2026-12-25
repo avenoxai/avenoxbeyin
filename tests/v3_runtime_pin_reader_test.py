@@ -13,12 +13,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -85,7 +84,7 @@ def _load(name, path):
 
 class RuntimePinReaderTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='beyin-runtime-pin-')
+        temporary = ScratchDirectory(prefix='beyin-runtime-pin-')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.vault = self.root / 'vault'
@@ -123,9 +122,7 @@ class RuntimePinReaderTest(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_cli_accepts_a_bom_pin_like_the_installer(self):
-        result = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state)],
-                                cwd=self.root, env=self.env, capture_output=True, text=True, encoding='utf-8',
-                                timeout=600)
+        result = run_installer(self.vault, self.state, self.env, cwd=self.root, timeout=600, text=True)
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         self.pin.write_bytes(BOM + self.pin.read_bytes())
         for command in (['doctor'], ['context', 'x']):
@@ -170,9 +167,7 @@ class RuntimePinReaderTest(unittest.TestCase):
         self.assertEqual(picked['doctor_pin'], 'unreadable')
 
     def test_cli_names_a_deeply_nested_pin_instead_of_crashing(self):
-        result = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state)],
-                                cwd=self.root, env=self.env, capture_output=True, text=True, encoding='utf-8',
-                                timeout=600)
+        result = run_installer(self.vault, self.state, self.env, cwd=self.root, timeout=600, text=True)
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         self.make_deeply_nested()
         for command in (['doctor'], ['context', 'x']):

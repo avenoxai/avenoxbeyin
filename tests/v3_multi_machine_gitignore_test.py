@@ -2,10 +2,9 @@
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / 'docs/v3/MULTI-MACHINE.md'
@@ -22,7 +21,7 @@ def recommended_gitignore():
 @unittest.skipUnless(shutil.which('git'), 'Git optional; executable unavailable')
 class MultiMachineGitignoreTest(unittest.TestCase):
     def test_fresh_install_leaves_only_user_files_for_git(self):
-        with tempfile.TemporaryDirectory(prefix='v3-multi-machine-') as tmp:
+        with ScratchDirectory(prefix='v3-multi-machine-') as tmp:
             root = Path(tmp)
             vault, state, home = root / 'vault', root / 'state', root / 'home'
             vault.mkdir()

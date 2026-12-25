@@ -2,11 +2,10 @@
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
@@ -14,7 +13,7 @@ import beyin_v3 as runtime
 
 class AlternateContextTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-also-')
+        tmp = ScratchDirectory(prefix='v3-also-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.vault, self.state = root / 'vault', root / 'state'

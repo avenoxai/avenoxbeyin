@@ -15,12 +15,11 @@ import re
 import sqlite3
 import stat
 import sys
-import tempfile
 import unicodedata
 import unittest
 from unittest import mock
 
-from v3_package_helpers import INSTALLER, ROOT, inherited_env, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env, run_installer, run_python
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_imports as imports  # noqa: E402
@@ -79,7 +78,7 @@ def skill_md(name='ornek'):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-imports-plan-')
+        tmp = ScratchDirectory(prefix='v3-imports-plan-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.ran = self.base / 'ran'
@@ -588,7 +587,7 @@ class ReadOnlyAndInstalledTest(Base):
         vault, state = self.base / 'Örnek Kasa', self.base / 'state'
         vault.mkdir()
         env = inherited_env(**isolated_env(self.base / 'home'))
-        done = run_python(INSTALLER, ['--vault', vault, '--state', state], ROOT, env)
+        done = run_installer(vault, state, env)
         self.assertEqual(done.returncode, 0, done.stderr)
         source = self.hostile()
         before = (tree(vault), tree(state), tree(source))

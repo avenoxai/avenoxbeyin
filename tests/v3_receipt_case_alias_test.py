@@ -7,10 +7,9 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -92,7 +91,7 @@ class ReceiptCaseAliasTest(unittest.TestCase):
         self.assertEqual(_hidden_ref_sources(self.db, ['knowledge/missing.md']), set())
 
     def test_existing_receipt_alias_is_hidden_without_sync_or_rewrite(self):
-        with tempfile.TemporaryDirectory(prefix='v3-receipt-case-reader-') as temp:
+        with ScratchDirectory(prefix='v3-receipt-case-reader-') as temp:
             vault = Path(temp)
             (vault / 'receipts').mkdir()
             (vault / 'knowledge').mkdir()
