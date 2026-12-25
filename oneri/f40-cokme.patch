@@ -1,0 +1,604 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..97bd717a9
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,110 @@
++# Crash recovery for Beyin V3
++
++## Verdict
++
++Git users retrying an interrupted `note-edit` get better protection against accidentally tracking private backups or finding unreadable ones.
++Both versions recovered the exact note every time, while affected kill points fell from 21 of 78 to 0 of 68 on macOS with hard links and to 2 of 68 with links disabled.
++Merge the smaller writer now for safety, accepting two extra flushes and a first-edit median of 12.2 ms versus 8.7 ms on the tested volume.
++
++## What I measured
++
++I used CPython 3.14 on macOS with local hard links, a private Turkish note with a BOM and CRLF, one evidence note,
++an existing index and no previous writer folder. The command was `SyncEngine.note_edit` with a key and write tracking.
++The replacement still contains its anchor, so a second application would be visible.
++
++| Measurement | Original | Revised |
++|---|---:|---:|
++| Process kills, one fresh vault per point | 78 | 68 |
++| Wrong source bytes or failed recovery | 0 | 0 |
++| Empty local .gitignore surviving retry | 2 | 0 |
++| Unreadable file under backups/*.json | 19 | 0 |
++| Python stream writes, including buffered JSON chunks | 22 | 5 |
++| fsync calls including directories | 7 | 9 |
++| SQLite INSERT / DELETE statements | 11 / 3 | 11 / 3 |
++| First edit median, 21 fresh vaults after one warmup | 8.714 ms | 12.229 ms |
++
++The counts cover different traces and include buffered writes with identical disk states. They do not estimate failure rates.
++The clock includes the command only, without tracing, setup or interpreter startup. No speedup claimed.
++Run separately from the repository root. Runs with residual problems intentionally exit 1 after reporting them.
++
++```sh
++d=$(mktemp -d /tmp/beyin-before.XXXXXXXX)
++for f in beyin_v3_notes.py beyin_v3_note_metadata.py
++do
++  git show b29a5981a:template/.claude/scripts/"$f" > "$d/$f"
++done
++TMPDIR="$d" python3.14 -I -B bench/note_edit_crash.py "$d"
++TMPDIR="$d" python3.14 -I -B bench/note_edit_crash.py
++TMPDIR="$d" python3.14 -I -B bench/note_edit_crash.py --no-links "$d"
++TMPDIR="$d" python3.14 -I -B bench/note_edit_crash.py --no-links
++HOME="$d" TMPDIR="$d" python3.14 -B tests/v3_note_review_test.py
++```
++
++`bench/note_edit_crash.py` first traces the real successful operation. It then kills one child per observed boundary
++and checks each trace prefix against that run. It covers file creation, writes, flushes, close, permission and namespace
++changes, fsync, SQL changes and both sides of commit. Each interruption gets a fresh engine, the same request and a
++second retry. Checks cover old or new source bytes, exact decoded backup and evidence, the ignore rule, a body-free
++retry record, single publication, SQLite integrity, matching source hash and private visibility.
++With `os.link` disabled, POSIX reserves an empty destination before rename. Killing in that gap still left one empty
++ignore file and one empty unreferenced backup in separate cases. In both cases the retry had a valid undo copy.
++
++## Write order, crash windows and recovery
++
++I = `scripts/install_v3.py`. Other names abbreviate `template/.claude/scripts/beyin_v3_*.py`.
++The first four commands already share `update.locked` and `update._apply`. J is state/update-journal.json with old
++and new bytes or absence. A kill before an atomic replacement leaves the prior target and possibly a temp file.
++After replacement the new target is visible. With J present, recovery verifies the vault, adjusts for hook ownership,
++sweeps updater temps beside vault targets and skips completed changes. It applies only to expected bytes and stops
++on a third version. A multi-file operation can be visible in part. Each row follows the actual order.
++
++| Command and entry | Writes and kill windows | Recovery |
++|---|---|---|
++| Install, I `_install` | Rebind, cache cleanup, part choices and changed or deleted file copies may precede J. Then J → managed files → v3-install.json → verification and migration → version → last-update.json → clear J → exclusions and companion. | Before J rerun with the same flags. With J the installer resumes, then runs `_finish_resumed_install`. After J a fresh run may be needed for the final steps. |
++| Update, `update.update` | Local package preflight precedes J. Same managed order. Cutover receipt can precede refreshed J. The stamp follows verification. A kill between backup and unlink leaves both. Cache and notices follow. | `recover` or another update resumes J, matching an existing cutover receipt. Rollback can cancel. Reinstall preserves the earlier upgrade's preimages. Explicit repair options delegate to I. |
++| Rollback, `update.rollback` | Reads pending J or last-update. Can preserve a conflicting J separately. Launcher and Kapı removal may precede inverse J. Then optional index removal → restores, modes and times → version last → drop consumed backup → clear J. | Before inverse J rerun rollback. A pending rollback continues in its recorded direction. It can keep later edits and set the old journal aside. A normal rollback refuses unmergeable edits. Cancelling preserves an unrelated prior backup. |
++| Uninstall, I `follow_edits` | Changed copies and launcher or Kapı removal can outlive a pre-J kill. J → unlink mirrors → restore or delete managed files → remove manifest → runtime pointer last → drop backup and J → empty-folder cleanup. | Rerun `--uninstall` to replan subsequent edits and resume. Plain recovery stops on conflicts. After J only cleanup or reporting may remain. Notes and state stay. |
++| Checkpoint, `checkpoint.run_checkpoint` | Card → Threads → optional compact and sync → receipt → learning rows → optional chat trace. A kill keeps the completed prefix. Step errors can also leave later steps completed. | Resend the same request and session. Live or archived markers prevent repeats and trigger index repair. Receipt intent and event ID, learning IDs and a pinned trace day plus paragraph or completion marker govern retries. No global undo. |
++| Compact, `compact._compact_files` | Lock, preflight, private move or full/delta archive → decisions → carried open items → live note last. A kill before the last step leaves the card live. Backup-only cases keep it live too. | Rerun compact. Verified moves and backups are reused within the scan window. Keys and existing items suppress repeated additions. An external save can trigger conditional undo of this run's appends. A kill cannot run that undo. |
++| Note-edit, `notes._apply` | Ignore and lock → stage source → backup for an existing note → optional pending key → publish → directory flush → sync and readback → homepage work → seal key. Old direct creates could expose empty ignore or partial JSON. | Before publication retry against the original hash. After publication matching keyed retries verify and repair the projection. Completed keys reject later changes. Without a key reread and sync. A pending pre-publication retry can leave two valid copies. |
++
++## Shared mechanism and implementation
++
++Use one protocol per file under the command's existing lock. Stage and flush the payload beside its destination,
++publish once with either exclusive creation or checked replacement, then verify by rereading the source and projection.
++For multiple files publish prerequisites first and mark completion last. On retry compare current bytes with the
++expected old and new versions. Apply only to old, verify new without writing it again, and preserve any third version.
++Retain the command's existing evidence, such as J, the note hash or a verified archive record. This keeps private text local.
++
++- `beyin_v3_notes.py` uses the existing `create_note` for the ignore rule and `atomic_note(expected_exists=False)` for backups.
++  Both use `publish_new`. Backup JSON and names stay compatible. New backups use private stages. Fresh and replayed
++  writes share one projection check. One digest feeds the journal, write log and verification. Publication is recorded
++  before optional logging so a later exception reports a partial write.
++- `beyin_v3_note_metadata.py` cleans a temporary name only after exclusive creation succeeds. Review the first-writer
++  race, preservation of existing rules, and the additional POSIX backup directory flush before replacing the note.
++- Production shrinks by five lines across these two modules. The shared lock setup also runs for readers and other
++  cooperating writers. The two extra flushes are for the new ignore file once and the backup directory on each edit.
++- `tests/v3_note_review_test.py` distinguishes backup and source directory flushes. Six targeted checks fail on the
++  original. Seven focused checks passed on CPython 3.11–3.14. On 3.14 I also ran the review, policy and publication
++  modules (one filesystem case skipped), ten note-edit cases, three homepage cases and the no-link edit case.
++
++## Next steps by value
++
++1. **M** Close both remaining reservation windows. Extract the OS-exclusive rename used by
++   `yakala._agent_rename_noreplace` for `publish_new`, preserve standalone Yakala and rerun `--no-links`.
++   Keep the portable fallback on filesystems that support neither operation. Target zero failed points where rename is supported.
++2. **M** Avoid one large backup write per ordinary upgrade. Prototype promoting the finalized J to last-update by
++   same-directory replacement. First test legacy mixed runtimes, cancellation and the distinct merged reinstall backup.
++3. **S** Reuse the projection comparison in checkpoint. Start with its replay tests and retain the fast matching-row path.
++   Expected gain is one fewer independent interpretation of a repaired note.
++
++## What I rejected
++
++I rejected a new SQLite journal for all seven paths. It would copy private material across storage boundaries and
++make offline installer recovery depend on the runtime it is replacing. Replacing existing backups by name would also
++weaken exclusive creation. I kept the two key states because a committed key must reject a later manual revert.
++
++## What I did not check
++
++Only the keyed existing-note engine path was killed exhaustively. No CLI startup, power-loss, kernel write splitting, SQLite page fault,
++concurrent editor during a kill, actual linkless filesystem, Windows or Linux run.
++Abandoned stages can remain and this change does not repair existing empty rules or broken backups. No full suite.
+diff --git a/bench/note_edit_crash.py b/bench/note_edit_crash.py
+new file mode 100644
+index 000000000..e917863c4
+--- /dev/null
++++ b/bench/note_edit_crash.py
+@@ -0,0 +1,220 @@
++"""Kill a keyed note-edit at every observed write, then retry in a fresh engine.
++
++Run with -I -B. Pass a folder with both original note modules for comparison.
++Use --no-links to exercise POSIX's exclusive reservation fallback.
++Only synthetic notes, no session, network, user's home or filesystem scan outside the fixture.
++"""
++import base64
++from collections import Counter
++from contextlib import nullcontext
++import hashlib
++import importlib.util
++import io
++import json
++import os
++from pathlib import Path
++import signal
++import sqlite3
++from statistics import median
++import subprocess
++import sys
++import tempfile
++import time
++
++SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
++SOURCE = 'plan.md'
++BEFORE = '\ufeff---\r\nvisibility: private\r\n---\r\nSalı\r\nİkinci satır.\r\n'.encode()
++AFTER = BEFORE.replace('Salı'.encode(), 'Salı sabah'.encode())
++REQUEST = dict(source=SOURCE, expected_sha256=hashlib.sha256(BEFORE).hexdigest(),
++               edits=[dict(old='Salı', new='Salı sabah')], idempotency_key='test',
++               evidence_refs=['ref.md'])
++
++
++def engine(root, seed=False):
++    vault = root / 'vault'
++    if seed:
++        vault.mkdir()
++        (vault / SOURCE).write_bytes(BEFORE)
++        (vault / 'ref.md').write_bytes(b'Evidence\n')
++    instance = SyncEngine(vault, root / 'state')
++    if seed:
++        instance.sync()  # Existing index, first use of the note writer.
++    instance.writes = []
++    return instance
++
++
++def trace(instance, stop):
++    # Only the disposable child is instrumented. Observe the real calls, including
++    # buffered JSON writes and file close. Never serialize a SQL statement or data.
++    steps = []
++
++    def mark(name):
++        steps.append(name)
++        if len(steps) == stop:
++            print(json.dumps(steps), flush=True)
++            if os.name == 'posix':
++                os.kill(os.getpid(), signal.SIGKILL)
++            os._exit(77)
++
++    creating = False
++    committed = False
++
++    def audit(name, args):
++        nonlocal creating
++        if name == 'open':
++            creating = not isinstance(args[0], int) and bool(args[2] & os.O_CREAT)
++
++    operations = {getattr(os, name) for name in ('mkdir', 'rmdir', 'chmod', 'fchmod', 'link', 'rename',
++                  'replace', 'unlink', 'write', 'fsync') if hasattr(os, name)}
++
++    handles = set()
++
++    def profile(frame, event, call):
++        nonlocal committed
++        if event != 'c_return':
++            return
++        if committed and isinstance(call.__self__, sqlite3.Connection):
++            committed = False
++            mark('after COMMIT')
++        elif call in operations:
++            mark(call.__name__)
++        elif call in (io.open, os.open) and creating:
++            mark('create')
++        elif isinstance(call.__self__, io.IOBase):
++            handle = call.__self__
++            # CPython 3.11 does not report the implicit __enter__ of a with statement.
++            if call.__name__ in ('write', 'flush') and handle not in (sys.stdout, sys.stderr):
++                handles.add(handle)
++                mark(call.__name__)
++            elif call.__name__ == '__exit__' and handle in handles:
++                handles.remove(handle)
++                mark('close')
++
++    connect = sqlite3.connect
++
++    def sql(statement):
++        nonlocal committed
++        verb = statement.split(None, 1)[0].upper()
++        if verb not in ('SELECT', 'PRAGMA'):
++            mark('before ' + verb)
++        committed = verb == 'COMMIT'
++
++    def watched(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(sql)
++        return db
++
++    sqlite3.connect = watched
++    sys.addaudithook(audit)
++    sys.setprofile(profile)
++    instance.note_edit(REQUEST)
++    sys.setprofile(None)
++    print(json.dumps(steps))
++
++
++def indexed(instance):
++    with instance.store._connect() as db:
++        assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
++        row, = db.execute('SELECT payload FROM records JOIN markdown_sources USING(id) WHERE source=?', (SOURCE,))
++        record = json.loads(row[0])
++        assert record['visibility'] == 'private'
++        return record['source_sha256']
++
++
++def check(root, issues):
++    vault = root / 'vault'
++    folder = vault / '.beyin-note-write'
++    raw = (vault / SOURCE).read_bytes()
++    assert raw in (BEFORE, AFTER)
++    records = list((folder / 'idempotency').glob('*.json'))
++    assert len(records) <= 1
++    if records:
++        saved = json.loads(records[0].read_bytes())
++        assert saved['state'] in ('pending', 'committed')
++        assert saved['sha256'] == hashlib.sha256(AFTER).hexdigest()
++        assert 'Salı' not in json.dumps(saved, ensure_ascii=False)
++        assert saved['state'] == 'pending' or raw == AFTER
++    if raw == AFTER:
++        assert records and (vault / saved['backup']).is_file()
++    for backup in (folder / 'backups').glob('*.json'):
++        try:
++            data = json.loads(backup.read_bytes())
++        except ValueError:
++            issues['torn backup'] += 1
++            continue
++        assert data['source'] == SOURCE and data['sha256'] == REQUEST['expected_sha256']
++        assert data['evidence_refs'] == REQUEST['evidence_refs']
++        assert base64.b64decode(data['bytes_base64'], validate=True) == BEFORE
++    instance = engine(root)
++    digest = hashlib.sha256(AFTER).hexdigest()
++    assert indexed(instance) in (REQUEST['expected_sha256'], hashlib.sha256(raw).hexdigest())
++    first = instance.note_edit(REQUEST)
++    assert bool(first.get('idempotent')) == (raw == AFTER)
++    assert indexed(instance) == digest
++    assert instance.note_edit(REQUEST)['idempotent']
++    assert len(instance.writes) == int(raw == BEFORE)
++    assert (vault / SOURCE).read_bytes() == AFTER and (vault / 'ref.md').read_bytes() == b'Evidence\n'
++    if (folder / '.gitignore').read_text() != '*\n':
++        issues['empty ignore after retry'] += 1
++    journal, = (folder / 'idempotency').glob('*.json')
++    assert json.loads(journal.read_bytes())['state'] == 'committed'
++    assert base64.b64decode(json.loads((vault / first['backup']).read_bytes())['bytes_base64']) == BEFORE
++    assert indexed(instance) == digest
++
++
++def measure(root, modules):
++    issues = Counter()
++    child = [sys.executable, '-I', '-B', __file__, str(modules), '--child']
++    if not hasattr(os, 'link'):
++        child.insert(4, '--no-links')
++    steps = None
++    point = 0
++    while steps is None or point <= len(steps):
++        case = root / str(point)
++        case.mkdir()
++        run = subprocess.run([*child, str(case), str(point)], capture_output=True, timeout=15)
++        killed = -signal.SIGKILL if os.name == 'posix' else 77
++        assert run.returncode == (killed if point else 0), run.stderr
++        observed = json.loads(run.stdout)
++        if steps is None:
++            steps = observed
++            assert {'write', 'fsync', 'replace', 'before INSERT', 'before COMMIT', 'after COMMIT'} <= set(steps)
++            print('Writes and barriers', dict(Counter(steps)), flush=True)
++        else:
++            assert observed == steps[:point], (observed, steps[:point])
++            check(case, issues)
++        point += 1
++    print('Kills', point - 1, 'issues', dict(issues), flush=True)
++    times = []
++    for i in range(22):
++        case = root / ('time-' + str(i))
++        case.mkdir()
++        instance = engine(case, seed=True)
++        start = time.perf_counter_ns()
++        instance.note_edit(REQUEST)
++        times.append((time.perf_counter_ns() - start) / 1e6)
++    print('Median ms, 21 edits after one warmup', round(median(times[1:]), 3))
++    return bool(issues)
++
++
++if __name__ == '__main__':
++    if not __debug__:
++        sys.exit('Run with assertions enabled')
++    if '--no-links' in sys.argv:
++        sys.argv.remove('--no-links')
++        os.__dict__.pop('link', None)
++    modules = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else SCRIPTS
++    sys.path.insert(0, str(SCRIPTS))
++    with (nullcontext(sys.argv[3]) if len(sys.argv) > 2 else
++          tempfile.TemporaryDirectory(prefix='beyin-note-crash-')) as home:
++        os.environ.update(HOME=home, USERPROFILE=home, LOCALAPPDATA=home, XDG_STATE_HOME=home,
++                          BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
++        for name in ('beyin_v3_note_metadata', 'beyin_v3_notes'):
++            spec = importlib.util.spec_from_file_location(name, modules / (name + '.py'))
++            module = sys.modules[name] = importlib.util.module_from_spec(spec)
++            spec.loader.exec_module(module)
++        from beyin_v3_sync import SyncEngine
++        if len(sys.argv) > 2:
++            trace(engine(Path(sys.argv[3]), seed=True), int(sys.argv[4]))
++        else:
++            sys.exit(measure(Path(home).resolve(), modules))
+diff --git a/template/.claude/scripts/beyin_v3_note_metadata.py b/template/.claude/scripts/beyin_v3_note_metadata.py
+index 204ddf820..e78db4863 100644
+--- a/template/.claude/scripts/beyin_v3_note_metadata.py
++++ b/template/.claude/scripts/beyin_v3_note_metadata.py
+@@ -53,8 +53,9 @@ def publish_new(staged, path):
+ def create_note(path, text, *, newline=''):
+     """Create a note with the mode an ordinary new file gets; FileExistsError when it exists."""
+     staged = path.with_name(f'.beyin-note-{uuid.uuid4().hex[:8]}.tmp')
++    out = staged.open('x', encoding='utf-8', newline=newline)  # Only clean up a stage we created.
+     try:
+-        with staged.open('x', encoding='utf-8', newline=newline) as out:
++        with out:
+             out.write(text)
+             out.flush()
+             os.fsync(out.fileno())
+diff --git a/template/.claude/scripts/beyin_v3_notes.py b/template/.claude/scripts/beyin_v3_notes.py
+index 50b4afe61..7477fa6f9 100644
+--- a/template/.claude/scripts/beyin_v3_notes.py
++++ b/template/.claude/scripts/beyin_v3_notes.py
+@@ -479,11 +479,13 @@ def vault_locked(vault, timeout=15, *, shared=False):
+         # Also protects existing installs whose top-level .gitignore is user-owned.
+         ignore = folder / '.gitignore'
+         _unlinked(ignore)
+-        try:
+-            with ignore.open('x', encoding='utf-8') as out:
+-                out.write('*\n')
+-        except FileExistsError:
+-            pass
++        if not ignore.exists():
++            from beyin_v3_note_metadata import create_note
++            try:
++                create_note(ignore, '*\n')
++            except FileExistsError:
++                if not ignore.is_file():  # Only a concurrent publication counts.
++                    raise
+     lock = folder / 'writer.lock'
+     _unlinked(lock)
+     deadline = time.monotonic() + timeout
+@@ -750,6 +752,17 @@ def _finalize_write(finalize, details, path, fingerprint):
+     finalize(details, checkpoint)
+ 
+ 
++def _projection_matches(engine, result, source, digest):
++    """Fresh writes and retries require the same readback under the note lock."""
++    if _index_excluded(engine, source):
++        return True
++    with engine.store._connect() as db:
++        row = db.execute('SELECT r.payload FROM records r JOIN markdown_sources m ON r.id=m.id '
++                         'WHERE m.source=?', (source,)).fetchone()
++    return (not engine._source_issues(result, source) and row is not None
++            and json.loads(row[0]).get('source_sha256') == digest)
++
++
+ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(), finalize=None):
+     """Answer a retry from the journal, or None when the keyed request never replaced the source."""
+     from beyin_v3_sync import _hash
+@@ -781,16 +794,8 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
+         return dict(answer, **({'evidence_refs': list(refs)} if refs else {}), idempotent=True)
+     # Recover a write interrupted after source replacement but before final publication.
+     result = engine.sync()
+-    if _index_excluded(engine, source):
+-        if _bytes(source_path) != current:
+-            raise NoteConflict('idempotent source requires projection review')
+-    else:
+-        with engine.store._connect() as db:
+-            row = db.execute('SELECT r.payload FROM records r JOIN markdown_sources m ON r.id=m.id '
+-                             'WHERE m.source=?', (source,)).fetchone()
+-        if (engine._source_issues(result, source) or _bytes(source_path) != current or not row or
+-                json.loads(row[0]).get('source_sha256') != saved['sha256']):
+-            raise NoteConflict('idempotent source requires projection review')
++    if not _projection_matches(engine, result, source, saved['sha256']) or _bytes(source_path) != current:
++        raise NoteConflict('idempotent source requires projection review')
+     _finalize_write(finalize, answer, path, fingerprint)
+     if saved['state'] != 'committed' or answer['sha256'] != saved['sha256']:
+         _seal_idempotency(path, answer, fingerprint, answer)
+@@ -1049,7 +1054,7 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
+ 
+ def _apply(engine, request, committed, finalize=None):
+     from beyin_v3_sync import _hash
+-    from beyin_v3_note_metadata import staged_note
++    from beyin_v3_note_metadata import atomic_note, staged_note
+     if not isinstance(request, dict):
+         raise ValueError('note-edit request must be an object')
+     source = request.get('source')
+@@ -1177,43 +1182,32 @@ def _apply(engine, request, committed, finalize=None):
+                                'bytes_base64': base64.b64encode(raw).decode('ascii')}
+                 if refs:
+                     backup_dict['evidence_refs'] = refs
+-                with backup.open('x', encoding='utf-8', newline='') as out:
+-                    json.dump(backup_dict, out)
+-                    out.flush()
+-                    os.fsync(out.fileno())
++                # Undo scans *.json. Publish only the complete preimage, without replacing any earlier copy.
++                atomic_note(backup, json.dumps(backup_dict), expected_exists=False)
+             path = source_path(engine, source)
+             _refuse_tracked_view(engine, path.relative_to(engine.root).as_posix())
+             if _bytes(path) != raw:
+                 raise NoteConflict('external edit detected before replace; source preserved')
+-            details = {'source': source, 'written_sha256': _hash(updated),
+-                       'backup': backup.relative_to(engine.root).as_posix() if backup else None}
+-            journal = {'status': 'written', 'source': source, 'sha256': _hash(updated),
+-                       'backup': details['backup']}
++            digest = _hash(updated)
++            written_details = {'status': 'written', 'source': source, 'sha256': digest,
++                               'backup': backup.relative_to(engine.root).as_posix() if backup else None}
+             if idempotency_file:
+                 # Journal before replacement: a failure here leaves the source untouched.
+-                _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
++                _journal_idempotency(idempotency_file, written_details, fingerprint, 'pending')
+             publish()
++            committed.update(source=source, written_sha256=digest, backup=written_details['backup'])
+             if engine.writes is not None:
+-                engine.writes.append((source, actual, _hash(updated), bool(getattr(engine, '_refreshing', False))))
+-            committed.update(details)
++                engine.writes.append((source, actual, digest, bool(getattr(engine, '_refreshing', False))))
+         _fsync_parent(path)
+         if _bytes(source_path(engine, source)) != updated:
+             raise NoteConflict('external edit detected after replace; reread source')
+         # Keep the lock through indexing so another participating writer cannot
+         # change this source between the write and projection readback.
+         result = engine.sync()
+-        if not _index_excluded(engine, source):
+-            with engine.store._connect() as db:
+-                row = db.execute('SELECT r.payload FROM records r JOIN markdown_sources m ON r.id=m.id '
+-                                 'WHERE m.source=?', (source,)).fetchone()
+-            if (engine._source_issues(result, source) or not row or
+-                    json.loads(row[0]).get('source_sha256') != _hash(updated) or
+-                    _bytes(source_path(engine, source)) != updated):
+-                raise NoteConflict('source written but index readback failed; reread and run sync')
+-        else:
+-            if _bytes(source_path(engine, source)) != updated:
+-                raise NoteConflict('external edit detected after replace; reread source')
+-        written_details = dict(journal)
++        if not _projection_matches(engine, result, source, digest):
++            raise NoteConflict('source written but index readback failed; reread and run sync')
++        if _bytes(source_path(engine, source)) != updated:
++            raise NoteConflict('external edit detected after replace; reread source')
+         # Derived homepage cells may update this source again. Finish them under
+         # the writer lock before publishing the keyed operation's final hash.
+         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
+diff --git a/tests/v3_note_review_test.py b/tests/v3_note_review_test.py
+index 54599821a..87c93246c 100644
+--- a/tests/v3_note_review_test.py
++++ b/tests/v3_note_review_test.py
+@@ -443,8 +443,13 @@ print(json.dumps(result))
+         events = []
+         original_fsync, original_replace, original_sync = os.fsync, os.replace, self.engine.sync
+         def fsync(fd):
+-            if stat.S_ISDIR(os.fstat(fd).st_mode):
+-                events.append('directory')
++            info = os.fstat(fd)
++            if stat.S_ISDIR(info.st_mode):
++                backups = self.vault / notes.LOCAL_DIRECTORY / 'backups'
++                if os.path.samestat(info, path.parent.stat()):
++                    events.append('directory')
++                elif backups.is_dir() and os.path.samestat(info, backups.stat()):
++                    events.append('backup directory')
+             return original_fsync(fd)
+         def replace(src, dst):
+             original_replace(src, dst)
+@@ -457,7 +462,8 @@ print(json.dumps(result))
+                 patch.object(os, 'replace', side_effect=replace), \
+                 patch.object(self.engine, 'sync', side_effect=refresh):
+             self.engine.note_edit(self.request())
+-        self.assertIn('directory', events)
++        self.assertIn('backup directory', events)
++        self.assertLess(events.index('backup directory'), events.index('replace'))
+         self.assertLess(events.index('replace'), events.index('directory'))
+         self.assertLess(events.index('directory'), events.index('sync'))
+ 
+@@ -466,7 +472,7 @@ print(json.dumps(result))
+         path = self.write()
+         original = os.fsync
+         def fsync(fd):
+-            if stat.S_ISDIR(os.fstat(fd).st_mode):
++            if os.path.samestat(os.fstat(fd), path.parent.stat()):
+                 raise OSError('directory durability failure')
+             return original(fd)
+         with patch.object(os, 'fsync', side_effect=fsync), \
+@@ -477,6 +483,82 @@ print(json.dumps(result))
+         self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+         refresh.assert_not_called()
+ 
++    def test_backup_flush_failure_leaves_no_json_or_pending_edit(self):
++        path = self.write()
++        folder = self.vault / notes.LOCAL_DIRECTORY
++        original = os.fsync
++
++        def fsync(fd):
++            if (folder / 'backups').is_dir():
++                raise OSError('backup disk full')
++            return original(fd)
++
++        with patch.object(os, 'fsync', fsync), self.assertRaisesRegex(OSError, 'backup disk full'):
++            self.engine.note_edit(dict(self.request(), idempotency_key='interrupted'))
++        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
++        self.assertEqual(list((folder / 'backups').iterdir()), [])
++        self.assertEqual(list((folder / 'idempotency').iterdir()), [])
++
++    def test_one_edit_digest_for_journal_write_log_and_readback(self):
++        path = self.write()
++        self.engine.writes = []
++        with patch.object(sync, '_hash', wraps=sync._hash) as hashed:
++            result = self.engine.note_edit(dict(self.request(), idempotency_key='logged'))
++        written = path.read_bytes()
++        digest = hashlib.sha256(written).hexdigest()
++        record, = (self.vault / notes.LOCAL_DIRECTORY / 'idempotency').glob('*.json')
++        self.assertEqual(result['sha256'], digest)
++        self.assertEqual(self.engine.writes[0][2], digest)
++        self.assertEqual(json.loads(record.read_bytes())['sha256'], digest)
++        # The scanner and final readback hash independent reads. Never rehash the same immutable buffer.
++        buffers = [call.args[0] for call in hashed.call_args_list if call.args[0] == written]
++        self.assertEqual(len(buffers), len(set(map(id, buffers))))
++
++    def test_first_write_never_exposes_an_empty_ignore_file(self):
++        self.write()
++        ignore = self.vault / notes.LOCAL_DIRECTORY / '.gitignore'
++        original = Path.open
++
++        def observe(path, *args, **kwargs):
++            handle = original(path, *args, **kwargs)
++            if path == ignore and path.stat().st_size == 0:
++                handle.close()
++                self.fail('a kill here would leave backups trackable on retry')
++            return handle
++
++        with patch.object(Path, 'open', observe):
++            self.engine.note_edit(self.request())
++        self.assertEqual(ignore.read_text(encoding='utf-8'), '*\n')
++        ignore.write_bytes(b'# existing rules\n*\n')
++        self.engine.note_read('Project/Threads.md')
++        self.assertEqual(ignore.read_bytes(), b'# existing rules\n*\n')
++
++    def test_a_taken_stage_is_neither_removed_nor_mistaken_for_the_ignore_file(self):
++        path = self.write()
++        folder = self.vault / notes.LOCAL_DIRECTORY
++        folder.mkdir()
++        stage = folder / '.beyin-note-12345678.tmp'
++        stage.write_bytes(b'other writer')
++        with patch.object(note_metadata.uuid, 'uuid4') as uuid:
++            uuid.return_value.hex = '12345678' + '0' * 24
++            with self.assertRaises(FileExistsError):
++                self.engine.note_edit(self.request())
++        self.assertEqual(stage.read_bytes(), b'other writer')
++        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
++        self.assertFalse((folder / 'backups').exists())
++
++    def test_failure_recording_publication_is_still_a_partial_write(self):
++        class BrokenLog:
++            def append(self, row):
++                raise OSError('log unavailable')
++
++        path = self.write()
++        self.engine.writes = BrokenLog()
++        with self.assertRaises(notes.NotePartialWrite) as caught:
++            self.engine.note_edit(self.request())
++        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
++        self.assertEqual(caught.exception.details['written_sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
++
+     def alias_lookup(self, aliases):
+         # Emulate only the filesystem's lstat alias lookup, not source_path or SQL.
+         # This runs the canonicalization/security checks on Linux as well as Windows.

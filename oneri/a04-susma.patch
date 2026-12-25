@@ -1,0 +1,1353 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..95303f588
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,89 @@
++# Verdict
++
++Turkish users get fewer irrelevant notes in automatic turns, with unnecessary injections falling from 132 to 15 across 200 self-contained prompts. On 200 prompts that needed one specific note, recall fell from 94.5% to 89.5%, a cost of 10 useful hits for 117 interruptions avoided. Merge the 0.60 cutoff for automatic turns and keep explicit search available for indirect questions.
++
++## Measurement
++
++I wrote 100 positive and 100 negative prompts against 20 synthetic Markdown notes.
++A separate writer produced another 20 notes and 100+100 prompts unseen during tuning.
++Each topic has five prompts of each class. The two sets use separate SQLite vaults.
++All 400 prompts are distinct. One duplicated Git command in development was reworded after the split check.
++Controls range from acknowledgements to coding tasks, general questions and transformations quoting whole titles.
++Labels measure source delivery, not the quality of a generated answer. The original real comparison was unavailable.
++
++| Set | Correct source before → after | Any injection when none wanted |
++| --- | ---: | ---: |
++| Development | 100 → 97 / 100 | 76 → 7 / 100 |
++| Held out | 89 → 82 / 100 | 56 → 8 / 100 |
++| Same prompts, all 40 notes together | 188 → 178 / 200 | 136 → 15 / 200 |
++| Separate #83 stress set, 152 notes | 77 → 77 / 84 | 11 → 1 / 40 |
++
++Each hit requires the labelled filename in the delivered records. Every unwanted turn counts once, even with five notes.
++The following curve pools development and held-out results. Zero replays the original delivery decision.
++
++| Cutoff | Hits / 200 | Unnecessary turns / 200 |
++| ---: | ---: | ---: |
++| 0 | 189 | 132 |
++| 0.40 | 185 | 63 |
++| 0.50 | 184 | 33 |
++| 0.55 | 181 | 19 |
++| **0.60** | **179** | **15** |
++| 0.65 | 171 | 12 |
++| 0.70 | 167 | 10 |
++| 0.75 | 166 | 9 |
++| 0.80 | 153 | 4 |
++| 0.90 | 138 | 1 |
++| 1 | 110 | 1 |
++
++I chose 0.60 on development before scoring the second set. With equal cost per miss and unwanted turn,
++0.55, 0.60 and 0.65 made 12, 10 and 12 development errors. The score is not a probability.
++
++### Reproduce from the repository root
++
++```sh
++base=$(mktemp -d /tmp/silence.XXXXXXXX)
++git archive b29a5981a template/.claude/scripts | tar -x -C "$base"
++python3.11 -B bench/silence_tr.py --repo "$base" --repeat 7
++python3.11 -B bench/silence_tr.py --repeat 7
++python3.11 -B bench/silence_tr.py --split mixed
++python3.11 -B bench/silence_tr.py --stress
++python3.11 -B tests/v3_prompt_silence_test.py
++```
++
++Warm in-process Claude prompt_context, 5,000 characters, independent sessions, default local lookup.
++Seven batches of 400 calls each, excluding setup, sync, process startup, instrumentation and curve replay.
++Median wall time was 1,410.5 → 1,076.9 ms per batch and process CPU 1,153.6 → 965.0 ms.
++Runs were sequential on a busy machine. The timing difference is uncertain.
++One untimed pass per arm counted 5,384 SQL statements, 8,372 Markdown read_bytes calls and 2,141,959 Markdown bytes in both.
++Coverage calls fell from 321 to 194. Total injected UTF-8 bytes fell from 252,457 to 150,889.
++No-memory prompts received 156 → 19 notes and 105,957 → 12,695 bytes, including the envelope.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_passage.py` retains the winning block's actual hits, including alternate roots.
++  Four numbers on the in-memory result describe the first packed hit. They never enter the JSON or index.
++- `beyin_v3_hook_main.py` scores coverage (denominator capped at seven), discounts common words and uses two
++  wording signals for prior decisions and self-contained work. Below 0.60 it skips rendering, deduplication and topic evidence.
++  Review the early return and the precedence of existing opt-in coverage diagnostics and inherited turns.
++  It cannot add or reorder records. Existing identifier, named fallback, explicit project rescue and long-paste rules stand.
++- `docs/v3/PREFERENCES.md` explains the trade-off. `bench/silence_tr*.json` and `bench/silence_tr.py` contain the cases and runner.
++- `tests/v3_prompt_silence_test.py` covers actual suppression, preserved citations, private notes, overrides, cutoff and corpus balance.
++  The three unwanted-turn examples all failed on the old hook. The main risk is hiding useful, indirect project references.
++
++## Next steps in value order
++
++1. Recover indirect references (M). Up to 10 new misses are recoverable here. Start with a fresh blind set of
++   requests like “önceki kararı getir” and inflected possessives. Check unrelated words ending like past-tense verbs too.
++2. Cut work on silent turns (M). The 137 suppressed records on negative prompts still incur final validation.
++   Measure rejection before excerpt construction on the local-only path, keeping validation for every surviving record.
++3. Improve candidate recall (L). Eleven targets never reached the old hook. Inspect which lost the second matching
++   word under Turkish inflection before changing the index or the two-term minimum.
++
++## Rejected and unchecked
++
++At ≥97 development hits, top rank left 53 unnecessary turns, the top-two gap 49 and raw coverage 46.
++Even a unique top hit can be a literal translation request. Raising the cutoff to 0.65 saved only two more
++development interruptions and dropped four more answers. No new preference or external model was added.
++
++I did not run the full suite, real vaults, end-to-end model answers, Windows or macOS/Linux cross-platform CI.
++The whole-note fallback during index construction and optional advisor results without passage evidence retain their prior behavior.
+diff --git a/bench/silence_tr.py b/bench/silence_tr.py
+new file mode 100644
+index 000000000..3c52afb7b
+--- /dev/null
++++ b/bench/silence_tr.py
+@@ -0,0 +1,205 @@
++"""Measure automatic turn delivery in disposable synthetic Turkish vaults.
++
++python3 bench/silence_tr.py --repeat 7
++python3 bench/silence_tr.py --repo /path/to/trusted/baseline --repeat 7
++python3 bench/silence_tr.py --stress
++
++Each split has its own notes, five positive and five negative prompts per
++topic. The target is the one source, not merely any nonempty result. The
++curve replays the binary delivery decision on the same initial candidate set.
++The work counts and timings always exercise the unmodified default decision.
++"""
++import argparse
++from collections import Counter
++from contextlib import contextmanager
++import json
++import os
++from pathlib import Path
++import sqlite3
++import statistics
++import sys
++import tempfile
++import time
++import unicodedata
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++BUDGET = 5000
++
++
++def fixture(split):
++    if split == 'mixed':
++        # Distractors include similarly named projects from the other vault.
++        notes, cases = fixture('dev')
++        other, more = fixture('holdout')
++        return notes | other, cases + more
++    if split == 'stress':
++        from evaluate_v3_passages import synthetic_corpus, LONG_PREFIX, LONG_SUFFIX
++        notes, labels = synthetic_corpus()
++        cases = [(prefix + item['query'] + suffix, item['source'])
++                 for prefix, suffix in (('', ''), (LONG_PREFIX, '?' + LONG_SUFFIX))
++                 for item in labels['questions']]
++        cases.extend((q, None) for group in labels['controls'].values() for q in group)
++        return notes, cases
++    data = json.loads(Path(__file__).with_name(f'silence_tr_{split}.json').read_text(encoding='utf-8'))
++    notes, cases = {}, []
++    for item in data:
++        path = f"notes/{item['title']}.md"
++        notes[path] = f"# {item['title']}\n\n{item['body']}\n"
++        cases.extend((query, path) for query in item['need'])
++        cases.extend((query, None) for query in item['none'])
++    return notes, cases
++
++
++@contextmanager
++def count_work(core):
++    counts = Counter()
++    connect, read, coverage = sqlite3.connect, Path.read_bytes, core.query_term_coverage
++
++    def observe(_statement):
++        counts['sql'] += 1
++
++    def traced(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(observe)
++        return db
++
++    def reads(path):
++        data = read(path)
++        if path.suffix == '.md':
++            counts['markdown_reads'] += 1
++            counts['markdown_bytes'] += len(data)
++        return data
++
++    def covered(*args, **kwargs):
++        counts['coverage_calls'] += 1
++        return coverage(*args, **kwargs)
++
++    with patch.object(sqlite3, 'connect', traced), patch.object(Path, 'read_bytes', reads), \
++            patch.object(core, 'query_term_coverage', covered):
++        yield counts
++
++
++def sources(turn):
++    return [unicodedata.normalize('NFC', r['source']) for r in turn.delivered['records']]
++
++
++def compare_signals(rows, hits):
++    """For each single signal, take the highest cutoff that retains the default's dev hits."""
++    for i, name in enumerate(('top rank', 'rank gap', 'coverage', 'coverage with rarity', 'full score')):
++        floor = sorted((values[i] for values, hit, _ in rows if hit), reverse=True)[hits - 1]
++        kept = [(hit, fp) for values, hit, fp in rows if values[i] >= floor]
++        print(name, f'{floor:.4f}', 'hits', sum(hit for hit, _ in kept), 'noise', sum(fp for _, fp in kept))
++
++
++def measure(split, root, repeat):
++    import beyin_v3 as core
++    import beyin_v3_hook as hook
++    import beyin_v3_passage as passage
++    from beyin_v3_sync import SyncEngine
++
++    notes, cases = fixture(split)
++    vault, state = root / 'vault', root / 'state'
++    vault.mkdir()
++    for path, body in notes.items():
++        target = vault / path
++        target.parent.mkdir(parents=True, exist_ok=True)
++        target.write_bytes(body.encode('utf-8'))
++    engine = SyncEngine(vault, state)
++    engine.sync(index_only=True)
++    if passage.warm(engine.store)['status'] != 'complete':
++        raise RuntimeError('synthetic passage index did not finish')
++    engine.store.close()
++    store = core.MemoryStore(state, vault, read_only=True)
++    events = [(dict(prompt=q, cwd=str(vault), session_id=f'turn-{i}'), target)
++              for i, (q, target) in enumerate(cases)]
++
++    def invoke(event, **kwargs):
++        return hook.prompt_context(store, 'claude', event, BUDGET, **kwargs)
++
++    with count_work(core) as work:
++        results = []
++        for event, target in events:
++            turn = invoke(event)
++            got = sources(turn)
++            results.append(got)
++            if got:
++                work['notes'] += len(got)
++                work['injected_bytes'] += len(turn.text.encode())
++                if not target:
++                    work['unneeded_notes'] += len(got)
++                    work['unneeded_bytes'] += len(turn.text.encode())
++    hits = sum(target in got for (_, target), got in zip(events, results))
++    noise = sum(not target and bool(got) for (_, target), got in zip(events, results))
++    print(split, f'{len(notes)} notes', f'{len(events)} prompts', f'hits={hits}', f'noise={noise}', dict(work))
++
++    scored, signals = [], []
++    cutoff = getattr(hook, 'TURN_CONFIDENCE', None)
++    if cutoff is not None:
++        search = passage.search
++        ranks = []
++
++        def observe(*args, **kwargs):
++            ranked = search(*args, **kwargs)
++            ranks[:] = [item[0] for item in ranked[:2]]
++            return ranked
++
++        with patch.object(hook, 'TURN_CONFIDENCE', 0), patch.object(passage, 'search', observe):
++            for (event, target), actual in zip(events, results):
++                q = event['prompt']
++                ranks.clear()
++                lookup = hook._prompt_lookup(store, 'claude', event, q, None, BUDGET, '', cache=False)
++                support = getattr(lookup[1], 'turn_support', None)
++                score = hook._turn_confidence(q, support) if support else 1.0
++                got = sources(invoke(event, lookup=lookup))
++                assert actual == (got if score >= cutoff else [])
++                scored.append((score, target in got, not target and bool(got)))
++                if got and split == 'dev':
++                    coverage = support[0] / support[1]
++                    gap = ranks[0] - (ranks[1] if len(ranks) > 1 else 0)
++                    numeric = hook._turn_confidence('', support)
++                    signals.append(((ranks[0], gap, coverage, numeric, score), target in got, not target))
++        if signals:
++            compare_signals(signals, hits)
++
++    times = []
++    for _ in range(repeat):
++        start, cpu = time.perf_counter(), time.process_time()
++        for event, _target in events:
++            invoke(event)
++        times.append((time.perf_counter() - start, time.process_time() - cpu))
++    store.close()
++    return scored, times
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--repo', type=Path, default=ROOT)
++    group = parser.add_mutually_exclusive_group()
++    group.add_argument('--split', choices=['dev', 'holdout', 'mixed'])
++    group.add_argument('--stress', action='store_true', help='use the independent #83 corpus instead')
++    parser.add_argument('--repeat', type=int, default=0, help='timing batches, at least 7 if enabled')
++    args = parser.parse_args()
++    if args.repeat and args.repeat < 7:
++        parser.error('use at least seven batches')
++    sys.path[:0] = [str(args.repo.resolve() / 'template/.claude/scripts'), str(ROOT / 'scripts')]
++    os.environ.pop('BEYIN_V3_ABSTAIN_COVERAGE', None)
++    splits = ['stress'] if args.stress else [args.split] if args.split else ['dev', 'holdout']
++    total, batches = [], [(0.0, 0.0)] * args.repeat
++    for split in splits:
++        with tempfile.TemporaryDirectory(prefix='silence-tr-') as tmp:
++            scored, times = measure(split, Path(tmp).resolve(), args.repeat)
++        total.extend(scored)
++        batches = [(a + c, b + d) for (a, b), (c, d) in zip(batches, times)]
++    if total:
++        print('threshold,correct_sources,unnecessary_turns')
++        for cut in (0, .4, .5, .55, .60, .65, .70, .75, .80, .90, 1):
++            print(cut, sum(ok for s, ok, _ in total if s >= cut),
++                  sum(fp for s, _, fp in total if s >= cut), sep=',')
++    for name, values in zip(('wall', 'cpu'), zip(*batches)):
++        print('warm batch ms', name, [round(t * 1000, 1) for t in values],
++              'median', round(statistics.median(values) * 1000, 1))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/bench/silence_tr_dev.json b/bench/silence_tr_dev.json
+new file mode 100644
+index 000000000..eda4b67fa
+--- /dev/null
++++ b/bench/silence_tr_dev.json
+@@ -0,0 +1,362 @@
++[
++  {
++    "title": "Pusula mobil bildirim kararı",
++    "body": "Pusula uygulamasında bildirim izni ilk açılışta istenmiyor. Kullanıcı ilk rotasını kaydedince izin ekranı açılıyor. Bildirim kuyruğu gece ondan sabah sekize kadar sessizde.",
++    "need": [
++      "Pusula bildirim izni ne zaman isteniyordu?",
++      "Mobil bildirim kararı için notlara bakabilir misin",
++      "Pusula'da gece hangi saatlerde sessize alıyoruz?",
++      "İlk rota kaydından sonra açılacak izin ekranı hangisiydi",
++      "pusula mobil bildirim"
++    ],
++    "none": [
++      "Mobil bildirim izni Android'de nasıl istenir? Genel bir Kotlin örneği göster.",
++      "“Pusula mobil bildirim kararı” başlığını küçük harfe çevir",
++      "Bildirim kuyruğu için FIFO ne demek?",
++      "İzin ekranı açılınca klavyeyi kapat, başka yere dokunma.",
++      "tamam bu hali gayet iyi"
++    ]
++  },
++  {
++    "title": "Fener ödeme servisi",
++    "body": "Fener ödeme servisi için aynı işlem ikinci kez gelirse önceki yanıtı dönüyoruz. İstek kimliği Redis içinde altı saat tutulacak. Zaman aşımı olursa tekrar deneme sayısı iki.",
++    "need": [
++      "Fener'de ödeme servisi aynı işlem iki kere gelince ne yapıyordu",
++      "İstek kimliği Redis'te ne kadar kalacak?",
++      "ödeme servisi tekrar deneme sayısı",
++      "Fener için zaman aşımı kararımızı hatırlat",
++      "Bu sefer bizim serviste önceki yanıtı hangi durumda dönüyoruz?"
++    ],
++    "none": [
++      "Redis içinde bir anahtarın kalan süresi hangi komutla okunur",
++      "Ödeme servisi nedir? Yazılıma yeni başlayan birine anlat.",
++      "Zaman aşımı olursa 3 kez dene, araya 1 saniye koy. Python kodu yeter.",
++      "“Fener ödeme servisi” için boşluksuz bir dal adı üret",
++      "son commit mesajını göster"
++    ]
++  },
++  {
++    "title": "Kumru deneme ortamı",
++    "body": "Kumru deneme ortamı her cuma gece yarısı sıfırlanıyor. Örnek veri için tohum.py çalıştırılır. Sunucu tarafında yalnızca SQLite var ve günlük yedek yerelde saklanıyor.",
++    "need": [
++      "Kumru deneme ortamı hangi gün sıfırlanıyor?",
++      "Örnek veri yüklemek için bizdeki betiğin adı neydi",
++      "Kumru'da SQLite mı kullanmıştık?",
++      "Günlük yedek yerelde mi kalıyor yoksa dışarı mı çıkıyor, Kumru için soruyorum.",
++      "tohum.py"
++    ],
++    "none": [
++      "SQLite için günlük yedek alan basit bir cron satırı yaz.",
++      "Aşağıdaki örnek veri için bir JSON şeması çıkar\n[{\"şehir\":\"Van\"}]",
++      "Deneme ortamı ile canlı ortam arasındaki fark ne?",
++      "Sadece şunu yaz: Kumru deneme ortamı",
++      "eyvallah, testleri çalıştırıp bitirelim"
++    ]
++  },
++  {
++    "title": "Kıyı bülteni yayın takvimi",
++    "body": "Kıyı bülteni perşembe saat 09.30'da gidiyor. Yazı teslimi salı öğlen, son okuma çarşamba. Kapak görseli için vapur çizimini seçtik, fotoğraf kullanmayacağız.",
++    "need": [
++      "Kıyı bülteni ne zaman gidiyor",
++      "yayın takvimine göre son okuma hangi gün?",
++      "Kapak görseli için ne seçtik biz, Kıyı'da?",
++      "Yazı teslimi salı mıydı çarşamba mıydı?",
++      "bulten icin vapur mu fotograf mi demistik"
++    ],
++    "none": [
++      "Bir bülten için yayın takvimi nasıl hazırlanır?",
++      "Kapak görseli için 1200 x 630 oranını sadeleştirir misin?",
++      "Çarşamba ve perşembe kelimelerini İngilizce yaz",
++      "“Yazı teslimi salı öğlen” cümlesinde yüklem var mı?",
++      "teşekkürler, son okuma da tamam"
++    ]
++  },
++  {
++    "title": "Ova arama kutusu",
++    "body": "Ova arama kutusu iki harften sonra öneri getiriyor. Yazarken 250 ms bekleme süresi koyduk. Boş sorgu son beş aramayı gösteriyor. Türkçe karakterler için özel sıralama açık.",
++    "need": [
++      "Ova arama kutusu kaç harften sonra öneri getiriyor",
++      "Bizim arama kutusuna koyduğumuz bekleme süresi kaç ms?",
++      "Boş sorgu için Ova'da ne gösteriyoruz?",
++      "Ova'da Türkçe karakterler için özel sıralama açık mı",
++      "arama kutusu ile ilgili notlarımda neler var"
++    ],
++    "none": [
++      "Arama kutusu için sade bir HTML input örneği ver.",
++      "Türkçe karakterler UTF-8'de kaç bayt yer kaplar?",
++      "250 ms bekleme süresi saniye cinsinden ne eder?",
++      "Aşağıdaki satırı düzelt: if (sorgu = '') return 'Boş sorgu';",
++      "bu arada güzel oldu, devam"
++    ]
++  },
++  {
++    "title": "Kovan sürüm kontrol listesi",
++    "body": "Kovan sürümü çıkmadan önce birim testleri ve duman testi çalıştırılır. Sürüm notları değişiklik günlüğünden hazırlanır. Etiket basma işi paket onayı geldikten sonra yapılır.",
++    "need": [
++      "Kovan sürüm kontrol listesini aç",
++      "Bizde etiket basma işi paket onayından önce mi?",
++      "Kovan sürüm notlarını nereden hazırlıyoruz?",
++      "Sürüm öncesi duman testi dışında hangi testleri çalıştırıyorduk",
++      "Bir hatırlatsana, Kovan için birim testleri yeterli miydi?"
++    ],
++    "none": [
++      "Birim testleri ve duman testi arasındaki farkı iki cümleyle açıkla",
++      "Testleri çalıştır, kırılanları düzelt ve değişiklik günlüğünü güncelle.",
++      "En son iki git etiketi arasındaki farktan sürüm notları çıkar",
++      "Teşekkürler, kontrol listesi tamam.",
++      "pip ile bir paket sürümü nasıl sabitlenir"
++    ]
++  },
++  {
++    "title": "Çatı bahçesi sulama",
++    "body": "Çatı bahçesi için damla sulama zamanlayıcısı sabah yedide çalışıyor. Domatesler mavi hatta, fesleğenler kısa hatta. Su deposu pazar günleri doldurulacak.",
++    "need": [
++      "Çatı bahçesi için sulama kaçta başlıyor?",
++      "Domatesler hangi hatta bağlıydı, mavi mi kısa mı?",
++      "Bizim su deposu hangi gün dolacak",
++      "çatıdaki damla sulama zamanlayıcısını kaça ayarlamıştık",
++      "Fesleğenler için kısa hattı mı seçmiştik?"
++    ],
++    "none": [
++      "Damla sulama su tasarrufu sağlar mı?",
++      "Çatı bahçesi için başlangıç seviyesinde beş sebze öner.",
++      "Su deposu 80 litre, 5 litrelik kovayla kaç seferde dolar?",
++      "Şunu Almancaya çevir: Domatesler mavi hatta.",
++      "bu cevabı biraz kısalt"
++    ]
++  },
++  {
++    "title": "Ada atölyesi seramik siparişi",
++    "body": "Ada atölyesi için on iki adet seramik kupa siparişi verdik. Mat beyaz sır kullanılacak. Teslim yeri arka kapı, kutuların üstüne martı etiketi yapıştırılacak.",
++    "need": [
++      "Ada atölyesi kaç kupa istemişti",
++      "seramik siparişi teslim yeri",
++      "Mat beyaz sır hangi siparişteydi?",
++      "Kutuların üstüne hangi etiketi koyacaktık, Ada için",
++      "Atölyenin seramik kupaları için renk seçmiş miydik?"
++    ],
++    "none": [
++      "Seramik kupa ile porselen kupa arasındaki fark nedir?",
++      "Mat beyaz için CSS'te yaklaşık bir renk kodu ver",
++      "Teslim yeri alanını formda zorunlu yap",
++      "on iki adet kupa tanesi 35 liraysa toplam ne tutar?",
++      "tamamdır sağ ol"
++    ]
++  },
++  {
++    "title": "Mercan kitap kulübü",
++    "body": "Mercan kitap kulübü ayın ikinci pazar günü iskele kafede buluşuyor. Bu ay Kayıp Saatler romanını okuyacağız. Tartışmayı açma sırası bende, ilk üç bölümü özetleyeceğim.",
++    "need": [
++      "Mercan kitap kulübü bu ay hangi kitabı okuyor?",
++      "kulüp buluşması iskele kafede miydi",
++      "Kayıp Saatler için kaç bölüm özetleyecektim?",
++      "Kitap kulübünde tartışmayı bu kez kim açıyor?",
++      "Mercan için ikinci pazar mı not etmişiz?"
++    ],
++    "none": [
++      "Kitap kulübü kurmak için nereden başlamalıyım?",
++      "“Kayıp Saatler” adında özgün bir öyküye ilk paragraf yaz",
++      "Bu ay 31 çekiyor, ilk günü pazartesiyse ikinci pazar ayın kaçı?",
++      "yalnızca ilk üç bölümü numaralandır",
++      "Günaydın, nasılsın?"
++    ]
++  },
++  {
++    "title": "Misket taşıma çantası",
++    "body": "Misket için katlanır gri taşıma çantası aldık. Çanta antrede üst rafta duruyor. Uzun yolculuklarda altına çizgili battaniyeyi seriyoruz.",
++    "need": [
++      "Misket'in taşıma çantası nerede?",
++      "Kediye aldığımız çanta katlanır mıydı",
++      "Antrede üst rafta ne tutuyorduk?",
++      "Yolculukta Misket için hangi battaniyeyi kullanıyorduk",
++      "Misket taşıma çantası rengi"
++    ],
++    "none": [
++      "Kedi taşıma çantası seçerken nelere dikkat edilir?",
++      "Gri çanta ifadesini İngilizce çoğul yap",
++      "Misket kelimesi kaç hece?",
++      "Katlanır masa için bir ürün açıklaması yaz",
++      "heh tamam, şimdi anladım"
++    ]
++  },
++  {
++    "title": "Turna fotoğraf arşivi",
++    "body": "Turna fotoğraf arşivinde klasör adları yıl ve ay ile başlıyor. Ham dosyalar harici diskte kalacak. Ön izleme boyutu uzun kenarda 1600 piksel, dışa aktarma biçimi JPEG.",
++    "need": [
++      "Turna fotoğraf arşivinde klasör adları nasıl başlıyor",
++      "Ham dosyalar harici diskte mi tutulacaktı?",
++      "Turna'da ön izleme boyutu kaç piksel olacak",
++      "Dışa aktarma biçimi olarak JPEG mi seçtik?",
++      "fotoğraf arşivi düzenimi hatırlatır mısın"
++    ],
++    "none": [
++      "JPEG ile ham dosyalar arasında kalite farkı nedir?",
++      "Klasör adları içindeki boşlukları alt çizgiyle değiştiren bir Python betiği yaz",
++      "1600 piksel genişlikte 16:9 resmin yüksekliği kaç piksel?",
++      "Yıl ve ay bilgisini ISO biçiminde yaz, mart 2025",
++      "bütün dosyalar için aynı değişikliği uygula"
++    ]
++  },
++  {
++    "title": "Duru podcast kayıt düzeni",
++    "body": "Duru podcast kayıtları için iki ayrı mikrofon kullanıyoruz. Açılış müziği en fazla sekiz saniye sürecek. Kayıt odasında perde kapalı olacak ve masa fanı duracak. Ses dosyası WAV olarak teslim ediliyor.",
++    "need": [
++      "Duru podcast için kaç mikrofon ayırıyoruz?",
++      "Kayıt odasında fan ve perde için ne demiştik",
++      "Açılış müziği en fazla kaç saniye olacaktı?",
++      "Bizde ses dosyası WAV mı teslim ediliyor",
++      "Duru kayıt düzenini bir özetle"
++    ],
++    "none": [
++      "İki mikrofon kullanınca ses neden yankılanır?",
++      "WAV ses dosyası MP3'e nasıl dönüştürülür?",
++      "“Açılış müziği” ifadesindeki iyelik ekini bul",
++      "Kayıt odasında geçen iki cümlelik komik bir hikâye yaz",
++      "süper, aynen bırak"
++    ]
++  },
++  {
++    "title": "Ekin fiyat tablosu",
++    "body": "Ekin için fiyat tablosu üç sütunlu olacak. Tutarları vergi hariç gösteriyoruz. Döviz kuru her pazartesi elle giriliyor, indirim oranı yalnızca yıllık planda geçerli.",
++    "need": [
++      "Ekin fiyat tablosu kaç sütunlu?",
++      "Bizde döviz kuru ne sıklıkta giriliyor",
++      "İndirim oranı hangi planda geçerliydi?",
++      "Ekin'de vergi hariç mi göstermeye karar vermiştik?",
++      "fiyat tablosu kararlarımı getir"
++    ],
++    "none": [
++      "Excel'de indirim oranı nasıl hesaplanır? A1 eski, B1 yeni fiyat.",
++      "Üç sütunlu boş bir fiyat tablosu oluştur, başlıklar ürün, adet, tutar olsun",
++      "Vergi hariç 500 liraya yüzde 10 ekle",
++      "Döviz kuru kavramını basitçe açıkla",
++      "Harika, şimdi tabloyu CSV'ye çevir."
++    ]
++  },
++  {
++    "title": "Sedir şifre sıfırlama ekranı",
++    "body": "Sedir için şifre sıfırlama bağlantısı on beş dakika geçerli. Başarı mesajı e-posta adresi kayıtlı olmasa da aynı. Ekran tasarımında geri düğmesi sol üst köşede kalacak.",
++    "need": [
++      "Sedir şifre sıfırlama bağlantısı kaç dakika geçerli?",
++      "Kayıtlı olmayan e-posta adresi için başarı mesajı ne olacaktı",
++      "Sedir geri düğmesi hangi köşedeydi?",
++      "Ekran tasarımında sol üst köşeye ne koymuştuk?",
++      "şifre sıfırlama ekranı kararlarımız"
++    ],
++    "none": [
++      "Şifre sıfırlama ekranı için örnek bir başarı mesajı yaz.",
++      "E-posta adresi girişi için HTML'de hangi input tipi kullanılır",
++      "Geri düğmesi sol üst köşede kalsın, sadece ikonunu değiştir",
++      "“On beş dakika geçerli” metnini Fransızcaya çevir",
++      "git status --short çıktısını göster"
++    ]
++  },
++  {
++    "title": "Yelken ekip toplantısı",
++    "body": "Yelken ekip toplantısı artık pazartesi yerine cuma sabahı yapılıyor. Gündem maddeleri ortak panoya yazılacak. İlk on dakika geçen haftanın açık işlerine ayrıldı.",
++    "need": [
++      "Yelken ekip toplantısı hangi güne taşındı?",
++      "Gündem maddeleri bizde nereye yazılıyor?",
++      "Toplantıda ilk on dakika neye ayrılmıştı",
++      "Yelken pazartesi mi cuma sabahı mıydı",
++      "Açık işler için toplantıda ne kadar süre ayırdık?"
++    ],
++    "none": [
++      "Ekip toplantısı için üç örnek gündem maddesi üret",
++      "Pazartesi 10 ile cuma sabahı 9 arasında kaç saat var?",
++      "Açık işleri bu diff'e bakarak listele",
++      "“Geçen haftanın gündem maddeleri” metnini başlık biçiminde yaz",
++      "teşekkürler şimdilik bu kadar"
++    ]
++  },
++  {
++    "title": "Kestane ekşi maya tarifi",
++    "body": "Kestane ekmeği için evdeki tarifte 90 gram ekşi maya ve 320 gram su var. Hamur gece boyunca buzdolabında bekliyor. Fırında ilk yirmi dakika kapak kapalı.",
++    "need": [
++      "Kestane ekmeği için benim tarifte kaç gram ekşi maya vardı",
++      "Hamur gece nerede bekliyor, evdeki tarife bak",
++      "Fırında kapak kapalı kaç dakika tutuyorduk?",
++      "ekşi maya tarifi su miktarı",
++      "Kestane ekmeğinde 320 gram olan malzeme neydi?"
++    ],
++    "none": [
++      "Ekşi maya ile kuru maya arasındaki fark nedir?",
++      "320 gram su ile 500 gram unun hidrasyon yüzdesi kaç",
++      "Hamur buzdolabında neden yavaş kabarıyor?",
++      "yirmi dakika kaç saniye eder?",
++      "tamam devam et lütfen"
++    ]
++  },
++  {
++    "title": "Bambu sipariş içe aktarma",
++    "body": "Bambu sipariş dosyası UTF-8 kodlu CSV olacak. Alan ayracı noktalı virgül, tarih biçimi gün ay yıl. Boş satırlar atlanacak, hatalı kayıtlar ayrı bir rapora yazılacak.",
++    "need": [
++      "Bambu sipariş dosyası hangi kodlamayı bekliyordu?",
++      "İçe aktarmada alan ayracı olarak ne seçmişiz",
++      "Bambu için tarih biçimi neydi?",
++      "Boş satırlar ve hatalı kayıtlar konusunda kararımız neydi",
++      "sipariş içe aktarma notunu göster"
++    ],
++    "none": [
++      "Python'da CSV dosyası okurken boş satırlar nasıl atlanır?",
++      "Alan ayracı noktalı virgül olsun. Şunu JSON'a çevir: ad;adet\nelma;2",
++      "UTF-8 kodlu bir metnin başında BOM olabilir mi",
++      "Gün ay yıl sırasını yıl ay gün yap: 17 08 2024",
++      "hatalı kayıtlar için birim testi ekle"
++    ]
++  },
++  {
++    "title": "Ilgaz hafta sonu yürüyüşü",
++    "body": "Ilgaz yürüyüşü için buluşma yeri eski otogarın önü. Hareket saati cumartesi 06.45. Dönüşte göl yolunu kullanacağız. Batonları kiralamak yerine kulüpten alacağız.",
++    "need": [
++      "Ilgaz yürüyüşü için nerede buluşuyoruz",
++      "Hafta sonu hareket saati kaçtı?",
++      "Ilgaz dönüşünde hangi yolu kullanacaktık?",
++      "Batonları kiralayacak mıydık yoksa kulüpten mi alıyorduk?",
++      "eski otogarın önü hangi gezinin buluşma yeriydi"
++    ],
++    "none": [
++      "Ilgaz Dağları hangi iller arasında?",
++      "Hafta sonu yürüyüşü için yeni başlayanlara beş öneri",
++      "Hareket saati 06.45 ve yol 90 dakika, kaçta varırım?",
++      "“Buluşma yeri eski otogarın önü” cümlesini İngilizceye çevirir misin",
++      "kalsın, başka bir şey soracağım"
++    ]
++  },
++  {
++    "title": "Kırlangıç hata günlüğü",
++    "body": "Kırlangıç masaüstü uygulamasında hata günlüğü yedi gün saklanıyor. Dosya boyutu 8 MB olunca yeni dosyaya geçiyoruz. Destek ekibine tek bir sıkıştırılmış arşiv gönderilecek.",
++    "need": [
++      "Kırlangıç hata günlüğü kaç gün kalıyor?",
++      "Masaüstü uygulamasında dosya boyutu sınırımız neydi",
++      "Destek ekibine nasıl bir arşiv gönderiyoruz, Kırlangıç için soruyorum",
++      "Hata günlüğü 8 MB olunca ne yapacaktık?",
++      "kirlangic masaustu log karari"
++    ],
++    "none": [
++      "Bir masaüstü uygulamasında hata günlüğü ne işe yarar?",
++      "Dosya boyutu 8 MB ise bit cinsinden kaç eder? Ondalık kullan.",
++      "Sıkıştırılmış arşiv açmak için Linux komutu nedir",
++      "Şu hata günlüğünü incele ve hatayı açıkla: ValueError: invalid literal for int()",
++      "sağ ol, sorun çözüldü"
++    ]
++  },
++  {
++    "title": "Lodos tasarım sistemi",
++    "body": "Lodos tasarım sistemi için ana renk lacivert, vurgu rengi mercan. Düğme köşeleri 6 piksel yuvarlatılmış. Başlık yazı tipi olarak Noto Sans seçildi. Karanlık tema ilk sürüme yetişmeyecek.",
++    "need": [
++      "Lodos için vurgu rengi neydi?",
++      "Düğme köşeleri kaç piksel olacaktı",
++      "Başlık yazı tipi olarak ne seçtik?",
++      "Karanlık tema ilk sürümde var mıydı, Lodos'a bak",
++      "tasarım sistemi ana renk kararımız"
++    ],
++    "none": [
++      "Tasarım sistemi nedir, bir örnekle açıkla",
++      "Düğme köşeleri 6 piksel olsun, CSS satırını ver",
++      "Noto Sans yazı tipi tırnaklı mı?",
++      "Karanlık tema için prefers-color-scheme kullanan küçük bir örnek yaz",
++      "tamam değişiklikleri kaydet"
++    ]
++  }
++]
+diff --git a/bench/silence_tr_holdout.json b/bench/silence_tr_holdout.json
+new file mode 100644
+index 000000000..a32fdffa5
+--- /dev/null
++++ b/bench/silence_tr_holdout.json
+@@ -0,0 +1,362 @@
++[
++  {
++    "title": "Fener bilet kuyruğu",
++    "body": "Fener'de koltuk önce altı dakika tutuluyor. Ödeme bildirimi gecikince aynı koltuğu iki kişiye vermemek için satış durumunu yalnız gişe servisi değiştiriyor. Yarım kalan rezervasyonları toparlayan işin adı koltuk_say. Çift satış denemesini cuma provasına bıraktık.",
++    "need": [
++      "Fener bilet kuyruğu ne durumda?",
++      "koltuk_say ne işe yarıyordu ya",
++      "Gişe servisi dışından satış durumuna dokunmuyorduk, sebebini PR'a yazacağım. Ne olmuştu?",
++      "Bizim bilet işinde ödemeye geçince kaç dakika hakkım var?",
++      "Cuma provasında hangi rezervasyon senaryosunu deneyecektik, oradan devam edelim"
++    ],
++    "none": [
++      "Fener kelimesini İngilizceye çevir, deniz kıyısındaki yapı anlamında.",
++      "Bir bilet 145 lira, 4 koltuk için toplam kaç lira tutar?",
++      "Python'da kuyruk ile yığın arasındaki farkı iki örnekle gösterir misin?",
++      "Rezervasyon alındı yerine daha samimi bir buton metni öner",
++      "eyvallah oldu"
++    ]
++  },
++  {
++    "title": "Kavanoz etiket baskısı",
++    "body": "Kavanoz takas grubunda etiketler kraft kâğıda basılacak. Reçel için yuvarlak kalıp, turşu için geniş dikdörtgen seçtik. Kapağa tarih yazılacağı için etikette sadece ürün adı ve ağırlık var. Matbaaya gidecek çizimler Şişe klasöründe.",
++    "need": [
++      "Kavanoz etiket baskısı için aldığımız kararları toparla",
++      "Reçelle turşunun kalıplarını yine karıştırdım, hangisi yuvarlaktı?",
++      "Takas grubu için matbaaya ne tür kâğıt diyeceğim?",
++      "Baskıcı çizimleri istiyor, kavanozları nereye koymuştuk?",
++      "Bizim etiketlerde niye tarih alanı yoktu?"
++    ],
++    "none": [
++      "Kraft kâğıt mürekkep püskürtmeli yazıcıda kullanılır mı?",
++      "CSS ile dikdörtgen bir etiketi nasıl yuvarlak yaparım?",
++      "‘Kavanoz etiket baskısı’ başlığını URL'ye uygun hale getir",
++      "12 kavanoz reçel 3 kiloysa biri kaç gram?",
++      "Tamamdır, gerisine ben bakarım."
++    ]
++  },
++  {
++    "title": "Çınar mobil menü",
++    "body": "Çınar uygulamasının alt çubuğunda Keşfet, Kayıtlar ve Hesap kalacak. Ayarlar artık Hesap içinden açılıyor. Dar ekranda Türkçe başlıklar taştığı için dördüncü sekmeden vazgeçtik. Tasarımcıdan beklenen son iş, Kayıtlar için yer imi simgesi.",
++    "need": [
++      "Çınar'da alt çubuğu yapalım, sıralama nasıldı?",
++      "Dördüncü sekmeyi geri isteyen birine eski gerekçemizi nasıl anlatayım?",
++      "Mobil menüde ayarları hangi sayfaya taşımıştık",
++      "Tasarımcı bize hangi simgeyi gönderecekti? Kayıtlar ekranını kapatayım artık.",
++      "cinar mobil menu kararini bul"
++    ],
++    "none": [
++      "Çınar ağacı sonbaharda yaprak döker mi?",
++      "Mobil menü için erişilebilir bir HTML örneği ver.",
++      "Keşfet, Kayıtlar, Hesap metinlerini Almancaya çevir",
++      "Dar ekranda taşan başlığa üç nokta koyan CSS'i yaz",
++      "git diff --stat çalıştır"
++    ]
++  },
++  {
++    "title": "Pusula sesli yürüyüş",
++    "body": "Pusula mahalle turu eski fırının önünde başlıyor, değirmen avlusunda bitiyor. Çeşme durağında motosiklet gürültüsü var, anlatımı stüdyoda yeniden kaydedeceğiz. Açılış anonsunu otuz saniyeyle sınırladık. Yağmurda avlu kapalı olacağı için son durak pasaj.",
++    "need": [
++      "Pusula turunda buluşma noktasını hatırlat da duyuruyu geçeyim",
++      "Yağış olursa mahalle yürüyüşünü nerede bitiriyorduk?",
++      "Hangi durağın sesini tekrar almamız gerekiyordu, sorun neydi?",
++      "Eski fırından başlayıp nereye kadar gidiyordu o sesli rota?",
++      "Pusula açılış anonsu için belirlediğimiz süreye göre metni planlayalım."
++    ],
++    "none": [
++      "Pusula kuzeyi nasıl buluyor?",
++      "Sesli yürüyüş için telifsiz ortam sesi kendim kaydetmek istiyorum. Rüzgârı nasıl azaltırım?",
++      "‘Tur eski fırının önünde başlıyor’ cümlesini geçmiş zamana çevir.",
++      "Otuz saniye kaç milisaniye eder?",
++      "Süper, devam etme."
++    ]
++  },
++  {
++    "title": "Mercan posta aktarımı",
++    "body": "Mercan'da eski posta kutularını taşırken önce taslaklar sonra gönderilenler işleniyor. Çöp klasörü kapsam dışı. Aynı mektubu iki kez almamak için Message-ID ile klasör adını birlikte kullanıyoruz. Son provada ekli iletiler takıldı, sırada boyut sınırını incelemek var.",
++    "need": [
++      "Mercan posta aktarımı nerede kaldı?",
++      "Göç betiğine çöpü de dahil edecek miydik?",
++      "Eski posta kutuları için yazdığımız kodda mükerrer kaydı neye bakarak ayırayım?",
++      "Ekli iletiler yine takıldı. Son provadan sonra ilk neye bakacaktık?",
++      "Mercan'da taslaklardan sonra sırada ne var"
++    ],
++    "none": [
++      "Message-ID alanı her e-postada zorunlu mu?",
++      "Python email modülüyle iletinin eklerini nasıl sayarım?",
++      "İngilizce e-posta imzam için ‘Mercan ekibi’ ifadesini çevir.",
++      "git'te son commit mesajını göster",
++      "Çöp klasörü boş yazısını daha kısa yapalım. Üç seçenek ver."
++    ]
++  },
++  {
++    "title": "Yelken okuma kulübü",
++    "body": "Yelken'in kış buluşmasını kütüphanenin camlı salonuna aldık. Herkes bir öykü getirecek, roman oylaması bahara kaldı. Kitaptan alıntıları önceden paylaşmıyoruz ki sonu açık olmasın. İlk sözü bu kez yeni katılanlara vereceğiz.",
++    "need": [
++      "Yelken okuma kulübü",
++      "Kış buluşmasına ne hazırlayıp götürüyorduk?",
++      "Bizim kulüpte roman oylaması ne zamana kaldı",
++      "Kütüphanede hangi salonu ayırmıştık, bir de ilk söz kimdeydi?",
++      "Öyküden alıntıyı gruba önceden atmıyorduk diye hatırlıyorum. Niye öyle anlaşmıştık?"
++    ],
++    "none": [
++      "Öykü ile roman arasındaki temel farklar neler?",
++      "Yelken kelimesinin hecelerini ayır.",
++      "Okuma kulübü için basit bir oylama formu örneği yaz, seçenekler A ve B olsun.",
++      "‘Kütüphanenin camlı salonu’ tamlama mı?",
++      "teşekkür ederim, bugünlük bu kadar"
++    ]
++  },
++  {
++    "title": "Telve stok sayımı",
++    "body": "Telve kasasında paket kahve adetle, açık çekirdek gramla düşülüyor. Fireyi kapanışta ayrı bir satıra yazıyoruz. İade edilen paketi rafa otomatik eklememe sebebimiz ambalaj kontrolü. Sayım ekranındaki eksik parça, gün sonu CSV çıktısı.",
++    "need": [
++      "Telve sayım ekranında daha ne eksikti?",
++      "Açık çekirdeği kasadan düşerken hangi birimi kullan demiştik?",
++      "Paket iadelerinde otomatik stok artışını niye kapatmıştık?",
++      "Fireyi nereye işleyecektim ben, kapanış prosedürünü bulur musun",
++      "Kahve stoğu için paketle dökme ürün arasındaki farkı bizim kurala göre kodla."
++    ],
++    "none": [
++      "CSV dosyasını Excel açınca Türkçe harfler bozuluyor. Nedeni ne olabilir?",
++      "Paket kahve 250 gram. 8 paket kaç kilo?",
++      "Telve stok sayımı yazısını tamamen büyük harfe dönüştür",
++      "SQL'de satır sayısı için COUNT(*) mı COUNT(1) mi?",
++      "Şimdilik sadece testleri koştur."
++    ]
++  },
++  {
++    "title": "Kestane bisiklet rotası",
++    "body": "Kestane pazar sürüşünde iskeleden çıkıp bağ yolundan gölete ineceğiz. Ana caddeyi kamyon trafiği yüzünden eledik. Yokuşa gelmeden son su noktası taş köprüde. Yedek iç lastiği öndeki bisikletin çantasına koyduk.",
++    "need": [
++      "Kestane rotasını gruba iki satırda anlatır mısın, nerden nereye gidiyoruz?",
++      "Gölete inerken neden ana caddeden geçmiyorduk?",
++      "Pazar sürüşünde mataraları en son nerede doldurabiliriz, plana baksana",
++      "iç lastiği hangi çantaya koyduk",
++      "Bağ yoluna girmeden önce bisikletlerle nerede toplanacaktık?"
++    ],
++    "none": [
++      "Kestane nasıl haşlanır?",
++      "Bisiklet lastiğinde 700x35C ne anlama geliyor?",
++      "İskele ile gölet arası 18 km ise saatte 12 km hızla kaç dakikada inerim?",
++      "‘Taş köprüde buluşalım’ cümlesini İspanyolcaya çevir",
++      "Harika, bunu böyle bırak."
++    ]
++  },
++  {
++    "title": "Lodos çevrimdışı harita",
++    "body": "Lodos'ta bağlantı varken son görüntülenen iki bölgeyi cihazda tutuyoruz. Harita parçaları yedi gün geçince siliniyor. Uçak modunda arama kapalı ama işaretler görülebiliyor. Depolama testi için liman ve yayla paketlerini birlikte indiriyoruz.",
++    "need": [
++      "Lodos çevrimdışı harita için kabul ölçütlerimiz nelerdi?",
++      "Uçak modunda işaretleri de gizleyelim mi, önceki kararı getir.",
++      "Harita parçalarına biz kaç gün ömür vermiştik?",
++      "Depolama testinde birlikte indirdiğimiz iki paketin adını unuttum.",
++      "lodos kaç bölgeyi saklıyordu telefonda"
++    ],
++    "none": [
++      "Lodos hangi yönden eser?",
++      "Uçak modunu Android emülatöründe nasıl açabilirim?",
++      "Çevrimdışı harita için örnek bir önbellek algoritması anlat, proje detayına girme.",
++      "Yedi gün kaç saniye, sadece sayı",
++      "‘Lodos’ anahtarını {'Lodos': 2} sözlüğünden silen Python satırını yaz."
++    ]
++  },
++  {
++    "title": "Su yolu seramik atölyesi",
++    "body": "Su yolu grubunda ilk pişirim için yalnız küçük kaseler hazır. Mavi sır denemesi akınca rafı korumak için altlık kullanma kararı aldık. İkinci derste kulp takmayı çalışacağız. Kuruyan parçalar pencere yerine ahşap dolapta bekleyecek.",
++    "need": [
++      "Su yolu atölyesinde ikinci dersin konusu neydi?",
++      "Mavi sırla ilgili yaşadığımız sorun için nasıl önlem almıştık?",
++      "Seramikleri kurusun diye nereye bırakacaktım, pencere önü müydü?",
++      "İlk pişirime bizim gruptan hangi parçalar girecek?",
++      "Küçük kaseleri fırına koyarken raf için ne kullanacaktık"
++    ],
++    "none": [
++      "Su yolu bitişik mi yazılır ayrı mı?",
++      "Seramikte sır ne işe yarar, başlangıç seviyesinde açıkla.",
++      "Maviye yakın üç pastel renk kodu ver",
++      "Bir rafta 6 kase var, 5 rafın ikisi boşsa kaç kase vardır?",
++      "Yeterli sağ ol"
++    ]
++  },
++  {
++    "title": "İmbat test veritabanı",
++    "body": "İmbat testleri her senaryoda boş SQLite dosyasıyla başlıyor. Bellek içi veritabanını bıraktık çünkü ikinci bağlantı tabloları göremiyordu. Şema kurulduktan sonra iki örnek sipariş ekleniyor. Yeni senaryolar için başlangıç noktası siparis_ortami yardımcısı.",
++    "need": [
++      "İmbat'ta test veritabanını kuran yardımcıyı kullanıp iptal senaryosu ekle, adı neydi?",
++      "Bizim SQLite testleri niye artık bellekte çalışmıyor?",
++      "Şema hazır olunca kaç tane siparişle başlıyorduk, ona göre assert yazacağım",
++      "siparis_ortami nasıl bir başlangıç durumu hazırlıyor",
++      "İkinci bağlantı tabloları bulamıyor diye bir şey değiştirmiştik. Neydi çözümümüz?"
++    ],
++    "none": [
++      "SQLite'ta açık bağlantı nasıl kapatılır?",
++      "pytest kurmadan standart kütüphaneyle assert örneği göster",
++      "Şu SQL'i küçük harfe çevir: SELECT * FROM SIPARIS",
++      "İmbat projesinin adını terminale yazdıran tek satırlık bash komutu ver",
++      "Bu dizinde kaç tane .py dosyası var, say."
++    ]
++  },
++  {
++    "title": "Gece Pazarı afişi",
++    "body": "Gece Pazarı için zemin lacivert, yazılar kavun rengi olacak. Geçen sefer tarih uzaktan okunmadığı için bu kez en üstte ve başlıkla aynı boyda. Dikey afişin altına seyyar tezgâh çizimi geliyor. Sosyal medya karesinde çizimi çıkarıp yalnız saat ve konumu bırakıyoruz.",
++    "need": [
++      "Gece Pazarı afişindeki renkleri tekrar söyler misin?",
++      "Tezgâh çizimi kare paylaşımda da var mıydı yoksa sadece dikeyde mi?",
++      "Afişte tarihi niye o kadar büyütüyoruz diye sordular, geçen sefer ne olmuştu?",
++      "Gece Pazarı için kare görseli anlaştığımız gibi sadeleştir. Ne kalıyor?",
++      "Kavun rengi yazıların arkasına hangi zemini seçtik"
++    ],
++    "none": [
++      "Gece Pazarı için şunu aynen Markdown başlığı yap: Bu cuma açığız!",
++      "1080 piksel kare bir görseli yarıya küçültürsem boyutu ne olur?",
++      "Lacivert üzerine beyaz yazı için kontrast oranını nasıl hesaplarım?",
++      "Afişi biraz daha sola kaydır, başka yere dokunma",
++      "Eline sağlık, çizim güzel olmuş."
++    ]
++  },
++  {
++    "title": "Ulak bildirim saatleri",
++    "body": "Ulak hatırlatmaları yerel saatle sabah dokuzda gönderiyor. Hafta sonu birikenler pazartesi tek özette gidiyor. Saat dilimi bilgisi yoksa bildirimi sırada bekletiyoruz. Aynı özetin iki kez gitmesini önlemek için kullanıcı ve takvim gününü eşleştiriyoruz.",
++    "need": [
++      "Ulak sabah bildirimlerini bizim belirlediğimiz saatte tetikleyen cron ifadesini çıkar",
++      "Saat dilimini bilmediğimiz kullanıcıya hemen mi gönderiyoruz, neye karar vermiştik?",
++      "Hafta sonu biriken hatırlatmalar için pazartesi akışımızı uygula",
++      "Özetlerin çift gitmesine karşı hangi iki alanı birlikte kontrol ediyorduk?",
++      "ulak bildirim saatleri nasıldı bi bak"
++    ],
++    "none": [
++      "Her pazartesi saat 09.00'da çalışacak cron ifadesi lazım.",
++      "Python'da yerel saatle UTC arasındaki farkı dakika olarak nasıl bulurum?",
++      "Bir bildirim metni yaz. Kullanıcıya haftalık özetin hazır olduğunu söyle, 45 karakteri geçmesin.",
++      "Ulak sözcüğü ne demek?",
++      "Hafta sonu cumartesi ve pazardan oluşsun. Verilen tarih bu iki günden biriyse True döndür."
++    ]
++  },
++  {
++    "title": "İncir balkon deneyi",
++    "body": "İncir adını verdiğimiz balkon deneyinde fesleğenlerin yarısı gölgede, yarısı sabah güneşinde. Sulamayı sabit tutmak için her saksıya aynı ölçekle su veriyoruz. Yeni yaprakları salı akşamları sayıyoruz. Sarı mandal gölge grubunu gösteriyor.",
++    "need": [
++      "İncir deneyinde hangi bitkiyi kullanmıştık?",
++      "Sarı mandallı saksılar güneş mi görüyordu gölge mi?",
++      "Fesleğenlerin yaprak sayımını ajandama hangi gün yazacağım?",
++      "Balkondaki deneyi anlatırken su miktarını nasıl sabit tuttuğumuzu da ekle",
++      "Bizim balkon deneyindeki iki grubu karşılaştıran bir tablo taslağı aç."
++    ],
++    "none": [
++      "Fesleğen niçin sararır?",
++      "Sabah güneşi alan küçük bir balkonda nane yetişir mi?",
++      "İncir, üzüm, fesleğen listesini alfabetik sıraya koy",
++      "Salı akşamı ifadesinde gün adı büyük harfle mi yazılır?",
++      "Oldu, şimdi çıktıyı kopyalayacağım."
++    ]
++  },
++  {
++    "title": "Rıhtım günlük döndürme",
++    "body": "Rıhtım servisinde günlük dosyalarını boyuta göre değil gece yarısında ayırıyoruz. Sıkıştırma düşük trafik için sabah dörde bırakıldı. Yalnız son on dört arşivi tutuyoruz. Disk doluluk uyarısını işçi süreçlerine değil ana sürece bağladık.",
++    "need": [
++      "Rıhtım için konuştuğumuz saklama süresine uygun logrotate ayarı yaz",
++      "Günlükleri bölmek için dosya büyüklüğünü mü kullanıyorduk, saati mi?",
++      "Sıkıştırma görevini neden o saate almıştık? Operasyon notuna ekleyeceğim.",
++      "Disk doluluk uyarısını bizde hangi süreç gönderiyor",
++      "rıhtım log arşivi kaç taneydi"
++    ],
++    "none": [
++      "logrotate ile her gün dönen ve 5 arşiv tutan örnek konfigürasyon hazırla.",
++      "Windows'ta disk doluluk oranını PowerShell'den nasıl öğrenirim?",
++      "Şu cümledeki anlatım bozukluğunu düzelt: Günlük dosyaları her gece günlük olarak ayrılıyor.",
++      "Rıhtım adında boş bir klasör oluştur.",
++      "gzip ve zip arasındaki fark ne?"
++    ]
++  },
++  {
++    "title": "Kırkikindi prova kaydı",
++    "body": "Kırkikindi tiyatro ekibinin ses provasında birinci perde temiz çıktı. İkinci perdede kapı kapanırken replik kayboldu, o kısmı yeniden alacağız. Alkışları ayrı kanalda saklıyoruz. Kurguya göndereceğimiz dosyaları perde numarası ve sahne adıyla adlandırıyoruz.",
++    "need": [
++      "Kırkikindi prova kaydından tekrar alınacak yeri bul.",
++      "Kapı sesinin bastırdığı replik kaçıncı perdedeydi?",
++      "Tiyatro ekibinin kayıtlarını kurguya yollarken kullandığımız dosya adlandırmasını örneklesene",
++      "Biz alkışları ana sesin içine mi koymuştuk?",
++      "Birinci perdeyi de yeniden çekmemiz gerekiyor muydu, son provaya bak"
++    ],
++    "none": [
++      "İki ses kanalını ffmpeg ile tek bir mono kanalda birleştiren komut ne?",
++      "Tiyatroda perde ve sahne farkını açıkla.",
++      "Kırkikindi yağmurları en çok hangi mevsimde görülür?",
++      "‘Alkışlar’ kelimesindeki ünlüleri sırayla yaz",
++      "Kayıt bitti, teşekkürler."
++    ]
++  },
++  {
++    "title": "Badem ders takvimi",
++    "body": "Badem kurs planlayıcısında bir ders kırk dakika, teneffüs on dakika sürüyor. Eğitmen değişirse öğrencinin takviminde yeni kayıt açmıyor, aynı dersi güncelliyoruz. Pazar etütlerini sadece eğitmenler ekleyebiliyor. Son toplantıda liste görünümünün yanına haftalık görünüm koymayı erteledik.",
++    "need": [
++      "Badem'de art arda iki dersin başlangıcı arasındaki süre bizim plana göre kaç dakika?",
++      "Eğitmen değişikliğini işlerken aynı kaydı mı güncelliyorduk, bir tane daha mı açıyorduk?",
++      "Pazar etüdü için yetki kuralımız ne, ona göre testi de ekleyelim.",
++      "Haftalık görünüm bu sürüme girecek miydi, toplantıda ne dedik?",
++      "badem ders takvimi teneffüs süresi"
++    ],
++    "none": [
++      "Ders 10.00'da başlayıp 40 dakika sürerse kaçta biter?",
++      "Haftalık takvim için yedi eşit sütunlu CSS grid yaz.",
++      "Badem sütü nasıl yapılır?",
++      "Pazar günlerini gri gösteren küçük bir HTML takvimi çıkar, ay olarak şubat 2024'ü kullan.",
++      "Takvimde yeni kayıt aç butonunu ‘Ekle’ olarak değiştir."
++    ]
++  },
++  {
++    "title": "Kutup fotoğraf arşivi",
++    "body": "Kutup arşivinde taranmış kareleri albüm sırasıyla numaralıyoruz, çekim tarihi güvenilir değil. Orijinaller TIFF, paylaşılacak kopyalar JPEG olacak. Ters duran taramaları sadece kopyada çeviriyoruz. Son işlenen kutunun üstünde mor yıldız vardı.",
++    "need": [
++      "Kutup fotoğraf arşivine kaldığım yerden devam edeceğim, en son hangi kutudaydım?",
++      "Tarama betiğinde fotoğrafları tarihe göre sıralamayalım demiştik sanırım, yerine ne kullanıyorduk?",
++      "Ters çıkan kareleri asıllarında da düzeltiyor muyuz? Bizim kural neydi?",
++      "Albümleri paylaşırken hangi görüntü biçimine çevirecektim",
++      "Mor yıldızlı kutudan çıkan orijinalleri ne formatta saklıyoruz?"
++    ],
++    "none": [
++      "TIFF ve JPEG sıkıştırmasını basitçe karşılaştır.",
++      "Kutup yıldızını gece nasıl bulurum?",
++      "‘Kutup fotoğraf arşivi’ metninde kaç boşluk var?",
++      "Bir fotoğrafı saat yönünde 90 derece çeviren ImageMagick komutu yaz.",
++      "İyi böyle 👍"
++    ]
++  },
++  {
++    "title": "Düğüm bağlantı önizlemesi",
++    "body": "Düğüm editöründe bağlantı kartı yalnız kullanıcı tıklayınca açılacak. Arka planda istek göndermek istemediğimiz için otomatik önizlemeyi kaldırdık. Kartta sayfa başlığı ve alan adı var, görsel yok. İstek başarısız olursa düz bağlantıyı koruyoruz.",
++    "need": [
++      "Düğüm'de bağlantı kartını tasarladığımız haliyle çiz, üstünde hangi bilgiler vardı?",
++      "Önizlemeyi kendiliğinden açmaktan neden vazgeçtik?",
++      "Editörde sayfa başlığını alamazsak eskiden kararlaştırdığımız davranışı uygula",
++      "Link kartında resim olacak mıydı bizde?",
++      "Düğüm önizleme isteğini hangi kullanıcı hareketi başlatıyor"
++    ],
++    "none": [
++      "JavaScript'te URL nesnesinden alan adını nasıl alırım?",
++      "Yeni sekmede açılan düz bağlantı için örnek HTML yaz.",
++      "Graf teorisinde düğüm ile kenar arasındaki farkı bir cümlede anlat",
++      "Düğüm editöründe ‘Bağlantı kopyalandı’ yazan yeri ‘Kopyalandı’ yap",
++      "Değişiklikleri göster, dosyalara dokunma."
++    ]
++  },
++  {
++    "title": "Sarmaşık tohum takası",
++    "body": "Sarmaşık şenliğinde tohum zarflarına tür, hasat yılı ve yetiştiği mahalleyi yazıyoruz. Domatesle biber için ayrı sepetler koyulacak. Miktar kısıtlı olduğu için ilk turda kişi başı üç zarf veriyoruz. Artanlar semt bostanına gidecek.",
++    "need": [
++      "Sarmaşık tohum takası için zarf şablonunu kararlaştırdığımız alanlarla hazırla",
++      "Şenlikte ilk turda bir kişi en çok kaç paket alabiliyordu?",
++      "Kalan tohumları nereye verecektik, teslim edecek kişiye yazayım",
++      "Domates ve biberleri aynı sepete mi koyuyorduk biz?",
++      "Zarfta hasat yılı dışında hangi bilgiler olsun demiştik?"
++    ],
++    "none": [
++      "Domates tohumu kaç günde çimlenir?",
++      "‘Tohum takası’ için kafiyeli üç slogan üret.",
++      "15 zarfı 5 kişiye eşit dağıtırsam kişi başı kaç tane düşer?",
++      "HTML formunda hasat yılı için 2000 ile 2030 arası sayı girişi ekle",
++      "tamam kapatabiliriz"
++    ]
++  }
++]
+diff --git a/docs/v3/PREFERENCES.md b/docs/v3/PREFERENCES.md
+index d8d2b98bb..8945a2257 100644
+--- a/docs/v3/PREFERENCES.md
++++ b/docs/v3/PREFERENCES.md
+@@ -112,6 +112,7 @@ Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son rec
+ 
+ - Mesaj yalnız onaysa (`tamam, devam`) ya da soru kalıbıysa (`ne var`).
+ - Çok kelimeli soru ile not en az iki kelime paylaşmıyorsa ya da puan eşiğin altındaysa. `ADR-0007` gibi tam bir kimlik tek başına yeter; `utf-8`, `gpt-4` kimlik sayılmaz.
++- Otomatik aramada eşleşme tesadüf gibi görünüyorsa. Örneğin “Ödeme ekranında neye karar vermiştik?” önceki bir kararı sorar. “Ödeme ekranı ifadesini İngilizceye çevir” aynı sözcükleri içerir ama genellikle not gerektirmez.
+ - Not `daily/` ya da `receipts/` altındaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
+ - Arama 3,8 saniyede bitmezse ([süre sınırı ve önbellek](RUNTIME.md#pasaj-önbelleği-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
+ 
+@@ -132,7 +133,9 @@ Yanlış ya da eksik not geliyorsa `beyin.py doctor` çalıştır. Sorun bildiri
+ 
+ Mesaj bağlamındaki `unmatched_terms`, getirilen kayıtlarda geçmeyen en çok 8 soru kelimesidir. Kaydın metni, başlığı, `facts` değerleri, takma adları, projesi ve dosya adı sayılır. Bu bir kelime eşleşmesidir: eş anlamlı sözcük, kırpılmış paragraf ya da kesme işaretinden sonraki ek (`API'sinin` içindeki `sinin`) eksik görünebilir. Yer yoksa alan düşer, kayıtlar azalmaz.
+ 
+-Zayıf eşleşen kayıtlar hiç gelmesin istersen kancanın ortamına `BEYIN_V3_ABSTAIN_COVERAGE=0.6` ver (Claude Code'da `settings.json` içindeki `env`). Varsayılan kapalıdır.
++Varsayılan olarak kanca, sorudaki en çok sözcüğü karşılayan notun ilgili bölümlerine bakar. Sözcüklerin kaç notta geçtiği ve mesajın geçmiş bir karara mı yoksa bir komuta mı benzediği de puanı etkiler. Puan 0,60'ın altındaysa not eklemez. Bu yüzden dolaylı sorularda doğru notu da kaçırabilir. Gerekirse doğrudan `python3 beyin.py context "ödeme ekranı"` ile ara. Bu süzgeç oturum açılışını, önceki konuya kısa dönüşü veya doğrudan aramayı değiştirmez.
++
++Bu puan yerine yalnızca kelime oranını kullanmak istersen kancanın ortamına `BEYIN_V3_ABSTAIN_COVERAGE=0.6` ver (Claude Code'da `settings.json` içindeki `env`). Bu seçenek varsayılan olarak kapalıdır.
+ 
+ - Değer 0'dan büyük, en çok 1 olmalıdır; başka değer kapalı sayılır. Soru kelimelerinin (payda en çok 4) bu oranı kayıtlarda geçmiyorsa kayıtlar yerine `"abstained": true` ve eksik kelimeler gelir.
+ - Oturum başı ve kısa devam mesajları etkilenmez.
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..676494d68 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -106,6 +106,31 @@ def abstain_coverage():
+     return value if 0 < value <= 1 else None
+ 
+ 
++# A task can quote a note verbatim. Conversely, a request about a past decision
++# often spends more words on the request than on the subject. Neither kind of
++# wording alone admits or rejects a note. See bench/silence_tr.py for the curve.
++TURN_CONFIDENCE = 0.60
++_RECALL_CUE = _pattern(
++    r"\b(?:biz|bizim|bizde\w*|benim|hatirla\w*|notlarim\w*|notlara|notunu|kayna[gk]\w*|"
++    r"my|our|remind|what|where|when|why)\b|(?:[dt][iu][km]|[ynr]d[iu]|[iu]m[iu]z|yoruz|m[iu]st[iu]|[ck]t[iu])\b")
++_TASK_CUE = _pattern(
++    r"\b(?:yaz|cevir\w*|calistir|duzelt|guncelle|acikla|uret|olustur|ekle|degistir|tesekkurler|"
++    r"translate|write|generate|thanks)\b")
++
++
++def _turn_confidence(query, support):
++    """Coverage of the best-supported note, discounted if even its rarest hit is common."""
++    from beyin_v3 import _fold
++    held, wanted, frequency, sources = support
++    prompt = _fold(query)
++    # Bound the cost of conversational padding. An action asks for three
++    # extra words of evidence, a reference supplies half the coverage.
++    coverage = held / (min(wanted, 7) + 3 * bool(_TASK_CUE.search(prompt)))
++    strength = min(1.0, coverage + 0.5 * bool(_RECALL_CUE.search(prompt)))
++    # Discount competing sources, with four pseudo-documents for small vaults.
++    return strength / (1 + 2 * (frequency - 1) / (sources + 4))
++
++
+ # A client that sandboxes its hook commands (a workspace-write profile, a read-only home) can read
+ # the vault and the index the previous sync committed, but not the runtime state. Both refusals
+ # below therefore keep the turn's context: it comes from that index with one line saying why it will
+@@ -1994,6 +2019,9 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
+     # chatty prompt is not withheld merely for the prompt's length.
+     threshold = abstain_coverage()
+     abstained = False
++    support = getattr(context, 'turn_support', None)
++    if threshold is None and not inherited and support and _turn_confidence(query, support) < TURN_CONFIDENCE:
++        return PromptContext(notice, '', limit, {"records": []}, [], {}, False, '', False, False)
+     if threshold is not None and query and not inherited and context.get("records"):
+         from beyin_v3 import query_term_coverage
+         from beyin_v3_passage import COVERAGE_CAP
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..b26055cbb 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -1184,7 +1184,7 @@ def _weight(shared, frequency, total, size):
+ 
+ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
+            rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset(),
+-           link_terms=frozenset(), passage_filter=None, cases=None):
++           link_terms=frozenset(), passage_filter=None, cases=None, matched=None):
+     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
+ 
+     ignored: stems a query root may not become (the caller's stopwords and project words).
+@@ -1194,6 +1194,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+     dotted_names: normalized dotted host/file identifiers from the raw query, ranking-only.
+     due_ids: overdue tasks break relevance ties before recency, never change the score.
+     passage_filter: narrow the search without changing corpus frequencies or the floor.
++    matched: hits of each selected source, including alternate roots. None for an exact identifier.
+     """
+     terms = _strict_terms(terms)
+     if not terms:
+@@ -1248,10 +1249,11 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+             continue
+         size = tokens.count(" ") - 1
+         coverage = min(1.0, len(shared) / wanted)
+-        if named.intersection(shared):
++        by_id = not named.isdisjoint(shared)
++        if by_id:
+             coverage = 1.0  # the identifier names the thing; the other words of the prompt do not dilute it
+         # A weight is never negative, so a floor at or below zero admits without computing it.
+-        if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
++        if floor > 0 and not by_id and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
+             continue
+         rank = _weight(shared, index.source_df, sources_total, size) * coverage
+         if link_terms:
+@@ -1264,15 +1266,15 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+             rank += rank_adjustments.get(record["id"], 0.0)
+         current = best.get(record["id"])
+         if current is None or rank > current[0]:
+-            best[record["id"]] = (rank, passage)
++            best[record["id"]] = (rank, passage, shared if matched is not None and not by_id else None)
+             if len(details) >= 3 and rank >= 0:
+                 covered = {owner.get(word, word) for word in shared} if owner else shared
+                 matches[record["id"]] = len(details.intersection(covered))
+     # Name priority is constant across the passages of one source. Apply it
+     # once, after the admission floor and the best passage have been chosen.
+-    names = {key: _name_match_score(passage[0], name_terms) for key, (_, passage) in best.items()}
++    names = {key: _name_match_score(passage[0], name_terms) for key, (_, passage, _) in best.items()}
+     names = _specific_names(names, matches, len(details))
+-    ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
++    ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage, _) in best.items()]
+     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
+                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
+     ranked = ranked[:limit]
+@@ -1286,9 +1288,20 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+             continue
+         if passage[0]["id"] in chosen and passage is not chosen[passage[0]["id"]]:
+             siblings.setdefault(passage[0]["id"], []).append((passage, head_only))
+-    return [(rank, passage, _runner_up(siblings.get(passage[0]["id"], ()), probes, index.block_df,
+-                                       passages_total, roots, joined))
+-            for rank, passage in ranked]
++    result = []
++    for rank, passage in ranked:
++        key = passage[0]["id"]
++        second = _runner_up(siblings.get(key, ()), probes, index.block_df, passages_total, roots, joined)
++        if matched is not None:
++            shared = best[key][2]
++            if shared and second:
++                # The second excerpt may be the only new part after session dedupe.
++                # A root in the first and its exact spelling here still count once.
++                seen = {owner.get(word, word) for word in shared}
++                shared.extend(term for term in terms - seen if " " + term + " " in second[4])
++            matched[key] = shared
++        result.append((rank, passage, second))
++    return result
+ 
+ 
+ def _runner_up(siblings, probes, frequency, total, roots=(), joined=()):
+@@ -1544,10 +1557,12 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+     from beyin_v3_evidence import reference, strict_extensions
+     records, wider, seconds, evidence, extensions = [], {}, {}, {}, {}
+     topic, link_terms = _link_topic(query, terms)
++    # Long pastes already have a dedicated rare-term admission rule.
++    matched = {} if min_shared == MIN_SHARED else None
+     ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
+                     rank_adjustments=adjustments, with_runner_up=True, cases=_query_cases(query, terms, ignored),
+                     compounds=compounds, dotted_names=_query_dotted_names(topic),
+-                    due_ids=due_ids, link_terms=link_terms)
++                    due_ids=due_ids, link_terms=link_terms, matched=matched)
+     if not ranked and limit and len(terms) > 1:
+         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+     own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+@@ -1575,6 +1590,14 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+             # The last variant remains the original advisor card selection.
+             evidence[record['id']]['variants'][0:0] = variants
+     packed = pack_widened(records, wider, limit, budget_chars, stale_count, extensions=extensions)
++    if matched and not own and packed['records']:
++        hits = [matched[r['id']] for r in packed['records']]
++        if all(hits):  # exact identifiers already settled admission
++            # A title bonus can put a less complete match first. Use the best
++            # coverage of any one source, never the union of unrelated hits.
++            held = max(hits, key=len)
++            rarest = min(index.source_df.get(word, 1) for word in held)
++            packed.turn_support = len(held), len(terms), rarest, index.sources
+     packed.evidence = {r['id']: evidence[r['id']] for r in packed['records']}
+     packed.seconds = seconds
+     return packed
+diff --git a/tests/v3_prompt_silence_test.py b/tests/v3_prompt_silence_test.py
+new file mode 100644
+index 000000000..310aab242
+--- /dev/null
++++ b/tests/v3_prompt_silence_test.py
+@@ -0,0 +1,129 @@
++"""Exercise local turn delivery with real Markdown sources and a SQLite passage index."""
++import json
++import os
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
++import beyin_v3 as core
++import beyin_v3_hook as hook
++import beyin_v3_passage as passage
++from beyin_v3_sync import SyncEngine
++
++
++class TurkishCorpusTest(unittest.TestCase):
++    def test_disjoint_balanced_sets(self):
++        prompts = set()
++        for split in ('dev', 'holdout'):
++            records = json.loads((ROOT / 'bench' / f'silence_tr_{split}.json').read_text(encoding='utf-8'))
++            self.assertEqual(len(records), 20)
++            self.assertEqual(len({r['title'].casefold() for r in records}), 20)
++            for item in records:
++                self.assertTrue(item['body'].strip())
++                for label in ('need', 'none'):
++                    self.assertEqual(len(item[label]), 5)
++                    prompts.update(q.casefold().strip() for q in item[label] if q.strip())
++        self.assertEqual(len(prompts), 400)
++
++
++class PromptSilenceTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++        vault, state = self.root / 'vault', self.root / 'state'
++        vault.mkdir()
++        for name, body in {
++            'Kanyon': 'Kanyon ödeme ekranı için turuncu düğme seçtik. Birim testleri çalıştır.',
++            'Kamp': 'Kamp malzemeleri, çadır ve yağmurluk. Kırmızı çanta arabada.',
++            'Dizin': 'Kıyı patikası ve kanyon haritası.',
++            'Depo': 'Stok kontrol ekibi çarşamba geliyor. ADR0042 beklemede.',
++            'Kişisel': '---\nvisibility: private\n---\nKanyon ödeme ekranı için kişisel çizim.',
++        }.items():
++            (vault / (name + '.md')).write_text(body, encoding='utf-8')
++        engine = SyncEngine(vault, state)
++        engine.sync(index_only=True)
++        self.addCleanup(engine.store.close)
++        self.assertEqual(passage.warm(engine.store)['status'], 'complete')
++        self.store = core.MemoryStore(state, vault, read_only=True)
++        self.addCleanup(self.store.close)
++        env = patch.dict(os.environ, BEYIN_V3_ABSTAIN_COVERAGE='')
++        env.start()
++        self.addCleanup(env.stop)
++
++    def turn(self, query, harness='claude', **kwargs):
++        return hook.prompt_context(self.store, harness, {'prompt': query, 'session_id': 'test'}, 5000, **kwargs)
++
++    def test_incidental_match_is_silent_even_when_title_matches(self):
++        for query in ('“Kanyon ödeme ekranı” ifadesini Almancaya çevir',
++                      'Birim testleri çalıştır',
++                      'Kamp malzemeleri için başlangıç seviyesinde beş öneri ver'):
++            with self.subTest(query=query):
++                self.assertTrue(self.store.context_for('claude', query, strict=True)['records'])
++                for client in ('claude', 'codex'):
++                    turn = self.turn(query, client)
++                    self.assertEqual(turn.text, '')
++                    self.assertFalse(turn.delivered['records'])
++                    self.assertFalse(turn.abstained)  # no diagnostic envelope
++                    self.assertFalse(turn.topic_evidence)
++                    self.assertFalse(turn.duplicates)
++                self.assertTrue(self.store.retrieve(query, explicit=True)['records'])
++
++    def test_incidental_hits_cannot_pool_their_words(self):
++        query = 'turuncu düğme kırmızı çanta stok kontrol'
++        context = self.store.context_for('claude', query, strict=True)
++        self.assertGreaterEqual(len(context['records']), 2)
++        self.assertFalse(core.query_term_coverage(query, context['records'])[1])
++        self.assertFalse(self.turn(query).delivered['records'])
++
++    def test_title_bonus_cannot_hide_a_better_supported_second_topic(self):
++        query = 'Kanyon turuncu ve stok kontrol ekibi'
++        raw = self.store.context_for('claude', query, strict=True)['records']
++        self.assertEqual([r['source'] for r in raw], ['Kanyon.md', 'Depo.md'])
++        self.assertEqual(self.turn(query).delivered['records'], raw)
++
++    def test_reference_and_bare_topic_keep_original_evidence(self):
++        for query in ('Kanyon ödeme ekranı', 'Kanyon ödeme ekranı için hangi rengi seçmiştik?',
++                      'Ödeme ekranı kararımızı hatırlat, sonra kodu düzelt'):
++            with self.subTest(query=query):
++                turn = self.turn(query)
++                self.assertEqual([r['source'] for r in turn.delivered['records']], ['Kanyon.md'])
++                self.assertIn('turuncu', turn.text)
++                self.assertNotIn('kişisel çizim', turn.text)
++                self.assertNotIn('turn_support', turn.text)
++                self.assertTrue(turn.topic_evidence)
++
++    def test_explicit_coverage_policy_and_inherited_topic_take_precedence(self):
++        query = '“Kanyon ödeme ekranı” ifadesini Almancaya çevir'
++        with patch.dict(os.environ, BEYIN_V3_ABSTAIN_COVERAGE='0.5'):
++            self.assertTrue(self.turn(query).delivered['records'])
++        with patch.dict(os.environ, BEYIN_V3_ABSTAIN_COVERAGE='1'):
++            self.assertTrue(self.turn(query).abstained)
++        context = self.store.context_for('claude', query, strict=True)
++        self.assertTrue(self.turn('bunu da yap', lookup=('', context, True, False)).delivered['records'])
++
++    def test_common_and_unique_matches_with_the_same_coverage(self):
++        query = 'toplantı karar listesi neydi'
++        self.assertLess(hook._turn_confidence(query, (3, 3, 60, 100)), hook.TURN_CONFIDENCE)
++        self.assertGreater(hook._turn_confidence(query, (3, 3, 1, 100)), hook.TURN_CONFIDENCE)
++
++    def test_exact_identifier_keeps_its_joined_spelling(self):
++        query = "Tamam, ADR-0042 üzerinde ilerle ve testleri çalıştır"
++        raw = self.store.context_for('claude', query, strict=True)['records']
++        self.assertEqual(raw[0]['source'], 'Depo.md')
++        self.assertEqual(self.turn(query).delivered['records'], raw)
++
++    def test_cutoff_includes_equality(self):
++        query = 'Kanyon ödeme ekranı renk paleti'
++        context = self.store.context_for('claude', query, strict=True)
++        self.assertEqual(context.turn_support, (3, 5, 1, 4))
++        self.assertEqual(hook._turn_confidence(query, context.turn_support), hook.TURN_CONFIDENCE)
++        self.assertTrue(self.turn(query).delivered['records'])
++
++
++if __name__ == '__main__':
++    unittest.main()

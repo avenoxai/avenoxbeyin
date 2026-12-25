@@ -1,0 +1,808 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..f23d24ee6
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,72 @@
++# Verdict
++
++First-time macOS and Windows users can now get a saved note, an answer and its source in one setup chat, with 11 modeled actions instead of the README’s 22.
++Across seven paired macOS runs, the local commands fell from nine to six and median time fell from 5.12 to 3.48 seconds.
++Merge the text and installer changes together, publish the matching beyin.md with the README, and treat live clients and Windows timing as unverified.
++
++## Walkthrough
++
++Baseline `b29a5981a`. Start at the top of the README with a signed-in folder-capable app in the background, no notes, Python ready and one folder trust prompt.
++Count one click, shortcut, contiguous typing burst or submit per action. Use the same folder picker and one combined reply to three introductory questions. Reading and decisions are separate. This is a walkthrough, not a user study.
++
++| Action in order | macOS | Windows | Old | New |
++| --- | --- | --- | ---: | ---: |
++| Jump to setup | Kurulum | Kurulum | 1 | 0 |
++| Copy message, switch app, open picker, pick parent | Copy, ⌘Tab, Open Folder, location | Copy, Alt+Tab, Open Folder, location | 4 | 4 |
++| Create, type name, confirm, open | ⇧⌘N, Beynim, Create, Open | Ctrl+Shift+N, Beynim, Enter, Select Folder | 4 | 4 |
++| Review and grant folder trust, paste, send | Approve, ⌘V, Return | Approve, Ctrl+V, Enter | 3 | 3 |
++| New chat, type Tanış prompt, send, type answers, send | Same | Same | 5 | 0 |
++| Type save prompt, send, new chat, type recall prompt, send | Same | Same | 5 | 0 |
++| **Total to the example answer with source** | | | **22** | **11** |
++
++- The old agent recipe could search sooner than the README exercise. With a single reply after setup, that shortcut costs 14 actions, or 15 with its session restart. The new path saves 3–4 against that route. It moves the cross-chat test after the first result.
++- Codex CLI review adds typing `/hooks`, submitting and approving the reviewed commands once in this model, taking 22 to 25. The new explicit search needs no hook. Honor any earlier client prompts. Add one action, one decision and one wait per extra approval on either OS. Subtract one when folder trust is absent.
++- Decisions, 9 → 4 on both systems. Keep assisted/manual, empty/existing, location and trust. Supply a folder name and example, defer choosing a substitute example, form of address, field of work and desired assistance. Codex review adds one when shown. Existing notes always add a scope decision and reply before installation.
++- Potentially unfamiliar terms on the visible guided route, counted once by concept, excluding app names and optional sections. Mac 19 → 3. Keep command, terminal and Python. Move AI, istemci, ajan, Markdown, oturum, Obsidian, metin editörü, Git, pip, API anahtarı, sunucu, vault, kararlı paket, checksum, hook and skill out of the way.
++- Windows 23 → 3. The former translation detour also exposed `python3`, `py -3`, `~/Beynim` and absolute paths. Add one for `/hooks` in the Codex branch. Actual vocabulary varies by person.
++- User shell commands on the guided route stay 0 → 0. Manual fallback previously printed seven Mac lines (version, cd Downloads, shasum, cd package, mkdir, plan piped through json.tool, install) and seven Windows lines (version, mkdir, Get-FileHash, Get-Content, plan, install, doctor). Windows also required getting into the right folders.
++- On both systems count five send-to-answer waits → one, and two extra chat openings → zero. Shared waits are the picker, app permissions, guide, release lookup, ZIP, checksum, verification and extraction. Missing Python adds an OS install and possibly approval. Local command waits are below. Model, network, UI and Windows durations are unknown, not zero.
++- The [Turkish screen script](docs/v3/ILK-ON-DAKIKA.md) includes recovery and a [six-action design](docs/v3/ILK-ON-DAKIKA.md#taslak) even against the 14-action shortcut. Copy, switch, paste, send, confirm new destination, trust. The proposed client controls are not shipped.
++
++## Offline measurement
++
++Run `python3.14 -B bench/first_recall.py` from this checkout. On Windows use `py -3.14 -B bench/first_recall.py`. Seven alternating pairs, a new synthetic home, state and vault per run, same installer and UTF-8 example on both sides. No Git, downloads, background worker, model, profile entry or GUI. The old side replays the former command sequence, not a different build.
++
++| Local command or work | Before | After |
++| --- | ---: | ---: |
++| Python version, plan, install median ms | 28, 711, 1399 | 13, 246, 860 |
++| doctor, preferences, Jev status median ms | 1249, 400, 298 | 857, deferred, deferred |
++| note-create, sync, context median ms | 486, 471, 485 | 638, removed, 365 |
++| Save through sourced answer, median ms | 1358 | 990 |
++| All local commands, median ms | 5119 | 3483 |
++| Total calls / stdout bytes | 9 / 9687 | 6 / 8021 |
++| Save and search calls / stdout bytes | 3 / 1390 | 2 / 1103 |
++
++Each total is a median of per-run sums. Six of seven pairs improved overall. The unchanged install also varied widely, so rely on work counts over the 32% timing difference.
++The old guide was ambiguous about planning in an empty folder. Both measurements include it. Both verify returned source, file hash and body. The command counts exclude client-specific tools for file handling and any optional work after recall.
++
++## Changes and review
++
++- `README.md`, `SETUP-WINDOWS.md`, `SETUP-V3.md` and `beyin.md` separate an explicitly requested fictional picnic from updates and existing notes. Review the empty-folder boundary, pre-install exclusions, package verification and user-controlled trust.
++- `doctor` reads preferences and reports Jev. Keep detailed commands for existing installs or ambiguous results. A successful `note-create` already indexes the note. Only its immediate second-process search uses `--no-sync`. Require matching source and SHA-256 plus supporting text. Never infer success from the prompt.
++- `scripts/install_v3.py` offers a pasteable message in terminal output on companion initialization. This marks starter setup, not proof of an empty folder. The installer writes no demo, and piped JSON is unchanged. The optional example stays in the folder if requested. Manual users let their agent choose the place.
++- The synthetic test also sends the README follow-up to installed Claude and Codex prompt adapters in new sessions. Both include the place, reason and source. Marking the note private with the index unchanged hides it from search. Replaying creation cannot overwrite it.
++
++Run these focused checks separately with Python 3.11–3.14.
++
++```sh
++python3 -B tests/v3_user_docs_test.py UserPagesTest ShownCommandsTest.test_first_chat_finds_the_saved_example_in_a_separate_process ShownCommandsTest.test_the_shown_plan_names_the_folders_as_the_pages_say
++python3 -B tests/v3_ilk_kullanim_kurucu_test.py FirstMessagesTest.test_first_install_offers_one_optional_chat_message_before_automatic_recall FirstMessagesTest.test_a_terminal_gets_sentences_and_a_pipe_gets_json FirstMessagesTest.test_the_result_names_folders_that_are_not_searched_and_the_companion
++python3 -B tests/v3_public_entry_test.py
++```
++
++## Next steps in value order
++
++1. **S · Verify the public handoff.** Prevent a stale recipe from sending users into the old interview. Compare the published guide with the release copy, then replay the README message in one clean Claude and one Codex installation per OS.
++2. **M · Test the six-action design.** Save five more actions in the model. Prototype the destination confirmation and collision screen in the client, then have five first-time users per OS try it. Log only step numbers, waits and success.
++3. **S · Reduce the plan shown to agents.** Potentially save several KB per setup. Measure the size of the planned file list alone, then prototype a summary retaining exclusions, conflicts, other hooks and trust warnings.
++
++## Rejected and unchecked
++
++- An initial search-only change saved local recall time but left total medians at 6.44 vs 6.45 seconds. Removing duplicate fresh-install checks addressed that extra work. Automatic seeding or importing would put fiction in existing notes or expose personal data without a choice.
++- No live website, network, paid model, Windows host, real user study or full suite. Adapter input is synthetic. An explicit lookup cannot establish automatic delivery. No new desktop UI or installer switch.
+diff --git a/README.md b/README.md
+index fe676c62c..8af79c85d 100644
+--- a/README.md
++++ b/README.md
+@@ -1,71 +1,62 @@
+ # İkinci Beyin
+ 
+-![İkinci Beyin: farklı ajanlar aynı Markdown notlarına bağlanır.](docs/assets/readme/cover.png)
+-
+-**AI istemcin değişse de notların, kararların ve görevlerin aynı yerde kalsın.**
+-
+-AvenoxBeyin, AI ajanlarınla kullanabileceğin yerel bir hafıza sistemi. Önemli bilgiyi Markdown dosyalarına kaydettirir, sonraki oturumda kaynağıyla bulursun. Klasörünü Obsidian'da veya istediğin metin editöründe açabilirsin.
+-
+-**[Kurulum](#kurulum)** · [Gizlilik](#gizlilik) · [Günlük komutlar](docs/v3/KOMUTLAR.md) · [Kaldırma](#kaldırma) · [Görsel kurulum rehberi](https://avenox.io/ikincibeyin) · [Belgeler](#belgeler)
+-
+-macOS · Windows · Linux &nbsp; | &nbsp; Python 3.11+ &nbsp; | &nbsp; [MIT lisansı](LICENSE)
+-
+-## Ne işe yarar?
++**“Nereyi seçmiştik, neden?”** Claude Code veya Codex, cevabı bilgisayarındaki notlardan bulup hangi dosyadan aldığını gösterir. Uygulama değiştirsen de notların sende kalır.
+ 
+-| İstediğin | Beyin ile yapabileceğin |
+-| --- | --- |
+-| Yeni oturumda kaldığın yerden devam etmek | Son işin sonucunu, açık konuları ve sonraki adımı kaynak notlara kaydetmek |
+-| Daha önce verdiğin kararı bulmak | Notlarda aramak, kararın geçtiği dosyayı açmak |
+-| Bir kaynağı kaybetmemek | Video, makale veya dosyayı **Yakala** ile gelen kutuna almak |
+-| Claude'dan Codex'e geçmek | Aynı klasördeki not ve görevleri başka bir desteklenen istemciyle kullanmak |
++<a id="kurulum"></a>
++<a id="üç-adımda-kurulum"></a>
++## İlk sohbetinde dene
+ 
+-Kasanın ayrı bir kopyasını sakla: [Git bilmeden veya özel Git deposuyla yedekleme](docs/v3/BACKUP.md).
++Mac, Windows ve Linux'ta aynı mesajı kullan. Dosya açıp komut çalıştırabilen [bir uygulamaya](#istemciler) giriş yap. Terminale bir şey yazman gerekmez. [Zaten notlarım var](#mevcut-notlar)
+ 
+-### Nasıl çalışır?
++**1. Mesajı kopyala.** Kutunun sağ üstündeki kopyalama düğmesini kullan.
+ 
+-```mermaid
+-flowchart TB
+-    A["Sen ve AI ajanın"] -->|"Bilgiyi kaydet"| B["Yerel Markdown notları"]
+-    B -->|"Yerel arama"| C["İlgili notlar ve kaynakları"]
+-    C -->|"Sonraki oturumda bağlam"| A
++```text
++https://avenox.io/beyin.md adresini oku. Bu yeni klasöre Beyin’i kur.
++Not veya eski kurulum varsa dur. Kişisel soru sormadan Kırlangıç pikniği
++örneğini kaydet. Aynı sohbette Beyin’de ara ve kaynağıyla göster.
++Kırlangıç pikniği için nereyi seçtik, neden?
+ ```
+ 
+-Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
++**2. Uygulamana dön.** **Klasör aç** penceresinde bilgisayarında bir yer seç. **Yeni klasör** ile `Beynim` adında boş bir klasör oluştur ve aç. Kısayolu Mac'te **⇧⌘N**, Windows'ta **Ctrl+Shift+N**.
+ 
+-> **V3.37.0** Beyin hızlandı: Mac'teki ölçümde mesajdan önceki bekleme yaklaşık beşte bir, `sync` yarıya yakın kısaldı. `özel: true` notu gizliyor, `up: [[Not]]` ve `tags: #proje` yazan notlar okunuyor. Görev ya da ana sayfa güncellenince başlıktaki yorumların silinmiyor. OneDrive ve Google Drive'daki kasalar için düzeltmeler var. [Sürüm notu](docs/v3/releases/3.37.0.md) · [Önceki sürüm](docs/v3/releases/3.36.0.md).
++**3. Açık klasörün adını kontrol et.** Mesajı sohbete yapıştır (Mac **⌘V**, Windows **Ctrl+V**) ve gönder. İndirme, dosya yazma ve klasöre güvenme isteklerini incele. Yalnız uygun bulduklarını onayla.
+ 
+-<a id="kurulum"></a>
+-## Üç adımda kurulum
++Uygulama, Beyin'i çalıştırmak için gereken Python'u (3.11 veya üstü) kontrol eder. Beyin'i resmi kaynaktan indirip doğrular, kurar ve bir **örnek not** ekler. Örnek kişisel bilgi içermez. [Arama sonuçları uygulamayı sunan şirkete gidebilir.](#gizlilik)
+ 
+-**Gerekenler:** Python **3.11+** ve desteklenen bir AI istemcisi (kurulumu ve hesabı ayrı). Git, pip, ek API anahtarı veya sürekli açık sunucu gerekmez. Obsidian isteğe bağlıdır.
++<a id="ilk-5-dakika"></a>
++## İlk cevapta ne göreceksin?
+ 
+-**Windows:** Bu sayfadaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`). Adımların tamamı: [Windows'ta kurulum](SETUP-WINDOWS.md).
++**Bir yer, seçilme nedeni ve `notes/ornek-kirlangic.md`** birlikte görünmeli. İstersen dosyayı açıp karşılaştır. Bu, Beyin'in notu kaydedip aramada bulduğunu gösterir. Kaynak yoksa aynı sohbete “Beyin'i kontrol et. Örnek notu tekrar yazmadan ara, bulamazsan söyle.” yaz.
+ 
+-### 1. Bir klasör seç
++**Başka bir sohbette de denemek için** aynı klasörde yeni bir sohbet aç. Uygulamanın güven sorularını incele. Codex'te `/hooks` ekranı, mesaj gönderdiğinde otomatik çalışacak komutları gösterir. Güvendiğin komutları onayla. Yeni sohbete yalnızca aşağıdaki soruyu gönder.
+ 
+-Yeni bir klasör veya mevcut Obsidian vault'un olabilir. Notlarını başka yere taşıman gerekmez.
++> Kırlangıç pikniği için nereyi seçtik, neden? Kaynak notu göster.
+ 
+-### 2. AI istemcinde o klasörü aç
++Bu kez de cevabı ve dosyayı görmen, yeni sohbetten nota erişebildiğini gösterir. Uygulama kendisi arama yapabildiği için otomatik hatırlama ayrıca sınanır. [Uygulamana göre adımlar](#istemciler) · [Ekran ekran ilk kurulum](docs/v3/ILK-ON-DAKIKA.md)
+ 
+-Claude Code, Codex veya aşağıdaki [istemcilerden](#istemciler) birini kullan. Kurulumu istediğin klasörde çalıştığından emin ol.
++<a id="mevcut-notlar"></a>
++<details>
++<summary><strong>Zaten notlarım veya kurulu bir Beyin'im var</strong></summary>
+ 
+-### 3. Bu mesajı yapıştır
++Önce [yedek al](docs/v3/BACKUP.md). Notlarının bulunduğu klasörü uygulamada aç ve bu mesajı gönder. Dosyaları taşıman gerekmez.
+ 
+ ```text
+ https://avenox.io/beyin.md adresini oku. Bu klasöre ikinci beynimi kur.
+-Mevcut kurulum varsa notlarımı koruyarak güncelle. Gerekli indirme ve
+-kurulum adımlarını sen yap. Sonunda örnek bir bilgiyi kaydedip yeni
+-oturumda geri okuyarak birlikte doğrulayalım.
++Mevcut kurulum varsa notlarımı koruyarak güncelle. Kurmadan önce hangi
++klasörlerin aranacağını bana sor. Örnek not ekleme.
+ ```
+ 
+-Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da bu paketin kurucusuyla günceller ve kurulumu kontrol eder. Klasörde zaten duran kodu kurulumdan önce çalıştırmaz. İstemcinin gösterdiği klasör veya hook güven incelemesini tamamla. Ardından **aynı klasörde yeni bir oturum aç**; Codex'te yeni hook tanımlarını `/hooks` ekranında incele.
++Aranmasını istemediğin klasörleri söyle. Sonra gizli olmayan, bildiğin bir nottan bir soru sor ve kaynağını iste. [Bir notu gizleme](#gizlilik)
++
++</details>
+ 
++<a id="elle-kurulum"></a>
+ <details>
+ <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>
+ 
+ Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle.
+ 
+-1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. Mac'in kendi Python'u 3.9'dur, yetmez. Yenisini [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
++1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. 3.9 görürsen bu sürüm yetmez. Yenisini [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
+ 2. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir (**Source code** arşivini değil). Terminalde indirdiğin klasöre geç (`cd ~/Downloads`), `X.Y.Z` yerine indirdiğin sürümü yazıp doğrula, sonuç `OK` olmalı:
+ 
+    ```sh
+@@ -86,23 +77,47 @@ Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WI
+    python3 scripts/install_v3.py --vault ~/Beynim
+    ```
+ 
+-Sonra vault'u istemcinde aç, güven incelemesini tamamla ve yeni oturum başlat. [Ayrıntılı kurulum](SETUP-V3.md).
++Kurucu örnek bir mesaj önerirse not klasöründe açtığın sohbete yapıştırabilirsin. [Ayrıntılı kurulum](SETUP-V3.md).
+ 
+ </details>
+ 
+-<a id="ilk-5-dakika"></a>
+-## İlk 5 dakika
++![İkinci Beyin: farklı ajanlar aynı Markdown notlarına bağlanır.](docs/assets/readme/cover.png)
++
++[Gizlilik](#gizlilik) · [Günlük komutlar](docs/v3/KOMUTLAR.md) · [Kaldırma](#kaldırma) · [Görsel kurulum rehberi](https://avenox.io/ikincibeyin) · [Belgeler](#belgeler) · [MIT lisansı](LICENSE)
+ 
+-Ajanına sırayla şunları söyle. Bunlar örnek mesajlar; kendi bilgilerinle değiştirebilirsin.
++AvenoxBeyin bilgileri Markdown adı verilen düz metin dosyalarında tutar. Klasörünü Obsidian'da veya istediğin metin düzenleyicide açabilirsin. Git, pip, ek API anahtarı veya sürekli açık sunucu gerekmez.
++
++**Windows'ta** aşağıdaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`). [Windows'ta kurulum](SETUP-WINDOWS.md)
++
++## Ne işe yarar?
+ 
+-| Adım | Ajanına söyle |
++| İstediğin | Beyin ile yapabileceğin |
+ | --- | --- |
+-| **Tanış** | “Beyin skill'ini kullan. Beni tanımak için birkaç kısa soru sor ve cevaplarımı notlara kaydet.” |
+-| **Kaydet** | “Örnek proje için Python seçtim, çünkü ekip Python biliyor. Bunu karar notu olarak kaydet.” |
+-| **Geri bul** | Yeni oturum aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
+-| **Görev oluştur** | “Örnek projenin ilk taslağını hazırlamam için bir görev oluştur.” |
++| Yeni oturumda kaldığın yerden devam etmek | Son işin sonucunu, açık konuları ve sonraki adımı kaynak notlara kaydetmek |
++| Daha önce verdiğin kararı bulmak | Notlarda aramak, kararın geçtiği dosyayı açmak |
++| Bir kaynağı kaybetmemek | Video, makale veya dosyayı **Yakala** ile gelen kutuna almak |
++| Claude'dan Codex'e geçmek | Aynı klasördeki not ve görevleri başka bir desteklenen istemciyle kullanmak |
++
++Kasanın ayrı bir kopyasını sakla: [Git bilmeden veya özel Git deposuyla yedekleme](docs/v3/BACKUP.md).
++
++### Nasıl çalışır?
++
++```mermaid
++flowchart TB
++    A["Sen ve AI ajanın"] -->|"Bilgiyi kaydet"| B["Yerel Markdown notları"]
++    B -->|"Yerel arama"| C["İlgili notlar ve kaynakları"]
++    C -->|"Sonraki oturumda bağlam"| A
++```
++
++Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
++
++> **V3.37.0** Beyin hızlandı: Mac'teki ölçümde mesajdan önceki bekleme yaklaşık beşte bir, `sync` yarıya yakın kısaldı. `özel: true` notu gizliyor, `up: [[Not]]` ve `tags: #proje` yazan notlar okunuyor. Görev ya da ana sayfa güncellenince başlıktaki yorumların silinmiyor. OneDrive ve Google Drive'daki kasalar için düzeltmeler var. [Sürüm notu](docs/v3/releases/3.37.0.md) · [Önceki sürüm](docs/v3/releases/3.36.0.md).
++
++## Kendi notlarınla devam et
+ 
+-Kaydı dosyada, geri çağırmayı yeni oturumda kontrol et. Böylece kendi istemcinde bağlantının çalıştığını da görürsün.
++- **Kaydetmek için** “Örnek projede Python seçtik, çünkü ekip Python biliyor. Bunu karar notu olarak kaydet.”
++- **Tanışmak istersen** “Bana nasıl hitap edeceğini ve ne üzerinde çalıştığımı sor. Cevaplarımı kaydet.”
++- **Görev eklemek için** “Örnek projenin ilk taslağını hazırlamam için bir görev oluştur.”
+ 
+ <details>
+ <summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
+diff --git a/SETUP-V3.md b/SETUP-V3.md
+index f11288a7f..37b82945e 100644
+--- a/SETUP-V3.md
++++ b/SETUP-V3.md
+@@ -22,10 +22,10 @@ Kullanıcı bu dosyayı takip etmeni istediğinde mevcut desteklenen istemci otu
+ 
+    `.beyin-version` olsa da (mevcut V3) aynı paket komutunu kullan; `.beyin-runtime.json` dosyasının `state` klasörü bu makinede varsa ve içinde `v3-install.json` duruyorsa `--state` ile onu ver. Kurulumdan önce vault'taki `beyin.py` veya `.claude/scripts` dosyalarını çalıştırma; klasör başka bir cihazdan, paylaşılan bir kasadan veya klondan gelmiş olabilir. Kurucu `Unmanaged file conflict` derse dosyaları ezme, kullanıcıya bildir. Installer yerel yedek alır ve sistem servisi yüklemez.
+ 4. Kurulan CLI ile kontrol et: `python3 "VAULT_YOLU/beyin.py" doctor`. Hataları ve skill çakışmalarını açıkça bildir. Çalışan servis veya gerçek istemci testi olmadan 'her şey sağlıklı' deme.
+-5. Codex kullanılıyorsa vault klasöründe yeni oturum açıp `/hooks` üzerinden yeni hook tanımlarını incele ve güven. Trust hashlerini elle yazma; kurulumda trust bypass kullanma. Komutlar "Operation not permitted" derse [Codex'in yazma izni](#codexin-yazma-izni) bölümüne bak. Claude için yeni oturum aç. Antigravity içinde vault klasörünü workspace olarak açıp klasöre güven; headless çalıştırırken `--add-dir "VAULT_YOLU"` kullan. Kiro IDE veya CLI V3 için vault klasörünü aç, Agent Hooks panelinde veya `/hooks` ile Beyin hook'larını incele ve yeni oturum başlat ([Kiro kurulumu](docs/v3/KIRO.md)). Modelden, sentetik bir nottaki bilgiyi yalnız hook context üzerinden döndürmesini isteyerek bağlantıyı doğrula. Gerçek özel veriyi test çıktısına alma. Hermes Agent için profil eklentisini bağla ve `hermes plugins enable beyin-v3` ile etkinleştir. Normal CLI/TUI kullanılıyorsa kasadan `beyin_v3_hermes_compat.py` ile kullanılan Hermes kaynak kopyasına uyarlamayı uygula, sonra Hermes’i yeniden başlat. [Hermes kurulum komutları](docs/v3/HERMES.md#enable-automatic-context-in-the-local-cli-and-tui). OpenCode için güven adımı yok; vault klasöründe OpenCode açmak eklentiyi yükler (`docs/v3/OPENCODE.md`). OMP için de güven adımı yok; vault klasöründe OMP açmak `.omp/hooks/pre/beyin-v3.ts` hook'unu yükler (`docs/v3/OMP.md`). Pi için vault klasöründe `.pi/extensions/beyin-v3.ts` extension'ını incele, proje güvenini onayla ve yeni oturum başlat; vault dışı kullanım açık `--beyin-project-root` kapsamı gerektirir (`docs/v3/PI.md`). OpenBot için kasa kökünde `context --harness openbot` veya `receipt --harness openbot` kullan. İsteğe bağlı yerel çalışma alanı köprüsü ve geri alma adımları [OpenBot rehberinde](docs/v3/OPENBOT.md).
++5. Yeni, boş klasörde Kırlangıç örneği istendiyse sohbeti kapattırmadan [ilk aramayı yap](beyin.md#ilk-arama). Önce yanıtı ve kaynağını göster. Mevcut kurulumda kendiliğinden örnek yazma. Otomatik bağlantıyı ayrıca denemek için yalnız kullanılan uygulamanın adımlarını göster. Codex kullanılıyorsa yeni oturumda `/hooks` incelemesini kullanıcı yapar. Trust hashlerini elle yazma; kurulumda trust bypass kullanma. Komutlar "Operation not permitted" derse [Codex'in yazma izni](#codexin-yazma-izni) bölümüne bak. Claude için yeni oturum aç. Antigravity içinde vault klasörünü workspace olarak açıp klasöre güven; headless çalıştırırken `--add-dir "VAULT_YOLU"` kullan. Kiro IDE veya CLI V3 için vault klasörünü aç, Agent Hooks panelinde veya `/hooks` ile Beyin hook'larını incele ve yeni oturum başlat ([Kiro kurulumu](docs/v3/KIRO.md)). Modelden, sentetik bir nottaki bilgiyi yalnız hook context üzerinden döndürmesini isteyerek bağlantıyı doğrula. Gerçek özel veriyi test çıktısına alma. Hermes Agent için profil eklentisini bağla ve `hermes plugins enable beyin-v3` ile etkinleştir. Normal CLI/TUI kullanılıyorsa kasadan `beyin_v3_hermes_compat.py` ile kullanılan Hermes kaynak kopyasına uyarlamayı uygula, sonra Hermes’i yeniden başlat. [Hermes kurulum komutları](docs/v3/HERMES.md#enable-automatic-context-in-the-local-cli-and-tui). OpenCode için güven adımı yok; vault klasöründe OpenCode açmak eklentiyi yükler (`docs/v3/OPENCODE.md`). OMP için de güven adımı yok; vault klasöründe OMP açmak `.omp/hooks/pre/beyin-v3.ts` hook'unu yükler (`docs/v3/OMP.md`). Pi için vault klasöründe `.pi/extensions/beyin-v3.ts` extension'ını incele, proje güvenini onayla ve yeni oturum başlat; vault dışı kullanım açık `--beyin-project-root` kapsamı gerektirir (`docs/v3/PI.md`). OpenBot için kasa kökünde `context --harness openbot` veya `receipt --harness openbot` kullan. İsteğe bağlı yerel çalışma alanı köprüsü ve geri alma adımları [OpenBot rehberinde](docs/v3/OPENBOT.md).
+ 6. Kurucu `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol` ve `veri-cek` başlangıç skill'lerini kurar. Skill'lerin ortak erişim noktası `.agents/skills/`; Claude karşılığı `.claude/skills/`, Kiro karşılığı `.kiro/skills/`. Mevcut skill'ler korunur. Ek skill için yalnız kullanıcının seçtiği dizini `skill-import --source "SKILL_DIZINI"` ile al. Farklı değişiklik varsa kullanıcı metnini koruyup conflict bildir.
+-7. Mevcut companion kimliğini koru. Yeni kurulumdaki Core boşsa kısa konuşmayla hitap, çalışma alanı ve düşünme ortağından beklentileri öğren; beyin skill'inin kimlik/süreklilik protokolüyle notlara işle. Mevcut kullanıcıya yeniden onboarding yapma. Kurucu başlangıç notlarını yalnız bir kez oluşturur; bunlar kullanıcıya aittir ve güncellemede ezilmez.
+-8. İş bitince kullanıcıya yalnız vault yolu, çalışan istemci bağlantıları ve varsa tek sonraki adımı söyle. JSON/debug dökümü, global ayarlar veya kişisel bilgileri sohbet çıktısına taşıma.
++7. Mevcut kimliği koru. Kullanıcı tanışmak isterse ve Core boşsa hitap, çalışma alanı ve beklentilerini öğren. Beyin skill'inin kimlik ve süreklilik adımlarıyla notlara işle. Kurucunun bir kez oluşturduğu başlangıç notları kullanıcıya aittir ve güncellemede ezilmez.
++8. Sonuçta varsa örnek yanıtı ve kaynağını, doğrulayabildiğin bağlantıları ve tek sonraki adımı söyle. JSON dökümü, genel ayarlar veya kişisel bilgileri sohbet çıktısına taşıma.
+ 
+ ### Codex'in yazma izni
+ 
+@@ -42,7 +42,7 @@ writable_roots = ["/state/klasörünün/tam/yolu"]
+ 
+ ### Terminalden `beyin` ile açma
+ 
+-İlk geri okuma başarılı olduktan sonra, isteğe bağlı bir ek olarak kullanıcıya hangi CLI ile açmak istediğini sor (ör. `agy`, `codex`, `claude`). Seçerse kurulu kasada `python3 beyin.py launcher install --default codex --add-path` çalıştır; seçtiği adı kullan. Windows'ta `py -3` kullan. Bu işlem komutu yalnız bu kullanıcı için kurar ve gerekirse kullanıcı PATH ayarına ekler. Yeni terminal aç; Windows'ta gerekirse oturumu kapatıp aç. Seçim yapılmazsa PATH ayarına dokunulmaz. `needs_attention` görülürse kasa kuruludur; launcher mesajını bildir. Windows'ta konsol komutu standart CPython kurulumundaki pip/ensurepip başlatıcısını kullanır. Komut çakışması varsa mevcut komutu koru. Etkin kabukta önceden tanımlanmış bir alias veya fonksiyon varsa önceliğini kullanıcı yönetir (PowerShell: `Get-Command beyin -All`, bash/zsh: `type -a beyin`).
++İlk geri okuma başarılı olduktan sonra, yalnız kullanıcı terminalden açmak isterse hangi CLI ile açmak istediğini sor (ör. `agy`, `codex`, `claude`). Seçerse kurulu kasada `python3 beyin.py launcher install --default codex --add-path` çalıştır; seçtiği adı kullan. Windows'ta `py -3` kullan. Bu işlem komutu yalnız bu kullanıcı için kurar ve gerekirse kullanıcı PATH ayarına ekler. Yeni terminal aç; Windows'ta gerekirse oturumu kapatıp aç. Seçim yapılmazsa PATH ayarına dokunulmaz. `needs_attention` görülürse kasa kuruludur; launcher mesajını bildir. Windows'ta konsol komutu standart CPython kurulumundaki pip/ensurepip başlatıcısını kullanır. Komut çakışması varsa mevcut komutu koru. Etkin kabukta önceden tanımlanmış bir alias veya fonksiyon varsa önceliğini kullanıcı yönetir (PowerShell: `Get-Command beyin -All`, bash/zsh: `type -a beyin`).
+ 
+ `beyin` seçilen istemciyi kendi hesabı ve ayarlarıyla kasada açar. `beyin agy` veya `beyin claude` tek seferlik seçimdir. İstemci adından sonraki argümanlar CLI'ya iletilir. Windows'ta .exe ve standart global npm komutları boşluk, tırnak ve shell karakterlerini ayrı argüman olarak alır. Özel yazılmış .cmd/.bat dosyalarında shell karakterli argümanlar reddedilir. `beyin doctor` kasa komutunu çalıştırır. `beyin launcher configure --default claude` varsayılanı değiştirir. Örnek izin tercihi: `beyin launcher configure --client claude --permission plan`. Codex için `read-only` ve `workspace-write`, Claude için `plan` ve `default` desteklenir. Her istemcide ilk tercih `inherit` olup kendi ayarlarını kullanır. `beyin launcher status` tercihleri gösterir. Eksik komutu `python3 beyin.py launcher repair` ile geri getir. Kasayı silmeden önce `python3 beyin.py launcher uninstall` ile kullanıcı komutunu ve eklenen PATH kaydını kaldır. Kasayı launcher içermeyen eski bir sürüme geri almadan ya da eski bir kurucuyla kaldırmadan önce de `python3 beyin.py launcher uninstall` çalıştır; eski sürüm bu komutu tanımadığı için kullanıcı düzeyindeki `beyin` komutu ve profil bloğu yerinde kalır ve elle silinmesi gerekir.
+ 
+diff --git a/SETUP-WINDOWS.md b/SETUP-WINDOWS.md
+index 684e6d3e4..008d7c62e 100644
+--- a/SETUP-WINDOWS.md
++++ b/SETUP-WINDOWS.md
+@@ -1,6 +1,10 @@
+ # Windows'ta kurulum
+ 
+-En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımları senin yerine yapar. Kendin kurmak istersen sırayla:
++**İlk kez mi deniyorsun?** [Kurulum mesajını kopyala](README.md#kurulum). Claude Code veya Codex'te klasör seçerken **Ctrl+Shift+N** ile yeni bir klasör oluştur. Adını **Beynim** koy, aç ve mesajı sohbete **Ctrl+V** ile yapıştırıp gönder. PowerShell açman gerekmez. İlk cevapta piknik yerini, seçilme nedenini ve kaynak notu görmelisin.
++
++[Mevcut notlarım var](README.md#mevcut-notlar) · [Kurulumda takıldım](docs/v3/ILK-ON-DAKIKA.md#yardim)
++
++## PowerShell ile kendim kuracağım
+ 
+ 1. **Python'u kur.** [python.org](https://www.python.org/downloads/) adresinden 3.11 veya üstünü kur, yeni bir PowerShell penceresi aç ve dene:
+ 
+@@ -36,8 +40,8 @@ En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımlar
+    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
+    ```
+ 
+-7. **İstemcide aç.** Not klasörünü AI istemcinde aç, güven sorusunu onayla ve yeni oturum başlat. Codex'te `/hooks` ekranındaki Beyin tanımlarını incele; onaya kadar otomatik hafıza çalışmaz.
+-8. **Dene.** Not klasöründe `py -3 beyin.py doctor` çalıştır, sonra [ilk 5 dakika](README.md#ilk-5-dakika) adımlarına geç.
++7. **Dene.** Not klasörünü uygulamanda aç. Kurucunun önerdiği örnek mesajı istersen sohbete yapıştır. Kaynak not gelmezse uygulamadan aynı klasörde `py -3 beyin.py doctor --human` çalıştırmasını iste.
++8. **Otomatik hatırlamayı açmak için** güven sorularını incele. Codex'te `/hooks` ekranındaki Beyin komutlarından güvendiklerini onayla. Aynı klasörde [yeni bir sohbet açıp dene](README.md#ilk-5-dakika).
+ 
+ **Ajanına not:** Bir komuta JSON verecekse onu UTF-8 bir dosyaya yazıp `--file DOSYA` ile versin. Windows PowerShell 5.1, borudan geçirilen Türkçe harfleri bozabilir.
+ 
+diff --git a/bench/first_recall.py b/bench/first_recall.py
+new file mode 100644
+index 000000000..18ed4b3bb
+--- /dev/null
++++ b/bench/first_recall.py
+@@ -0,0 +1,64 @@
++"""Compare the two documented first searches offline, with the same installed CLI and note."""
++import json
++from pathlib import Path
++from statistics import median
++import subprocess
++import sys
++import tempfile
++import time
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
++from v3_package_helpers import INSTALLER, isolated_env
++from v3_user_docs_test import first_chat
++
++
++def measure(base, before):
++    vault = base / 'Beynim'
++    vault.mkdir()
++    env = dict(isolated_env(base / 'home'), PATH=str(base), BEYIN_UPDATES_OFF='1')
++    note, create, search = first_chat(base / 'örnek not.json')
++    elapsed, sizes = {}, {}
++
++    def run(name, *args):
++        start = time.perf_counter()
++        done = subprocess.run([sys.executable, *args], env=env, cwd=vault, capture_output=True,
++                              timeout=15, check=True)
++        elapsed[name] = (time.perf_counter() - start) * 1000
++        sizes[name] = len(done.stdout)
++        return done.stdout
++
++    install = [INSTALLER, '--vault', vault, '--state', base / 'state']
++    run('python', '--version')
++    run('plan', *install, '--plan')
++    run('install', *install)
++    report = run('doctor', 'beyin.py', 'doctor', '--human')
++    assert 'Akıllı bağlam desteği (Jev): kapalı' in report.decode()
++    if before:
++        run('preferences', 'beyin.py', 'preferences', '--human')
++        run('jev', 'beyin.py', 'jev', 'status', '--human')
++    saved = json.loads(run('save', *create))
++    if before:
++        run('sync', 'beyin.py', 'sync')
++        search = ['beyin.py', 'context', search[search.index('context') + 1]]
++    found = json.loads(run('search', *search))
++    record, = found['records']
++    assert saved['source_sync']['status'] == 'succeeded'
++    assert record['source'] == note['source'] and record['source_sha256'] == saved['sha256']
++    assert note['text'] in record['text']
++    steps = ('save', 'sync', 'search') if before else ('save', 'search')
++    return dict(elapsed, total=sum(elapsed.values()), calls=len(sizes), stdout_bytes=sum(sizes.values()),
++                recall=sum(elapsed[s] for s in steps),
++                recall_calls=len(steps), recall_stdout_bytes=sum(sizes[s] for s in steps))
++
++
++if __name__ == '__main__':
++    rows = {'before': [], 'after': []}
++    for i in range(7):
++        for key in (reversed(rows) if i % 2 else rows):
++            with tempfile.TemporaryDirectory(prefix='beyin-first-') as folder:
++                rows[key].append(measure(Path(folder).resolve(), key == 'before'))
++    for key, samples in rows.items():
++        print(key, 'medians (ms unless labelled)', {field: round(median(row[field] for row in samples), 1)
++                                                   for field in samples[0]})
++        print('recall ms', [round(row['recall'], 1) for row in samples])
++        print('total ms', [round(row['total'], 1) for row in samples])
+diff --git a/beyin.md b/beyin.md
+index edfd7c59f..96c390ba2 100644
+--- a/beyin.md
++++ b/beyin.md
+@@ -1,14 +1,9 @@
+-# Avenox Ikinci Beyin V3: ajan kurulum rehberi
++# Avenox İkinci Beyin V3 kurulum rehberi
+ 
+-Bu dosya, kullanicinin su istegini yerine getirmek icin kanonik kurulum tarifidir:
+-
+-> Bu klasore ikinci beynimi kur. Mevcut kurulum varsa notlarimi koruyarak guncelle.
+-> Gerekli indirme ve kurulum adimlarini sen yap. Sonunda ornek bir bilgiyi kaydedip
+-> yeni oturumda geri okuyarak birlikte dogrulayalim.
+-
+-Kullanici ZIP indirmek, arsiv acmak veya kurulum komutu aramak zorunda degildir. Bunlari
+-ajan yapar. Yalnizca istemcinin gosterdigi normal klasor, workspace veya hook guven
+-incelemesi kullaniciya aittir.
++İndirmeyi ve komutları sen üstlen. İzinleri kullanıcı verir.
++**Kırlangıç pikniği** yalnız açıkça istendiğinde, yeni ve boş klasörde denenir.
++Bu istekte kullanıcı dosyaları veya eski kurulum varsa notları açmadan ve kurmadan dur.
++Boş klasörle denemeyi veya mevcut notlarla kurulumu öner. İlk aramadan önce tanışma sorusu sorma.
+ 
+ ## Degismez kurallar
+ 
+@@ -88,7 +83,7 @@ Hedef klasordeki `beyin.py` ve `.claude/scripts` dosyalari bu adimda calistirilm
+ 
+ ### Once plan ve soru
+ 
+-Klasorde not varsa kurulumdan once her zaman plani al. Bu komut hicbir sey degistirmez:
++Kurulumdan önce planı al. Bu komut hiçbir şeyi değiştirmez.
+ 
+ ```text
+ <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu> --plan
+@@ -98,8 +93,9 @@ Vault kokunde `.beyin-runtime.json` varsa onu yalniz veri olarak oku: `state` al
+ var olan ve icinde `v3-install.json` bulunan mutlak bir klasorse bu adimdaki her komutun
+ sonuna `--state <o-klasor>` ekle; degilse `--state` verme.
+ 
+-Plan ciktisindaki `index_scope` alanini kullaniciya kisaca anlat ve kurmadan once sor. Alan
+-yoksa `skipped` ve `review` bostur; ucuncu maddeye yine bak:
++Yeni, boş klasörde arama kapsamı sorusu gerekmez. Mevcut notlarda önce plandaki
++`index_scope` alanını kısaca anlat ve hangi klasörlerin aranmayacağını sor. Cevabı bekle.
++Alan yoksa `skipped` ve `review` boştur. Üçüncü maddeyi yine uygula.
+ 
+ - `skipped`: "bu klasorler aranmaz". Adlarini say; oradaki notlari Beyin hic bulmaz.
+ - `review`: adi ozel veya finansal gibi duran ama aranacak klasorler.
+@@ -114,7 +110,7 @@ izleyecegini soyler.
+ 
+ ### 3a. `.beyin-version` yoksa, V1 veya V2 varsa
+ 
+-Plan hata vermediyse ve soru yanitlandiysa ayni komutu `--plan` olmadan calistir:
++Plan başarılıysa ve varsa kapsam sorusu yanıtlandıysa aynı komutu `--plan` olmadan çalıştır.
+ 
+ ```text
+ <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
+@@ -167,80 +163,91 @@ islemini paketin installer'i tamamlar: komut `install_resumed` alaniyla donerse
+ bir kez daha calistir. Kendi curl, kopyalama veya `git pull` zincirinle kurulu bir vault'u
+ guncelleme.
+ 
+-## 4. Kurulumu dogrula
++## 4. Kurulumu doğrula
+ 
+-Vault kokunde su kontrolleri yap:
++Kurulum başarılıysa not klasörünün kökünde çalıştır.
+ 
+ ```text
+ <python> beyin.py doctor --human
+-<python> beyin.py preferences --human
+ ```
+ 
+-Ek olarak `.beyin-version`, `.agents/skills/beyin/SKILL.md`,
+-`.agents/skills/beyin-doktor/SKILL.md`, `.agents/skills/beyin-guncelle/SKILL.md`,
+-`.agents/skills/beyin-kontrol/SKILL.md` ve `.agents/skills/veri-cek/SKILL.md` dosyalarinin
+-varligini kontrol et. Kurulumdan sonra gecici ZIP ve acma klasorunu sil; kullanici notlarina dokunma. Kurulum vault kokundeki `AGENTS.md` dosyasina
+-`<!-- beyin-v3:start -->` isaretli yonetilen bir bolum ekler; mevcut icerik korunur.
+-`CLAUDE.md` yoksa yalniz `@AGENTS.md` import satiriyla olusturulur. `AGENTS.md`'yi zaten
+-import eden `CLAUDE.md`'ye bolum ikinci kez eklenmez; import etmeyen `CLAUDE.md`'ye ayni
+-bolum eklenir. Kullaniciya verdigin ozette neyin eklendigini yaz.
+-Kiro destegi iceren bir paket kullaniyorsan `.kiro/hooks/beyin-v3.json` ve
+-`.kiro/skills/beyin/SKILL.md` dosyalarini da kontrol et; eski paketlerde bu
+-dosyalar bulunmayabilir.
+-
+-Kurulum vault kokune yalniz ilgili platformun guncelleme kisayolunu birakir: macOS'ta
+-`Beyni Güncelle.command`, Windows'ta `Beyni Guncelle.cmd`, Linux'ta `Beyni Güncelle.sh`
+-ve onu cagiran `Beyni Güncelle.desktop`. Hepsi kurulu `beyin.py update` komutunu
+-cagirir, ayri bir guncelleme mantigi icermez. Kullanici ileride ajana "beynimi guncelle"
+-diyerek ya da bu kisayolla guncelleyebilir.
+-
+-Codex'te `/hooks` incelemesini, Claude Code ve Antigravity'de normal workspace/klasor
+-guvenini kullaniciya goster. Guven hash'i uydurma veya onayi atlatma. OpenCode icin ek
+-guven adimi yoktur; vault klasorunde OpenCode acilinca eklenti yuklenir. OMP icin de ek
+-guven adimi yoktur; vault klasorunde OMP acilinca `.omp/hooks/pre/beyin-v3.ts` hook'u
+-yuklenir. Hermes Agent kullaniliyorsa installer eklenti dosyalarini vault icine yazar,
+-ancak baglanti icin `hermes plugins enable beyin-v3` ve yeniden baslatma adimlari
+-kullaniciya aittir; adimlar
+-`https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/HERMES.md` icindedir.
+-Kiro IDE 1.x veya CLI V3 kullaniliyorsa vault'u ac, Agent Hooks panelinde veya
+-CLI `/hooks` ekraninda Beyin tanimlarini incele ve yeni oturum baslat.
+-Pi kullaniliyorsa vault klasorunde Pi'yi ac, `.pi/extensions/beyin-v3.ts` dosyasini
+-kullaniciya gosterip Pi'nin proje guveni sorusunu kullaniciya biraktir ve yeni oturum
+-baslat; `~/.pi/agent/trust.json` dosyasina elle yazma. Vault disindaki projelerde Pi
+-yalniz acik `--beyin-project-root` kapsamiyla baglanir (`docs/v3/PI.md`).
+-Ardindan yeni bir istemci oturumu acilmasini iste. Codex Desktop otomatik hook baglami
+-gorunmezse bu bir kurulum basarisi iddiasi degildir; kurulu `beyin.py context` ve `sync`
+-komutlariyla dogrudan tazeleme kullanilabilir.
+-
+-## 5. Kullanici ile tanis ve gercek geri okuma yap
+-
+-Kurulumdan sonra `.agents/skills/beyin/SKILL.md` dosyasini oku. Kullaniciya en fazla uc
+-kisa tanisma sorusu sor. Cevaplarini kaynak Markdown notuna kaydet: kimlik ve hitap
+-bilgisi vault kokundeki companion klasorunde, `🔮 850-Companion/Core.md` dosyasina yazilir.
+-Bu klasoru yalniz resmi installer acar; ciktida `companion.directory` varsa o yolu kullan.
+-`companion` alani `existing` donerse klasor onceki bir kurulumdan kalmistir, adi farkli
+-olabilir; `needs_attention` donerse klasor olusmaz. Iki durumda da yeni bir kimlik klasoru acma: vault'ta mevcut
+-`Core.md` veya `Soul.md` ara, birden fazla aday varsa hangisinin kullanilacagini sor. Yeni semantik notlar ise yalniz
+-`notes/` veya `knowledge/` altina `<python> beyin.py note-create --file NOTE_JSON` ile
+-olusturulur; klasor yoksa olusur. Sonra `<python> beyin.py sync` ile esitle ve ayni
+-bilgiyi ayri bir komutta `<python> beyin.py context "<aradigin konu>"` ile geri okuyup
+-donen `source` yolunu kullaniciya soyle. Dosyayi dogrudan acip okumak geri okuma yerine
+-gecmez. Uydurma profil bilgisi yazma.
+-
+-Son olarak kullanicidan yeni bir oturum acip kaydedilen ornek bilgiyi sormasini iste.
++- Hataları atlama. İlk taramadan önce “Notlarınız henüz okunmadı” normaldir.
++  Örnek için ayrıca `sync` çalıştırma veya sohbeti kapattırma.
++  `doctor` ayarları da denetler. Yeni, boş klasörde Jev kapalıysa ve ayar uyarısı yoksa
++  başka ayar komutu gerekmez. Mevcut kurulumda, not varsa veya ayar uyarısında
++  `<python> beyin.py preferences --human` ile ayrıntılara bak. Ayarları değiştirme.
++- `.beyin-version` ile `.agents/skills/` altında `beyin`, `beyin-doktor`, `beyin-guncelle`,
++  `beyin-kontrol` ve `veri-cek` klasörlerinin `SKILL.md` dosyalarını kontrol et.
++  Kiro destekli pakette `.kiro/hooks/beyin-v3.json` ve `.kiro/skills/beyin/SKILL.md` de gerekir.
++- Yalnız indirdiğin geçici ZIP'i ve açtığın geçici paket klasörünü temizle.
++  Özette eklenenleri kısaca belirt. `AGENTS.md` içinde `<!-- beyin-v3:start -->` ile başlayan
++  bölüm yönetilir. Yeni `CLAUDE.md` yalnız `@AGENTS.md` içerir. Mevcut dosya onu zaten
++  almıyorsa aynı bölüm eklenir. Kullanıcı metni korunur.
++
++<a id="ilk-arama"></a>
++## 5. İlk sohbette notu arayarak bul
++
++`.agents/skills/beyin/SKILL.md` dosyasını oku. Güncellemede veya örnek istenmediyse
++denemeyi atla. Kullanıcı bir konu sorarsa izin verdiği kapsamda
++`<python> beyin.py context "konu"` kullan. Kendiliğinden not seçip gösterme.
++
++### Kırlangıç pikniği
++
++Bu kurguyu kişisel bilgi veya görev sayma. İsteği geçici klasörde yeni bir UTF-8
++dosyasına yaz. `<istek>` dosyanın tam yoludur. PowerShell'de borudan geçirme.
++
++```json
++{"source":"notes/ornek-kirlangic.md","text":"# Örnek not · Kırlangıç pikniği (kurgu)\n\nKırlangıç pikniği için Çınar Parkı seçildi çünkü gölgelik masaları var."}
++```
++
++Aynı sohbette, klasörün kökünde iki ayrı komut çalıştır. İlkinde çıkış 0,
++`status` ve `source_sync.status` değerleri `succeeded` olmalı. Aksi halde dur,
++dosyayı ezme. `note-create` zaten taradığı için yalnız bu okumada `--no-sync` kullan.
++
++```text
++<python> beyin.py --json note-create --file "<istek>"
++<python> beyin.py --json context "Kırlangıç pikniği için nereyi seçtik, neden?" --no-sync --limit 1 --compact-json
++```
++
++- Arama 0 ile bitmeli. `records` içindeki `source` ve `source_sha256`, yazmadaki
++  `source` ve `sha256` ile eşleşmeli. Yalnız dönen `text` hem yeri hem gerekçeyi içeriyorsa
++  ikisini ve göreli `source` yolunu göster. Rehberden cevap verme, dosyayı doğrudan açma.
++- Kayıt başarılı ama arama doğrulanmadıysa “Örnek notu yazdım ama aramada
++  doğrulayamadım.” de. Yeniden yazma. `<python> beyin.py doctor --human` ile sorunu incele.
++  Her durumda yalnız kendi geçici istek dosyanı kaldır.
++
++### Sonraki sohbet
++
++Sonuçtan sonra aynı klasörde yeni bir oturum açıp “Kırlangıç pikniği için nereyi
++seçtik, neden? Kaynak notu göster.” diye sormayı öner. Örnek yoksa kendi notunu sorabilir.
+ Bu yeni oturum geri okumasi yapilmadan "oturumlar arasi hafiza dogrulandi" deme.
++Aramada bulmak otomatik bağlantıyı kanıtlamaz.
++
++Tanışmak isterse ve kimlik boşsa hitap, çalışma alanı ve beklentilerini sor.
++Cevapları `companion.directory` içindeki `Core.md` dosyasına işle. `existing` döndüyse
++önceki `Core.md` veya `Soul.md` dosyasını kullan. `needs_attention` veya birden çok
++aday varsa sor. İkinci kimlik oluşturma, kapalı özelliği açma, bilgi uydurma.
++
++### Otomatik bağlantı
++
++Yalnız ilgili adımı göster. Güven onayı kullanıcıya aittir. Onayı atlama, güven değeri uydurma.
++
++- Claude Code ve Antigravity'de klasör güvenini, Codex'te `/hooks` ekranını göster.
++  Codex Desktop'ta otomatik bağlam doğrulanmış sayılmaz. Gerekirse `beyin.py context` ve `sync` kullan.
++- OpenCode ve OMP klasörde açılınca eklenti yüklenir. Ek onay gerekmez.
++- Hermes Agent'ta [eklentiyi bağlama](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/HERMES.md),
++  `hermes plugins enable beyin-v3` ve yeniden başlatma kullanıcıya aittir.
++- Kiro IDE 1.x veya CLI V3'te Agent Hooks ya da `/hooks` incelemesinden sonra yeni oturum aç.
++- Pi'de `.pi/extensions/beyin-v3.ts` dosyasını göster. `~/.pi/agent/trust.json` dosyasına elle yazma.
++  Yeni oturum aç. Dış projeler için `--beyin-project-root` gerekir (`docs/v3/PI.md`).
+ 
+-Kullaniciya sonradan gerekecekleri tek mesajda soyle: vault klasorunde `beyin.py update`
+-gunceller, `beyin.py rollback` son guncellemeyi geri alir, `beyin.py recover` yarida kalan
+-guncellemeyi tamamlar. "Beynimi guncelle" ve "ekonomik moda gec" gibi istekleri sana da
+-soyleyebilir. Gunluk komutlar:
+-`https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/KOMUTLAR.md`
++Sorulursa güncelleme kısayolu `beyin.py update` çalıştırır. `rollback` geri alır,
++`recover` yarım kalanı tamamlar. [Günlük komutlar](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/KOMUTLAR.md)
+ 
+ ## Istege bagli: terminalden `beyin` ile acma
+ 
+-Bunu ancak ilk geri okuma basarili olduktan sonra, bir kez sor: kullanici kasasini terminalde
+-`beyin` yazarak acmak ister mi, hangi istemciyle (or. `claude`, `codex`, `agy`)? Isterse vault
+-kokunde calistir:
++Yalnız ilk geri okuma başarılı olduktan sonra ve kullanıcı terminalden açmak isterse
++hangi istemciyi kullanacağını sor (ör. `claude`, `codex`, `agy`). Seçtiği adla klasörün kökünde çalıştır.
+ 
+ ```text
+ <python> beyin.py launcher install --default codex --add-path
+@@ -252,10 +259,10 @@ terminal acmak gerekir. Istemezse hicbir sey yapma. Izin tercihleri, onarim ve k
+ 
+ ## Opsiyonel Jev danismani
+ 
+-Jev kurulumun parcasi degildir ve varsayilan kapalidir. Kurulumdan sonra
+-`<python> beyin.py jev status --human` ciktisi "kapali" ve "Anahtar: yok" gostermelidir;
+-baska bir sey yapma. Kullanici acikca istemedikce acma, API anahtari isteme veya konuyu
+-gundeme getirme.
++Jev kurulumun parçası değildir ve varsayılan olarak kapalıdır. Yeni klasörde
++4. adımdaki kontrol yeterlidir. Mevcut kurulumda veya durum belirsizse
++`<python> beyin.py jev status --human` ile kontrol et. Kullanıcı açıkça istemedikçe
++açma, API anahtarı isteme veya konuyu gündeme getirme.
+ 
+ Kullanici isterse `<python> beyin.py rehber jev` ciktisini ve
+ `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md` adimlarini uygula. Acmadan
+diff --git a/docs/v3/ILK-ON-DAKIKA.md b/docs/v3/ILK-ON-DAKIKA.md
+new file mode 100644
+index 000000000..b7d7b161f
+--- /dev/null
++++ b/docs/v3/ILK-ON-DAKIKA.md
+@@ -0,0 +1,78 @@
++# İlk on dakika · Bir notu kaydet ve bul
++
++Claude Code veya Codex'in bilgisayarında dosya oluşturabilen sürümünü aç. Hesabına giriş yapmış olmalısın. İlk denemede kendi belgelerini açmana gerek yok.
++
++## 1 · Kurulum mesajını al
++
++**Ekranda** [İlk sohbetinde dene](../../README.md#kurulum) başlığının altında bir mesaj kutusu var. Sağ üstteki kopyalama düğmesine bas. Düğmeyi görmüyorsan kutudaki dört satırı seçip Mac'te **⌘C**, Windows'ta **Ctrl+C** ile kopyala.
++
++**Zaten notların varsa** [mevcut notlar için yazılan mesajı](../../README.md#mevcut-notlar) kullan. Önce bir yedek al. Klasörünü aç, mesajı gönder ve hangi klasörlerin arama dışında kalacağını belirt. Uygulama iznini beklemeli. Aramada çıkan bilgiler uygulamanın sağlayıcısına gidebilir. [Gizlilik ayarlarını incele](../../README.md#gizlilik). Bu yolda örnek eklenmez. Aranmasına izin verdiğin bir nottan bir soru sor ve dosyanın adını iste.
++
++## 2 · Boş bir klasör aç
++
++Uygulamana dön. **Klasör aç** ya da **Proje ekle** seçeneğiyle klasör seçme penceresine geç. Düğme adları uygulamaya göre değişebilir.
++
++| | Mac | Windows |
++| --- | --- | --- |
++| Klasörü oluştur | Bilgisayarında bir yer seç. **Yeni Klasör** veya **⇧⌘N** | Bilgisayarında bir yer seç. **Yeni klasör** veya **Ctrl+Shift+N** |
++| Adını ver | `Beynim` yaz, **Oluştur** | `Beynim` yaz, **Enter** |
++| Klasörü aç | **Aç** | **Klasör Seç** |
++| Mesajı gönder | Sohbete **⌘V** ile yapıştır ve gönder | Sohbete **Ctrl+V** ile yapıştır ve gönder |
++
++Göndermeden önce uygulamada **Beynim** yazdığını ve klasörün boş olduğunu kontrol et. Bu adı daha önce kullandıysan yeni klasörüne başka bir ad ver. Güven sorusunu yalnız seçtiğin klasörü tanıyorsan onayla.
++
++## 3 · Aynı sohbette kal
++
++İndirme ve kurulumu uygulama yapar. Aşağıdakiler, sohbetin hangi aşamada olduğunu anlaman için örnek durum mesajları. Her satıra cevap vermen gerekmez.
++
++| Ekranda görebileceğin mesaj | Ne yapacaksın? |
++| --- | --- |
++| “Beyin'i çalıştıracak Python sürümüne bakıyorum.” | Python eksikse resmi kaynaktan kurulum için izin sorulabilir. Kaynağı ve amacı incele. |
++| “Kurulum dosyasını indirip doğruluyorum.” | İndirme izni istenirse kaynağı kontrol et. Doğrulama başarısız olursa kuruluma devam etme. |
++| “Dosyaları kuruyorum.” | Not klasörün ve bilgisayarındaki yerel arama kayıtları için yazma izni istenebilir. |
++| “Örnek notu kaydettim. Şimdi Beyin'de arıyorum.” | Sohbeti açık bırak. Kişisel bilgi vermen gerekmez. |
++
++## 4 · Cevabın dayandığı notu gör
++
++İlk cevapta hem piknik yerini hem de seçilme nedenini ara. Altında **`notes/ornek-kirlangic.md`** olmalı. Bu, `Beynim` içindeki `notes` klasöründe duran örnek dosya. İstersen dosyayı bir metin düzenleyicide açıp karşılaştır.
++
++<details>
++<summary>Örnek doğru cevap nasıl görünür?</summary>
++
++> Kırlangıç pikniği için Çınar Parkı'nı seçtik. Gölgelik masaları var.
++>
++> Kaynak · `notes/ornek-kirlangic.md`
++
++Bu bilgi yalnız deneme için uyduruldu. Kendi kararın gibi kullanılmamalı. Elle kurulumda uygulamadan yer seçmesini istediysen farklı bir yanıt alabilirsin. Kendi örnek dosyanla karşılaştır.
++
++</details>
++
++**Daha güçlü bir deneme** için aynı klasörde yeni bir sohbet aç. Codex'te `/hooks` ile otomatik çalışacak komutları incele, yalnız güvendiklerini onayla. Uygulama isterse sohbeti yeniden aç. Eski yanıtı kopyalamadan “Kırlangıç pikniği için nereyi seçtik, neden? Kaynak notu göster.” diye sor. Kaynağıyla bulursa yeni sohbet de nota erişebiliyor. Uygulama arama yapmış olabilir. Otomatik bağlantıyı ayrıca [bu adımlarla](LIVE-CLIENTS.md) sınayabilirsin.
++
++<a id="yardim"></a>
++## Bir yerde kaldım
++
++| Ne oldu? | Sonraki adım |
++| --- | --- |
++| Uygulama yalnız sohbet edebiliyor | Dosya açıp komut çalıştırabilen [bir uygulamaya](../../README.md#istemciler) geç. |
++| Klasörde zaten dosyalar var | Eski dosyalara dokunma. Boş klasör seç veya [mevcut notlarla devam et](../../README.md#mevcut-notlar). |
++| İndirme engellendi veya doğrulama başarısız | Dur. Uygulamanın erişimini kontrol et. Gerekirse [Mac'te elle kurulum](../../README.md#elle-kurulum) veya [Windows'ta elle kurulum](../../SETUP-WINDOWS.md) adımlarını izle. |
++| Yazma izni isteniyor | Hangi klasöre ne yazılacağını sor. Codex için [yazma izni açıklaması](../../SETUP-V3.md#codexin-yazma-izni) var. |
++| “Kuruldu” yazdı ama cevap veya kaynak yok | “Beyin'i kontrol et. Örnek notu yeniden yazmadan Kırlangıç pikniğini ara. Bulamazsan söyle.” yaz. |
++| Önceki sohbet buldu ama yenisi bulamadı | Aynı klasörü açtığını kontrol et. “Beyin'de Kırlangıç pikniğini doğrudan ara ve kaynağı göster.” yaz. Sonuç gelirse uygulama bağlantısını ayrıca kontrol ettir. |
++
++<a id="taslak"></a>
++<details>
++<summary>Geliştiriciler için ekran taslağı · Bu düğmeler henüz yok</summary>
++
++Bu taslak, klasör oluşturabilen bir masaüstü uygulamasının başlangıç ekranı içindir. Hesap açık, Python hazır. Tarayıcıdan komut çalıştırılmaz. Uygulama, izinleri atlamadan aşağıdaki adımları sunar.
++
++| Ekran | Görünen metin ve düğmeler | Geçiş |
++| --- | --- | --- |
++| 1 · Başlangıç | “Beyin'i boş bir klasörde dene.” **Mesajı kopyala** | Kullanıcı mesajı kopyalar, uygulamaya döner, yeni sohbet alanına yapıştırır ve gönderir. Mesaj yalnız yeni bir `Beynim` klasörü oluşturmayı teklif eder. |
++| 2 · Hedef | “Bilgisayarındaki kullanıcı klasöründe **Beynim** oluşturulacak. Mevcut klasörlere kurulmayacak. Bir örnek not kaydedilecek. Arama sonucu bu sohbette görünecek.” Tam hedefi yalnız yerel pencerede göster. **Oluştur ve kur** · **Başka yer seç** · **Vazgeç** | Ana düğme yalnız yeni klasör oluşturursa ilerler. Aynı ad varsa “Bu ad kullanılıyor. Başka bir yer seç.” Klasör seçiciye dön. Vazgeçince hiçbir şey yazma. |
++| 3 · İzin | “Bu yeni klasörde çalışılsın mı?” Uygulamanın kendi güven penceresi. **İzin ver** · **Vazgeç** | Yalnız kullanıcı onaylar. Onay olmazsa dur. İndirme ve yazma için ayrıca izin gerekirse bunları ayrı göster. |
++| 4 · Kurulum | “Dosyayı doğruluyorum” → “Kuruyorum” → “Örnek notu kaydediyorum” → “Kaydettiğim notu arıyorum” | Yalnız gerçek işlem başlayınca satırı değiştir. Beklerken geçen süreyi göster. Hata olursa [ilgili adımı](#yardim) ve **Yeniden dene** seçeneğini göster. Yazma tamamlandıysa yalnız aramayı yinele. |
++| 5 · Sonuç | “Kırlangıç pikniği için nereyi seçtik, neden?” Altında aramadan gelen cevap, dosya adı ve **Notu aç** · **Yeni sohbette sor** | [Aramadaki kaynak ve dosya özeti eşleşince](../../beyin.md#ilk-arama) sonucu göster. Aksi halde “Notu aramada doğrulayamadım.” ve **Sorunu incele**. İkinci sohbet yalnız soruyu alır. |
++
++</details>
+diff --git a/scripts/install_v3.py b/scripts/install_v3.py
+index e02a4e4cc..605bde4cd 100644
+--- a/scripts/install_v3.py
++++ b/scripts/install_v3.py
+@@ -3009,8 +3009,13 @@ def install_lines(result, vault):
+         lines.append("Terminal komutu hazır: beyin (" + launcher["command"] + ")")
+     if launcher.get("message"):  # a client that is missing was said when the command was made
+         lines.append(launcher["message"])
+-    lines.append("Şimdi bu klasörü istemcinde aç ve yeni bir oturum başlat.")
+-    lines.append("Codex kullanıyorsan ilk oturumda /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
++    lines.append("Bu klasörü istemcinde aç (örneğin Claude Code veya Codex).")
++    if companion.get("status") == "initialized":
++        lines.append("Örnek not eklemek istersen aşağıdaki mesajı ilk sohbete yapıştır.")
++        lines.append("Kırlangıç pikniği için hayali bir yer ve gerekçe seç. Beyin ile notes/ornek-kirlangic.md adlı "
++                     "örnek notu oluştur. Varsa dur. Sonra Beyin’de ara. Yalnız bulursan cevabı kaynağıyla göster.")
++    lines.append("Otomatik hatırlama için güven isteklerini incele (Codex’te /hooks). "
++                 "Uygun bulduklarını onaylayıp aynı klasörde yeni bir sohbet aç.")
+     if result.get("elevated_shell_warning"):
+         lines.append("Dikkat: " + result["elevated_shell_warning"])
+     rest = {key: value for key, value in result.items() if key not in SAID_IN_LINES and value}
+diff --git a/tests/v3_ilk_kullanim_kurucu_test.py b/tests/v3_ilk_kullanim_kurucu_test.py
+index 2267e7bc9..c6b446a35 100644
+--- a/tests/v3_ilk_kullanim_kurucu_test.py
++++ b/tests/v3_ilk_kullanim_kurucu_test.py
+@@ -713,6 +713,23 @@ class ShortcutTest(Case):
+ class FirstMessagesTest(Case):
+     """What a new user reads: the wrong Python, a folder that is not there, the result, a wrong folder."""
+ 
++    def test_first_install_offers_one_optional_chat_message_before_automatic_recall(self):
++        installer = load(INSTALLER, 'first_chat_installer')
++        vault = self.base / 'Beynim'
++        vault.mkdir()
++        result = self.install(vault)
++        lines = installer.install_lines(result, vault)
++        prompt, = [line for line in lines if 'Kırlangıç' in line]
++        self.assertIn('notes/ornek-kirlangic.md', prompt)
++        self.assertIn('kaynağıyla', prompt)
++        self.assertNotIn('Çınar', prompt)
++        self.assertLess(lines.index(prompt), next(i for i, line in enumerate(lines) if '/hooks' in line))
++        self.assertNotIn('Kırlangıç', json.dumps(result, ensure_ascii=False))
++        self.assertFalse((vault / 'notes/ornek-kirlangic.md').exists())
++        again = installer.install_lines(self.install(vault), vault)
++        self.assertNotIn('Kırlangıç', '\n'.join(again))
++        self.assertIn('/hooks', '\n'.join(again))
++
+     def test_an_old_python_is_named_before_anything_is_loaded(self):
+         # The real 3.9 runs the file where there is one (macOS); elsewhere the version is only pretended.
+         old = Path('/usr/bin/python3')
+diff --git a/tests/v3_user_docs_test.py b/tests/v3_user_docs_test.py
+index 4a1d91b99..9e992a127 100644
+--- a/tests/v3_user_docs_test.py
++++ b/tests/v3_user_docs_test.py
+@@ -11,8 +11,9 @@ import unittest
+ 
+ from v3_package_helpers import ROOT, inherited_env, isolated_env
+ 
+-PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
+-         'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md', 'docs/v3/MULTI-MACHINE.md')
++PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/v3/ILK-ON-DAKIKA.md',
++         'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md', 'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md',
++         'docs/v3/MULTI-MACHINE.md')
+ BLOB = 'https://github.com/avenoxai/avenoxbeyin/blob/main/'
+ # These open a window or a browser, install a hotkey, write to the clients' or the shell's settings or need the network.
+ NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update', 'beyin.py kapi kur', 'beyin.py launcher')
+@@ -54,6 +55,17 @@ def shown(page, *parts):
+                 if all(part in line for part in parts))
+ 
+ 
++def first_chat(request):
++    """The exact example and both command lines, also used by bench/first_recall.py."""
++    step = read('beyin.md').split('## 5.')[1].split('\n## ')[0]
++    blocks = split(step)[1]
++    note, = [json.loads('\n'.join(lines)) for lang, lines in blocks if lang == 'json']
++    write, search = [shlex.split(line)[1:] for lang, lines in blocks if lang == 'text'
++                     for line in lines if line.startswith('<python> ')]
++    request.write_text(json.dumps(note, ensure_ascii=False), encoding='utf-8')
++    return note, [str(request) if word == '<istek>' else word for word in write], search
++
++
+ def anchors(text):
+     """GitHub's heading anchors, plus the explicit ones."""
+     found = set(re.findall(r'<a id="([^"]+)"', text))
+@@ -130,6 +142,50 @@ class ShownCommandsTest(unittest.TestCase):
+         done = self.python(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.base / 'state', *options)
+         self.assertEqual(done.returncode, 0, done.stderr)
+ 
++    def test_first_chat_finds_the_saved_example_in_a_separate_process(self):
++        # Use the actual agent recipe, including the UTF-8 file used on Windows.
++        note, create, search = first_chat(self.base / 'örnek not.json')
++        page = read('README.md')
++        prompt = '\n'.join(next(lines for lang, lines in split(page)[1] if lang == 'text'))
++        question = re.search(r'^> (Kırlangıç .+)$', page, re.M)[1]
++        self.assertIn('Kırlangıç', prompt)
++        self.assertNotIn('Çınar', prompt + question + str(search))
++        self.assertIn(note['source'], page)
++        self.env['PATH'] = str(self.base)  # No Git or clients needed.
++        self.install()
++        check = read('beyin.md').split('## 4.')[1].split('## 5.')[0]
++        doctor, = [shlex.split(line)[1:] for _, lines in split(check)[1] for line in lines]
++        report = self.python(*doctor)
++        self.assertEqual(report.returncode, 0, report.stderr)
++        self.assertIn('Akıllı bağlam desteği (Jev): kapalı', report.stdout.decode())
++        path = self.vault / note['source']
++        self.assertFalse(path.exists())
++        saved = self.python(*create)
++        self.assertEqual(saved.returncode, 0, saved.stderr)
++        result = json.loads(saved.stdout)
++        self.assertEqual(result['source_sync']['status'], 'succeeded')
++        found = json.loads(self.python(*search).stdout)
++        self.assertEqual(found['source_sync']['reason'], 'explicit_no_sync')
++        record, = found['records']
++        self.assertEqual((record['source'], record['source_sha256']), (note['source'], result['sha256']))
++        self.assertIn(note['text'], record['text'])
++        # A new prompt with no chat history, using the README's exact follow-up.
++        for client in ('claude', 'codex'):
++            event = dict(hook_event_name='UserPromptSubmit', session_id='new-' + client,
++                         cwd=str(self.vault), prompt=question)
++            hook = self.python('.claude/scripts/beyin_v3_hook.py', '--vault', self.vault, '--state', self.base / 'state',
++                               '--harness', client, input=json.dumps(event).encode())
++            self.assertEqual(hook.returncode, 0, hook.stderr)
++            context = json.loads(hook.stdout)['hookSpecificOutput']['additionalContext']
++            for part in (note['source'], 'Çınar Parkı', 'gölgelik'):
++                self.assertIn(part, context)
++        # The same request cannot overwrite someone's file or surface stale text from the index.
++        private = b'---\nvisibility: private\n---\n' + path.read_bytes()
++        path.write_bytes(private)
++        self.assertEqual(json.loads(self.python(*search).stdout)['records'], [])
++        self.assertNotEqual(self.python(*create).returncode, 0)
++        self.assertEqual(path.read_bytes(), private)
++
+     def test_the_everyday_commands_run_in_a_fresh_vault(self):
+         self.install()
+         page = read('docs/v3/KOMUTLAR.md')

@@ -1,0 +1,729 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..0c02a6424
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,79 @@
++# Verdict
++
++Turkish users of explicit note search get the right note first on 264 of 300 damaged questions, up from 160, while false expansions on 300 clean questions fall from 39 to 8.
++At 5,000 notes the median candidate search drops from 22.03 ms to 0.05 ms with zero additional index bytes, though full retrieval shows no consistent speedup.
++Merge the non-strict search change now and keep automatic hook context exact.
++
++## What I measured
++
++Python 3.11.14, macOS, synthetic data only, release candidate b29a5981a22f2de6767c211796bf9a8ff88cdf76.
++Run from this checkout, one command at a time. The baseline file is an unmodified copy of the runtime.
++
++```sh
++d=$(mktemp -d /tmp/beyin-repair.XXXXXXXX)
++export TMPDIR="$d" HOME="$d" PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0
++git show b29a5981a22f2de6767c211796bf9a8ff88cdf76:template/.claude/scripts/beyin_v3.py > "$d/before.py"
++python3.11 bench/query_repairs.py --base "$d/before.py" --quality
++python3.11 bench/query_repairs.py --base "$d/before.py" --size 300
++python3.11 bench/query_repairs.py --base "$d/before.py" --size 5000
++python3.11 -m unittest tests.v3_typo_tolerance_test
++```
++
++The 300-note pool combines both Turkish fixtures (180 records) and 120 topic notes.
++Quality uses explicit retrieval with one verified immutable pool per arm, normal scoring and packing, and five slots.
++All 600 questions are distinct. Damage affects the longest word or accents of 100 fixture questions and 200 short topic queries.
++Clean controls comprise 116 fixture questions excluding noisy_input, 120 literal topics and 64 other words.
++An expansion on clean input counts as false even if ambiguous or omitted from the delivered output.
++
++| Metric | Before | After |
++| --- | ---: | ---: |
++| Damaged recall@1 | 160/300 (53.3%) | 264/300 (88.0%) |
++| Damaged recall@5 | 186/300 (62.0%) | 288/300 (96.0%) |
++| Clean questions with any added guess | 39/300 | 8/300 |
++| Clean questions with a displayed correction | 12/300 | 3/300 |
++| Labelled clean hits at 1 / 5 | 212 / 235 of 236 | 212 / 235 of 236 |
++
++Top-one hits by damage, before → after. Missing spaces 0 → 40/40, extra spaces 0 → 39/40,
++spoken names 3 → 25/30, versions 5 → 7/10, swaps 52 → 53/60, deletions 53 → 53/60,
++ASCII 35 → 35/40 and substitutions 12 → 12/20. Existing Turkish folding already covers the ASCII cases.
++The largest gains are on purpose-built spacing and speech examples. These development figures do not predict production prevalence.
++
++### Cost
++
++Seven warm calls per arm per query, alternating order. Times are wall-clock medians in milliseconds.
++Full calls include SQLite, eligibility and source freshness. The larger pool adds four seeded random words per filler note.
++
++| Notes | Exact KDB Gemini | Damaged Kedebeyi gemni | Candidate work only | SQLite bytes each | Token cache bytes each |
++| ---: | ---: | ---: | ---: | ---: | ---: |
++| 300 | 38.965 → 38.397 | 46.828 → 46.211 | 1.5143 → 0.0312 | 335872 | 61058 |
++| 5000 | 776.842 → 916.767 | 725.156 → 729.509 | 22.0313 → 0.0465 | 3993600 | 946856 |
++
++The damaged call moved by −0.62 ms and +4.35 ms overall. Shared-machine noise dwarfs the helper time.
++Candidate timers cover the two old difflib calls versus one new repair call, excluding the common vocabulary union and ranking.
++The old calls visited 2,842 / 40,446 vocabulary entries. The new call made 88 set probes at either size.
++Both exact queries made zero repair calls. No new SQL, file reads or persisted dictionary. The engine still verifies every eligible source.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3.py` probes missing, extra and moved letters and up to two Turkish sound changes against eligible stems. It reads “Kedebeyi” as ke-de-be-yi (KDB).
++- A merged query can match a literal pair in a title or body. A spoken digit needs an adjacent name. An already known “altı” stays literal, even for Opus. A split name can use an indexed joined spelling.
++- Review the temporary phrase counts, ambiguity weights, clipped diagnostics and scope of the vocabulary after freshness, project, trust, status and audience filtering. Only local query counts change. The existing runtime hash invalidates the old count cache once.
++- `tests/v3_typo_tolerance_test.py` covers correctness, isolation and bounded lookups. `bench/query_repairs.py` reproduces the comparison. `docs/v3/RUNTIME.md` explains the behavior in Turkish.
++
++## Next steps in value order
++
++1. **M** Improve the five remaining spoken misses. Collect independently authored synthetic readings for unseen brands and competing Turkish words, freeze the labels, then test a broader sound model against the clean rate.
++2. **M** Recover edits that change stemming, including Nevşehir and çamaşır. Compare unstemmed candidates from eligible titles against the six missed single-topic deletion/swap examples and add negative pairs first.
++3. **L** Reduce full retrieval latency. Profile source verification and ranking separately on the same 5,000 records, then evaluate reusing existing source signatures with mandatory revalidation before delivery.
++
++## Tried and rejected
++
++An unrestricted first pass produced 259/300 damaged top-one hits but expanded 38/300 clean questions.
++Protecting the ends of inflected stems and short words alongside exact clues avoided guesses such as kime → Ekim.
++I kept substitutions opt-in via near-name because a single letter can distinguish kural from kurul.
++A persisted global vocabulary would duplicate data and require invalidation and audience partitioning.
++
++## Not checked
++
++No personal vault, live speech, full suite, other operating systems, release packaging, cold-start timing or 5,000-note quality sweep.
++The synthetic controls still include errors such as orman → roman. The unchanged aggregate clean recall does not prove identical ordering.
+diff --git a/bench/query_repairs.py b/bench/query_repairs.py
+new file mode 100644
+index 000000000..9e3e5f77f
+--- /dev/null
++++ b/bench/query_repairs.py
+@@ -0,0 +1,243 @@
++"""Offline A/B for explicit whole-note search. See RAPOR.md for reproduction."""
++import argparse
++from collections import Counter
++import difflib
++import importlib.util
++import json
++from pathlib import Path
++import random
++import re
++from statistics import median
++import string
++import sys
++import tempfile
++from time import perf_counter_ns
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++SCRIPTS = ROOT / 'template/.claude/scripts'
++sys.path.insert(0, str(SCRIPTS))
++import beyin_v3 as current
++
++WORDS = """Kubernetes PostgreSQL Elasticsearch TypeScript Dockerfile Grafana IntelliJ
++Bluetooth Terraform Raspberry Lighthouse Illustrator RaspberryPi Photoshop Wordpress
++Marmaris Nevşehir Zonguldak Beyoğlu Üsküdar
++kütüphane çamaşır makarna avokado bademlik bisiklet doğalgaz manolya
++fıstıkçı pırlanta kemanist kertenkele kaplumbağa şemsiye kuşburnu
++portakal gözleme şeftali mikrofon teleskop""".split()
++PAIRS = """yapay zeka|kahve makinesi|tatil planı|ödeme takvimi|yayın sırası|güneş paneli|banka hesabı|süt reçeli|
++güvenlik duvarı|deneme sürümü|tasarım sistemi|ürün kataloğu|hata raporu|ağustos bütçesi|kargo etiketi|
++sosyal medya|okul çantası|bahçe kapısı|zeytin ağacı|pazar listesi|bisiklet kilidi|göl kenarı|ofis masası|
++yoga matı|piyano dersi|yangın alarmı|toplantı gündemi|müzik kutusu|sabah yürüyüşü|kayak merkezi|
++veri tabanı|dijital imza|alan adı|kaynak kodu|bilet fiyatı|otomatik yedek|gezgin günlüğü|yüzme havuzu|
++film arşivi|terminal komutu""".replace('\n', '').split('|')
++SPOKEN = """KDB:Kedebeyi PDF:pedefe TDK:tedeke BDDK:bededeke TRT:terete KDV:kedeve
++PTT:petete DNS:denese TCP:tecepe GSM:geseme
++YouTube:yutup Gemini:gemni Claude:klod Google:gugıl Codex:kodeks Python:payton
++GitHub:githap WhatsApp:vatsap Zoom:zum Windows:vindovs Chrome:krom Slack:sılek
++Facebook:feysbuk Netflix:netfliks Dropbox:dropboks Linux:linuks Twitter:tviter
++Teams:tims Notion:noşın Spotify:spotifay""".split()
++VERSIONS = [('Opus', 5, 6), ('Nova', 4, 7), ('Atlas', 8, 9), ('Jet', 2, 3), ('Pixel', 6, 7)]
++OTHER = """kitapçı mandalina çimento renkli nakliye çizelge masaüstü
++armut ekmekçi güzellik makara baraj plak çelik sağanak tuval sabun kutup dondurma kule
++paraşüt çerçeve dosyalama üretici kadın sıcaklık kaleci bulmaca gökyüzü istasyon
++kumru arabacı dalga renk harita şehir köpek köy biber şampiyon hızlandırıcı
++kumsal kiriş klima akarsu merdiven gezegen orman tarihçi pilav sevinç iplik
++çanta daire martı metin perde çeviri bilge yaşlı çilek servis kural kurul""".split()
++
++
++def fixture(size):
++    notes, clean, damaged = [], [], []
++    for name in ('context_turkish', 'context_turkish_holdout'):
++        data = json.loads((ROOT / f'tests/fixtures/v3/{name}.json').read_text(encoding='utf-8'))
++        notes.extend(data['records'])
++        clean.extend(('fixture', q['query'], q['target_id']) for q in data['cases']
++                     if q['category'] != 'noisy_input')
++    # Damage the longest word of a natural question, leaving its other clues intact.
++    ascii_map = str.maketrans('çğıöşüÇĞİÖŞÜ', 'cgiosuCGIOSU')
++    rng = random.Random(463)
++    rng.shuffle(clean)
++    for _, query, target in clean:
++        n = len(damaged)
++        if n == 100:
++            break
++        if n < 40:
++            variant = query.translate(ascii_map)
++            kind = 'ASCII'
++        else:
++            m = max(re.finditer(r'[^\W\d_]+', query), key=lambda m: len(m[0]))
++            i = m.start() + len(m[0]) // 2
++            if n < 60:
++                kind, variant = 'delete', query[:i] + query[i+1:]
++            elif n < 80:
++                kind, variant = 'swap', query[:i-1] + query[i] + query[i-1] + query[i+1:]
++            else:
++                kind, variant = 'replace', query[:i] + 'r' + query[i+1:]
++        if variant != query:
++            damaged.append((kind, variant, target))
++
++    def add(topic):
++        key = f'item{len(notes)}'
++        notes.append(dict(id=key, kind='note', source=f'notes/{key}.md', visibility='internal',
++                          facts={}, text=f'{topic} için son plan hazır.', updated_at='2026-04-01T12:00:00Z'))
++        clean.append(('topic', topic + ' neydi?', key))
++        return key
++
++    for word in WORDS:
++        key = add(word)
++        i = len(word) // 2
++        while word[i] == word[i-1]:
++            i -= 1
++        for kind, variant in [('split', word[:i] + ' ' + word[i:]), ('delete', word[:i] + word[i+1:]),
++                              ('swap', word[:i-1] + word[i] + word[i-1] + word[i+1:])]:
++            damaged.append((kind, variant + ' neydi?', key))
++    for pair in PAIRS:
++        damaged.append(('joined', pair.replace(' ', '') + ' neydi?', add(pair)))
++    for item in SPOKEN:
++        topic, said = item.split(':')
++        damaged.append(('spoken', said + ' neydi?', add(topic)))
++    for name, a, b in VERSIONS:
++        for version in (a, b):
++            said = 'sıfır bir iki üç dört beş altı yedi sekiz dokuz'.split()[version]
++            damaged.append(('version', f'{name} {said} neydi?', add(f'{name} {version}')))
++    clean.extend(('other', word + ' hakkında ne biliyoruz?', None) for word in OTHER)
++    assert len(notes) == len(clean) == len(damaged) == 300, (len(notes), len(clean), len(damaged))
++    assert len({q for _, q, _ in clean + damaged}) == 600
++    for i in range(300, size):
++        tags = ' '.join(''.join(rng.choices(string.ascii_lowercase, k=8)) for _ in range(4))
++        notes.append(dict(id=f'n{i}', kind='note', source=f'notes/n{i}.md', visibility='internal',
++                          text=f'Teslim listesi {tags}. Durum ve sorumlu kontrol edildi.',
++                          facts={}, updated_at='2026-04-01T12:00:00Z'))
++    return notes, clean, damaged
++
++
++def seed(runtime, root, name, notes):
++    vault = root / 'vault'
++    vault.mkdir(exist_ok=True)
++    store = runtime.MemoryStore(root / name, vault)
++    # Same payloads as ingest, one transaction so 5,000 notes don't require 5,000 fsyncs.
++    with store._connect() as db:
++        for note in notes:
++            source = vault / note['source']
++            source.parent.mkdir(parents=True, exist_ok=True)
++            source.write_bytes(note['text'].encode('utf-8'))
++            record = store._validate(dict(note))
++            payload = runtime._json(record)
++            db.execute('INSERT INTO records VALUES (?,?)', (record['id'], payload))
++            db.execute("INSERT INTO events(event_type,record_id,revision,record) VALUES ('ingest',?,?,?)",
++                       (record['id'], record['revision'], payload))
++    store.retrieve('Gemini', explicit=True)
++    return store
++
++
++def quality(runtime, store, cases, verbose):
++    score = Counter()
++    guesses = set()
++    weigh = runtime._guess_weights
++    # The sources stay immutable. Use the same verified pool for every question.
++    records = store._records()
++    verified = (*store._eligible(records=records), store._superseded_ids(records))
++
++    def track(mapping, fixes):
++        guesses.update(fixes)  # includes ambiguous and undisplayed guesses
++        return weigh(mapping, fixes)
++
++    with patch.object(runtime, '_guess_weights', track):
++        for category, query, target in cases:
++            guesses.clear()
++            result = store._retrieve(query, explicit=True, _verified=verified)
++            ids = [r['id'] for r in result['records']]
++            score['questions'] += 1
++            score['expanded'] += bool(guesses)
++            score['reported'] += bool(result.get('corrected_terms'))
++            if target:
++                score['labelled'] += 1
++                score['top1'] += target in ids[:1]
++                score['top5'] += target in ids
++                score[category] += target in ids[:1]
++            if verbose and (guesses if category in ('fixture', 'other', 'topic') else target not in ids[:1]):
++                print(category, query, sorted(guesses))
++    return dict(score)
++
++
++class Probes:
++    """Count set probes by replaying the last query outside the timed interval."""
++    def __init__(self, known):
++        self.known = known
++        self.count = 0
++
++    def __contains__(self, key):
++        self.count += 1
++        return key in self.known
++
++    def __ge__(self, keys):
++        return all(key in self for key in keys)
++
++
++def timings(arms):
++    for name, (runtime, store) in arms.items():
++        print(name, 'sqlite', store.database.stat().st_size,
++              'counts', (store.state_dir / 'token-counts.json').stat().st_size)
++    for query in ('KDB Gemini', 'Kedebeyi gemni'):
++        samples = {name: ([], []) for name in arms}
++        for repeat in range(7):
++            for name in (list(arms) if repeat % 2 == 0 else reversed(arms)):
++                runtime, store = arms[name]
++                old = name == 'before'
++                module, key = (difflib, 'get_close_matches') if old else (runtime, '_query_repairs')
++                measure = getattr(module, key)
++                total, correction = samples[name]
++                calls = []
++
++                def timed(*args, **kwargs):
++                    start = perf_counter_ns()
++                    result = measure(*args, **kwargs)
++                    elapsed = perf_counter_ns() - start
++                    # Keep the vocabulary only for the untimed probe count. Do not pin
++                    # the entire ranked corpus until after the total timer stops.
++                    work = len(args[1]) if old else args[:3]
++                    calls.append((elapsed, work))
++                    return result
++
++                with patch.object(module, key, timed):
++                    start = perf_counter_ns()
++                    store.retrieve(query, explicit=True)
++                    total.append(perf_counter_ns() - start)
++                    correction.append(sum(t for t, _ in calls))
++                if repeat == 6:
++                    work = sum(size for _, size in calls) if old else 0
++                    if calls and not old:
++                        text, missing, known = calls[0][1]
++                        probes = Probes(known)
++                        # This fixed miss contains two independent words, no matching pairs.
++                        measure(text, missing, probes, [], {}, {}, False)
++                        work = probes.count
++                    print(query, name, 'total_ms', round(median(total) / 1e6, 3),
++                          'repair_ms', round(median(correction) / 1e6, 4),
++                          'visits' if old else 'probes', work, 'calls', len(calls))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--base', type=Path, required=True, help='unmodified beyin_v3.py')
++    parser.add_argument('--size', type=int, choices=(300, 5000), default=300)
++    parser.add_argument('--quality', action='store_true')
++    parser.add_argument('--verbose', action='store_true')
++    args = parser.parse_args()
++    spec = importlib.util.spec_from_file_location('before', args.base)
++    before = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(before)
++    notes, clean, damaged = fixture(args.size)
++    with tempfile.TemporaryDirectory(prefix='query-repairs-') as folder:
++        arms = {name: (runtime, seed(runtime, Path(folder), name, notes))
++                for name, runtime in [('before', before), ('after', current)]}
++        if args.quality:
++            for name, (runtime, store) in arms.items():
++                for label, questions in [('clean', clean), ('damaged', damaged)]:
++                    print(name, label, quality(runtime, store, questions, args.verbose), flush=True)
++        else:
++            timings(arms)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/docs/v3/RUNTIME.md b/docs/v3/RUNTIME.md
+index 9492e1e27..ee1291eca 100644
+--- a/docs/v3/RUNTIME.md
++++ b/docs/v3/RUNTIME.md
+@@ -85,7 +85,7 @@ Arama kelime tabanlıdır; embedding veya model kullanmaz. En çok 5 kayıt ve 8
+ - **İkinci ifade.** `--also` aynı kapsamda bir ifade daha arar ve sonuçları sırayla karıştırır; ilk ifade önce gelir. İki ifade farklı çalışma alanları adlandırıyorsa `--project` ver. `--file` ve `--jev` ile kullanılamaz.
+ - **Eksik kelimeler.** `unmatched_terms`, dönen kayıtlarda geçmeyen soru kelimeleridir (`--also` için `also_unmatched_terms`). Konunun kasada olmadığını kanıtlamaz: kırpma, sonuç sınırı, gizlilik süzgeci veya eş anlamlı da neden olabilir.
+ - **Soru kalıpları.** `--strip-fillers` Türkçe soru kalıplarını aramadan çıkarır; `--jev` ile kullanılmaz.
+-- **Yazım hatası.** Tek yakın aday bulunursa sonuç gelir ve `corrected_terms` düzeltmeyi gösterir; örneğin `{"zorbat": "zorblat"}`.
++- **Yazım ve dikte.** Arama, görünür notlarda bulamadığı kelimeler için yakın yazımları da dener. Örneğin `gemni` ile Gemini, `kedebeyi` ile KDB, `yapayzeka` ile “yapay zeka” bulunabilir. `Opus altı` için “altı” zaten biliniyorsa olduğu gibi kalır. Bilinmiyorsa arama aynı adın yanındaki 6'yı dener. Tek bir düzeltme sonuçta görünüyorsa `corrected_terms` bunu gösterir. Arama notlarını değiştirmez. Otomatik bağlam bu tahminleri kullanmaz.
+ - **Yakın ad.** `--near-name` en az beş harfli bilinmeyen bir kelime için görünür başlık ve takma adlarda tek yakın adı arar. Dikte hataları için `knowledge/v3/query-aliases.json` dosyasına `{"zorbat":"zorblat"}` yazabilirsin (bayrak gerekmez). Kullanılan düzeltme `query_corrections` alanındadır.
+ 
+ **Terim sözlüğü.** Notta "kimlik doğrulama" geçerken "auth" diye arayabilmek için `knowledge/Sozluk.md` notuna satırlar ekle: `- auth = kimlik doğrulama = login`. Çok sözcüklü terimin bütün sözcükleri soruda geçmelidir.
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..debd1e98c 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -1800,6 +1800,141 @@ def _name_expansion(word, names):
+     return None
+ 
+ 
++def _spelling_candidates(term, known, *, interior=False):
++    """Probe the eligible stem set directly. Work depends on word length, not vault size."""
++    hits = set()
++    edge = int(interior)
++    for i in range(edge, len(term) + 1 - edge):
++        left, right = term[:i], term[i:]
++        for letter in "abcdefghijklmnopqrstuvwxyz":
++            candidate = left + letter + right
++            if candidate in known:
++                hits.add(candidate)
++        if len(right) <= edge:
++            continue
++        shorter = left + right[1:]
++        if shorter in known:
++            hits.add(shorter)
++        # A misplaced letter, including adjacent swaps. Keep longer moves local.
++        for j in range(max(edge, i - 3), min(len(term) - edge, i + 4)):
++            if i != j:
++                moved = shorter[:j] + right[0] + shorter[j:]
++                if moved in known:
++                    hits.add(moved)
++    return hits if len(hits) <= 3 else set()
++
++
++# Folded Turkish readings of foreign sounds. Try at most two non-overlapping
++# changes, on the spoken surface *before* stemming (ke-de-be-yi stems to kedep).
++_READINGS = {
++    "yu": "you", "ay": "y", "t": "th", "ks": "x", "ko": "co", "kl": "cl",
++    "od": "aude", "v": "w", "f": "ph", "u": "oo", "il": "le", "c": "j",
++    "kr": "chr", "om": "ome", "it": "itt", "i": "ea",
++}
++_LETTER_NAMES = _pattern(r"((?:[bcdfghjklmnprstvyz]e){3,8})(?:yi|ye|nin|den|de)?")
++_SPOKEN_DIGITS = dict(zip("sifir bir iki uc dort bes alti yedi sekiz dokuz".split(), "0123456789"))
++
++
++def _spoken_candidates(word, known):
++    letters = _LETTER_NAMES.fullmatch(word)
++    if letters:
++        name = _stem(letters[1][::2])
++        if name in known:
++            return {name}
++    changes = [(i, i + len(sound), spelling) for sound, spelling in _READINGS.items()
++               if sound in word for i in range(len(word)) if word.startswith(sound, i)]
++    hits = set()
++    for start, end, spelling in changes:
++        prefix = word[:start] + spelling
++        candidate = _stem(prefix + word[end:])
++        if candidate in known:
++            hits.add(candidate)
++        for i, j, other in changes:
++            if i >= end:
++                candidate = _stem(prefix + word[end:i] + other + word[j:])
++                if candidate in known:
++                    hits.add(candidate)
++    return hits if len(hits) == 1 else set()
++
++
++def _phrase_pattern(phrase):
++    # Both words come from [a-z0-9]+. Do not join across fields or sentences.
++    return re.compile(r"\b" + phrase.replace(" ", r"[ \t-]+") + r"\b")
++
++
++def _spelling_records(spelling, parts, scanned, vocabularies):
++    """Check literal boundaries only in eligible records with all the required stems."""
++    pattern = _phrase_pattern(spelling)
++    for record in scanned:
++        rid = record["id"]
++        if parts <= vocabularies[rid]:
++            _check_deadline()
++            if any(pattern.search(_fold(field)) for field in (record.get("title", ""), record["text"])):
++                yield rid
++
++
++def _query_repairs(query, missing, known, scanned, vocabularies, term_counts, has_match):
++    """One vote per unknown term. A two-word target only exists in notes spelling it together."""
++    fixes, spans, words = {}, {}, {}
++    text = _fold(query)
++    previous = None
++    for match in re.finditer(r"[a-z0-9]+", text):
++        word = match[0]
++        term = _stem(word)
++        left = previous[0] if previous and text[previous.end():match.start()].isspace() else ""
++        previous = match
++        if not word.isalpha() or not 2 <= len(word) <= 24:
++            continue
++        if term in missing:
++            words.setdefault(term, word)
++        digit = _SPOKEN_DIGITS.get(word) if term in missing else None
++        if 2 <= len(left) <= 24 and left.isalpha() and len(left + word) >= 5:
++            first = _stem(left)
++            source = term if term in missing else first
++            if source in missing and first not in STOPWORDS and term not in STOPWORDS:
++                spelling = left + (digit or word)
++                joined = _stem(spelling)
++                # "işi kimde" stems to "ışık" if blindly glued together.
++                if joined in known and (joined == spelling or any(
++                        _spelling_records(spelling, {joined}, scanned, vocabularies))):
++                    fixes[source] = {joined}
++                    spans[source] = left + " " + word
++                    words.pop(first, None)
++                    words.pop(term, None)
++        if term not in missing or term in fixes:
++            continue
++        if digit and 3 <= len(left) <= 24 and left.isalpha():
++            splits = [(left, digit)]
++        else:
++            splits = [(word[:i], word[i:]) for i in range(3, len(word) - 2)]
++        for a, b in splits:
++            parts = {_stem(a), _stem(b)}
++            if not parts <= known:
++                continue
++            phrase = a + " " + b
++            for rid in _spelling_records(phrase, parts, scanned, vocabularies):
++                # Synthetic only for this ranking. Neither cache nor SQLite sees it.
++                vocabularies[rid].add(phrase)
++                term_counts[rid][phrase] = 1
++                fixes[term] = {phrase}
++                if digit:
++                    spans[term] = left + " " + word
++            if term in fixes:
++                break
++    for term, word in words.items():
++        if term in fixes or len(word) < 3 or term in _COVERAGE_FILLERS:
++            continue
++        candidates = _spoken_candidates(word, known)
++        if not candidates and len(term) >= 4:
++            # An inflection can leave a partial ending (kitapçı -> kitapç).
++            # Also avoid weak short-word guesses beside exact clues (kime -> Ekim).
++            interior = word != term or (has_match and len(term) < 6)
++            candidates = _spelling_candidates(term, known, interior=interior)
++        if candidates:
++            fixes[term] = candidates
++    return fixes, spans
++
++
+ @names_file('knowledge/v3/query-aliases.json')
+ def _dictation_aliases(vault):
+     path = vault / 'knowledge/v3/query-aliases.json'
+@@ -1902,7 +2037,7 @@ def _dictionary_expansion(dictionary, terms, by_term=None):
+     return kept
+ 
+ 
+-def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
++def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies, spans):
+     """Explain only unique expansions that scored a delivered record and are visible in it."""
+     unique = {term: next(iter(words)) for term, words in typo_fixes.items()
+               if len(words) == 1 and words <= added_terms}
+@@ -1917,6 +2052,9 @@ def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabul
+         if record.get("text_truncated"):
+             text = text.removesuffix(CONTEXT_MARKER)
+         visible = [text] + [_delivered_text(record.get(key, "")) for key in ("title", "facts", "aliases")]
++        for phrase in scored:
++            if " " in phrase and any(_phrase_pattern(phrase).search(_fold(field)) for field in visible):
++                spellings[phrase].add(phrase)
+         for word in re.findall(r"[a-z0-9]+", _fold(" ".join(visible))):
+             stem = _stem(word)
+             if stem in scored:
+@@ -1926,7 +2064,7 @@ def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabul
+     for word in re.findall(r"[a-z0-9]+", _fold(query)):
+         forms = spellings.get(unique.get(_stem(word)))
+         if forms and len(forms) == 1:
+-            corrections[word] = next(iter(forms))
++            corrections[spans.get(_stem(word), word)] = next(iter(forms))
+     return corrections
+ 
+ 
+@@ -3574,8 +3712,8 @@ class MemoryStore:
+         for wording, evidence, key in diagnostics:
+             if evidence:
+                 delivered = [r for r in result["records"] if not multi or query[r["id"]] == wording]
+-                methods = evidence[3]
+-                corrections = _delivered_typo_corrections(wording, delivered, *evidence[:3])
++                methods = evidence[-1]
++                corrections = _delivered_typo_corrections(wording, delivered, *evidence[:-1])
+                 if corrections:
+                     result[key] = corrections
+                     explained = [{"from": word, "to": target, "by": methods[_stem(word)]}
+@@ -3670,38 +3808,36 @@ class MemoryStore:
+         # Root use is counted over every scanned note, so the counts are final only after the scan.
+         _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds,
+                           related_counts=task_counts_without_fields.values())
++        missing = set() if strict else {t for t in terms if 2 <= len(t) <= 64 and t.isalpha()}
+         for record in scanned:
+             vocabulary = set(term_counts[record["id"]])
+             vocabularies[record["id"]] = vocabulary
+-            score = len(terms & vocabulary)
++            shared = terms & vocabulary
++            if missing:
++                missing.difference_update(shared)
++            score = len(shared)
+             if snapshot == "marked" and not (record.get("updated_at") or record.get("status") or _is_task(record)
+                                              or record.get("kind", "note") != "note"):
+                 continue
+             if score or record["id"] in name_scores or scoped_listing or snapshot:
+                 ranked.append((score, record))
+-        # Typo tolerance: a query word that appears in no record ("zmaan", "anketii") also
+-        # searches its closest vocabulary words, so misspelled prompts still reach the note.
+-        # Strict mode stays exact so automatic injection never widens on a guess.
+-        query_terms, typo_fixes = terms, {}
++        # Only build a vocabulary for an actual miss. Strict (automatic) context stays exact.
++        query_terms, typo_fixes, spans = terms, {}, {}
+         fixes = set()
+-        missing = {term for term in terms if len(term) >= 4 and not term.isdigit()}
+-        if missing and not strict:
+-            known = set().union(*vocabularies.values()) if vocabularies else set()
+-            for term in missing - known:
+-                # Only swapped, missing or extra letters count as typos; a substituted letter makes
+-                # another word (kural/kurul), so the letter counts may differ by at most one.
+-                letters = Counter(term)
+-                import difflib
+-                typo_fixes[term] = {word for word in difflib.get_close_matches(term, known, n=3, cutoff=0.75)
+-                                    if sum(((letters - Counter(word)) + (Counter(word) - letters)).values()) <= 1}
+-                if explicit and near_name:
++        if missing and scanned:
++            known = set().union(*vocabularies.values())
++            typo_fixes, spans = _query_repairs(query, missing, known, scanned, vocabularies,
++                                              term_counts, bool(ranked))
++            if explicit and near_name:
++                for term in missing:
+                     raw_words = {word for word in re.findall(r'[a-z]+', _fold(query)) if _stem(word) == term}
+                     if len(raw_words) == 1:
+                         raw_word = next(iter(raw_words))
+                         expansion = _name_expansion(raw_word, names)
+                         if expansion is not None:
+                             typo_fixes[term], methods[term] = expansion
+-                fixes.update(typo_fixes[term])
++                            spans.pop(term, None)
++            fixes.update(*typo_fixes.values())
+             fixes -= terms
+             if fixes:
+                 terms = terms | fixes
+@@ -3795,7 +3931,7 @@ class MemoryStore:
+             for source, targets in mapped.items():
+                 fixes.update(targets)
+                 methods[source] = 'dictation'
+-        evidence = (typo_fixes, fixes, vocabularies, methods) if explicit and fixes else None
++        evidence = (typo_fixes, fixes, vocabularies, spans, methods) if explicit and fixes else None
+         return ranked, terms, count_cache, evidence
+ 
+ 
+@@ -4036,6 +4172,8 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None,
+         match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
+     else:
+         match_terms = set(terms) - ignored
++        # Two-word repairs are atomic for ranking, but the snippet visits individual words.
++        match_terms |= {_stem(part) for phrase in match_terms if " " in phrase for part in phrase.split()}
+     best_span = None
+     inner = max(1, max_chars - 6)
+     if match_terms:
+diff --git a/tests/v3_typo_tolerance_test.py b/tests/v3_typo_tolerance_test.py
+index 492b02812..c29dd9840 100644
+--- a/tests/v3_typo_tolerance_test.py
++++ b/tests/v3_typo_tolerance_test.py
+@@ -4,6 +4,7 @@ import importlib.util
+ from pathlib import Path
+ import tempfile
+ import unittest
++from unittest.mock import patch
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ spec = importlib.util.spec_from_file_location('v3_typo_evaluator', ROOT / 'scripts/evaluate_v3.py')
+@@ -68,6 +69,112 @@ class TypoToleranceTest(unittest.TestCase):
+         self.assertEqual(self.sources('cluade ankeit zmana', project='other'),
+                          ['notes/other-project.md'])
+ 
++    def test_spoken_names_and_letters_use_visible_spellings(self):
++        for number, (written, spoken) in enumerate((
++                ('KDB', 'Kedebeyi'), ('PDF', 'pedefe'), ('YouTube', 'yutup'),
++                ('Gemini', 'gemni'), ('Python', 'payton'), ('Codex', 'kodeks'),
++                ('Whiteboard', 'vaytbord'))):
++            source = f'notes/d{number}.md'
++            self.ingest(f'd{number}', written, source)
++            if written == 'Whiteboard':  # Several independent changes: no remote guesses.
++                self.assertEqual(self.sources(spoken), [])
++                continue
++            with self.subTest(spoken=spoken):
++                self.assertEqual(self.sources(spoken), [source])
++                result = self.store.retrieve(spoken, explicit=True)
++                self.assertEqual(result.get('corrected_terms'), {spoken.lower(): written.lower()})
++                self.assertEqual(self.sources(spoken, strict=True), [])
++                self.assertNotIn('corrected_terms', self.store.retrieve(spoken, explicit=True, budget_chars=0))
++
++    def test_versions_are_one_adjacent_pair_not_a_free_number(self):
++        for name, text in [('old', 'Opus 5'), ('apart', 'Opus notları için 6 sayfa'),
++                           ('wrong', 'Model 6'), ('new', 'Opus 6')]:
++            self.ingest(name, text, f'notes/{name}.md')
++        result = self.sources('opus altı')
++        self.assertEqual(result[0], 'notes/new.md')
++        self.assertNotIn('notes/wrong.md', result)
++        self.assertFalse(self.sources('altı'))
++        self.assertEqual(self.store.retrieve('opus altı', explicit=True).get('corrected_terms'),
++                         {'opus alti': 'opus 6'})
++        self.ingest('nova', 'Nova7', 'notes/nova.md')
++        self.assertEqual(self.sources('nova yedi'), ['notes/nova.md'])
++        self.ingest('six', 'altı', 'notes/six.md')
++        self.assertNotIn('corrected_terms', self.store.retrieve('opus altı', explicit=True))
++
++    def test_spacing_requires_an_unknown_word_and_adjacent_evidence(self):
++        self.ingest('target', 'İzleme panosu ve Kubernetes', 'notes/panel.md')
++        self.ingest('parts', 'Panosu boş. İzleme durdu.', 'notes/apart.md')
++        self.ingest('one', 'İzleme', 'notes/one.md')
++        for query in ('izlemepanosu', 'Kuber netes', 'kuber   netes'):
++            self.assertEqual(self.sources(query), ['notes/panel.md'])
++            self.assertFalse(self.sources(query, strict=True))
++        report = self.store.retrieve('izlemepanosu', explicit=True, also='Kuber netes')
++        self.assertEqual(report.get('corrected_terms'), {'izlemepanosu': 'izleme panosu'})
++        self.assertNotIn('also_corrected_terms', report)
++        self.assertEqual(self.store.retrieve('Kuber netes', explicit=True).get('corrected_terms'),
++                         {'kuber netes': 'kubernetes'})
++        self.assertFalse(self.sources('kuber, netes'))
++        self.ingest('literal', 'İzlemepanosu', 'notes/literal.md')
++        self.assertEqual(self.sources('izlemepanosu'), ['notes/literal.md'])
++        self.ingest('both', 'Kuber ve netes', 'notes/both.md')
++        self.assertEqual(self.sources('kuber netes'), ['notes/both.md'])
++
++    def test_inflection_and_question_words_are_not_errors(self):
++        self.ingest('reader', 'Kitap kale tarih Ekim ışık', 'notes/reader.md')
++        for query in ('kitapçı', 'kaleci', 'tarihçi', 'işi kimde'):
++            self.assertEqual(self.sources(query), [])
++        self.assertEqual(self.sources('Claude kime'), ['knowledge/takvim.md'])
++
++    def test_split_name_in_a_long_note_centers_the_list_snippet(self):
++        self.ingest('plan', 'Dolgu. ' * 200 + 'Yapay zeka için plan.', 'notes/plan.md')
++        report = self.store.retrieve('yapayzeka', explicit=True, list_mode=True)
++        self.assertIn('Yapay zeka', report['records'][0]['text'])
++        self.assertEqual(report.get('corrected_terms'), {'yapayzeka': 'yapay zeka'})
++        clipped = self.store.retrieve('yapayzeka', explicit=True, budget_chars=550)
++        self.assertNotIn('corrected_terms', clipped)
++
++    def test_join_needs_the_real_word_and_suppresses_fragment_guesses(self):
++        self.ingest('light', 'Işık', 'notes/light.md')
++        self.ingest('name', 'Yamaç', 'notes/name.md')
++        self.ingest('ride', 'Bisiklet', 'notes/ride.md')
++        self.ingest('fragment', 'İşi', 'notes/fragment.md')
++        self.assertNotIn('notes/light.md', self.sources('işi kimde'))
++        self.assertEqual(self.sources('Ya maç'), ['notes/name.md'])
++        self.assertEqual(self.sources('bisi klet'), ['notes/ride.md'])
++
++    def test_known_words_do_not_probe_or_rewrite_even_with_a_spoken_neighbor(self):
++        self.ingest('literal', 'Yutup', 'notes/literal.md')
++        self.ingest('video', 'YouTube', 'notes/video.md')
++        with patch.object(self.module, '_spelling_candidates', side_effect=AssertionError):
++            self.assertEqual(self.sources('yutup'), ['notes/literal.md'])
++            self.assertCountEqual(self.sources('yutup takvim'), ['notes/literal.md', 'knowledge/takvim.md'])
++            self.assertEqual(self.sources('kedebeyi', strict=True), [])
++
++    def test_new_repairs_cannot_use_restricted_or_stale_vocabulary(self):
++        for name, metadata in [('private', {'visibility': 'private'}), ('stale', {}),
++                               ('other', {'project': 'elsewhere'}), ('archived', {'status': 'archived'}),
++                               ('untrusted', {'trust': 'untrusted'})]:
++            self.ingest(name, 'KDB YouTube İzleme panosu Kubernetes', f'notes/{name}.md',
++                        **dict({'project': 'demo'}, **metadata))
++        (self.vault / 'notes/stale.md').write_text('Yeni', encoding='utf-8')
++        for query in ('kedebeyi', 'yutup', 'izlemepanosu', 'kuber netes'):
++            result = self.store.retrieve(query, explicit=True, project='demo')
++            self.assertFalse(result['records'])
++            self.assertNotIn('corrected_terms', result)
++
++    def test_ordinary_edits_use_only_bounded_membership_probes(self):
++        class Vocabulary:
++            probes = 0
++
++            def __contains__(self, word):
++                self.probes += 1
++                return word in {'anket', 'takvim', 'zaman'}
++
++        vocabulary = Vocabulary()
++        for typo, target in [('anekt', 'anket'), ('takviim', 'takvim'), ('zman', 'zaman')]:
++            self.assertEqual(self.module._spelling_candidates(typo, vocabulary), {target})
++        self.assertLess(vocabulary.probes, 1000)
++
+ 
+ if __name__ == '__main__':
+     unittest.main()

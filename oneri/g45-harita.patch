@@ -1,0 +1,825 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..79cdf2760
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,81 @@
++# Architecture and surgery
++
++## Verdict
++
++Beyin maintainers now have one project-scope reader for management and retrieval, so fixes to skipped folders reach both paths. The patch removes 150 net product lines and 101 Python statements, including seven of 19 identical emergency writer wrappers. Merge the scope and cleanup changes after reviewing the mixed-version boundary, with no claim of faster prompts.
++
++## Measurements
++
++Python 3.11, baseline `b29a5981a`. Both graph runs covered all 111 Python files in `template/.claude/scripts/` and `scripts/`. The paths distinguish the CLI installed as beyin_v3_cli.py from the engine named beyin_v3.py.
++Run `python3.11 -IB bench/v3_architecture.py > map.json` at the checkout root for the complete graphs, SCC members, duplicate sets, dead candidates and option locations. The analyzer parses code without running it. Use the same analyzer on the baseline source for comparison.
++
++| Product work | Before | After |
++|---|---:|---:|
++| Physical lines |104,112|103,962|
++| Bytes |5,361,085|5,354,384|
++| AST statements |70,057|69,956|
++| Qualified functions |4,350|4,335|
++| Distinct internal import edges, all / module level |552 / 149|553 / 150|
++| Distinct resolved caller → callee pairs |8,207|8,183|
++| Exact clone groups ignoring only def name and locations |59|55|
++| Compile 10 edited files, 15 interleaved runs, median ms |53.98|52.98|
++
++Timing excludes disk reads. The small difference is noisy. Repeat in the uncommitted tree, or substitute the baseline revision for HEAD after merge.
++
++```sh
++python3.11 -IB - <<'PY'
++import statistics, subprocess, time
++from pathlib import Path
++paths = subprocess.check_output(['git','diff','--name-only','HEAD','--','template/.claude/scripts']).decode().splitlines()
++sources = [[(p,subprocess.check_output(['git','show','HEAD:'+p])) for p in paths],[(p,Path(p).read_bytes()) for p in paths]]
++runs = [[],[]]
++for turn in range(15):
++    for i in (turn%2,1-turn%2):
++        start = time.perf_counter_ns()
++        for name, source in sources[i]:
++            compile(source,name,'exec')
++        runs[i].append((time.perf_counter_ns()-start)/1e6)
++print(list(map(statistics.median,runs)))
++PY
++```
++
++## Where to cut
++
++The import graph follows syntactic imports, literal loaders and simple spec_from_file_location paths. Module-level includes conditional imports. Function-local imports add two strongly connected components, the 40-module runtime including install/update and the chat_trace ↔ chat_backfill pair. No module-level cycle was found. Examples include notes → sync → notes and core → passage → core.
++The call graph resolves local functions, imported names, aliases, re-exports and self/cls methods. It finds 28 self-recursive functions and one mutually recursive pair, sync._outside_wish ↔ _parse_frontmatter. Recursion alone is no defect.
++
++| File, runtime prefix omitted | Lines after | Five responsibilities |
++|---|---:|---|
++| yakala |16,482|card storage, URL fetching, media extraction, desktop capture, agent review|
++| scripts/beyin_v3.py |5,324|argparse, state selection, doctor, hook repair, command dispatch|
++| engine beyin_v3.py |4,379|trust rules, Turkish tokenization, SQLite storage, ranking, prompt packing|
++| scripts/beyin_entry.py |3,579|runtime pin, import guard, argument routing, human output, removal confirmation|
++| sync |3,548|frontmatter, source scanning, indexing, tasks, receipts|
++| hook_main |3,063|event decoding, warmups, edit queue, receipt reminders, prompt retrieval|
++
++Of 407 literal argparse flag sites, 248 distinct long spellings, 42 have no exact mention in Markdown across the root, docs, scripts, template, extras or bench, excluding this report. The public CLI gaps are workspace `--kind --description --rules` and jev-audit `--include-scores --no-include-scores --include-topical --no-include-topical`. See `undocumented` and `options` for the full list including internal workers. A mention elsewhere can mask a missing command example.
++
++## Implemented and reviewed
++
++1. Deleted flush.validate_summary (6 lines). Repository search found only the definition. Its sole operation was to discard the preamble flag from normalize_summary, which the writer calls directly.
++2. Joined the two-argument subset of the largest clone, write_file (19 → 12). Devices, hook_main, index, kapi, mutation, releases and scheduled go directly to update.atomic if the regular writer is absent. The lookup remains lazy. Review path-only loading and old updaters accepting exactly two arguments.
++3. Removed the second scope parser in the engine. It retains the public return shape and imports project helpers after the adjacent path is established. Passage, retrieval and project management now share a single path key (3 → 1). Review symlinks, malformed and stale entries, Turkish normalization and blocking a child under an allowed parent. The management-only missing_folders field stays out of retrieval.
++
++## Target and next moves
++
++Use eleven logical packages. Keep flat beyin_v3_*.py filenames for the updater allowlist, the existing CLI entry points and standalone Yakala. Dependencies flow from interfaces into workflows, then policy and storage.
++- **entry** CLI and human formatting, **adapters** hooks and clients, **capture** Yakala, **distribution** installation and updates.
++- **sessions** handoff, chat and reminders, **receipts** evidence and projections, **notes** edits, tasks and Markdown.
++- **search** ranking, passages and packing, **policy** trust, visibility and scopes, **storage** SQLite and sync transactions, **files** atomic I/O and paths.
++
++Each move below must delete more product lines than it adds. Keep each transaction intact.
++1. **S** Share the 20-line folder walk. First move the engine's optional key argument into projects, keep JEV's Turkish policy separate and test the older two-argument projects contract. Expected saving about 18 lines.
++2. **S** Break the chat pair. First move the small shared trace helpers consumed by backfill into a leaf, then delete duplicate parsing. Run the chat trace and backfill modules separately. Expected one fewer SCC.
++3. **M** Share state path rules between the CLI and engine. First compare drive-relative, tilde and vault-local inputs in table tests and remove one identical default_state. Expected 10+ lines.
++4. **M** Retire the remaining 12 keyword-dropping wrappers only after compatibility can be guaranteed. First test the oldest supported updater alongside new callers, then switch one family at a time with v3_file_writes_test.PlacesTest. Expected 24+ lines.
++
++## Rejected and unchecked
++
++Kept pending_restores because the released 3.25.0 and 3.25.1 CLIs call it. Kept _retry_sharing for old modules, _download for publishing, codex_context and claude_context for the documented contract, and last_applied, part_for and alive for tested interfaces. These eight zero-reference candidates illustrate why no automatic deletion is safe.
++An eager dependency from projects to core increased isolated project import from 19.18 to 44.23 ms (nine medians per side). Reversing it kept that path at 18.18 vs 18.03 ms. Standalone updater and Yakala copies remain intentional.
++Static edges omit some callback, computed import, exec and instance dispatch. No full suite, live vault, network, Windows or Linux run, release upgrade or real hook latency measurement.
+diff --git a/bench/v3_architecture.py b/bench/v3_architecture.py
+new file mode 100644
+index 000000000..af758ff9d
+--- /dev/null
++++ b/bench/v3_architecture.py
+@@ -0,0 +1,230 @@
++"""Static inventory. Run from the checkout with python bench/v3_architecture.py > map.json.
++
++No runtime import or execution. Module names are checkout paths. Call targets are
++definitions. No object types are inferred. A missing edge is never proof of dead code.
++Import rows give source, target, line, and phase. Call rows give caller, callee
++and line. Module phase includes conditional imports. Lazy means inside a function.
++"""
++import ast
++from collections import Counter, defaultdict
++import json
++from pathlib import Path
++import re
++
++RUNTIME = 'template/.claude/scripts'
++CLI = 'scripts/beyin_v3.py'
++FLAG = re.compile(r'(?<![\w-])--[a-zA-Z0-9][\w-]*')
++
++
++def cycles(edges):
++    """Nontrivial strongly connected components (Tarjan), in stable order."""
++    graph = defaultdict(set)
++    for source, target in edges:
++        graph[source].add(target)
++    order, low, stack, active, groups = {}, {}, [], set(), []
++
++    def visit(node):
++        order[node] = low[node] = len(order)
++        stack.append(node)
++        active.add(node)
++        for child in sorted(graph[node]):
++            if child not in order:
++                visit(child)
++                low[node] = min(low[node], low[child])
++            elif child in active:
++                low[node] = min(low[node], order[child])
++        if low[node] == order[node]:
++            group = []
++            while node in active:
++                member = stack.pop()
++                active.remove(member)
++                group.append(member)
++            if len(group) > 1 or node in graph[node]:
++                groups.append(sorted(group))
++
++    for node in sorted(graph):
++        if node not in order:
++            visit(node)
++    return sorted(groups)
++
++
++class Inventory(ast.NodeVisitor):
++    def __init__(self, modules):
++        self.modules = modules
++        self.imports, self.sites, self.flags = [], [], []
++        self.defs, self.aliases = {}, defaultdict(dict)
++        self.clones, self.uses = defaultdict(list), Counter()
++        self.filenames, self.parameters, self.sizes = defaultdict(dict), defaultdict(set), {}
++        self.executed = {}
++
++    def scan(self, path, source):
++        self.path, self.scope, self.classes, self.depth = path, [path], [], 0
++        tree = ast.parse(source, filename=path)
++        self.sizes[path] = dict(lines=len(source.splitlines()), bytes=len(source),
++                                statements=sum(isinstance(n, ast.stmt) for n in ast.walk(tree)))
++        self.visit(tree)
++
++    def qualify(self, name):
++        return self.scope[-1] + (':' if len(self.scope) == 1 else '.') + name
++
++    def visit_ClassDef(self, node):
++        self.classes.append(self.qualify(node.name))
++        self.scope.append(self.classes[-1])
++        self.generic_visit(node)
++        self.scope.pop()
++        self.classes.pop()
++
++    def visit_FunctionDef(self, node):
++        name = self.qualify(node.name)
++        self.defs[name] = node.lineno
++        original, node.name = node.name, ''
++        self.clones[ast.dump(node)].append(name)
++        node.name = original
++        for expr in node.decorator_list:
++            self.visit(expr)
++        self.visit(node.args)
++        self.parameters[name].update(arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg))
++        self.scope.append(name)
++        self.depth += 1
++        for stmt in node.body:
++            self.visit(stmt)
++        self.depth -= 1
++        self.scope.pop()
++
++    visit_AsyncFunctionDef = visit_FunctionDef
++
++    def bind(self, node, module, local=None, symbol=None):
++        target = self.modules.get(module)
++        if target:
++            self.imports.append((self.path, target, node.lineno, 'lazy' if self.depth else 'module'))
++            if local:
++                self.aliases[self.scope[-1]][local] = target + (':' + symbol if symbol else '')
++
++    def visit_Import(self, node):
++        for alias in node.names:
++            self.bind(node, alias.name, alias.asname or alias.name)
++
++    def visit_ImportFrom(self, node):
++        for alias in node.names:
++            self.bind(node, node.module, alias.asname or alias.name, alias.name)
++            self.uses[alias.name] += 1
++
++    def visit_Name(self, node):
++        if isinstance(node.ctx, ast.Load):
++            self.uses[node.id] += 1
++
++    def visit_Attribute(self, node):
++        self.uses[node.attr] += 1
++        self.generic_visit(node)
++
++    def visit_Constant(self, node):
++        if isinstance(node.value, str) and node.value.isidentifier():
++            self.uses[node.value] += 1
++
++    def filename(self, expr):
++        """Follow literal paths through the local names used by spec_from_file_location."""
++        if isinstance(expr, ast.Name):
++            for scope in reversed(self.scope):
++                if expr.id in self.filenames[scope]:
++                    return self.filenames[scope][expr.id]
++        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
++            return self.filename(expr.right)
++        if isinstance(expr, ast.IfExp):
++            return self.filename(expr.orelse) or self.filename(expr.body)
++        if isinstance(expr, ast.Call) and getattr(expr.func, 'attr', '') == 'with_name' and expr.args:
++            return self.filename(expr.args[0])
++        if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.endswith('.py'):
++            return Path(expr.value).stem
++
++    def visit_Assign(self, node):
++        for var in node.targets:
++            if isinstance(var, ast.Name):
++                self.filenames[self.scope[-1]][var.id] = self.filename(node.value)
++        self.generic_visit(node)
++
++    def visit_Call(self, node):
++        func = node.func
++        name = getattr(func, 'attr', getattr(func, 'id', None))
++        owner = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else None
++        if name == 'add_argument':
++            for arg in node.args:
++                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and FLAG.fullmatch(arg.value):
++                    self.flags.append((arg.value, self.path, node.lineno))
++        if name in ('__import__', 'import_module', '_load_beside', 'load') and node.args:
++            arg = node.args[0]
++            if isinstance(arg, ast.Constant):
++                self.bind(node, arg.value)
++        if name == 'spec_from_file_location' and len(node.args) >= 2:
++            self.bind(node, self.filename(node.args[1]))
++        # This launcher executes its sibling in its own namespace. Imports of
++        # beyin_v3_hook therefore call functions defined in beyin_v3_hook_main.
++        if (name == 'exec' and self.path == self.modules.get('beyin_v3_hook')
++                and node.args and getattr(node.args[0], 'id', '') == '_code'
++                and 'beyin_v3_hook_main' in self.modules):
++            self.bind(node, 'beyin_v3_hook_main')
++            self.executed[self.path] = self.modules['beyin_v3_hook_main']
++        if isinstance(func, ast.Name) or owner:
++            self.sites.append((tuple(self.scope), self.classes[-1] if self.classes else None, owner, name, node.lineno))
++        self.generic_visit(node)
++
++    def resolve(self, scopes, cls, owner, name):
++        if owner in ('self', 'cls') and cls:
++            return cls + '.' + name
++        for scope in reversed(scopes):
++            if (owner or name) in self.parameters[scope]:
++                return None
++            imported = self.aliases[scope].get(owner or name)
++            if imported:
++                return imported + (('.' if ':' in imported else ':') + name if owner else '')
++            local = scope + ('.' if ':' in scope else ':') + (owner or name)
++            if not owner and local in self.defs:
++                return local
++            if owner and local + '.' + name in self.defs:
++                return local + '.' + name
++
++    def report(self, documented):
++        calls = []
++        for scopes, cls, owner, name, line in self.sites:
++            target = self.resolve(scopes, cls, owner, name)
++            seen = set()
++            while target and target not in self.defs and target not in seen:
++                seen.add(target)
++                module, _, symbol = target.partition(':')
++                target = self.aliases[module].get(symbol)
++                if not target and module in self.executed:
++                    target = self.executed[module] + ':' + symbol
++            if target in self.defs:
++                calls.append((scopes[-1], target, line))
++        imports = sorted(set(self.imports))
++        return dict(
++            modules=self.sizes, definitions=self.defs,
++            imports=imports, calls=sorted(calls),
++            module_cycles=cycles((a, b) for a, b, _, kind in imports if kind == 'module'),
++            import_cycles=cycles((a, b) for a, b, _, _ in imports),
++            call_cycles=cycles((a, b) for a, b, _ in calls),
++            duplicates=sorted((sorted(group) for group in self.clones.values() if len(group) > 1),
++                              key=lambda group: (-len(group), group)),
++            unreferenced=sorted(key for key in self.defs if '.' not in key.split(':')[1]
++                                and not self.uses[key.split(':')[1]]),
++            options=sorted(self.flags), undocumented=sorted({flag for flag, _, _ in self.flags} - documented))
++
++
++def inventory(root):
++    paths = sorted(path for base in ('scripts', RUNTIME) for path in (root / base).rglob('*.py'))
++    # Installed scripts/beyin_v3.py is renamed. Plain "import beyin_v3" selects the engine.
++    modules = {}
++    for path in paths:
++        key = path.relative_to(root).as_posix()
++        modules['beyin_v3_cli' if key == CLI else path.stem] = key
++    graph = Inventory(modules)
++    for path in paths:
++        graph.scan(path.relative_to(root).as_posix(), path.read_bytes())
++    docs = list(root.glob('*.md')) + [p for base in ('docs', 'scripts', 'template', 'extras', 'bench')
++                                      for p in (root / base).rglob('*.md')]
++    documented = {flag for p in docs if p.name != 'RAPOR.md' and not p.is_symlink()
++                  for flag in FLAG.findall(p.read_text(encoding='utf-8-sig'))}
++    return graph.report(documented)
++
++
++if __name__ == '__main__':
++    print(json.dumps(inventory(Path(__file__).resolve().parents[1]), ensure_ascii=True))
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..7a7e58c78 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -1072,21 +1072,8 @@ def rejected_dependents(records):
+ # Opt-in project scope for vaults organized by folder. Without this file an explicit
+ # project matches only a record's own project field, so a vault that never writes that
+ # field has an empty scope for every explicit-project command.
+-PROJECT_SCOPES_FILE = ".beyin-projects.json"
+-
+-
+-def _scope_path(value):
+-    if not isinstance(value, str):
+-        raise ValueError("project scope folder must be a string")
+-    folder = unicodedata.normalize("NFC", value.replace("\\", "/")).strip().strip("/")
+-    parts = folder.split("/")
+-    if not folder or value.strip().startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder) or ".." in parts or "." in parts:
+-        raise ValueError("project scope folder must be vault-relative")
+-    return folder
+-
+-
+-def _scope_key(value):
+-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
++# Keep the original import surface for JEV and callers of the memory API.
++from beyin_v3_projects import PROJECT_SCOPES_FILE, _scope_key, _scope_path, read_project_scopes as _project_scopes
+ 
+ 
+ def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
+@@ -1110,132 +1097,12 @@ def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
+     return True
+ 
+ 
+-def _scope_entry_label(value):
+-    """A bounded, quoted spelling of one configured entry for warnings."""
+-    text = value if isinstance(value, str) else repr(value)
+-    return repr(text[:120] + ("..." if len(text) > 120 else ""))
+-
+-
+-def _skipped_scope_targets(vault_root, value):
+-    """Scope keys of the vault folders a skipped entry may have meant; empty outside the vault.
+-
+-    "" stands for the whole vault. A key only ever blocks records for every project (#419)
+-    and never grants a scope, so a generous guess cannot widen anything.
+-    """
+-    if not isinstance(value, str):
+-        return set()
+-    raw = unicodedata.normalize("NFC", value.replace("\\", "/")).strip()
+-    root = Path(vault_root)
+-    joined = raw if raw.startswith("/") or re.match(r"[A-Za-z]:", raw) else str(root).replace("\\", "/") + "/" + raw
+-    targets = [joined]
+-    # Follow links read-only, such as /var -> /private/var. Only an absolute path of this OS:
+-    # never a network share, nor a drive or root-relative path resolved against the process cwd.
+-    if os.path.isabs(joined) and not joined.startswith("//"):
+-        try:
+-            targets.append(os.path.realpath(joined))
+-        except (OSError, RuntimeError, ValueError):
+-            pass
+-    bases = [root]
+-    try:
+-        bases.append(root.resolve())
+-    except (OSError, RuntimeError, ValueError):
+-        pass
+-    keys = set()
+-    for base in bases:
+-        base = posixpath.normpath(_scope_key(str(base))).rstrip("/")
+-        for target in targets:
+-            target = posixpath.normpath(_scope_key(target))
+-            if target == base:
+-                keys.add("")
+-            elif target.startswith(base + "/"):
+-                keys.add(target[len(base) + 1:])
+-    return keys
+-
+-
+-def _scope_warning(message):
+-    try:
+-        print("Warning: " + message, file=sys.stderr)
+-    except Exception:
+-        pass
+-
+-
+-def _settings_bytes(path):
+-    """A vault settings file read as beyin_v3_preferences.read_settings_bytes reads it: a pipe or
+-    device under the name raises ValueError instead of blocking the hook. A 3.25.1 copy of that
+-    module beside this one (interrupted update, rollback) lacks the reader; the file is then read
+-    as before."""
+-    try:
+-        from beyin_v3_preferences import read_settings_bytes
+-    except ImportError:
+-        return Path(path).read_bytes()
+-    return read_settings_bytes(path)
+-
+-
+-@names_file(PROJECT_SCOPES_FILE)
+ def read_project_scopes(vault_root):
+-    """None when the vault has no scope file: every gate keeps its exact-field behavior.
+-
+-    folders maps a vault-relative folder to a project; a record's own non-empty project
+-    field wins. shared_unscoped lets a project query also see records no folder or field
+-    assigns to any project. Another project's records never enter a project's scope.
+-    Missing folders are skipped with a warning so unrelated projects remain fully functional (#317).
+-    An invalid entry (escaping or absolute path, empty project, a folder assigned twice) is
+-    skipped with a warning instead of failing every explicit project (#419): the folder it
+-    may name is blocked for every project, and shared_unscoped stays off until it is fixed.
+-    A malformed file still fails closed.
+-    """
+-    path = Path(vault_root) / PROJECT_SCOPES_FILE
+-    if path.is_symlink():
+-        raise ValueError("project scopes must be a regular vault-local file")
+-    if not path.exists():
+-        return None
+-    try:
+-        # Match the project-scope helper and doctor, including UTF-8 BOM files.
+-        data = load_json(_settings_bytes(path).decode("utf-8-sig"))
+-    except (ValueError, OSError) as exc:
+-        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
+-    if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
+-        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
+-    folders = data.get("folders", {})
+-    shared = data.get("shared_unscoped", False)
+-    if not isinstance(folders, dict) or not isinstance(shared, bool):
+-        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
+-    mapped = {}
+-    blocked = set()
+-    skipped = 0
+-    for raw, project in folders.items():
+-        try:
+-            folder = _scope_path(raw)
+-        except ValueError as exc:
+-            skipped += 1
+-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: {exc}")
+-            blocked.update(_skipped_scope_targets(vault_root, raw))
+-            continue
+-        key = _scope_key(folder)
+-        if not isinstance(project, str) or not project.strip():
+-            skipped += 1
+-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
+-                           "project scope names must be non-empty strings")
+-            blocked.add(key)
+-            continue
+-        if not _scope_folder_exists(vault_root, folder):
+-            print(f"Warning: project scope folder not found in the vault: {folder}", file=sys.stderr)
+-            # Keep the boundary for stale indexed rows used by explicit --no-sync.
+-            # Dropping it would expose the other project's notes as shared_unscoped.
+-        if mapped.get(key, project) != project:
+-            skipped += 1
+-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
+-                           "project scope folder is assigned twice")
+-            blocked.add(key)
+-        mapped[key] = project
+-    for key in blocked:
+-        mapped.pop(key, None)
+-    if skipped and shared:
+-        _scope_warning(f"shared_unscoped stays off until the skipped {PROJECT_SCOPES_FILE} entries are fixed")
+-    # Longest folder first, so a nested folder can belong to a different project.
+-    return {"folders": sorted(mapped.items(), key=lambda item: -len(item[0])),
+-            "shared_unscoped": shared and not skipped,
+-            "blocked": sorted(blocked, key=len, reverse=True)}
++    """The retrieval API omits the management reader's missing-folder diagnostics."""
++    scopes = _project_scopes(vault_root)
++    if scopes is not None:
++        scopes.pop("missing_folders", None)
++    return scopes
+ 
+ 
+ # record_scope result for a folder named only by a skipped scope entry: equal to no project
+diff --git a/template/.claude/scripts/beyin_v3_devices.py b/template/.claude/scripts/beyin_v3_devices.py
+index d13f4842b..69450b2e5 100644
+--- a/template/.claude/scripts/beyin_v3_devices.py
++++ b/template/.claude/scripts/beyin_v3_devices.py
+@@ -40,9 +40,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+     def remove_file(path):
+         Path(path).unlink(missing_ok=True)
+ 
+-    def write_file(path, data, **_):
+-        from beyin_v3_update import atomic
+-        atomic(path, data)
++    write_file = None
+ 
+ SETTINGS_FILE = 'devices.json'
+ LAST_SYNC_FILE = 'devices-sync-last.json'
+@@ -87,7 +85,8 @@ class _BusyLockError(OSError):
+ def _atomic(path, text):
+     path = Path(path)
+     path.parent.mkdir(parents=True, exist_ok=True)
+-    write_file(path, text.encode('utf-8'))
++    write = write_file or __import__('beyin_v3_update').atomic
++    write(path, text.encode('utf-8'))
+ 
+ 
+ @contextmanager
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..b7dd9a3b8 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -22,9 +22,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+     def remove_file(path):
+         Path(path).unlink(missing_ok=True)
+ 
+-    def write_file(path, data, **_):
+-        from beyin_v3_update import atomic
+-        atomic(path, data)
++    write_file = None
+ try:
+     from beyin_v3_patterns import later as _pattern  # compiled on first use
+ except ImportError:  # this file alone, or an update that is not finished
+@@ -243,7 +241,8 @@ def is_synthetic_prompt(payload):
+ 
+ def atomic(path, data):
+     path.parent.mkdir(parents=True, exist_ok=True)
+-    write_file(path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
++    write = write_file or __import__('beyin_v3_update').atomic
++    write(path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+ 
+ 
+ def permission_refused(exc):
+diff --git a/template/.claude/scripts/beyin_v3_index.py b/template/.claude/scripts/beyin_v3_index.py
+index 90cb6b7e1..ca9d1f33b 100644
+--- a/template/.claude/scripts/beyin_v3_index.py
++++ b/template/.claude/scripts/beyin_v3_index.py
+@@ -22,9 +22,7 @@ import unicodedata
+ try:
+     from beyin_v3_files import write_file
+ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+-    def write_file(path, data, **_):
+-        from beyin_v3_update import atomic
+-        atomic(path, data)
++    write_file = None
+ from beyin_v3_companion import DEFAULT_DIRECTORY, directory as companion_directory
+ 
+ CONFIG_NAME = 'index.json'
+@@ -419,7 +417,8 @@ def plan(state, vault, add=(), remove=(), root_add=(), root_remove=()):
+ def _write_json(state, filename, document):
+     state = Path(state)
+     state.mkdir(parents=True, exist_ok=True)
+-    write_file(state / filename, (json.dumps(document, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
++    write = write_file or __import__('beyin_v3_update').atomic
++    write(state / filename, (json.dumps(document, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+ 
+ 
+ def save(state, vault, add=(), remove=(), root_add=(), root_remove=()):
+diff --git a/template/.claude/scripts/beyin_v3_kapi.py b/template/.claude/scripts/beyin_v3_kapi.py
+index 798d377af..a19efb8ec 100644
+--- a/template/.claude/scripts/beyin_v3_kapi.py
++++ b/template/.claude/scripts/beyin_v3_kapi.py
+@@ -31,9 +31,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+     def remove_file(path, **_):
+         Path(path).unlink(missing_ok=True)
+ 
+-    def write_file(path, data, **_):
+-        from beyin_v3_update import atomic
+-        atomic(path, data)
++    write_file = None
+ 
+     def explain(_exc):
+         return {}
+@@ -320,7 +318,8 @@ def _atomic_write(path, value):
+ def _write_bytes(path, data):
+     path = Path(path)
+     path.parent.mkdir(parents=True, exist_ok=True)
+-    write_file(path, data)
++    write = write_file or __import__('beyin_v3_update').atomic
++    write(path, data)
+ 
+ 
+ class _Lock:
+diff --git a/template/.claude/scripts/beyin_v3_mutation.py b/template/.claude/scripts/beyin_v3_mutation.py
+index 1efe4adc1..012d92c77 100644
+--- a/template/.claude/scripts/beyin_v3_mutation.py
++++ b/template/.claude/scripts/beyin_v3_mutation.py
+@@ -39,9 +39,7 @@ try:
+ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+     from contextlib import nullcontext as about
+ 
+-    def write_file(path, data, **_):
+-        from beyin_v3_update import atomic
+-        atomic(path, data)
++    write_file = None
+ 
+     def names_file(_name):
+         return lambda read: read
+@@ -457,7 +455,8 @@ def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
+     state_dir.mkdir(parents=True, exist_ok=True)
+     queue_file = _queue_path(state_dir)
+ 
+-    write_file(queue_file, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
++    write = write_file or __import__('beyin_v3_update').atomic
++    write(queue_file, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
+ 
+ 
+ def _ack(state_dir, mutation):
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..e6ff00c04 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -36,7 +36,7 @@ import unicodedata
+ from beyin_v3 import (
+     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
+     _name_candidates, _name_match_score, _query_compounds, _query_roots, _short_root, _status_allowed,
+-    _strict_terms, _tokens, pack_context, pack_widened,
++    _scope_key as _path_key, _strict_terms, _tokens, pack_context, pack_widened,
+ )
+ import beyin_v3_passage_store as index_store
+ 
+@@ -488,10 +488,6 @@ def _heading(bare):
+     return len(match.group(1)), title.strip()
+ 
+ 
+-def _path_key(value):
+-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
+-
+-
+ def _matches_keep(path_key, prefixes):
+     """Match a normalized source against whole configured path components."""
+     for value in prefixes:
+diff --git a/template/.claude/scripts/beyin_v3_releases.py b/template/.claude/scripts/beyin_v3_releases.py
+index 946c405e5..98a5f54b5 100644
+--- a/template/.claude/scripts/beyin_v3_releases.py
++++ b/template/.claude/scripts/beyin_v3_releases.py
+@@ -43,9 +43,7 @@ try:
+ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+     from contextlib import nullcontext as about
+ 
+-    def write_file(path, data, **_):
+-        from beyin_v3_update import atomic
+-        atomic(path, data)
++    write_file = None
+ 
+     def names_file(_name):
+         return lambda read: read
+@@ -231,7 +229,8 @@ def atomic_json(path, value):
+     path = Path(path)
+     if path.is_symlink(): raise ReleaseError('unsafe_state_file')
+     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+-    write_file(path, json.dumps(value, ensure_ascii=True).encode('utf-8'))
++    write = write_file or __import__('beyin_v3_update').atomic
++    write(path, json.dumps(value, ensure_ascii=True).encode('utf-8'))
+ 
+ 
+ def preferences(state, enabled=None):
+diff --git a/template/.claude/scripts/beyin_v3_scheduled.py b/template/.claude/scripts/beyin_v3_scheduled.py
+index 430eb5952..eee6d7b7b 100644
+--- a/template/.claude/scripts/beyin_v3_scheduled.py
++++ b/template/.claude/scripts/beyin_v3_scheduled.py
+@@ -43,9 +43,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+     def remove_file(path):
+         Path(path).unlink(missing_ok=True)
+ 
+-    def write_file(path, data, **_):
+-        from beyin_v3_update import atomic
+-        atomic(path, data)
++    write_file = None
+ 
+ RECORD_FILE = 'scheduled-check.json'
+ LOCK_FILE = 'scheduled-check.lock'
+@@ -96,7 +94,8 @@ def _write(path, value):
+     path = Path(path)
+     if path.is_symlink():
+         raise OSError(path.name + ' must be a regular file')
+-    write_file(path, (json.dumps(value, ensure_ascii=True, indent=2) + '\n').encode('utf-8'))
++    write = write_file or __import__('beyin_v3_update').atomic
++    write(path, (json.dumps(value, ensure_ascii=True, indent=2) + '\n').encode('utf-8'))
+ 
+ 
+ def _lock(handle):
+diff --git a/template/.claude/scripts/flush.py b/template/.claude/scripts/flush.py
+index a29e51a48..294882779 100755
+--- a/template/.claude/scripts/flush.py
++++ b/template/.claude/scripts/flush.py
+@@ -315,12 +315,6 @@ def normalize_summary(summary: str) -> tuple[str | None, bool]:
+     return stripped[first_match.start() :].strip(), bool(preamble)
+ 
+ 
+-def validate_summary(summary: str) -> bool:
+-    """Accept a recoverable preamble plus exactly five ordered v2 headings."""
+-    normalized, _preamble_removed = normalize_summary(summary)
+-    return normalized is not None
+-
+-
+ def _load_json_object(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+     if not path.exists():
+         return default
+diff --git a/tests/v3_architecture_test.py b/tests/v3_architecture_test.py
+new file mode 100644
+index 000000000..c0ced4ecd
+--- /dev/null
++++ b/tests/v3_architecture_test.py
+@@ -0,0 +1,114 @@
++"""The map must work without importing the code it describes."""
++import contextlib
++import io
++import json
++from pathlib import Path
++import runpy
++import sys
++import tempfile
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'bench'))
++import v3_architecture as architecture
++sys.path.pop(0)
++SCRIPTS = ROOT / architecture.RUNTIME
++
++
++class ArchitectureTest(unittest.TestCase):
++    def test_edges_scopes_cycles_and_exact_flags(self):
++        with tempfile.TemporaryDirectory() as folder:
++            root = Path(folder)
++            runtime = root / architecture.RUNTIME
++            runtime.mkdir(parents=True)
++            (root / 'scripts').mkdir()
++            (root / 'README.md').write_text('Try `--foo-bar`.', encoding='utf-8')
++            (root / architecture.CLI).write_text(
++                'import beyin_v3 as core\ncore.read()\np.add_argument("--foo", "--foo-bar")\n')
++            (runtime / 'beyin_v3.py').write_text(
++                'raise RuntimeError("never execute")\nfrom other import helper as h\n'
++                'def read(): return h()\nclass Store:\n    def get(self): return self.inner()\n'
++                '    def inner(self): return 42\n')
++            (runtime / 'other.py').write_text(
++                'def helper():\n    import beyin_v3 as m\n    return m.read()\ndef copy(): return 42\n')
++            (root / 'scripts/entry.py').write_text(
++                'from beyin_v3 import h as exported\nexported()\n'
++                'def load():\n    path = folder / "beyin_v3_cli.py"\n'
++                '    return util.spec_from_file_location("cli", path)\n'
++                'def shadow(exported): return exported()\n'
++                'def another(): return 42\n')
++            report = architecture.inventory(root)
++        core = architecture.RUNTIME + '/beyin_v3.py'
++        other = architecture.RUNTIME + '/other.py'
++        self.assertIn((architecture.CLI, core + ':read', 2), report['calls'])
++        self.assertIn((core + ':Store.get', core + ':Store.inner', 5), report['calls'])
++        self.assertEqual(report['module_cycles'], [])
++        self.assertEqual(report['import_cycles'], [[core, other]])
++        self.assertEqual(report['call_cycles'], [[core + ':read', other + ':helper']])
++        self.assertEqual(report['undocumented'], ['--foo'])
++        self.assertEqual(report['duplicates'], [['scripts/entry.py:another', other + ':copy']])
++        self.assertIn(('scripts/entry.py', architecture.CLI, 5, 'lazy'), report['imports'])
++        self.assertEqual([c for c in report['calls'] if c[0].startswith('scripts/entry.py')],
++                         [('scripts/entry.py', other + ':helper', 2)])
++
++    def test_flush_has_no_uncalled_summary_wrapper(self):
++        graph = architecture.Inventory({'flush': 'flush.py'})
++        graph.scan('flush.py', (SCRIPTS / 'flush.py').read_bytes())
++        report = graph.report(set())
++        self.assertIn('flush.py:normalize_summary', {dst for _, dst, _ in report['calls']})
++        self.assertEqual([name for name in report['unreferenced'] if name.endswith('_summary')], [])
++
++    def test_two_argument_writers_share_the_old_updater_when_files_is_missing(self):
++        sys.path.insert(0, str(SCRIPTS))
++        self.addCleanup(sys.path.pop, 0)
++        cases = {
++            'devices': ('_atomic', ('text',)), 'hook_main': ('atomic', ({},)),
++            'index': ('_write_json', ('index.json', {})), 'kapi': ('_write_bytes', (b'{}',)),
++            'mutation': ('_save_all_mutations', ([{}],)), 'releases': ('atomic_json', ({},)),
++            'scheduled': ('_write', ({},)),
++        }
++        writes = []
++
++        def atomic(path, data):
++            writes.append((path, data))
++
++        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, beyin_v3_files=None, beyin_v3_update=None):
++            for name, (fn, args) in cases.items():
++                with self.subTest(name):
++                    # Loading even before the updater is reachable must still work.
++                    module = runpy.run_path(str(SCRIPTS / ('beyin_v3_' + name + '.py')))
++                    self.assertIsNone(module.get('write_file'))
++                    writes.clear()
++                    with patch.dict(sys.modules, beyin_v3_update=SimpleNamespace(atomic=atomic)):
++                        module[fn](Path(temp) / name, *args)
++                    self.assertEqual(len(writes), 1)
++                    self.assertIsInstance(writes[0][1], bytes)
++
++    def test_one_scope_policy_for_passages_project_management_and_retrieval(self):
++        sys.path.insert(0, str(SCRIPTS))
++        self.addCleanup(sys.path.pop, 0)
++        import beyin_v3 as core
++        import beyin_v3_projects as projects
++        import beyin_v3_passage as passages
++        for name in ('_scope_key', '_scope_path'):
++            self.assertIs(getattr(projects, name), getattr(core, name))
++        self.assertIs(passages._path_key, core._scope_key)
++        self.assertIs(core._project_scopes, projects.read_project_scopes)
++        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()):
++            vault = Path(folder)
++            (vault / 'Ağaç').mkdir()
++            config = {'folders': {'Ağaç': 'one', 'Ag\u0306aç/./Özel': 'two'}, 'shared_unscoped': True}
++            (vault / projects.PROJECT_SCOPES_FILE).write_text(json.dumps(config), encoding='utf-8')
++            self.assertNotIn("missing_folders", core.read_project_scopes(vault))
++            self.assertIn("missing_folders", projects.read_project_scopes(vault))
++            for reader in (core.read_project_scopes, projects.read_project_scopes):
++                scopes = reader(vault)
++                self.assertFalse(scopes['shared_unscoped'])
++                self.assertIs(core.record_scope({'source': 'Ağaç/Özel/not.md'}, scopes), core.BLOCKED_SCOPE)
++                self.assertEqual(core.record_scope({'source': 'Ağaç/not.md'}, scopes), 'one')
++
++
++if __name__ == '__main__':
++    unittest.main()

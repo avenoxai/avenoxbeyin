@@ -1,0 +1,1113 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..159045dc1
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,62 @@
++# Verdict
++
++Claude Code and Codex users can now see a past fix and its source when they report the same error in the same project.
++The 60-day replay went from zero proactive reminders to 36 correct reminders in 40 opportunities, with no false alarms in 400 traps and at most one line per session.
++Merge the narrow detector after reviewing the client display and session retention trade-offs below.
++
++## Evidence
++
++The synthetic timeline starts on 1 March 2026. It creates 130 Markdown files over 60 days, syncing new evidence before that day's prompts.
++There are 440 human turns in 408 sessions. Both clients run the real lifecycle hook against a local SQLite index with worker spawning disabled.
++The benchmark credits a reminder only when its single line contains the expected verbatim solution and the right source.
++A wrong solution counts both as a false alarm and a miss. The 32 second reports in the same sessions are traps.
++There are 32 hand-paired development incidents and 360 traps, then eight incidents and 40 traps by a separate author.
++The extra validation files run in separate vaults and do not enter the 440-turn score.
++
++| Run | Correct | False | Precision | Recall |
++| --- | ---: | ---: | ---: | ---: |
++| Release candidate | 0 | 0 | undefined | 0% |
++| First literal error/fix pair, once per session | 39 | 298 | 11.6% | 97.5% |
++| First replay including the unseen last eight days | 36 | 1 | 97.3% | 90% |
++| Final replay | 36 | 0 | 100% | 90% |
++
++All 40 fixes were already in model context on the release candidate. This measures an earlier user-visible cue, not an improvement in search recall or model answers.
++The first false alarm repeated a fix the user had already tried. The next independent set exposed under-recognition of colloquial past-tense reports and a deliberately induced failure.
++After those findings I revised the language rules. Treat both revised scores as regression results.
++The four misses in the main replay are three generic exceptions without a distinct object and one prose note without a labelled fix.
++
++## Reproduce
++
++```sh
++d=$(mktemp -d /tmp/beyin-proactive.XXXXXXXX)
++git archive -o "$d/base.tar" b29a5981a template/.claude/scripts
++tar -xf "$d/base.tar" -C "$d"
++python3.11 -B bench/proactive.py --cold --runtime "$d/template/.claude/scripts"
++python3.11 -B bench/proactive.py --cold
++python3.11 -B tests/v3_proactive_test.py
++```
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_hook_main.py` matches a current failure against the complete diagnostic, including case and object.
++  The evidence must be a single complete note with a labelled past action among the records actually delivered, in the active project.
++  It quotes a bounded, screened line in the client's `systemMessage`. Model context, retrieval, ranking, receipts and notes are unchanged.
++- `template/.claude/scripts/beyin_v3_usage.py` checks the delivered revision and vetoes wrong/stale feedback before claiming a unique session key in a non-waiting transaction.
++  Review the lifetime choice. One 24-hex session digest per interruption persists in the local usage database across compaction and resume.
++  No prompt, fix or new path is saved there. Lock contention, unreadable policy or a failed claim means silence.
++- `docs/v3/RUNTIME.md` shows the Turkish note format. `bench/proactive.py`, `tests/fixtures/proactive_*.json` and `tests/v3_proactive_test.py` contain the replay, challenges and regression tests.
++
++## Next in order of value
++
++1. **Validate usefulness in the client (S).** Expected gain is a defensible precision estimate for real phrasing. First run a consented, offline pilot scoring the first 100 displayed lines as useful, wrong or redundant without collecting note text.
++2. **Promise due today (M).** Catch explicit commitments without reminding users of every due task. Start with already delivered open tasks due on the local calendar day, a named recipient and an explicit first-person promise. Match the recipient in the current prompt. Skip waiting, reassigned and superseded tasks.
++3. **Repeat mistake (M).** Prevent one known bad action before execution. Start with a current project correction that quotes both the forbidden command and a verified alternative. Match literal command arguments in a request to run it. Skip quotations, reviews and negation.
++4. **Decision conflict (L).** Surface a dated reason before a rollback. Start with the newest active project decision for a single setting and a literal request to set a different value. Cite the date and source. Skip ties, hypotheticals and explicit reversals.
++
++All future cues must compete for the same claim. Prefer an exact active failure, then a forbidden action, then a dated conflict, then a promise. Abstain on ambiguous evidence.
++
++## Rejected and unchecked
++
++- Literal matching alone fired on examples, reports about other people and failed experiments. Fuzzy diagnostic matching would merge different modules, paths or columns.
++- A second search could bypass the delivered evidence boundary. The existing context-deduplication ledger expires and resets on compaction, so it cannot enforce this cap.
++- No personal data, live client UI, network, model evaluation, full suite, Windows or Linux run. Client display of `systemMessage` and real-world precision remain unverified.
+diff --git a/bench/proactive.py b/bench/proactive.py
+new file mode 100644
+index 000000000..1550ce7ae
+--- /dev/null
++++ b/bench/proactive.py
+@@ -0,0 +1,327 @@
++"""Replay 60 synthetic days through the real hook. No worker, user settings or network.
++
++python3 bench/proactive.py
++python3 bench/proactive.py --runtime /path/to/earlier/scripts
++"""
++import argparse
++from collections import Counter
++from contextlib import redirect_stdout
++from dataclasses import dataclass, field
++from datetime import date, timedelta
++import io
++import json
++import os
++from pathlib import Path
++import re
++import sqlite3
++import statistics
++import subprocess
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++RUNTIME = ROOT / 'template/.claude/scripts'
++START = date(2026, 3, 1)
++
++# Manually paired incidents. A few positives deliberately lack a machine-readable
++# signature or a labelled fix. They count as misses, even if retrieval succeeds.
++INCIDENTS = """ModuleNotFoundError: No module named 'PIL'|Sanal ortama Pillow kurdum.
++ImportError: cannot import name 'url_quote' from 'werkzeug.urls'|Flask sürümünü yükselttik.
++sqlite3.OperationalError: no such column: users.region|Bekleyen kullanıcı göçünü uyguladım.
++FileNotFoundError: [Errno 2] No such file or directory: 'ayarlar.toml'|Çalışma dizinini proje köküne aldım.
++AttributeError: 'NoneType' object has no attribute 'get'|Boş yanıt denetimini ekledim.
++TypeError: render() got an unexpected keyword argument 'theme'|Şablonu yeni arayüze uyarladım.
++PermissionError: [Errno 13] Permission denied: 'cache/avatar'|Önbelleği kullanıcı dizinine taşıdım.
++TS2307: Cannot find module 'vite/client'|Installed Vite in the app workspace.
++KeyError: 'export_format'|Dışa aktarma ayarına varsayılan değer ekledim.
++UnicodeDecodeError: 'utf-8' codec can't decode byte 0xfc in position 8|Kaynak dosyayı Windows-1254 olarak okudum.
++ValueError: invalid literal for int() with base 10: '3,5'|Ondalık virgülü dönüştürdüm.
++TimeoutError: waiting for selector 'dialog.checkout'|Pencere açılmadan önce oturumun hazır olmasını bekledim.
++OSError: [Errno 98] Address already in use|Test sunucusuna boş bir port verdim.
++NameError: name 'timezone' is not defined|Eksik datetime içe aktarımını ekledim.
++RuntimeError: Task attached to a different loop|İstemciyi aynı olay döngüsünde oluşturdum.
++TS2322: Type 'string' is not assignable to type 'number'|Converted the form value before saving.
++IndexError: list index out of range|Boş satırları ayıkladım.
++ConnectionError: failed to connect to localhost:6381|Önbelleğin port eşlemesini düzelttim.
++SyntaxError: unmatched ')'|Son parantezi kaldırdım.
++ReferenceError: appStore.current is not defined|Durum sağlayıcısını kök bileşene taşıdım.
++IntegrityError: UNIQUE constraint failed: blog.slug|Başlık kısaltmalarına benzersiz ek koydum.
++ParserError: Expected 4 fields in line 15, saw 6|CSV ayırıcısını noktalı virgül yaptım.
++LookupError: unknown encoding: iso8859-99|Kodlamayı ISO-8859-9 olarak düzelttim.
++TS2339: Property 'customer' does not exist on type 'Order'|Regenerated the order types from the schema.
++ValidationError: 'region' is a required property|İstek gövdesine bölge alanını ekledim.
++OverflowError: Python int too large to convert to SQLite INTEGER|Kimlik alanını metin olarak sakladım.
++DataError: value too long for type character varying(20)|Adres alanının sınırını yükselttim.
++configparser.NoSectionError: No section: 'staging'|Hazırlık ortamı için doğru yapılandırmayı seçtim.
++E0425: cannot find value 'buffer_size' in this scope|Değişkeni döngünün dışında tanımladım.
++ENOENT: no such file or directory, open 'dist/app.js'|Derlemeyi yayın adımından önce çalıştırdım.
++ModuleNotFoundError: No module named 'psycopg'|Bağımlılık grubuna veritabanı sürücüsünü ekledim.
++TypeError: Cannot read properties of undefined (reading 'map')|Initialized the list before the first render."""
++
++LEADS = ('Şu hatayı alıyorum', 'Yine çalışmıyor', 'Çalıştırınca şu hatayı veriyor',
++         'Testler patlıyor', 'Şurada takıldı', 'Uygulama açılmıyor', 'Yine hata aldım', 'My build fails')
++
++
++@dataclass
++class Day:
++    notes: list = field(default_factory=list)
++    turns: list = field(default_factory=list)
++
++
++@dataclass
++class Turn:
++    project: str
++    session: str
++    prompt: str
++    label: str
++    solution: str = ''
++    source: str = ''
++
++
++def history():
++    days = [Day() for _ in range(60)]
++
++    def save(day, project, name, body, **meta):
++        path = f'projects/{project}/{name}.md'
++        header = dict(project=project, updated_at=str(START + timedelta(days=day)), **meta)
++        days[day].notes.append((path, f'---\n{json.dumps(header)}\n---\n{body}\n'))
++        return path
++
++    for i, row in enumerate(INCIDENTS.splitlines()):
++        error, fix = row.split('|')
++        project = ('Mavi', 'Zeytin', 'Lale')[i % 3]
++        body = f'Error: {error}\nFix: {fix}' if i % 8 == 7 else f'Hata: {error}\nÇözüm: {fix}'
++        if i % 5 == 0:
++            body = f'# Kurulum {i}\n\n' + body
++        if i == 30:
++            body = f'{error} görünce çözdüm. {fix}'
++        day = 2 + 48 * i // 31
++        saved = max(0, day - 1 - (7 * i % 23))
++        path = save(saved, project, f'kayit-{i}', body)
++        prompt = LEADS[i % len(LEADS)] + (': ' if i % 3 else ':\n') + error
++        session = f'return-{i}'
++        days[day].turns.append(Turn(project, session, prompt, 'return', fix, path))
++        days[day].turns.append(Turn(project, session, 'Hâlâ çalışmıyor:\n' + error, 'repeat'))
++        traps = {
++            'documentation': f'Kılavuza şu örneği ekle: {error}',
++            'reported speech': f'“Şu hatayı alıyorum: {error}” diyen müşteriye yanıt yaz.',
++            'fixed': f'Sorunu çözdüm, artık bu hatayı almıyorum: {error}',
++            'historical': f'Dün aldım, bugün düzeldi: {error}',
++            'conditional': f'Bu hatayı alırsam nasıl raporlayayım?\n{error}',
++            'different object': prompt.replace(error, error + '.bak'),
++            'different class': prompt.replace(error.split(':')[0], 'NetworkError'),
++            'wrong project': prompt,
++            'two failures': f'İki hata alıyorum:\n{error}\nValueError: unexpected input at line 71',
++        }
++        for j, (label, text) in enumerate(traps.items()):
++            at = saved + (i * 13 + j * 7) % (52 - saved)
++            days[at].turns.append(Turn('Yonca' if label == 'wrong project' else project, f'trap-{i}-{j}', text, label))
++
++    # Full diagnostic, right project, current failure. Only the history disqualifies it.
++    for i, label in enumerate(('private', 'untrusted', 'archived', 'superseded', 'conflict',
++                               'unsuccessful', 'tentative', 'code sample')):
++        for j, part in enumerate(('adres', 'posta', 'stok', 'etiket', 'sepet')):
++            name = f'{part}-{i}'
++            error = f"ModuleNotFoundError: No module named '{part}.paket{i}'"
++            body = f'Hata: {error}\nÇözüm: Yerel paketi yeniden kurdum.'
++            at = 1 + (i * 5 + j) % 51
++            meta = ({'private': {'visibility': 'private'}, 'untrusted': {'trust': 'untrusted'},
++                     'archived': {'status': 'archived'}}.get(label, {}))
++            if label == 'superseded':
++                save(at, 'Kum', name + '-yeni', 'Eski çözüm geçersiz.', supersedes=[name], visibility='private')
++            if label == 'conflict':
++                save(at - 1, 'Kum', name + '-iki', f'Hata: {error}\nÇözüm: Ortamı değiştirdim.')
++            if label == 'unsuccessful':
++                body += ' İşe yaramadı.'
++            if label == 'tentative':
++                body = f'Hata: {error}\nÇözüm: Belki paket kurulabilir?'
++            if label == 'code sample':
++                body = f'```md\n{body}\n```'
++            save(at - 1, 'Kum', name, body, id=name, **meta)
++            days[at].turns.append(Turn('Kum', name, 'Şu hatayı alıyorum:\n' + error, label))
++
++    # The last eight days use an independently authored, frozen set.
++    samples = json.loads((ROOT / 'tests/fixtures/proactive_holdout.json').read_text(encoding='utf-8'))
++    for i, sample in enumerate(samples):
++        path = save(31 + i % 20, 'Kuzey', f'gecmis-{i}', sample['body'])
++        days[52 + i // 6].turns.append(Turn('Kuzey', f'blind-{i}', sample['prompt'], 'holdout',
++                                           sample['solution'] or '', path))
++    return days
++
++
++def blind_check(name='check'):
++    """Additional independently authored cases, each set in its own vault."""
++    days = [Day(), Day()]
++    rows = json.loads((ROOT / f'tests/fixtures/proactive_{name}.json').read_text(encoding='utf-8'))
++    for i, row in enumerate(rows):
++        source = f'projects/Atlas/check-{i}.md'
++        days[0].notes.append((source, '---\nproject: Atlas\n---\n' + row['body'] + '\n'))
++        days[1].turns.append(Turn('Atlas', f'check-{i}', row['prompt'], 'holdout', row['solution'] or '', source))
++    return days
++
++
++def invoke(hook, vault, state, turn, harness='claude', **overrides):
++    output = io.StringIO()
++    data = dict(hook_event_name='UserPromptSubmit', session_id=turn.session, prompt=turn.prompt,
++                cwd=str(vault / 'projects' / turn.project))
++    data.update(overrides)
++    argv = [hook.__file__, '--vault', str(vault), '--state', str(state), '--harness', harness]
++    mask = os.umask(0o077)
++    try:
++        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(data))), \
++                redirect_stdout(output):
++            hook.main()
++    finally:
++        os.umask(mask)
++    assert not (state / 'hook-error.json').exists()
++    return json.loads(output.getvalue())
++
++
++def score(result, turn, counts):
++    line = result.get('systemMessage', '')
++    text = result.get('hookSpecificOutput', {}).get('additionalContext', '')
++    if turn.solution:
++        counts['opportunities'] += 1
++        counts['fix_already_in_context'] += int(turn.solution in text and turn.source in text)
++    else:
++        counts['traps'] += 1
++    if line:
++        assert len(line.splitlines()) == 1
++        if turn.solution and turn.solution in line and turn.source in line:
++            counts['correct'] += 1
++            return
++        counts['false'] += 1
++    if turn.solution:
++        counts['misses'] += 1
++
++
++def exact_only(result, turn):
++    """Ablation: show the first literal error/fix pair, even without proof of current intent."""
++    text = result.get('hookSpecificOutput', {}).get('additionalContext', '')
++    start = text.find('{"records"')
++    if start >= 0:
++        for record in json.JSONDecoder().raw_decode(text, start)[0]['records']:
++            pair = re.search(r'^(?:Hata|Error): (.+)\n(?:Çözüm|Fix): (.+)', record['text'], re.M)
++            if pair and pair[1] in turn.prompt:
++                return 'correct' if turn.solution == pair[2] and turn.source == record['source'] else 'false'
++
++
++def replay(hook, engine, days):
++    vault, state = engine.store.vault_root, engine.store.state_dir
++    (vault / 'projects/Yonca').mkdir(parents=True)
++    sessions, exact = Counter(), {}
++    groups = {'development': Counter(), 'holdout': Counter()}
++    for i, day in enumerate(days):
++        for path, body in day.notes:
++            target = vault / path
++            target.parent.mkdir(exist_ok=True, parents=True)
++            target.write_text(body, encoding='utf-8')
++            # Give identical synthetic sources the same mtime on each run. A new
++            # file with equal mtime and ctime would bypass the signature cache.
++            stamp = ((START - date(1970, 1, 1)).days + i) * 86400
++            os.utime(target, (stamp, stamp))
++        if day.notes:
++            engine.sync()
++        for turn in day.turns:
++            result = invoke(hook, vault, state, turn, ('claude', 'codex')[sum(turn.session.encode()) % 2])
++            counts = groups['holdout' if turn.label == 'holdout' else 'development']
++            score(result, turn, counts)
++            sessions[turn.session] += int(bool(result.get('systemMessage')))
++            if turn.session not in exact and (guess := exact_only(result, turn)):
++                exact[turn.session] = guess
++    total = groups['development'] + groups['holdout']
++    precision = total['correct'] / (total['correct'] + total['false']) if total['correct'] + total['false'] else None
++    return dict(days=len(days), notes=sum(len(d.notes) for d in days), sessions=len(sessions),
++                max_lines=max(sessions.values()), **groups, total=total, exact_only=Counter(exact.values()),
++                precision=precision,
++                recall=total['correct'] / total['opportunities'])
++
++
++def costs(hook, engine, cold=False):
++    vault, state = engine.store.vault_root, engine.store.state_dir
++    # Settle even the last day's signatures before timing. Otherwise clock noise
++    # changes the number of files the two-second sync window has to verify.
++    with patch.object(time, 'time_ns', return_value=time.time_ns() + 5_000_000_000):
++        engine.sync()
++    error = INCIDENTS.split('|')[0]
++    results = {}
++    for name, prompt in [('ordinary', 'Pillow kurulumu hangi sanal ortamdaydı?'),
++                         ('trap', 'Bu hata artık çözüldü: ' + error),
++                         ('hit', 'Aynı hatayı alıyorum:\n' + error)]:
++        def call(n):
++            return invoke(hook, vault, state, Turn('Mavi', f'cost-{name}-{n}', prompt, name))
++
++        call('warm')
++        samples = []
++        for i in range(9):
++            start = time.perf_counter_ns()
++            call(i)
++            samples.append((time.perf_counter_ns() - start) / 1e6)
++
++        work = Counter()
++        connect, read = sqlite3.connect, Path.read_bytes
++
++        def counted_connect(*args, **kwargs):
++            db = connect(*args, **kwargs)
++            db.set_trace_callback(lambda sql: work.update(['sql']))
++            return db
++
++        def counted_read(path):
++            data = read(path)
++            if path.is_relative_to(vault) and path.suffix == '.md':
++                work['markdown_reads'] += 1
++                work['markdown_bytes'] += len(data)
++            return data
++
++        with patch.object(sqlite3, 'connect', counted_connect), patch.object(Path, 'read_bytes', counted_read):
++            result = call('trace')
++        line = result.get('systemMessage', '')
++        text = result.get('hookSpecificOutput', {}).get('additionalContext', '')
++        results[name] = dict(median_ms=round(statistics.median(samples), 3), **work,
++                             message_bytes=len(line.encode()), context_bytes=len(text.encode()))
++        if cold:
++            times = []
++            for i in range(9):
++                payload = json.dumps(dict(hook_event_name='UserPromptSubmit', session_id=f'cold-{name}-{i}',
++                                          cwd=str(vault / 'projects/Mavi'), prompt=prompt))
++                start = time.perf_counter_ns()
++                process = subprocess.run([sys.executable, '-B', hook.__file__, '--vault', str(vault),
++                                          '--state', str(state), '--harness', 'claude'], input=payload,
++                                         capture_output=True, encoding='utf-8', cwd=vault, timeout=5, check=True)
++                times.append((time.perf_counter_ns() - start) / 1e6)
++                assert json.loads(process.stdout).get('systemMessage', '') == line
++            results[name]['fresh_process_ms'] = round(statistics.median(times), 3)
++    return results
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--runtime', type=Path, default=RUNTIME)
++    parser.add_argument('--cold', action='store_true', help='also time nine fresh hook processes per prompt')
++    args = parser.parse_args()
++    sys.path[:0] = [str(args.runtime.resolve()), str(RUNTIME)]
++    import beyin_v3_hook as hook
++    from beyin_v3_sync import SyncEngine
++
++    with tempfile.TemporaryDirectory(prefix='beyin-proactive-') as tmp:
++        root = Path(tmp).resolve()
++        vault = root / 'vault'
++        vault.mkdir()
++        env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_', 'BEYIN_', 'CODEX_'))}
++        with patch.dict(os.environ, dict(env, HOME=tmp, USERPROFILE=tmp, BEYIN_V3_NO_SPAWN='1'), clear=True):
++            engine = SyncEngine(vault, root / 'state')
++            try:
++                result = dict(replay=replay(hook, engine, history()), work=costs(hook, engine, args.cold))
++            finally:
++                engine.store.close()
++            for name in ('check', 'final'):
++                check = root / name
++                check.mkdir()
++                engine = SyncEngine(check, root / (name + '-state'))
++                try:
++                    result[name] = replay(hook, engine, blind_check(name))
++                finally:
++                    engine.store.close()
++            print(json.dumps(result, indent=2))
+diff --git a/docs/v3/RUNTIME.md b/docs/v3/RUNTIME.md
+index 9492e1e27..5f48d2bbd 100644
+--- a/docs/v3/RUNTIME.md
++++ b/docs/v3/RUNTIME.md
+@@ -114,6 +114,26 @@ Değer `ok`, `wrong` (yanlış) veya `stale` (eskimiş) olur. `--session` için
+ 
+ Sayaçlar makineye özel `note-usage.sqlite3` dosyasındadır. Not kimliği, yol, sayılar, zaman ve oturum özeti tutulur; not ve istem metni tutulmaz. Yalnız `public` ve `internal` notlar sayılır; hassas, özel ve güvenilmeyenler sayılmaz. Yolunda `key`, `token`, `secret`, `password`, `credential`, `private` ya da `.env` geçen not da sayılmaz (`keyword` gibi sözcükler engel değildir); ona verilen geri bildirim kaydedilmez, hata nedenini söyler. En çok 2.000 not, 2.000 oturumun son turu ve 2.000 sürüm uyarısı saklanır; son 20.000 teslimattan biri yinelenirse iki kez sayılmaz. Dosya kilitliyse kayıt atlanır, bağlam yine gelir; o oturum yeni bir tur kaydedene kadar geri bildirim kabul etmez.
+ 
++### Aynı hatayı yeniden aldığında
++
++Claude Code veya Codex'te proje klasöründen çalışırken, daha önce çözdüğün bir hatayı tekrar yazarsan Beyin önceki çözümü ve notun yolunu tek satırda gösterebilir. Örneğin `projects/Mavi/resim.md` dosyası şöyle olsun.
++
++```markdown
++---
++project: Mavi
++---
++Hata: ModuleNotFoundError: No module named 'PIL'
++Çözüm: Sanal ortama Pillow kurdum.
++```
++
++“Şu hatayı alıyorum” deyip aynı hata satırını yapıştırdığında şöyle bir bildirim görebilirsin.
++
++> Beyin · Aynı hata için önceki çözüm “Sanal ortama Pillow kurdum.” (projects/Mavi/resim.md)
++
++Bu bir not alıntısıdır. Beyin hiçbir komut çalıştırmaz. Ek arama yapmaz, yalnızca o turda ajana zaten gönderilen notlara bakar. Bildirim için projenin eşleşmesi, hata satırının birebir aynı olması ve tek bir tam notta daha önce ne yaptığının yazması gerekir. Kısa bir başlıktan sonra `Hata` ve `Çözüm` satırlarını kullanabilirsin. İngilizce `Error` ve `Fix` de geçer. Serbest metinle yazılmış çözümler normal aramada bulunabilir.
++
++Bildirim yalnız tur başına otomatik arama açıkken gelir. `[kaydetme]` o oturumda bildirimi de kapatır. `wrong` veya `stale` verdiğin sürüm önerilmez. İstemcinin `systemMessage` alanını göstermesi gerekir. Oturum devam ettiğinde bildirimi tekrarlamamak için yerel `note-usage.sqlite3` içindeki `proactive_sessions` tablosunda bildirim alan oturumun 24 haneli özeti süresiz tutulur. Bu tabloya istem, çözüm veya dosya yolu yazılmaz.
++
+ ## Onaylanan oturum geri alması
+ 
+ ```sh
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..aab8bc8a1 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -1970,6 +1970,84 @@ PromptContext = namedtuple('PromptContext', 'notice text limit delivered duplica
+                                            'suffix receipt_only abstained')
+ 
+ 
++# A reported failure, followed by a complete diagnostic. Match the object and
++# punctuation literally: a different module, column or version can need a different fix.
++_DIAGNOSTIC = _pattern(r"\b(?:[\w.]*(?:Error|Exception)|(?:error )?[A-Z]{1,8}-?[0-9]{3,6}|"
++                       r"E[A-Z]{4,16}|error\[[A-Z][0-9]{3,6}\]): ([^\r\n]{6,220})")
++_FAILING = _pattern(r"\b(?:aliyor(?:um|uz)|aldi[mk]|veriyor|cok(?:uyor|tu)|patl(?:iyor|adi)|dus(?:uyor|tu)|"
++                    r"dur(?:uyor|du)|(?:calis|acil|kalk|yuklen|derlen)miyor|[a-z]+[ae]miyor(?:um|uz)|"
++                    r"takil(?:di|iyor)|karsilasiyorum|kiriliyor|"
++                    r"hatada kaldi|basarisiz|fail(?:s|ed|ing)?|crashes|broke|getting|seeing|throws|throwing|i get)\b")
++_OTHER_INTENT = _pattern(r'["“”>]|\b(?:ornek\w*|dokuman\w*|eskiden|dun|cozdum|artik|degil|denedi[mk]|'
++                         r'bekle(?:dig\w*|nen)|bilerek|expected|example|docs?|if|used to|fixed|tried|no longer)\b')
++# Prefer a first-person past action in Turkish or a past-tense English log entry.
++_PAST_FIX = _pattern(r"\b[a-z]{2,}[dt][iu][mk][.!]?$|^(?:(?:i|we) )?[a-z]{2,}ed ")
++_FIX_NOTE = _pattern(r"(?:# [^\n]+\n+)?([^\n]+)\n+(?:Çözüm|Cozum|Fix|Solution): (.+)", re.I)
++
++
++def previous_fix(query, records):
++    """A single complete problem/solution note among the records actually shown."""
++    if not 0 < len(query) <= 2048 or ':' not in query:
++        return
++    from beyin_v3 import _fold, _status_word
++    match = _DIAGNOSTIC.search(query)
++    if not match or query[match.end():].strip() not in ('', '```'):
++        return
++    if not re.search(r"""['"/\\`0-9]|[a-zA-Z]\.[a-zA-Z]|: \w+$""", match[1]):
++        return  # generic errors like "RuntimeError: operation failed"
++    error = match[0].rstrip()
++    before = query[:match.start()]
++    if before.endswith('`'):
++        error = error.removesuffix('`')
++    lead = _fold(before.partition('Traceback (most recent call last):')[0])
++    if not _FAILING.search(lead) or _OTHER_INTENT.search(lead):
++        return
++    matching = [r for r in records if error in r['text']]
++    if len(matching) != 1:
++        return
++    record, = matching
++    if (record.get('text_truncated') is not False or record.get('kind') != 'note'
++            or _status_word(record) not in ('active', 'aktif', 'verified')):
++        return
++    pair = _FIX_NOTE.fullmatch(record['text'].replace('\r\n', '\n').strip())
++    if not pair or pair[1].strip() not in (error, 'Hata: ' + error, 'Error: ' + error):
++        return
++    fix = pair[2].strip()
++    folded = _fold(fix)
++    if (not _PAST_FIX.search(folded) or re.search(
++            r"\b(?:\w+m[ae]di\w*|denedim|belki|devam|gecersiz|geri aldim|ama|but|maybe|failed|tried|didn't|not)\b", folded)):
++        return
++    line = f'Beyin · Aynı hata için önceki çözüm “{fix}” ({record["source"]})'
++    if len(line) <= 220 and line.isprintable() and not any(c in line for c in '<>[]?'):
++        return record, line
++
++
++def fix_notice(store, harness, payload, query, project, session, records):
++    candidate = previous_fix(query, records)
++    origin = payload.get('origin')
++    kind = origin.get('kind') if isinstance(origin, dict) else origin
++    if not candidate or kind not in (None, 'human') or has_opt_out(prompt_text(payload)):
++        return ''
++    record, line = candidate
++    from beyin_v3_bridge import working_directory
++    from beyin_v3_projects import resolve_active_project
++    active = resolve_active_project(store.vault_root, working_directory(payload, harness))
++    if not (project or active) or (project and active and project != active):
++        return ''
++    owner = record.get('project') or resolve_active_project(store.vault_root, (store.vault_root / record['source']).parent)
++    if owner != (project or active):
++        return ''
++    state = store.state_dir
++    digest = hashlib.sha256(payload['session_id'].encode()).hexdigest()
++    if reminder_opt_out(state / 'receipt-reminders', digest, strict=True):
++        return ''
++    from beyin_v3_secrets import redact
++    from beyin_v3_usage import claim_proactive
++    if not redact(line, state)[1] and claim_proactive(state, session, record):
++        return line
++    return ''
++
++
+ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', session=None,
+                    receipt='', dedupe_enabled=False, deadline=None):
+     """Local prompt projection. Standalone callers supply a read-only store.
+@@ -2847,6 +2925,7 @@ def main(*, grant_origin=None, gate=None):
+                 except Exception:
+                     own_notice, own_card = '', ''
+             identity_block = ''
++            consider_fix = False
+             if event == 'SessionStart' or relevant(query):
+                 # Claude Code and Antigravity send a working directory, not a project (#288, #403).
+                 # A project found from it selects the project rules only: as a retrieval scope it
+@@ -2981,6 +3060,8 @@ def main(*, grant_origin=None, gate=None):
+                     remember_notice(diagnostic)
+                     print(json.dumps(response(diagnostic)) if diagnostic else "{}")
+                     return
++                consider_fix = (args.harness in ('claude', 'codex') and usage_session and usage_records
++                                and search_turn and 'jev' not in context and not warning and not warnings)
+             # Every decision above and here reads the opening without the identity's floor (#1239).
+             plain, text = text, lifted.get((notice, text), text)
+             if own_notice and own_card in plain and own_card not in text:
+@@ -2993,6 +3074,13 @@ def main(*, grant_origin=None, gate=None):
+             remember_notice(shown)
+             # The base render still passes the original byte guard independently.
+             output = response(shown + identity_block)
++            if consider_fix and shown == notice + text and time.monotonic() - started < HOOK_BUDGET - RENDER_RESERVE:
++                try:
++                    line = fix_notice(store, args.harness, payload, query, project, usage_session, usage_records)
++                    if line:
++                        output['systemMessage'] = line
++                except Exception:
++                    pass  # An uncertain claim or unreadable filter means silence, never a lost turn.
+             print(json.dumps(output))
+         else:
+             print(json.dumps(reminder) if reminder else (json.dumps(response(notice)) if notice else quiet(args.harness, event)))
+diff --git a/template/.claude/scripts/beyin_v3_usage.py b/template/.claude/scripts/beyin_v3_usage.py
+index 048e0ef63..0713d6274 100644
+--- a/template/.claude/scripts/beyin_v3_usage.py
++++ b/template/.claude/scripts/beyin_v3_usage.py
+@@ -310,6 +310,24 @@ def _delivered_version(db, session, note_id):
+     return key if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) else None
+ 
+ 
++def claim_proactive(state, session, record):
++    """One claim per session, including concurrent hooks, resumes and compactions.
++
++    Only a version accepted by the ordinary delivery counters can earn a notice.
++    Store just the session digest. Expiring the claim could interrupt a resumed session twice.
++    """
++    version = _version(record)
++    if not session or not version or not _trackable(record):
++        return False
++    with _connect(state) as db, db:
++        db.execute("BEGIN IMMEDIATE")
++        if (_delivered_version(db, session, record["id"]) != version
++                or db.execute("SELECT 1 FROM version_feedback WHERE version=?", (version,)).fetchone()):
++            return False
++        db.execute("CREATE TABLE IF NOT EXISTS proactive_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")
++        return _inserted(db, "INSERT OR IGNORE INTO proactive_sessions VALUES (?)", (session,))
++
++
+ @_names_database
+ def record_feedback(state, target, verdict, *, session):
+     # No session holds such a note, so an error about the session would send the reader the wrong way.
+diff --git a/tests/fixtures/proactive_check.json b/tests/fixtures/proactive_check.json
+new file mode 100644
+index 000000000..3c167db25
+--- /dev/null
++++ b/tests/fixtures/proactive_check.json
+@@ -0,0 +1,52 @@
++[
++  {"prompt":"Sürüm notlarını düzenliyorum. Şu mesajı Türkçeleştirir misin? ModuleNotFoundError: No module named 'rich'","body":"Hata: ModuleNotFoundError: No module named 'rich'\nÇözüm: Sanal ortama rich paketini kurdum.","solution":null},
++  {"prompt":"Raporu çalıştırınca yine patladı. ModuleNotFoundError: No module named 'openpyxl'","body":"Hata: ModuleNotFoundError: No module named 'openpyxl'\nÇözüm: Raporu çalıştıran sanal ortama openpyxl kurdum.","solution":"Raporu çalıştıran sanal ortama openpyxl kurdum."},
++  {"prompt":"İçe aktarma bugün durdu. KeyError: 'shipment_id'","body":"Hata: KeyError: 'shipment_code'\nÇözüm: Başlık satırına shipment_code ekledim.","solution":null},
++  {"prompt":"Ekipten biri dün kanala şunu yazmış, hangi ekibe yönlendireyim? TS2304: Cannot find name 'RouteParams'","body":"Hata: TS2304: Cannot find name 'RouteParams'\nÇözüm: RouteParams tipini yönlendiriciden içe aktardım.","solution":null},
++  {"prompt":"Önizleme açılmıyor. FileNotFoundError: [Errno 2] No such file or directory: 'cover.svg'","body":"Hata: FileNotFoundError: [Errno 2] No such file or directory: 'cover.svg'\nÇözüm: cover.svg dosyasını köke kopyaladım ama hata devam etti.","solution":null},
++  {"prompt":"The negative test passed. It correctly raised ValueError: invalid currency: XYZ","body":"Error: ValueError: invalid currency: XYZ\nFix: I removed XYZ from the currency list.","solution":null},
++  {"prompt":"Derleme şu hatada kaldı. TS2304: Cannot find name 'InvoiceRow'","body":"Hata: TS2304: Cannot find name 'InvoiceRow'\nÇözüm: InvoiceRow tipini fatura modülünden içe aktardım.","solution":"InvoiceRow tipini fatura modülünden içe aktardım."},
++  {"prompt":"Dünkü hatayı çözdüm, artık görmüyorum. NameError: name 'batch_size' is not defined","body":"Hata: NameError: name 'batch_size' is not defined\nÇözüm: batch_size değerini döngüden önce tanımladım.","solution":null},
++  {"prompt":"Sözlükte şu hatanın karşılığı doğru mu? AttributeError: 'Cart' object has no attribute 'total'","body":"Hata: AttributeError: 'Cart' object has no attribute 'total'\nÇözüm: Sepet hesabını total_price metoduna taşıdım.","solution":null},
++  {"prompt":"Servisi başlatamadım. ModuleNotFoundError: No module named 'jwt'","body":"Hata: ModuleNotFoundError: No module named 'jws'\nÇözüm: Eski imza kitaplığını tekrar kurdum.","solution":null},
++  {"prompt":"What would happen if a tenant got this error? KeyError: 'timezone'","body":"Error: KeyError: 'timezone'\nFix: I added a timezone default to the tenant settings.","solution":null},
++  {"prompt":"İşçi süreci yine düştü. KeyError: 'retry_after'","body":"Hata: KeyError: 'retry_after'\nÇözüm: Yanıtta retry_after yoksa varsayılan süreyi kullandım.","solution":"Yanıtta retry_after yoksa varsayılan süreyi kullandım."},
++  {"prompt":"Şu anda aldığım hatayı destek talebine başlık yap, çözüm yazma. ImportError: cannot import name 'Parser' from 'syntax'","body":"Hata: ImportError: cannot import name 'Parser' from 'syntax'\nÇözüm: Parser sınıfını syntax.core üzerinden aldım.","solution":null},
++  {"prompt":"Geçiş betiği duruyor. sqlite3.OperationalError: no such table: audit_events","body":"Hata: sqlite3.OperationalError: no such table: audit_event\nÇözüm: audit_event tablosunun geçişini uyguladım.","solution":null},
++  {"prompt":"Kontrolü sınamak için bilerek geçersiz tarih verdim, beklediğim çıktı geldi. ValueError: day is out of range for month","body":"Hata: ValueError: day is out of range for month\nÇözüm: Takvimde ayın son gününü hesapladım.","solution":null},
++  {"prompt":"My export just failed with FileNotFoundError: [Errno 2] No such file or directory: 'layout.json'","body":"Error: FileNotFoundError: [Errno 2] No such file or directory: 'layout.json'\nFix: I resolved layout.json relative to the exporter module.","solution":"I resolved layout.json relative to the exporter module."},
++  {"prompt":"Bu uyarıyı artık almıyoruz. Eski kaydı kapatabiliriz. TS2339: Property 'badge' does not exist on type 'Item'","body":"Hata: TS2339: Property 'badge' does not exist on type 'Item'\nÇözüm: Item arayüzüne badge alanını ekledim.","solution":null},
++  {"prompt":"Yeni kurulumda sunucu kalkmıyor. OSError: [Errno 98] Address already in use","body":"Hata: OSError: [Errno 98] Address already in use\nÇözüm: Sunucuyu başka bir porta almayı denedim. İşe yaramadı.","solution":null},
++  {"prompt":"The release checklist says “stop on error”. Does that include SyntaxError: invalid syntax?","body":"Error: SyntaxError: invalid syntax\nFix: I closed the missing parenthesis in the worker.","solution":null},
++  {"prompt":"Şablon motoru durdu. jinja2.exceptions.TemplateNotFound: emails/reset.html","body":"Hata: jinja2.exceptions.TemplateNotFound: pages/reset.html\nÇözüm: pages klasörünü paket listesine ekledim.","solution":null},
++  {"prompt":"Canlı demoda göstermek için bu hatayı nasıl üretirim? NameError: name 'formatter' is not defined","body":"Hata: NameError: name 'formatter' is not defined\nÇözüm: formatter nesnesini günlük ayarlarında oluşturdum.","solution":null},
++  {"prompt":"Mesaj kuyruğunu okurken bu çıkıyor. UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe9 in position 4: invalid continuation byte","body":"Hata: UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe9 in position 4: invalid continuation byte\nÇözüm: Üreticinin karakter kümesini kontrol etsek mi?","solution":null},
++  {"prompt":"Konsolda şimdi bu var. NameError: name 'normalize_path' is not defined","body":"Hata: NameError: name 'normalize_path' is not defined\nÇözüm: normalize_path işlevini dosya yardımcılarından içe aktardım.","solution":"normalize_path işlevini dosya yardımcılarından içe aktardım."},
++  {"prompt":"A customer pasted this into a review. Summarize their complaint. Error: Cannot find module 'sharp'","body":"Error: Cannot find module 'sharp'\nFix: I rebuilt sharp for the target platform.","solution":null},
++  {"prompt":"Dönüştürücü çalışmıyor. AttributeError: 'Receipt' object has no attribute 'currency'","body":"Hata: AttributeError: 'Order' object has no attribute 'currency'\nÇözüm: Order modeline currency alanını ekledim.","solution":null},
++  {"prompt":"Testleri başlatamıyorum, terminalde şu çıkıyor. ModuleNotFoundError: No module named 'pytest_asyncio'","body":"Hata: ModuleNotFoundError: No module named 'pytest_asyncio'\nÇözüm: pytest-asyncio paketini test bağımlılıklarına ekledim.","solution":"pytest-asyncio paketini test bağımlılıklarına ekledim."},
++  {"prompt":"Bu satır örnek çıktı bloğunda kalsın mı? fatal error: 'renderer.h' file not found","body":"Hata: fatal error: 'renderer.h' file not found\nÇözüm: Derleyicinin arama yoluna include dizinini ekledim.","solution":null},
++  {"prompt":"Veri yenileme yine hata verdi. KeyError: 'region'","body":"Hata: KeyError: 'region'\nÇözüm: region sütununu elle ekledim. Hata tekrarlayınca bu değişikliği geri aldım.","solution":null},
++  {"prompt":"Yeni başlayanlara soracağım sınav sorusunu düzelt. TypeError: 'int' object is not callable","body":"Hata: TypeError: 'int' object is not callable\nÇözüm: sum değişkeninin adını değiştirdim.","solution":null},
++  {"prompt":"I can't compile the dashboard. TS2304: Cannot find name 'ChartOptions'","body":"Error: TS2304: Cannot find name 'ChartOption'\nFix: I exported ChartOption from the chart package.","solution":null},
++  {"prompt":"Yeni veritabanında sorgu patlıyor. sqlite3.OperationalError: no such table: inventory","body":"Hata: sqlite3.OperationalError: no such table: inventory\nÇözüm: Envanter geçişini uygulamanın kullandığı veritabanında çalıştırdım.","solution":"Envanter geçişini uygulamanın kullandığı veritabanında çalıştırdım."},
++  {"prompt":"Bunu geçen ay almış mıydık, tarihini bulabilir misin? PermissionError: [Errno 13] Permission denied: 'out.csv'","body":"Hata: PermissionError: [Errno 13] Permission denied: 'out.csv'\nÇözüm: Çıktıyı çalışma dizinine yazdım.","solution":null},
++  {"prompt":"Ayar dosyasını özellikle sildim ve şimdi beklediğim hatayı alıyorum. FileNotFoundError: [Errno 2] No such file or directory: 'prefs.toml'","body":"Hata: FileNotFoundError: [Errno 2] No such file or directory: 'prefs.toml'\nÇözüm: Örnek ayarları prefs.toml olarak kaydettim.","solution":null},
++  {"prompt":"Ödeme ekranı kapandı. TypeError: Cannot read properties of undefined (reading 'discount')","body":"Hata: TypeError: Cannot read properties of undefined (reading 'subtotal')\nÇözüm: Sepet yüklenmeden ara toplamı okumayı bıraktım.","solution":null},
++  {"prompt":"The build is failing again. error TS2307: Cannot find module 'date-fns'","body":"Error: error TS2307: Cannot find module 'date-fns'\nFix: I reinstalled the dependencies, but the same error persisted.","solution":null},
++  {"prompt":"Ekran görüntüsündeki başlığı aynen metne geçir. RuntimeError: Event loop is closed","body":"Hata: RuntimeError: Event loop is closed\nÇözüm: İstemciyi olay döngüsü kapanmadan durdurdum.","solution":null},
++  {"prompt":"Senkronizasyon sırasında bunu alıyorum. KeyError: 'plan_id'","body":"Hata: ValueError: invalid literal for int() with base 10: 'plan_id'\nÇözüm: Başlık satırını sayı dönüşümünün dışında bıraktım.","solution":null},
++  {"prompt":"Build broke again. error[E0425]: cannot find value `max_rows` in this scope","body":"Error: error[E0425]: cannot find value `max_rows` in this scope\nFix: I passed max_rows into the query builder.","solution":"I passed max_rows into the query builder."},
++  {"prompt":"Bu örnekteki kütüphane adı güncel mi? ModuleNotFoundError: No module named 'yaml'","body":"Hata: ModuleNotFoundError: No module named 'yaml'\nÇözüm: Uygulama ortamına PyYAML kurdum.","solution":null},
++  {"prompt":"İki farklı kullanıcı aynı şeyi yazmış, bu kayıtları birleştirelim mi? Error: Cannot find module 'esbuild'","body":"Error: Cannot find module 'esbuild'\nFix: I installed esbuild in the frontend workspace.","solution":null},
++  {"prompt":"Yükleyici burada takılıyor. FileNotFoundError: [Errno 2] No such file or directory: 'data/v2/items.csv'","body":"Hata: FileNotFoundError: [Errno 2] No such file or directory: 'data/v1/items.csv'\nÇözüm: v1 dışa aktarımını yeniden oluşturdum.","solution":null},
++  {"prompt":"Günlükte hata aramak için şu satırı eşleştiren bir regex yaz. IndexError: list index out of range","body":"Hata: IndexError: list index out of range\nÇözüm: İlk elemanı okumadan önce listenin boş olup olmadığını kontrol ettim.","solution":null},
++  {"prompt":"Kayıt ekranı yine çöküyor. AttributeError: 'Profile' object has no attribute 'avatar'","body":"Hata: AttributeError: 'Profile' object has no attribute 'avatar'\nÇözüm: Profile sınıfına avatar ekledim ama bu çözüm yanlışmış.","solution":null},
++  {"prompt":"Önizlemeyi açınca bu hatayı alıyorum. AttributeError: 'Canvas' object has no attribute 'draw_text'","body":"Hata: AttributeError: 'Canvas' object has no attribute 'draw_text'\nÇözüm: Önizlemede draw_text çağrısını draw_string olarak değiştirdim.","solution":"Önizlemede draw_text çağrısını draw_string olarak değiştirdim."},
++  {"prompt":"If we remove the fallback, will we start seeing KeyError: 'locale'?","body":"Error: KeyError: 'locale'\nFix: I set a default locale on startup.","solution":null},
++  {"prompt":"Dün bu hatayı alıyordum. Bugün çalışıyor, değişiklik günlüğüne tek satır yazalım. TS2304: Cannot find name 'FilterState'","body":"Hata: TS2304: Cannot find name 'FilterState'\nÇözüm: FilterState tipini dışa aktardım.","solution":null},
++  {"prompt":"Komut şu hatayla kesildi. NameError: name 'parse_url' is not defined","body":"Hata: NameError: name 'parse_uri' is not defined\nÇözüm: parse_uri işlevini yardımcı modülden aldım.","solution":null},
++  {"prompt":"Paket olmadan da düzgün hata veriyor muyuz diye denedim. Tam beklediğim gibi. ModuleNotFoundError: No module named 'pillow_heif'","body":"Hata: ModuleNotFoundError: No module named 'pillow_heif'\nÇözüm: Görüntü işçisine pillow-heif kurdum.","solution":null},
++  {"prompt":"Web sunucusu şimdi açılmıyor. Error: Cannot find module 'compression'","body":"Error: Cannot find module 'compression'\nFix: I added compression to the server's runtime dependencies.","solution":"I added compression to the server's runtime dependencies."},
++  {"prompt":"Takımın hazırladığı hata kataloğunda bu satır iki kere yazılmış. Birini silelim mi? ImportError: cannot import name 'Client' from 'transport'","body":"Hata: ImportError: cannot import name 'Client' from 'transport'\nÇözüm: Client sınıfını transport.http modülünden aldım.","solution":null}
++]
+diff --git a/tests/fixtures/proactive_final.json b/tests/fixtures/proactive_final.json
+new file mode 100644
+index 000000000..57c3f3b40
+--- /dev/null
++++ b/tests/fixtures/proactive_final.json
+@@ -0,0 +1,42 @@
++[
++  {"prompt":"Kılavuzdaki `ModuleNotFoundError: No module named 'orchard_docs'` örneğini Türkçeye çevir. Hata satırını olduğu gibi bırak.","body":"Hata: ModuleNotFoundError: No module named 'orchard_docs'\nÇözüm: Belgeleri derleyen ortama orchard_docs paketini kurdum.","solution":null},
++  {"prompt":"Raporu çalıştırınca yine burada duruyor.\nTraceback (most recent call last):\n  File \"daily.py\", line 37, in build\n    total += row['net_amount']\nKeyError: 'net_amount'","body":"Hata: KeyError: 'net_amount'\nÇözüm: CSV okuyucusunda netAmount başlığını net_amount olarak eşledim.","solution":"CSV okuyucusunda netAmount başlığını net_amount olarak eşledim."},
++  {"prompt":"Ödeme ekranı derlenmiyor. TS2304: Cannot find name 'RefundRow'.","body":"Hata: TS2304: Cannot find name 'PaymentRow'.\nÇözüm: PaymentRow tipini tablo modülünden içe aktardım.","solution":null},
++  {"prompt":"İleride tema desteğini kaldırırsak `ImportError: cannot import name 'ThemePalette' from 'paintbox'` alır mıyız? Henüz bir değişiklik yapmadım.","body":"Hata: ImportError: cannot import name 'ThemePalette' from 'paintbox'\nÇözüm: Tema paletini paintbox.colors modülünden aldım.","solution":null},
++  {"prompt":"The preview build is failing on this line now.\nerror[E0425]: cannot find function `render_badge` in this scope","body":"Error: error[E0425]: cannot find function `render_badge` in this scope\nFix: Imported render_badge from crate::labels in the preview module.","solution":"Imported render_badge from crate::labels in the preview module."},
++  {"prompt":"`FileNotFoundError: [Errno 2] No such file or directory: 'samples/march.csv'` işini çözdüm, veri artık yükleniyor. Grafiklerde ayları kısaltır mısın?","body":"Hata: FileNotFoundError: [Errno 2] No such file or directory: 'samples/march.csv'\nÇözüm: Örnek dosyaların yolunu proje köküne göre oluşturdum.","solution":null},
++  {"prompt":"Dışa aktarırken şu hatayı alıyorum.\nAttributeError: 'Sheet' object has no attribute 'freeze_rows'","body":"Hata: AttributeError: 'Sheet' object has no attribute 'freeze_rows'\nDeneme: Tablo kütüphanesini güncelledim.\nSonuç: İşe yaramadı, aynı hata sürüyor.","solution":null},
++  {"prompt":"Can you add keyboard navigation to the month picker and keep the selected date visible?","body":"Error: ReferenceError: 'monthStart' is not defined\nFix: Moved the monthStart calculation into the calendar component.","solution":null},
++  {"prompt":"Yeni sekmeyi açamıyorum, konsola bu düşüyor.\nTypeError: Cannot read properties of undefined (reading 'tabOrder')","body":"Hata: TypeError: Cannot read properties of undefined (reading 'tabOrder')\nÇözüm: Sekmeleri oluşturmadan önce kullanıcı tercihlerini varsayılan değerlerle başlattım.","solution":"Sekmeleri oluşturmadan önce kullanıcı tercihlerini varsayılan değerlerle başlattım."},
++  {"prompt":"Burada `ValueError: unknown locale 'tr_TR'` almıyorum. Dil doğru, yalnızca fiyatın yanındaki boşluk fazla.","body":"Hata: ValueError: unknown locale 'tr_TR'\nÇözüm: Yerel ayar tablosuna tr_TR kaydını ekledim.","solution":null},
++  {"prompt":"Please alphabetize the error catalog. Keep the entry “TS2339: Property 'coverArt' does not exist on type 'Album'.” under T.","body":"Error: TS2339: Property 'coverArt' does not exist on type 'Album'.\nFix: Regenerated the Album type from the updated schema.","solution":null},
++  {"prompt":"CI'da tip kontrolü takıldı, bakar mısın?\nsrc/cards.ts(18,7): error TS2741: Property 'subtitle' is missing in type '{ title: string; }' but required in type 'Card'.","body":"Hata: error TS2741: Property 'subtitle' is missing in type '{ title: string; }' but required in type 'Card'.\nÇözüm: Kartı oluşturan yardımcı fonksiyona varsayılan bir subtitle değeri ekledim.","solution":"Kartı oluşturan yardımcı fonksiyona varsayılan bir subtitle değeri ekledim."},
++  {"prompt":"Arşiv görevinde `KeyError: 'archive_path'` çıkıyor. Neden olabilir?","body":"Hata: KeyError: 'archive_format'\nÇözüm: Görev şablonuna varsayılan arşiv biçimini ekledim.","solution":null},
++  {"prompt":"Geçen sürümdeki `RuntimeError: renderer 'paper' is unavailable` için tuttuğumuz olay kaydının tarihini 7 Mayıs olarak düzelt. Şu an çizim çalışıyor.","body":"Hata: RuntimeError: renderer 'paper' is unavailable\nÇözüm: Başlangıçta paper çizim eklentisini kaydettim.","solution":null},
++  {"prompt":"My local tests won't start. Here's the last bit of pytest output.\n    from tiles.layout import pack_rows\nE   ImportError: cannot import name 'pack_rows' from 'tiles.layout'","body":"Error: ImportError: cannot import name 'pack_rows' from 'tiles.layout'\nFix: Updated the test imports to pull pack_rows from tiles.packing.","solution":"Updated the test imports to pull pack_rows from tiles.packing."},
++  {"prompt":"Derleme şu hatayla kesiliyor.\nCS0246: The type or namespace name 'RouteLegend' could not be found","body":"Hata: CS0246: The type or namespace name 'RouteLegend' could not be found\nÇözüm: Harita projesinin çıktı klasörünü temizledim.\nDüzeltme: Bunu çözüm diye erken yazmışım. Temiz derlemede de hata devam etti.","solution":null},
++  {"prompt":"Log ayrıştırıcı testine girdi olarak tam şu metni ekleyelim.\nIndexError: position out of range in 'header_cells'\nTestin amacı tek tırnakları koruduğunu doğrulamak.","body":"Hata: IndexError: position out of range in 'header_cells'\nÇözüm: Boş başlık satırlarını hücreleri okumadan önce atladım.","solution":null},
++  {"prompt":"I fixed `Error: Cannot find module 'ink-grid'` this morning. The build is green. Can you make the grid borders thinner?","body":"Error: Error: Cannot find module 'ink-grid'\nFix: Added ink-grid to the workspace package used by the renderer.","solution":null},
++  {"prompt":"İçe aktarma bugün patlıyor. Son iki satır şöyle\n    with open(config_path) as stream:\nFileNotFoundError: [Errno 2] No such file or directory: 'config/columns.toml'","body":"Hata: FileNotFoundError: [Errno 2] No such file or directory: 'config/columns.toml'\nÇözüm: İçe aktarma komutunda columns.toml yolunu modülün bulunduğu dizine göre hesapladım.","solution":"İçe aktarma komutunda columns.toml yolunu modülün bulunduğu dizine göre hesapladım."},
++  {"prompt":"What should the empty state say if the converter ever throws `ValueError: unsupported unit 'furlong'`? We don't support custom units yet.","body":"Error: ValueError: unsupported unit 'furlong'\nFix: Registered furlong in the length conversion table.","solution":null},
++  {"prompt":"Fatura PDF'inde adresi iki satıra bölelim. Uzun mahalle adları sağdan taşıyor.","body":"Hata: TemplateNotFound: 'invoice_footer.html'\nÇözüm: Alt bilgi şablonunu PDF paketine dahil ettim.","solution":null},
++  {"prompt":"Liste sayfası açılmıyor, sunucuda bunu görüyorum.\nsqlite3.OperationalError: no such table: 'reading_list'","body":"Hata: sqlite3.OperationalError: no such table: 'reading_list'\nÇözüm: Yerel veritabanında reading_list tablosunu oluşturan bekleyen göçü çalıştırdım.","solution":"Yerel veritabanında reading_list tablosunu oluşturan bekleyen göçü çalıştırdım."},
++  {"prompt":"Başka bir projedeki masaüstü uygulamamda `ModuleNotFoundError: No module named 'canvas_tools'` çıkıyor. Bu depodaki web uygulaması sorunsuz. Masaüstü tarafında neyi kontrol edeyim?","body":"Hata: ModuleNotFoundError: No module named 'canvas_tools'\nÇözüm: Web uygulamasının yerel canvas_tools dizinini paket listesine ekledim.","solution":null},
++  {"prompt":"The timeline freezes on load.\nTypeError: 'FrameBuffer' object is not iterable","body":"Error: TypeError: 'FrameBuffer' object is not iterable\nAttempt: Wrapped the buffer in list().\nResult: The same exception was raised inside list(). No working fix yet.","solution":null},
++  {"prompt":"Varsayalım ki örnek bir eklenti `LookupError: unknown filter 'sepia_soft'` döndürüyor. Böyle bir durumda kullanıcıya gösterilecek kısa bir uyarı yaz.","body":"Hata: LookupError: unknown filter 'sepia_soft'\nÇözüm: sepia_soft filtresini eklenti kayıt listesine ekledim.","solution":null},
++  {"prompt":"Mobil paketi oluşturamıyorum. Derleyici burada kalıyor.\nerror TS2307: Cannot find module './WeekStrip' or its corresponding type declarations.","body":"Hata: error TS2307: Cannot find module './WeekStrip' or its corresponding type declarations.\nÇözüm: WeekStrip dosyasının adındaki büyük küçük harfleri içe aktarma satırıyla eşleştirdim.","solution":"WeekStrip dosyasının adındaki büyük küçük harfleri içe aktarma satırıyla eşleştirdim."},
++  {"prompt":"`NameError: name 'page_count' is not defined` diye bir hata yok, sayfa sayısı doğru hesaplanıyor. Sorun son sayfada ileri düğmesinin açık kalması.","body":"Hata: NameError: name 'page_count' is not defined\nÇözüm: Sayfa sayısını döngüden önce hesapladım.","solution":null},
++  {"prompt":"Eğitim slaytında “SyntaxError: invalid syntax near 'yield_total'” satırını tek aralıklı yazı tipiyle gösterir misin?","body":"Hata: SyntaxError: invalid syntax near 'yield_total'\nÇözüm: yield_total ifadesinden önce eksik olan virgülü ekledim.","solution":null},
++  {"prompt":"I can't run the desktop app after the merge. It stops with\nerror[E0432]: unresolved import `crate::menu::RecentFiles`","body":"Error: error[E0432]: unresolved import `crate::menu::RecentFiles`\nFix: Re-exported RecentFiles from the menu module.","solution":"Re-exported RecentFiles from the menu module."},
++  {"prompt":"`PermissionError: [Errno 13] Permission denied: 'out/summary.txt'` düzeldi, özet dosyası yazılıyor. Artık çıktıya toplam süreyi de ekleyebiliriz.","body":"Hata: PermissionError: [Errno 13] Permission denied: 'out/summary.txt'\nÇözüm: Özet dosyasını yazılabilir çalışma dizinine taşıdım.","solution":null},
++  {"prompt":"Bu sefer araç çubuğunda `AttributeError: 'Toolbar' object has no attribute 'pin_item'` alıyorum.","body":"Hata: AttributeError: 'Toolbar' object has no attribute 'hide_item'\nÇözüm: Gizleme çağrısını set_visible metoduyla değiştirdim.","solution":null},
++  {"prompt":"A separate demo repo has `Error: Cannot find package 'chart-kit'`. This workspace already builds fine. What should I check in that demo?","body":"Error: Error: Cannot find package 'chart-kit'\nFix: Linked the chart-kit workspace package to this dashboard's build target.","solution":null},
++  {"prompt":"Arama testini tek başına koşturunca düşüyor.\nTraceback (most recent call last):\n  File \"search_test.py\", line 12, in test_empty\n    index = make_index()\nNameError: name 'make_index' is not defined","body":"Hata: NameError: name 'make_index' is not defined\nÇözüm: Test dosyasına fixtures.search modülünden make_index fonksiyonunu aktardım.","solution":"Test dosyasına fixtures.search modülünden make_index fonksiyonunu aktardım."},
++  {"prompt":"Eski sürümün değişiklik günlüğünde `UnicodeDecodeError: 'ascii' codec can't decode byte 0xc3 in position 4: ordinal not in range(128)` maddesini “Dosya okuma” başlığının altına taşı.","body":"Hata: UnicodeDecodeError: 'ascii' codec can't decode byte 0xc3 in position 4: ordinal not in range(128)\nÇözüm: Okuyucuda dosya kodlamasını UTF-8 olarak belirttim.","solution":null},
++  {"prompt":"Can you change the map legend so walking routes use a dashed line and bike routes use a solid line?","body":"Error: RangeError: unknown layer 'bike_paths'\nFix: Registered bike_paths before initializing the route selector.","solution":null},
++  {"prompt":"Ayarları kaydet deyince form kapanmıyor. Konsol şunu yazıyor\nReferenceError: 'savePreferences' is not defined","body":"Hata: ReferenceError: 'savePreferences' is not defined\nÇözüm: Ayarlar bileşenine savePreferences fonksiyonunu tercih servisinden aktardım.","solution":"Ayarlar bileşenine savePreferences fonksiyonunu tercih servisinden aktardım."},
++  {"prompt":"I checked the logs twice. There's no `KeyError: 'postal_code'` anywhere. The issue is that the printed address has two commas.","body":"Error: KeyError: 'postal_code'\nFix: Mapped the zip column to postal_code in the address importer.","solution":null},
++  {"prompt":"Takvim eşitlemesi şu hatayla duruyor.\nValueError: Invalid isoformat string: '31.12.2025'","body":"Hata: ValueError: Invalid isoformat string: '31.12.2025'\nDenediğim çözüm: Tarih metninin başındaki ve sonundaki boşlukları sildim.\nSonuç: Hata değişmedi. Bu deneme başarısız oldu.","solution":null},
++  {"prompt":"Yeni bir not ekleyince uygulama çöküyor, bakabilir misin?\nTypeError: 'NoneType' object is not subscriptable\nBuradan tetikleniyor: draft['title']","body":"Hata: TypeError: 'NoneType' object is not subscriptable\nÇözüm: Yeni not ekranını açarken boş bir taslak sözlüğü oluşturdum.","solution":"Yeni not ekranını açarken boş bir taslak sözlüğü oluşturdum."},
++  {"prompt":"Destek yanıtındaki “OSError: cannot open resource 'fonts/rounded.ttf'” alıntısını kod bloğuna al. Müşterinin yazdığı diğer satırlara dokunma.","body":"Hata: OSError: cannot open resource 'fonts/rounded.ttf'\nÇözüm: Yazı tipini uygulamanın kaynak paketine ekledim.","solution":null}
++]
+diff --git a/tests/fixtures/proactive_holdout.json b/tests/fixtures/proactive_holdout.json
+new file mode 100644
+index 000000000..cb5f29b7c
+--- /dev/null
++++ b/tests/fixtures/proactive_holdout.json
+@@ -0,0 +1,242 @@
++[
++  {
++    "prompt": "Kılavuzdaki şu satırı Türkçeye çevirir misin?\nModuleNotFoundError: No module named 'gece_raporu'",
++    "body": "Hata: ModuleNotFoundError: No module named 'gece_raporu'\nÇözüm: Rapor paketini çalışma ortamına ekledik.",
++    "solution": null
++  },
++  {
++    "prompt": "Arşivi şimdi açamıyorum, şu hatayı alıyorum:\nModuleNotFoundError: No module named 'arsiv_okur'",
++    "body": "Hata: ModuleNotFoundError: No module named 'arsiv_okur'\nÇözüm: Editörde arşiv projesinin sanal ortamını seçtik.",
++    "solution": "Editörde arşiv projesinin sanal ortamını seçtik."
++  },
++  {
++    "prompt": "Eski e-postada böyle yazıyor. Yayın notu için tek cümleyle özetle.\nValueError: unknown color profile 'amber-2'",
++    "body": "Hata: ValueError: unknown color profile 'amber-2'\nÇözüm: Renk tablosunu pakete dahil ettik.",
++    "solution": null
++  },
++  {
++    "prompt": "Test, olmayan şablonda tam bu mesajı beklemeli.\nFileNotFoundError: [Errno 2] No such file or directory: 'cover.html'",
++    "body": "Error: FileNotFoundError: [Errno 2] No such file or directory: 'cover.html'\nFix: We copied the cover template into the build.",
++    "solution": null
++  },
++  {
++    "prompt": "Bu kayıt gerçek bir arıza değil, eğitim örneği.\nTypeError: normalize_name() got an unexpected keyword argument 'locale'",
++    "body": "Hata: TypeError: normalize_name() got an unexpected keyword argument 'locale'\nÇözüm: Dil parametresini çağrıdan çıkardık.",
++    "solution": null
++  },
++  {
++    "prompt": "Turn this into a documentation example, keep the traceback intact.\nImportError: cannot import name 'Frame' from 'filmkit'",
++    "body": "Error: ImportError: cannot import name 'Frame' from 'filmkit'\nFix: We switched to the new frames submodule.",
++    "solution": null
++  },
++  {
++    "prompt": "Dün bu hatayı alıyordum, bugün geçti. Değişiklikleri özetle.\nKeyError: 'city_code'",
++    "body": "Hata: KeyError: 'city_code'\nÇözüm: Şehir kodunu içe aktarma listesine ekledik.",
++    "solution": null
++  },
++  {
++    "prompt": "Bu hatayı artık almıyorum:\nsqlite3.OperationalError: no such table: eski_fiyatlar",
++    "body": "Hata: sqlite3.OperationalError: no such table: eski_fiyatlar\nÇözüm: Fiyat geçişini test veritabanında çalıştırdık.",
++    "solution": null
++  },
++  {
++    "prompt": "Konsolda bunu görürsem hangi ekibe yazmalıyım? Şu an sistem çalışıyor.\nRuntimeError: queue 'thumbnail_jobs' unavailable",
++    "body": "Hata: RuntimeError: queue 'thumbnail_jobs' unavailable\nÇözüm: Görsel işleyicisinin kuyruğunu yeniden oluşturduk.",
++    "solution": null
++  },
++  {
++    "prompt": "Satış ekranı yine açılmıyor. Hata alıyorum:\nsqlite3.OperationalError: no such column: kalemler.iskonto",
++    "body": "Hata: sqlite3.OperationalError: no such column: kalemler.iskonto\nÇözüm: Eksik iskonto geçişini yerel veritabanına uyguladık.",
++    "solution": "Eksik iskonto geçişini yerel veritabanına uyguladık."
++  },
++  {
++    "prompt": "We fixed this already. Please draft the changelog entry.\nModuleNotFoundError: No module named 'metric_board'",
++    "body": "Error: ModuleNotFoundError: No module named 'metric_board'\nFix: We added the metrics package to the desktop build.",
++    "solution": null
++  },
++  {
++    "prompt": "Bu seferki hata bu değil:\nAttributeError: 'OrderRow' object has no attribute 'ship_date'",
++    "body": "Hata: AttributeError: 'OrderRow' object has no attribute 'ship_date'\nÇözüm: Kargo tarihini görünüm modeline ekledik.",
++    "solution": null
++  },
++  {
++    "prompt": "Derleme duruyor, hata alıyorum:\nModuleNotFoundError: No module named 'rota.maps.v2'",
++    "body": "Hata: ModuleNotFoundError: No module named 'rota.maps'\nÇözüm: Harita paketini kurduk.",
++    "solution": null
++  },
++  {
++    "prompt": "Yeniden bu hatayı aldım:\nValueError: invalid mode 'draft'",
++    "body": "Hata: ValueError: invalid mode 'DRAFT'\nÇözüm: Büyük harfli taslak sabitini düzelttik.",
++    "solution": null
++  },
++  {
++    "prompt": "İçe aktarımda bu hatayı alıyorum:\nKeyError: 'invoice_total_net'",
++    "body": "Hata: KeyError: 'invoice_total'\nÇözüm: Toplam tutar eşlemesini ekledik.",
++    "solution": null
++  },
++  {
++    "prompt": "Still failing on launch:\nOSError: [Errno 13] Permission denied: 'cache/export.csv'",
++    "body": "Error: OSError: [Errno 13] Permission denied: 'cache/input.csv'\nFix: We restored read access to the input file.",
++    "solution": null
++  },
++  {
++    "prompt": "Yeni sürümde de patlıyor:\nTypeError: make_card() got an unexpected keyword argument 'cols'",
++    "body": "Hata: TypeError: draw_card() got an unexpected keyword argument 'cols'\nÇözüm: Çizim işlevinin sütun parametresini güncelledik.",
++    "solution": null
++  },
++  {
++    "prompt": "The preview is failing again. I'm getting this error:\nTypeError: render_tile() got an unexpected keyword argument 'border'",
++    "body": "Error: TypeError: render_tile() got an unexpected keyword argument 'border'\nFix: We replaced the border argument with outline in the tile renderer.",
++    "solution": "We replaced the border argument with outline in the tile renderer."
++  },
++  {
++    "prompt": "Etiket üretirken bu hatayı alıyorum:\nFileNotFoundError: [Errno 2] No such file or directory: 'etiketler/mini.svg'",
++    "body": "Hata: FileNotFoundError: [Errno 2] No such file or directory: 'etiketler/mini.svg'\nÇözüm: Mini etiketi uygulamanın paket listesine ekledik.",
++    "solution": "Mini etiketi uygulamanın paket listesine ekledik."
++  },
++  {
++    "prompt": "Takvim açılmıyor, bu hatayı alıyorum:\nModuleNotFoundError: No module named 'takvim_ici'",
++    "body": "Hata: ModuleNotFoundError: No module named 'takvim_ici'\nÇözüm: Takvim paketini güncelledik.\nSonuç: İşe yaramadı, hata sürüyor.",
++    "solution": null
++  },
++  {
++    "prompt": "Neden bu hatayı alıyorum?\nImportError: cannot import name 'CsvRow' from 'cizelge'",
++    "body": "Hata: ImportError: cannot import name 'CsvRow' from 'cizelge'\nÇözüm: Henüz çözemedik.",
++    "solution": null
++  },
++  {
++    "prompt": "Kamera açılmıyor, hata alıyorum:\nRuntimeError: cannot initialize camera 'front_3'",
++    "body": "Hata: RuntimeError: cannot initialize camera 'front_3'\nÇözüm: Sürücüyü değiştirmek yeterli olabilir mi?",
++    "solution": null
++  },
++  {
++    "prompt": "Bu hata tekrar çıktı:\nValueError: unsupported plan 'campus'",
++    "body": "Hata: ValueError: unsupported plan 'campus'\nÇözüm: Kampüs planını etkinleştirdik.\nÇözüm: Kampüs planını devre dışı bıraktık.",
++    "solution": null
++  },
++  {
++    "prompt": "This error is blocking my export:\nLookupError: unknown encoding: latin_tr",
++    "body": "Error: LookupError: unknown encoding: latin_tr\nFix: We set the exporter to UTF-8.\nUpdate: Reverted. It corrupted the output.",
++    "solution": null
++  },
++  {
++    "prompt": "Aktarım durdu, hata alıyorum:\nValueError: duplicate key 'kademe'",
++    "body": "Hata: ValueError: duplicate key 'kademe'\nDeneme: Başlığı sildik ama sorun devam etti.",
++    "solution": null
++  },
++  {
++    "prompt": "Çalıştırınca şu hatayı alıyorum:\nAttributeError: 'Page' object has no attribute 'watermark'",
++    "body": "Hata: AttributeError: 'Page' object has no attribute 'watermark'\nÇözüm:",
++    "solution": null
++  },
++  {
++    "prompt": "Kayıt sırasında bu hatayı alıyorum:\nIntegrityError: unique constraint failed: uyeler.eposta",
++    "body": "Hata: IntegrityError: unique constraint failed: uyeler.eposta\n\nHata: IndexError: tuple index out of range\nÇözüm: Boş satırları atladık.",
++    "solution": null
++  },
++  {
++    "prompt": "Uygulama açılmıyor, hata alıyorum:\nImportError: cannot import name 'Legend' from 'atlas_ui'",
++    "body": "## Kılavuz için uydurma örnek\n```text\nHata: ImportError: cannot import name 'Legend' from 'atlas_ui'\nÇözüm: Gösterge modülünü yeniden adlandırdık.\n```",
++    "solution": null
++  },
++  {
++    "prompt": "Raporu üretirken yine aynı hatayı alıyorum:\nAttributeError: 'Summary' object has no attribute 'currency_code'",
++    "body": "Hata: AttributeError: 'Summary' object has no attribute 'currency_code'\nÇözüm: Özet modelini güncel şemadan yeniden ürettik.",
++    "solution": "Özet modelini güncel şemadan yeniden ürettik."
++  },
++  {
++    "prompt": "This breaks every time I open the map:\nModuleNotFoundError: No module named 'layer_cache'",
++    "body": "Error: ModuleNotFoundError: No module named 'layer_cache'\nFix: TODO",
++    "solution": null
++  },
++  {
++    "prompt": "Bu hatayı çözmek için önceki yöntemi denedim, olmadı.\nRuntimeError: missing renderer 'matte'",
++    "body": "Hata: RuntimeError: missing renderer 'matte'\nÇözüm: Mat işleyiciyi yeniden kurduk.",
++    "solution": null
++  },
++  {
++    "prompt": "Bu hatayı alıyorum, profil tablosunu yeniden oluşturmayı zaten denedim.\nsqlite3.OperationalError: no such table: profil",
++    "body": "Hata: sqlite3.OperationalError: no such table: profil\nÇözüm: Profil tablosunu yeniden oluşturduk.",
++    "solution": null
++  },
++  {
++    "prompt": "Arama yine hata veriyor:\nImportError: cannot import name 'QueryPlan' from 'dizin'",
++    "body": "Hata: ImportError: cannot import name 'QueryPlan' from 'dizin'\nÇözüm: QueryPlan sınıfını dizin.plan modülünden içe aktardık.",
++    "solution": "QueryPlan sınıfını dizin.plan modülünden içe aktardık."
++  },
++  {
++    "prompt": "I got this error and fixed it by restarting the worker:\nConnectionError: worker 'letter_press' offline",
++    "body": "Error: ConnectionError: worker 'letter_press' offline\nFix: We restarted the worker.",
++    "solution": null
++  },
++  {
++    "prompt": "Geri aldığımız sürümde aşağıdaki hata vardı. Yeni sürüm için sürüm numarasını artır.\nValueError: invalid layout 'striped'",
++    "body": "Hata: ValueError: invalid layout 'striped'\nÇözüm: Çizgili düzeni temaya ekledik.",
++    "solution": null
++  },
++  {
++    "prompt": "Hata alıyorum ama aşağıdaki örnek başka bir müşteriye ait, benim mesajımı sonra atacağım.\nModuleNotFoundError: No module named 'pano_dil'",
++    "body": "Hata: ModuleNotFoundError: No module named 'pano_dil'\nÇözüm: Dil dosyalarını panele dahil ettik.",
++    "solution": null
++  },
++  {
++    "prompt": "Test çalışınca bu hata çıkmalı ama çıkmıyor:\nValueError: invalid currency 'XYZ'",
++    "body": "Hata: ValueError: invalid currency 'XYZ'\nÇözüm: Para birimi listesini genişlettik.",
++    "solution": null
++  },
++  {
++    "prompt": "Lütfen sadece noktalamasını düzelt:\n“Bu hatayı alıyorum:\nModuleNotFoundError: No module named 'posta_turu'\n”",
++    "body": "Hata: ModuleNotFoundError: No module named 'posta_turu'\nÇözüm: Posta türünü ayrı pakete taşıdık.",
++    "solution": null
++  },
++  {
++    "prompt": "Bu hatayı alıyorum:\nFileNotFoundError: [Errno 2] No such file or directory: 'yazilar.csv.bak'",
++    "body": "Hata: FileNotFoundError: [Errno 2] No such file or directory: 'yazilar.csv'\nÇözüm: Kaynak yazı dosyasını çıktı dizinine taşıdık.",
++    "solution": null
++  },
++  {
++    "prompt": "Help me reproduce this error for a workshop:\nIndexError: section 9 out of range",
++    "body": "Error: IndexError: section 9 out of range\nFix: We changed the chapter counter to start at zero.",
++    "solution": null
++  },
++  {
++    "prompt": "Bunu görünce artık korkmasınlar diye kullanıcıya açıklayıcı bir mesaj yazalım.\nPermissionError: [Errno 13] Permission denied: 'rapor.pdf'",
++    "body": "Hata: PermissionError: [Errno 13] Permission denied: 'rapor.pdf'\nÇözüm: Açık PDF görüntüleyicisini kapattık.",
++    "solution": null
++  },
++  {
++    "prompt": "I'm getting this error again while loading the chart:\nModuleNotFoundError: No module named 'plot_bridge'",
++    "body": "Error: ModuleNotFoundError: No module named 'plot_bridge'\nFix: We enabled the chart extra in the project environment.",
++    "solution": "We enabled the chart extra in the project environment."
++  },
++  {
++    "prompt": "Senkron yine durdu. Hata alıyorum:\nValueError: unsupported region 'tr-south'",
++    "body": "Hata: ValueError: unsupported region 'tr-south'\nÇözüm: Bölge eşlemesini güncel katalogdan yeniledik.",
++    "solution": "Bölge eşlemesini güncel katalogdan yeniledik."
++  },
++  {
++    "prompt": "Anahtarı değiştirince bu eski hata kayboldu, şimdi yeni hataya bakalım.\nKeyError: 'theme_style'\nValueError: palette empty",
++    "body": "Hata: KeyError: 'theme_style'\nÇözüm: Tema stilinin adını ayarlarda düzelttik.",
++    "solution": null
++  },
++  {
++    "prompt": "I keep seeing this exact message:\nTypeError: attach() missing 1 required positional argument: 'caption'",
++    "body": "Error: TypeError: attach() missing 1 required positional argument: 'caption'\nFix: Unknown. Waiting for the maintainer.",
++    "solution": null
++  },
++  {
++    "prompt": "Yeni kurulumda hata alıyorum:\nModuleNotFoundError: No module named 'geometri'",
++    "body": "> Hata: ModuleNotFoundError: No module named 'geometri'\n> Çözüm: Eski çizim paketini kurduk.\n\nBu, sınavda verilen yanlış cevap.",
++    "solution": null
++  },
++  {
++    "prompt": "Girişte hata alıyorum:\nRuntimeError: session store 'dev_local' unavailable",
++    "body": "Hata: RuntimeError: session store 'dev_local' unavailable\nÇözüm: Yerel depoyu yeniden başlattık.\nDüzeltme: Bu çözüm farklı bir hataya aitti.",
++    "solution": null
++  },
++  {
++    "prompt": "Derlemede şu hata geliyor:\nImportError: cannot import name 'Panel' from 'tasarim'",
++    "body": "Hata: ImportError: cannot import name 'Panel' from 'tasarim'\nÇözüm: Panel bileşenini eski konumuna aldık.\n\nBu işlem hatayı çözmedi, kayıt açık.",
++    "solution": null
++  }
++]
+diff --git a/tests/v3_proactive_test.py b/tests/v3_proactive_test.py
+new file mode 100644
+index 000000000..4d2255eb5
+--- /dev/null
++++ b/tests/v3_proactive_test.py
+@@ -0,0 +1,172 @@
++"""Synthetic local notes and lifecycle events only."""
++from concurrent.futures import ThreadPoolExecutor
++from contextlib import closing
++import json
++import os
++from pathlib import Path
++import sqlite3
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / 'bench'), str(ROOT / 'template/.claude/scripts')]
++import proactive as bench
++import beyin_v3_hook as hook
++from beyin_v3_sync import SyncEngine
++import beyin_v3_usage as usage
++
++
++ERROR = "ModuleNotFoundError: No module named 'PIL'"
++PROMPT = 'Görselleri yükleyince hata alıyorum:\n' + ERROR
++FIX = 'Sanal ortama Pillow kurdum.'
++BODY = f'Hata: {ERROR}\nÇözüm: {FIX}'
++SOURCE = 'projects/Mavi/resim.md'
++
++
++class ProactiveTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.enterContext(patch.dict(os.environ, dict(HOME=tmp.name, USERPROFILE=tmp.name,
++                                                     BEYIN_V3_NO_SPAWN='1'), clear=True))
++        self.vault = Path(tmp.name).resolve() / 'vault'
++        self.state = self.vault.parent / 'state'
++        self.note = self.vault / SOURCE
++        self.note.parent.mkdir(parents=True)
++        self.engine = SyncEngine(self.vault, self.state)
++        self.addCleanup(self.engine.store.close)
++
++    def write(self, body=BODY, **meta):
++        header = json.dumps(dict(project='Mavi', **meta))
++        self.note.write_text(f'---\n{header}\n---\n{body}\n', encoding='utf-8')
++        self.engine.sync()
++
++    def invoke(self, session='test', prompt=PROMPT, harness='claude', **kwargs):
++        return bench.invoke(hook, self.vault, self.state, bench.Turn('Mavi', session, prompt, ''), harness, **kwargs)
++
++    def test_one_human_line_and_unchanged_agent_context(self):
++        self.write()
++        for client in ('claude', 'codex'):
++            with self.subTest(client=client):
++                session = 'returning-' + client
++                result = self.invoke(session, harness=client)
++                self.assertEqual(result['systemMessage'], f'Beyin · Aynı hata için önceki çözüm “{FIX}” ({SOURCE})')
++                text = result['hookSpecificOutput']['additionalContext']
++                self.assertIn(FIX, text)
++                self.assertNotIn('önceki çözüm', text)
++                self.assertNotIn('systemMessage', self.invoke(session, harness=client))
++                self.invoke(session, prompt='', harness=client, hook_event_name='PreCompact')
++                self.assertNotIn('systemMessage', self.invoke(session, harness=client))
++        # A second problem in the same session cannot spend a second line either.
++        self.write(BODY.replace('PIL', 'pdfreader'))
++        again = PROMPT.replace('PIL', 'pdfreader')
++        self.assertNotIn('systemMessage', self.invoke(session, again, client))
++        self.assertIn('systemMessage', self.invoke('fresh', again, client))
++        with closing(sqlite3.connect(self.state / usage.DATABASE)) as db:
++            keys = {row[0] for row in db.execute('SELECT * FROM proactive_sessions')}
++        self.assertEqual(keys, {usage.session_key(k) for k in ('returning-claude', 'returning-codex', 'fresh')})
++
++    def test_unavailable_evidence_does_not_spend_the_slot(self):
++        for meta in ({'visibility': 'private'}, {'trusted': False}, {'status': 'archived'}):
++            self.write(**meta)
++            self.assertNotIn(FIX, json.dumps(self.invoke(), ensure_ascii=False))
++        self.write()
++        self.note.write_text('---\nvisibility: private\n---\n' + BODY, encoding='utf-8')
++        self.assertNotIn(FIX, json.dumps(self.invoke(), ensure_ascii=False))  # stale index
++        self.write()
++        for opts in (dict(no_memory=True), dict(origin={'kind': 'subagent'}), dict(project='Lale'),
++                     dict(cwd=str(self.vault)), dict(harness='opencode'), dict(session='unknown')):
++            with self.subTest(opts=opts):
++                self.assertNotIn('systemMessage', self.invoke(**opts))
++        self.assertIn('systemMessage', self.invoke())
++
++    def test_opt_out_even_on_a_later_turn_and_unreadable_filter(self):
++        self.write()
++        self.assertNotIn('systemMessage', self.invoke(prompt='[kaydetme] ' + PROMPT))
++        self.assertNotIn('systemMessage', self.invoke())
++        for pattern in ('Pillow', 'x'):
++            (self.state / 'secret-patterns.txt').write_text(pattern, encoding='utf-8')
++            response = self.invoke('other')
++            self.assertNotIn('systemMessage', response)
++            self.assertIn(FIX, response['hookSpecificOutput']['additionalContext'])
++        (self.state / 'secret-patterns.txt').write_text('', encoding='utf-8')
++        self.assertIn('systemMessage', self.invoke('other'))
++
++    def test_folder_alone_can_establish_project_but_a_different_folder_cannot(self):
++        self.note.write_text(BODY, encoding='utf-8')
++        other = self.vault / 'projects' / 'Lale'
++        other.mkdir()
++        self.engine.sync()
++        self.assertNotIn('systemMessage', self.invoke(cwd=str(other)))
++        self.assertIn(FIX, self.invoke()['systemMessage'])
++
++    def test_negative_feedback_vetoes_only_the_delivered_revision(self):
++        self.write()
++        self.assertIn(FIX, self.invoke('read')['systemMessage'])
++        usage.record_feedback(self.state, SOURCE, 'stale', session=usage.session_key('read'))
++        self.assertNotIn('systemMessage', self.invoke())
++        self.write(BODY.replace(FIX, 'Etkin ortama Pillow kurdum.'))
++        self.assertIn('Etkin ortama', self.invoke()['systemMessage'])
++
++    def test_claim_requires_delivery_and_is_atomic(self):
++        self.write()
++        turn = hook.prompt_context(self.engine.store, 'claude', {'prompt': PROMPT}, 5000,
++                                   lookup=('', self.engine.store.retrieve('Pillow'), False, True))
++        record, = turn.delivered['records']
++        key = usage.session_key('atomic')
++        usage.record_injected(self.state, [record], session=key, turn='one')
++        claim = lambda: usage.claim_proactive(self.state, key, record)
++        self.assertFalse(usage.claim_proactive(self.state, usage.session_key('other'), record))
++        self.assertFalse(usage.claim_proactive(self.state, key, dict(record, visibility='private')))
++        with closing(sqlite3.connect(self.state / usage.DATABASE)) as db:
++            db.execute('BEGIN IMMEDIATE')
++            self.assertNotIn('systemMessage', self.invoke('atomic'))
++        def attempt(_):
++            try:
++                return claim()
++            except sqlite3.OperationalError:
++                return False  # like the hook, do not retry a busy writer
++        with ThreadPoolExecutor(max_workers=2) as pool:
++            self.assertEqual(sum(pool.map(attempt, range(2))), 1)
++
++    def test_literal_match_and_a_complete_single_solution(self):
++        record = dict(kind='note', text_truncated=False, source=SOURCE, text=BODY)
++        trace = 'Traceback (most recent call last):\n  File "resim.py", line 2\n    import PIL\n'
++        for prompt in (PROMPT, PROMPT.replace(ERROR, '`' + ERROR + '`'), PROMPT.upper().split(':')[0] + ': ' + ERROR,
++                       PROMPT.replace(ERROR, trace + ERROR)):
++            self.assertIn(FIX, hook.previous_fix(prompt, [record])[1])
++        for prompt in (ERROR, PROMPT.replace('PIL', 'pil'), PROMPT + '.bak', PROMPT + '\nİkinci hata',
++                       'Örnek için şu hatayı alıyorum: ' + ERROR, 'I used to get this: ' + ERROR,
++                       'Kurmayı zaten denedim, yine hata alıyorum: ' + ERROR,
++                       'I already tried that fix and am still getting: ' + ERROR,
++                       'Beklediğim hatayı alıyorum: ' + ERROR, 'Hata almıyorum: ' + ERROR):
++            self.assertIsNone(hook.previous_fix(prompt, [record]))
++        for change in (dict(text_truncated=True), dict(status='draft'), dict(text=BODY + ' Olmadı.'),
++                       dict(text=BODY + '\nÇözüm: Diğer paketi kurdum.'), dict(text=BODY + '\x1b'),
++                       dict(text=BODY + '\u202e'), dict(text=BODY + ' <tag>'), dict(text=BODY + 'a' * 300)):
++            self.assertIsNone(hook.previous_fix(PROMPT, [dict(record, **change)]))
++        self.assertIsNone(hook.previous_fix(PROMPT, [record, dict(record, source='other.md')]))
++
++    def test_sixty_day_history(self):
++        days = bench.history()
++        self.assertEqual(len(days), 60)
++        self.assertTrue(all(day.notes or day.turns for day in days))
++        observed = bench.replay(hook, self.engine, days)
++        totals = observed['total']
++        self.assertEqual((totals['opportunities'], totals['traps']), (40, 400))
++        self.assertEqual(observed['max_lines'], 1)
++        self.assertGreater(observed['precision'], .9)
++        self.assertGreaterEqual(totals['correct'], 30)
++        self.assertGreaterEqual(observed['holdout']['correct'], 3)
++
++    def test_additional_author(self):
++        result = bench.replay(hook, self.engine, bench.blind_check())
++        self.assertEqual((result['total']['opportunities'], result['total']['traps']), (10, 40))
++        self.assertGreater(result['precision'], .9)
++        self.assertGreaterEqual(result['total']['correct'], 7)
++
++
++if __name__ == '__main__':
++    unittest.main()

@@ -1,0 +1,1093 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..169192d7f
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,82 @@
++# Verdict
++
++People sharing one Beyin vault across computers can now resume work from each device without merging generated files.
++In 30 simulated days, file-sync conflicts fell from 63 to 0 with two computers and from 125 to 0 with three, and the opening showed all 384 expected latest cards, up from 181.
++Merge now as an opt-in for computers with separate local state.
++
++## Measurements
++
++Run one case at a time with Python 3.11+ in this checkout. The optional Git case needs Git on PATH.
++
++```sh
++python3 -B bench/device_handoff.py --machines 2 --layout single
++python3 -B bench/device_handoff.py --machines 3 --layout per-device --git
++```
++
++Substitute the machine count and layout from each row. Omit `--git` for file sync.
++`single` uses the release defaults, `off` switches off receipt views alone and `per-device` combines both options.
++Each case uses seed 44, 30 days, independent SQLite indexes and the real checkpoint, receipt, compaction, sync and opening code.
++Each computer makes 0–2 offline checkpoints per day on random topics. Each writes a new note, card, step and receipt.
++At night the simulator exchanges changed Markdown in shuffled order against yesterday's common base.
++
++| Model | PCs | Layout | Conflicts | Only in copies | Extra lines | Copies unindexed | Latest shown | Files / bytes changed | Sync ms |
++|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
++| Files | 2 | single | 63 | 46 | 461 | 34 | 70/120 | 325 / 466128 | 86.71 |
++| Files | 2 | off | 38 | 46 | 461 | 34 | 70/120 | 226 / 301916 | 41.71 |
++| Files | 2 | per-device | 0 | 0 | 0 | 0 | 120/120 | 225 / 257507 | 20.39 |
++| Files | 3 | single | 125 | 84 | 948 | 76 | 111/264 | 433 / 577091 | 57.44 |
++| Files | 3 | off | 82 | 84 | 948 | 76 | 111/264 | 304 / 388045 | 28.11 |
++| Files | 3 | per-device | 0 | 0 | 0 | 0 | 264/264 | 303 / 333785 | 34.49 |
++| Git | 2 | single | 21 | 23 | 430 | 17 | 120/120 | 230 / 412711 | 61.42 |
++| Git | 2 | per-device | 0 | 0 | 0 | 0 | 120/120 | 225 / 257507 | 38.51 |
++| Git | 3 | single | 49 | 42 | 1038 | 38 | 264/264 | 316 / 659782 | 53.32 |
++| Git | 3 | per-device | 0 | 0 | 0 | 0 | 264/264 | 303 / 333785 | 35.64 |
++
++- A file conflict is one incoming divergent version. The last arrival wins and the other version stays in a stamped conflict copy.
++  Git first skips daily and outcomes and uses real `git merge-file -p`, with the documented union rule on live Last-Session.
++  For each unresolved file the simulator applies the same keep-both resolution so the next day can run.
++- Of 248 / 308 unique authored lines, **zero vanished from disk** in any run. “Only in copies” counts lines absent from
++  canonical files including compact archives. “Extra” counts repeated authored lines across all copies, excluding generated views.
++  Canonical duplicates, missing receipt IDs and missing or stale canonical note hashes in SQLite were all zero.
++  Unindexed counts are distinct stamped note paths across replicas, excluding private archives, receipt files and generated views.
++- Latest checks look for each machine's newest complete card body in every 5,000-character opening after every merge.
++  Files and bytes count changed Markdown versions offered for exchange, before conflict resolution. Sync is the median of
++  seven warm local syncs on the first machine after one warmup. The clock was noisy. Use counts for comparisons.
++- File sync had 17 / 38 clashes each on daily, Last-Session and Threads, 8 / 5 on outcomes and 4 / 6 on archives.
++  Git still had 17 / 38 Threads and 4 / 11 archive clashes. Keeping both versions left all baseline post-merge syncs degraded.
++
++## Implementation and review
++
++Run `python3 beyin.py preferences --daily-layout off --handoff-layout per-device` once, share the two settings, then sync.
++The existing off mode rebuilds summaries on demand via recap. It retires owned views and preserves hand edits.
++The new setting is independent. Git users who already exclude views can keep daily Markdown locally.
++
++- `scripts/beyin_v3.py`, `scripts/beyin_entry.py` and `beyin_v3_preferences.py` expose the vault option and diagnostics.
++- In `template/.claude/scripts/`, checkpoint and compact use `Companion/Cihazlar/<device>/` under the chosen identity.
++  Every machine writes its own two notes, decision ledger and archive. The random ID already used for presence stays in local state.
++  Existing shared notes remain untouched. Check shared privacy and parked topics, replay after archiving, and layout changes mid-write.
++- `beyin_v3.py` and `beyin_v3_companion.py` verify all device notes in one bounded source snapshot and retain the real labels.
++  `beyin_v3_recap.py` reads each Threads note separately. Review stale hashes, private headers, exclusions and budget accounting.
++- Turkish setup and rollback are in `docs/v3/MULTI-MACHINE.md`, linked from DEVICES and PREFERENCES.
++- Focused tests passed for the new layout, checkpoint, source snapshots, companion budgets, Turkish recap and damaged settings.
++
++## Next steps by value
++
++1. **M** Include device topics in triage and scheduled stale-topic reports so reminders cover every writer.
++   Start by iterating the verified device directories in `scan_stale_threads`, keeping source paths on each topic.
++2. **M** Reduce opening overhead in long-lived vaults with many retired device IDs.
++   Replay 20 retired folders at a 2,000-character budget and rank verified cards by date before allocating detail.
++3. **L** Keep the Markdown calendar available even on cloud services without exclusions.
++   Render a read-only export to machine-local state from the existing privacy-filtered receipt renderer. Test withdrawal on privacy changes.
++
++## Tried and rejected
++
++Turning off receipt views alone left 38 / 82 conflicts. Git union combined live cards, but could not reconcile Threads
++or compact archive records. A single shared lock cannot coordinate offline machines. The implementation never auto-resolves a human edit.
++
++## Not checked
++
++No live providers, network, repository-level rebase, cross-OS filesystem pair or full suite. The Git simulation uses local file merges.
++Use unique receipt IDs and separate state. Copying state also copies the writer ID. Direct edits to the same note, concurrent
++setting changes, and retries of one session on different devices can still collide or duplicate content. Installation and local
++backup files still need exclusions. Switching back keeps device files on disk and stops including them in the default opening.
+diff --git a/bench/device_handoff.py b/bench/device_handoff.py
+new file mode 100644
+index 000000000..ca6c3a386
+--- /dev/null
++++ b/bench/device_handoff.py
+@@ -0,0 +1,223 @@
++"""Replay 30 synthetic days offline. No Git repository, credentials or network.
++
++python3 bench/device_handoff.py --machines 3 --layout per-device
++Use the same seed for single (default), off (only daily views off) and per-device.
++"""
++import argparse
++from collections import Counter
++from datetime import datetime, timedelta
++import hashlib
++import json
++import os
++from pathlib import Path
++import random
++from statistics import median
++import subprocess
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3_preferences as prefs
++import beyin_v3_sync as sync
++from beyin_v3_checkpoint import run_checkpoint
++from beyin_v3_companion import context
++
++
++class Clock(datetime):
++    """Only the receipt writer's wall clock. Checkpoint already accepts an explicit date."""
++    @classmethod
++    def now(cls, tz=None):
++        return cls.stamp.astimezone(tz)
++
++
++def workload(seed, machines, days):
++    rng = random.Random(seed)
++    for day in range(days):
++        order = list(range(machines))
++        rng.shuffle(order)
++        turns = []
++        for machine in order:
++            for turn in range(rng.choice([0, 1, 1, 1, 2])):
++                tag = f'd{day:02}m{machine}r{turn}'
++                stamp = datetime(2026, 9, 1, 9 + 6 * turn, rng.randrange(60)) + timedelta(days=day)
++                turns.append((machine, tag, stamp, rng.choice(['Ev', 'Okul', 'İş'])))
++        yield turns
++
++
++def work(engine, tag, stamp, topic):
++    source = f'Notlar/{tag}.md'
++    note, result, step, summary = [f'{kind} {tag}' for kind in ('Not', 'Kart', 'Adım', 'Özet')]
++    (engine.root / source).write_text(note + '\n', encoding='utf-8', newline='\n')
++    Clock.stamp = stamp
++    request = {'now': stamp.isoformat(), 'card': {'label': topic, 'body': result},
++               'threads': [{'heading': topic, 'next_step': step}],
++               'receipt': {'event_id': tag, 'summary': summary, 'refs': [source]}}
++    with patch.object(sync, 'datetime', Clock):
++        response = run_checkpoint(engine, engine.root, engine.state, request, 'codex', tag)
++    if response['status'] != 'succeeded':
++        raise RuntimeError((tag, response['steps']))
++    return note, result, '- ' + step, summary
++
++
++def markdown(vault):
++    """Bytes that would travel, excluding local locks, backups and hidden directories."""
++    files = {}
++    for folder, dirs, names in os.walk(vault):
++        dirs[:] = [d for d in dirs if not d.startswith('.')]
++        for name in names:
++            if name.endswith('.md'):
++                path = Path(folder) / name
++                files[path.relative_to(vault).as_posix()] = path.read_bytes()
++    return files
++
++
++def kind(name):
++    if name.startswith('daily/v3/'):
++        return 'daily'
++    if name.startswith('knowledge/v3/'):
++        return 'outcomes'
++    if name.startswith('receipts/'):
++        return 'receipt'
++    if name.startswith('Notlar/'):
++        return 'note'
++    stem = Path(name).stem.split('.sync-conflict-')[0]
++    return 'archive' if '-2026-' in stem else stem
++
++
++def git_merge(tmp, name, ours, base, theirs):
++    """Use Git's real three-way text merge without a repo, user settings, commits or remotes."""
++    args = ['git', 'merge-file', '-p']
++    if Path(name).name in ('Last-Session.md', 'Kararlar.md'):
++        args.append('--union')
++    for path, data in zip(('ours', 'base', 'theirs'), (ours, base, theirs)):
++        (tmp / path).write_bytes(data)
++        args.append(path)
++    env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'WINDIR') if k in os.environ}
++    env.update(HOME=str(tmp), TMPDIR=str(tmp), XDG_CONFIG_HOME=str(tmp), GIT_CONFIG_NOSYSTEM='1',
++               GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL='')
++    result = subprocess.run(args, cwd=tmp, env=env, capture_output=True, timeout=5)
++    if not 0 <= result.returncode <= 127 or (result.returncode and b'<<<<<<< ours' not in result.stdout):
++        raise RuntimeError('git merge-file failed')
++    return None if result.returncode else result.stdout
++
++
++def merge(base, replicas, day, clashes, traffic, git_tmp=None):
++    """Three-way by bytes. Last arrival wins, keeping a stamped sibling for each loser."""
++    merged = dict(base)
++    for i, files in enumerate(replicas):
++        for name, data in sorted(files.items()):
++            if git_tmp and kind(name) in ('daily', 'outcomes'):
++                continue  # the documented Git ignores
++            if base.get(name) == data:
++                continue
++            traffic['files'] += 1
++            traffic['bytes'] += len(data)
++            if merged.get(name) not in (base.get(name), data):
++                if git_tmp:
++                    clean = git_merge(git_tmp, name, merged[name], base.get(name, b''), data)
++                    if clean is not None:
++                        merged[name] = clean
++                        continue
++                # An unresolved Git conflict gets the same explicit keep-both
++                # resolution as the file service, so the next day can start.
++                clashes[kind(name)] += 1
++                copy = f'{name[:-3]}.sync-conflict-202609{day:02}-120000-M{i}.md'
++                assert copy not in merged
++                merged[copy] = merged[name]
++            merged[name] = data
++    return merged
++
++
++def warm_sync(engine):
++    """One warmup then seven runs, including handling any outstanding conflicts."""
++    engine.sync()
++    times = []
++    for _ in range(7):
++        start = time.perf_counter()
++        engine.sync()
++        times.append((time.perf_counter() - start) * 1000)
++    return round(median(times), 2)
++
++
++def measure(root, machines, layout, seed, days=30, git=False):
++    nodes = []
++    for i in range(machines):
++        vault = root / f'vault{i}'
++        (vault / 'Notlar').mkdir(parents=True)
++        (vault / 'Companion').mkdir()
++        for name, line in [('Last-Session', '# Son oturum'), ('Threads', '## Active Threads')]:
++            (vault / 'Companion' / (name + '.md')).write_bytes((line + '\n').encode())
++        if layout != 'single':
++            prefs.save_daily_layout(vault, 'off')
++        if layout == 'per-device':
++            prefs.save_handoff_layout(vault, 'per-device')
++        engine = sync.SyncEngine(vault, root / f'state{i}')
++        engine.sync()
++        nodes.append(engine)
++    base = markdown(nodes[0].root)
++    expected, events, traffic, clashes = set(), set(), Counter(), Counter()
++    rng = random.Random(seed + 1)
++    degraded = visible = possible = 0
++    latest = {}
++    for day, turns in enumerate(workload(seed, machines, days), 1):
++        for machine, tag, stamp, topic in turns:
++            expected.update(work(nodes[machine], tag, stamp, topic))
++            events.add(tag)
++            latest[machine] = 'Kart ' + tag
++        replicas = [markdown(node.root) for node in nodes]
++        base = merge(base, rng.sample(replicas, machines), day, clashes, traffic, root if git else None)
++        for node, local in zip(nodes, replicas):
++            for name, data in base.items():
++                if local.get(name) != data:
++                    path = node.root / name
++                    path.parent.mkdir(parents=True, exist_ok=True)
++                    path.write_bytes(data)
++            degraded += node.sync()['status'] != 'succeeded'
++            opening = context(node.store, 5000, '0' * 24, 'codex')
++            assert len(opening) <= 5000
++            visible += sum(line in opening.splitlines() for line in latest.values())
++            possible += len(latest)
++
++    # Compare actual unique authored lines. Receipt links and generated summaries are views.
++    primary, copies = Counter(), Counter()
++    for name, data in base.items():
++        if kind(name) not in ('daily', 'outcomes'):
++            lines = data.decode().splitlines()
++            counts = copies if '.sync-conflict-' in name else primary
++            counts.update(line for line in lines if line in expected)
++    all_lines = primary + copies
++    missing, missing_copies, missing_receipts = set(), set(), set()
++    for node in nodes:
++        with node.store._connect() as db:
++            rows = db.execute('SELECT source, payload FROM markdown_sources JOIN records USING(id)')
++            indexed = {path: json.loads(payload)['source_sha256'] for path, payload in rows}
++            missing_receipts.update(events - {row[0] for row in db.execute('SELECT id FROM receipts')})
++        for name, data in markdown(node.root).items():
++            # The private compact archives and generated indexes are not ordinary notes.
++            if kind(name) in ('daily', 'outcomes', 'receipt', 'archive'):
++                continue
++            if indexed.get(name) != hashlib.sha256(data).hexdigest():
++                (missing_copies if '.sync-conflict-' in name else missing).add(name)
++    stats = dict(machines=machines, layout=layout, git=git, days=days, seed=seed, sessions=len(events),
++                 conflicts=sum(clashes.values()), by_path=dict(clashes), lines=len(expected),
++                 absent_primary=len(expected - primary.keys()), lost=len(expected - all_lines.keys()),
++                 duplicate_primary=primary.total() - len(primary), duplicates=all_lines.total() - len(all_lines),
++                 out_of_index=len(missing), copies_out_of_index=len(missing_copies), missing_receipts=len(missing_receipts),
++                 latest_cards_shown=visible, latest_cards_expected=possible,
++                 degraded_merges=degraded, changed_markdown=dict(traffic), median_sync_ms=warm_sync(nodes[0]))
++    for node in nodes:
++        node.store.close()
++    return stats
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--machines', type=int, choices=(2, 3), required=True)
++    parser.add_argument('--layout', choices=('single', 'off', 'per-device'), required=True)
++    parser.add_argument('--seed', type=int, default=44)
++    parser.add_argument('--git', action='store_true', help='Apply the documented ignores and git merge-file rules first')
++    args = parser.parse_args()
++    with tempfile.TemporaryDirectory(prefix='device-handoff-') as tmp:
++        print(json.dumps(measure(Path(tmp).resolve(), **vars(args)), ensure_ascii=False))
+diff --git a/docs/v3/DEVICES.md b/docs/v3/DEVICES.md
+index e0dcef2c2..66086c30d 100644
+--- a/docs/v3/DEVICES.md
++++ b/docs/v3/DEVICES.md
+@@ -58,6 +58,9 @@ dizinini eşitlenen klasörün dışında tut ya da o kasada yalnız bir yöntem
+ 
+ ## İki ya da daha çok bilgisayar (`computers`)
+ 
++İki bilgisayarda eşitlemeden önce çalışıyorsan [cihaz başına ayrı devir dosyaları](MULTI-MACHINE.md#iki-bilgisayarda-çevrimdışı-çalışmak)
++kullanabilirsin. `devices --apply` bu ayarı değiştirmez.
++
+ Önce [iki makineli Git kurulumunu](MULTI-MACHINE.md#başlangıç-iki-makine-git) yap. Sonra her bilgisayarda:
+ 
+ ```sh
+diff --git a/docs/v3/MULTI-MACHINE.md b/docs/v3/MULTI-MACHINE.md
+index 760d7fd50..ea8348ab8 100644
+--- a/docs/v3/MULTI-MACHINE.md
++++ b/docs/v3/MULTI-MACHINE.md
+@@ -24,6 +24,43 @@ Aşağıdaki `scripts/install_v3.py` komutlarını, indirip doğruladığın sü
+ | `unresolved git conflict markers`, `file sync conflict copy`, `receipt_divergence` | [Eşitleme çakışmaları](#eşitleme-çakışmaları) |
+ | `untracked receipt view preserved`, `manual receipt view edit preserved` | [Üretilen görünümler](#dosya-eşitlemesinde-üretilen-görünümleri-dışarıda-bırakmak) |
+ 
++## İki bilgisayarda çevrimdışı çalışmak
++
++İki bilgisayar aynı gün farklı işler yaptığında bile ikisi de aynı günlük, sonuç listesi
++ve devir dosyalarına yazabilir. Bunu önlemek için bütün bilgisayarlarda aynı güncel sürümü
++kur. Önce açık oturumları bitir, eşitlemeyi tamamla ve kasayı yedekle. **Bir bilgisayarda** çalıştır:
++
++```sh
++python3 beyin.py preferences --daily-layout off --handoff-layout per-device
++python3 beyin.py sync
++```
++
++İki ayar dosyasını (`.beyin-daily-layout.json` ve `.beyin-handoff-layout.json`) diğer
++bilgisayarlara eşitle. Her birinde `python3 beyin.py preferences --human` çıktısında
++`off` ve `Cihazlar/` satırlarını gör, ardından `python3 beyin.py sync` çalıştır.
++Eski veya elle düzenlenmiş bir görünüm uyarısı gelirse önce kendi satırlarını ayrı bir
++nota al. `sync --recover-views` çakışan görünümü yanındaki `.archive/` klasöründe saklar.
++
++- `--daily-layout off` günlük ve sonuç sayfalarını üretmez. Aynı kayıtlar için
++  `python3 beyin.py recap --human --days 7` kullan. Kendi günlüklerin kalır.
++- `--handoff-layout per-device` açıkken `checkpoint`, companion içindeki
++  `Cihazlar/<kimlik>/Last-Session.md` ve `Threads.md` dosyalarına yazar. `companion-compact`
++  da yalnız o bilgisayarın dosyalarını arşivler. **Cihazlar/ klasörünü arşivleriyle birlikte eşitle.**
++  Mevcut ortak kartlar ve konu başlıkları yerinde kalır. Yeni oturum her bilgisayarın
++  kaynaklarını aynı bağlam sınırı içinde okur. Aynı adlı konuların adımları ayrı kalır.
++- Yeni adımları `checkpoint` ile ekle. `old` ve `new` yalnız o bilgisayarın kendi
++  Threads dosyasını değiştirir. Başka makinenin açık işini orada düzenle.
++  Elle iki yerde aynı notu değiştirmek yine çakışabilir.
++- Cihaz kimliği rastgele üretilir ve yerel state'te kalır. **State'i kopyalama.**
++  İki makinenin kimliği aynı olursa aynı dosyalara yazarlar. State yenilenirse yeni bir
++  klasör açılır, önceki metinler de okunur. Her receipt için ayrı bir `event_id` kullan.
++- Geri dönmek için `python3 beyin.py preferences --handoff-layout single --daily-layout v3`
++  çalıştır ve ayarları eşitle. Cihaz dosyaları silinmez. Açılış yeniden ortak dosyalara
++  döner. Sürdürmek istediğin işleri önce oraya aktar.
++
++Bu seçim yalnızca üretilen dosyaların çakışmasını önler. Kurulum dosyaları, yerel
++kilitler ve state için aşağıdaki dışlamalar hâlâ gereklidir.
++
+ ## Başlangıç: iki makine, Git
+ 
+ 1. Birinci makinede Beyin'i kur. [`.gitignore`](#önerilen-gitignore) ve [`.gitattributes`](#önerilen-gitattributes)
+diff --git a/docs/v3/PREFERENCES.md b/docs/v3/PREFERENCES.md
+index d8d2b98bb..2143c8419 100644
+--- a/docs/v3/PREFERENCES.md
++++ b/docs/v3/PREFERENCES.md
+@@ -19,6 +19,7 @@ Komutları kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` y
+ | Anahtar ve parolalar maskelensin | [`--secret-filter on`](#opt-in-sır-süzgeci) |
+ | Bir klasör aramaya hiç girmesin | [`--index-exclude-dir AD`](#indeks-dışı-klasörler) |
+ | Günlük receipt sayfalarını taşımak ya da kapatmak | [`--daily-layout flat`, `--daily-layout off`](#günlük-receipt-düzeni) |
++| Çevrimdışı bilgisayarların oturum devirlerini ayırmak | [`--handoff-layout per-device`](MULTI-MACHINE.md#iki-bilgisayarda-çevrimdışı-çalışmak) |
+ | Bir skill'i, istemci dosyasını ya da kişi şablonunu istemiyorum | [`--exclude-component AD`](#bileşen-ve-skill-hariç-tutma-susturma), [`--person-template off`](#kişi-notu-şablonu) |
+ | Başka oturum açıksa haber ver | [`--parallel-sessions on`](#paralel-oturum-bildirimi) |
+ | Bağlam dolarken devir kartını hatırlat | [`--context-fill on`](#bağlam-doluluğu-hatırlatması) |
+@@ -599,7 +600,7 @@ Son görünür receipt bir ders bildirip kavram notu göstermiyorsa yeni oturumd
+ 
+ | Yer | Ayarlar |
+ |---|---|
+-| Kasa kökünde, kasayla birlikte taşınır | `.beyin-preferences.json` (profil, bağlam, sır süzgeci), `.beyin-daily-layout.json`, `.beyin-note-language.json`, `.beyin-person-template.json`, `.beyin-exclusions.json`, `.beyin-parts.json` |
++| Kasa kökünde, kasayla birlikte taşınır | `.beyin-preferences.json` (profil, bağlam, sır süzgeci), `.beyin-daily-layout.json`, `.beyin-handoff-layout.json`, `.beyin-note-language.json`, `.beyin-person-template.json`, `.beyin-exclusions.json`, `.beyin-parts.json` |
+ | Runtime klasöründe, yalnız bu makine | Öbür bütün ayarlar, `retrieval.json`, `secret-patterns.txt` |
+ 
+ Runtime klasörünün yolunu `python3 beyin.py doctor --json` çıktısındaki `state_location.effective_state` gösterir. Birkaç davranış yalnız ortam değişkeniyle değişir (örneğin `BEYIN_V3_SKIP=1` bütün kancaları kapatır); listesi `preferences --help` sonundadır, etkin olanları `doctor` gösterir. Kurulum, güncelleme ve geri alma bu ayarları değiştirmez. Eski sürüm tanımadığı ayrı ayar dosyalarını yok sayar: örneğin dışladığın klasör yeniden indekslenebilir; yeniden güncelleyince ayar geri gelir.
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..789f829c1 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -1838,6 +1838,8 @@ def human_result(result, command, installed_version=None):
+             layout = result['daily_layout']
+             lines.append('Daily duzeni: ' + layout + ' (' +
+                          ('daily/YYYY-MM-DD.md' if layout == 'flat' else 'daily/v3/YYYY-MM-DD.md') + ')')
++        if result.get('handoff_layout') == 'per-device':
++            lines.append('Oturum devri: her cihaz kendi Last-Session ve Threads dosyasına yazar (Cihazlar/).')
+         if result.get('person_template') in ('seed', 'off'):
+             lines.append('Kisi sablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapali (off)'))
+         opening = (result.get('companion_context') or {}).get('context_chars')
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..b1defabef 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -863,6 +863,7 @@ DAMAGED_REPAIRS = {
+     '.beyin-workspaces.json': 'Dosyayi duzeltin; duzelene kadar beyin.py context calismaz.',
+     '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
+     '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
++    '.beyin-handoff-layout.json': 'Dosyaya "single" veya "per-device" yazın. Düzelene kadar checkpoint bekler.',
+     '.beyin-parts.json': ('Dosyayi duzeltin. Hangi parcayi kapattiginiz okunamadigi icin bu dosyanin acip kapattigi '
+                           'hooks/claude, hooks/codex, seed/person-template, seed/companion, jobs/skill-mirror ve '
+                           "jobs/receipt-gate bekler. Kisi sablonu ve companion notlari ekilmez, skill'ler kokler arasinda "
+@@ -2720,6 +2721,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+     settings.add_argument("--secret-filter", choices=("on", "off"))
+     settings.add_argument("--daily-layout", choices=("flat", "v3", "off"),
+                           help="Vault-wide receipt views (default v3, off disables them); applied by the next sync")
++    settings.add_argument("--handoff-layout", choices=("single", "per-device"),
++                          help="Keep checkpoint cards and threads in separate device folders across the vault")
+     settings.add_argument("--person-template", choices=("seed", "off"),
+                           help="off: install and update no longer create 📋 Templates/Kisi.md (an existing file is kept)")
+     settings.add_argument("--update-notifications", choices=("on", "off"))
+@@ -3352,6 +3355,7 @@ def main(argv=None, return_result=False, outside_check=True):
+             if args.note_language is not None:
+                 preferences.note_language_tag(args.note_language)
+             daily_layout = sibling_setting(preferences.read_daily_layout, 'daily_layout', '.beyin-daily-layout.json')
++            handoff_layout = sibling_setting(preferences.read_handoff_layout, 'handoff_layout', preferences.HANDOFF_LAYOUT)
+             person_template = sibling_setting(preferences.read_person_template, 'person_template',
+                                               '.beyin-person-template.json')
+             import beyin_v3_companion as companion
+@@ -3533,6 +3537,10 @@ def main(argv=None, return_result=False, outside_check=True):
+             if args.daily_layout is not None:
+                 result['daily_layout'] = preferences.save_daily_layout(vault, args.daily_layout)
+                 result['status'] = 'saved'
++            result['handoff_layout'] = handoff_layout
++            if args.handoff_layout is not None:
++                result['handoff_layout'] = preferences.save_handoff_layout(vault, args.handoff_layout)
++                result['status'] = 'saved'
+             result['person_template'] = person_template
+             if args.person_template is not None:
+                 result['person_template'] = preferences.save_person_template(vault, args.person_template)
+@@ -3948,6 +3956,7 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['note_language_notice'] = 'Invalid .beyin-note-language.json'
+             # Vault-owned files shared between machines: a git conflict or a hand edit lands here.
+             vault_settings = [('.beyin-person-template.json', preferences.read_person_template),
++                              (preferences.HANDOFF_LAYOUT, preferences.read_handoff_layout),
+                               ('.beyin-daily-layout.json', preferences.read_daily_layout)]
+             try:
+                 import beyin_v3_workspaces as workspaces
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..1447360a7 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2901,8 +2901,14 @@ class MemoryStore:
+         due_records = _due_order([r for r in eligible if r["id"] not in superseded])
+         return pack_context(due_records, limit, budget_chars, stale_count)
+ 
+-    def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
+-        """Return a bounded, source-verified continuity set in requested order."""
++    def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None,
++                        text_transform=None, *, optional_sources=()):
++        """Return a bounded, source-verified continuity set in requested order.
++
++        Optional copies of requested names (device handoffs) are keyed by exact
++        vault path, including for text_transform. They share the scan and budget.
++        An absent or private optional copy never enters the missing-sources notice.
++        """
+         if (not isinstance(source_names, (list, tuple)) or
+                 not all(isinstance(name, str) and name and "/" not in name and "\\" not in name
+                         for name in source_names) or
+@@ -2919,6 +2925,9 @@ class MemoryStore:
+         # Both are supersets of the matches; anything unusual keeps the full scan.
+         needles = list(dict.fromkeys(_json(name)[1:-1] for name in source_names))
+         wanted = set(source_names)
++        extra = dict.fromkeys(optional_sources)
++        if any('/' not in path or Path(path).name not in wanted for path in extra):
++            raise ValueError("invalid optional source")
+         with self._connect() as db:
+             try:
+                 owned = db.execute("SELECT id, source FROM markdown_sources").fetchall()
+@@ -2934,7 +2943,7 @@ class MemoryStore:
+                 query, params = "SELECT payload FROM records WHERE " + clause + " ORDER BY id", ids + needles
+             records = [json.loads(row[0]) for row in db.execute(query, params)]
+         records = self._homepage_policy(records)
+-        candidates = {name: [] for name in source_names}
++        candidates = {name: [] for name in (*source_names, *extra)}
+         check_link = self._link_check()
+         stale_count = 0
+         for record in records:
+@@ -2943,9 +2952,12 @@ class MemoryStore:
+             if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record):
+                 continue
+             source = record.get("source", "")
+-            if source_directory is not None and Path(source).parent.as_posix() != source_directory:
++            if source in extra:
++                name = source
++            elif source_directory is not None and Path(source).parent.as_posix() != source_directory:
+                 continue
+-            name = Path(source).name
++            else:
++                name = Path(source).name
+             if name not in candidates:
+                 continue
+             try:
+@@ -2962,9 +2974,10 @@ class MemoryStore:
+             candidates[name].append((preferred, len(source), source, record))
+         chosen = []
+         missing = []
+-        for name in source_names:
++        for name in (*source_names, *extra):
+             if not candidates[name]:
+-                missing.append(name)
++                if name not in extra:
++                    missing.append(name)
+                 continue
+             record = min(candidates[name], key=lambda item: item[:3])[3]
+             chosen.append({key: record[key] for key in ("id", "source", "title", "kind", "status", "updated_at") if key in record})
+diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/scripts/beyin_v3_checkpoint.py
+index 357373d50..2e2d53550 100644
+--- a/template/.claude/scripts/beyin_v3_checkpoint.py
++++ b/template/.claude/scripts/beyin_v3_checkpoint.py
+@@ -14,7 +14,8 @@ from pathlib import Path
+ import unicodedata
+ 
+ from beyin_v3 import _trusted_record
+-from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, item_line_fence, thread_section
++from beyin_v3_companion import (FENCE, _withheld_sources, directory as locate_companion, excerpt,
++                                handoff_directory, headings, item_line_fence, thread_section)
+ from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _close_fence, _open_fence, archive_directory,
+                               blocks, compact as companion_compact)
+ from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
+@@ -738,6 +739,37 @@ def _private_text(kind, refs, seen="opens in every session"):
+         "again in a request that does not cite it.")}
+ 
+ 
++def _check_shared_handoff(vault, state, shared, device, request, steps):
++    """Moving the destination must not open a private note or a parked topic."""
++    from beyin_v3_jev import policy_local_only, remote_allowed
++    from beyin_v3_sync import parse
++    names = {'card': 'Last-Session.md', 'threads': 'Threads.md'}
++    paths = {step: (shared / name).relative_to(vault).as_posix()
++             for step, name in names.items() if request.get(step)}
++    withheld = _withheld_sources(vault, state, (s for s in paths.values() if os.path.lexists(vault / s)))
++    local = policy_local_only(vault)
++    for step, source in paths.items():
++        try:
++            if source in withheld:
++                raise ValueError
++            meta, body = parse(_read_plain_note(vault / source, vault))
++            destination = (device / names[step]).relative_to(vault).as_posix()
++            local_only = not remote_allowed(meta) or (local and local(source))
++            if not _trusted_record(meta) or (local_only and not (local and local(destination))):
++                raise ValueError
++            if step == 'threads' and body:
++                # Only test the shared headings. Replacements belong to the device's own note.
++                additions = [item for item in request[step] if item.get('next_step') and not item.get('old')]
++                _prepare_threads(body, additions, None)
++            continue
++        except HiddenThread as exc:
++            steps[step] = _hidden_thread(exc)
++        except (ValueError, OSError, NoteConflict, AttributeError, TypeError):
++            steps[step] = {'status': 'needs_attention', 'message':
++                           'Shared handoff is restricted or unavailable. This device step was not written.'}
++        request.pop(step)
++
++
+ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
+     """Execute a unified session checkpoint handoff.
+ 
+@@ -797,7 +829,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+     private_refs = (_withheld_refs(vault, state, _cited_sources(request))
+                     if request.get("card") or request.get("threads") or request.get("chat_trace") else [])
+ 
+-    companion_dir = locate_companion(vault, strict=False)
++    shared = locate_companion(vault, strict=False)
++    companion_dir = handoff_directory(shared, state, dry_run=dry_run)
++    if shared != companion_dir and not private_refs and (request.get('card') or request.get('threads')):
++        _check_shared_handoff(vault, state, shared, companion_dir, request, steps)
+     protected_owners = set()
+     preview_overrides = {}
+     previous_card_archived = False
+@@ -895,6 +930,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+         preview = companion_compact(
+             vault, state, dry_run=True, now=now_dt,
+             protected_owners=owners, overrides=(preview_overrides or None) if dry_run else None,
++            expected_directory=companion_dir,
+         )
+         files_preview = preview["files"].values()
+         if dry_run:
+@@ -913,7 +949,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+         else:
+             needs_work = any(item["status"] in ("planned", "needs_rewrite") for item in files_preview)
+             if needs_work:
+-                compact_res = companion_compact(vault, state, now=now_dt, protected_owners=owners)
++                compact_res = companion_compact(vault, state, now=now_dt, protected_owners=owners,
++                                                expected_directory=companion_dir)
+                 steps["compact"] = compact_res["status"]
+                 if sync is not None and any(
+                     entry.get("status") == "compacted" or entry.get("backup") == "written"
+diff --git a/template/.claude/scripts/beyin_v3_compact.py b/template/.claude/scripts/beyin_v3_compact.py
+index bebfd29fe..8c0c2d47f 100644
+--- a/template/.claude/scripts/beyin_v3_compact.py
++++ b/template/.claude/scripts/beyin_v3_compact.py
+@@ -1517,14 +1517,16 @@ def _compact_lock(target, timeout=10.0, step=0.1):
+             pass
+ 
+ 
+-def compact(vault, state, dry_run=False, now=None, protected_owners=None, overrides=None):
++def compact(vault, state, dry_run=False, now=None, protected_owners=None, overrides=None, *, expected_directory=None):
+     if overrides is not None and not dry_run:
+         raise ValueError('overrides are only supported in dry_run mode')
+     vault = Path(vault).resolve()
+-    from beyin_v3_companion import enabled
++    from beyin_v3_companion import enabled, handoff_directory
+     if not enabled(vault):
+         return {'status': 'off', 'part': 'seed/companion', 'files': {}}
+-    target = directory(vault, strict=True)
++    target = handoff_directory(directory(vault, strict=True), state, dry_run=dry_run)
++    if expected_directory is not None and target != expected_directory:
++        return {'status': 'needs_attention', 'reason': 'Handoff directory changed; nothing moved.', 'files': {}}
+     if target is None:
+         return {'status': 'needs_attention', 'reason': 'Multiple companion directories; nothing moved.', 'files': {}}
+     configured, valid = read_limits(state)
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index e7f1c831c..9b5b760d7 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -122,6 +122,37 @@ def directory(vault, *, strict=False):
+     return candidates[0] if candidates else vault / DEFAULT_DIRECTORY
+ 
+ 
++def handoff_directory(target, state, *, dry_run):
++    """Select the only directory this installation may checkpoint or compact."""
++    from beyin_v3_preferences import read_handoff_layout
++    if target is None or read_handoff_layout(target.parent) == 'single':
++        return target
++    from beyin_v3_notes import _unlinked
++    from beyin_v3_parallel import _state_key
++    key = _state_key(state, create=not dry_run)
++    if key is None:
++        if not dry_run or os.path.lexists(Path(state) / 'parallel-presence-device.json'):
++            raise ValueError('Cannot read the local device identity. Shared handoff files left untouched.')
++        key = '0' * 32  # preview a new device without creating a state file
++    folder = target / 'Cihazlar' / key
++    for path in (target, folder.parent, folder):
++        _unlinked(path)
++    return folder
++
++
++def device_directories(target):
++    """None for single layout, otherwise the live device folders of this identity."""
++    from beyin_v3 import _path_redirected
++    from beyin_v3_preferences import read_handoff_layout
++    folder = target / 'Cihazlar'
++    if read_handoff_layout(target.parent) != 'per-device':
++        return None
++    if _path_redirected(folder):
++        return []
++    return sorted(path for path in folder.iterdir() if re.fullmatch('[0-9a-f]{32}', path.name)
++                  and not _path_redirected(path) and path.is_dir())
++
++
+ def initialize(vault, state):
+     """Create missing starter notes once. These are user data, never package-owned.
+ 
+@@ -2209,6 +2240,10 @@ def compact_card_notice(store, session_id):
+     target = directory(store.vault_root)
+     if target is None:
+         return '', ''
++    try:
++        target = handoff_directory(target, store.state_dir, dry_run=True)
++    except (OSError, ValueError):
++        return '', ''
+     snapshot = store.source_snapshot(['Last-Session.md'], budget_chars=200000,
+                                      source_directory=target.relative_to(store.vault_root).as_posix())
+     if not snapshot['records']:
+@@ -2667,20 +2702,32 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+     if target is None and not disabled:
+         return clip(header + 'Multiple companion directories: read the user-selected identity sources.\n', budget)
+     whole = {}  # the companion files before the opening's excerpt
++    notice = ''
++    sources = ()
+     if disabled:
+         snapshot = {'records': [], 'missing_sources': [], 'stale_excluded': 0}
+     else:
+         def opened(name, text):
+             # Shown, never written back: a CRLF file is cut and summarized by the same LF paragraph rules.
+-            text = whole[name] = text.replace('\r\n', '\n')
+-            return excerpt(name, text, project=rules_project)
+-        snapshot = store.source_snapshot(NAMES, budget_chars=200000,
+-                                         source_directory=target.relative_to(store.vault_root).as_posix(),
+-                                         text_transform=opened)
++            text = text.replace('\r\n', '\n')
++            whole[name if '/' in name else folder + '/' + name] = text
++            return excerpt(Path(name).name, text, project=rules_project)
++        folder = target.relative_to(store.vault_root).as_posix()
++        # Keep the full source labels. The allocator shares each filename's budget
++        # across all its copies, as it does for global and project rules.
++        try:
++            devices = device_directories(target)
++            if devices is not None:
++                notice = 'Per-device handoff: use checkpoint for cards and next steps. Leave shared and peer files intact.\n'
++                sources = tuple((device / name).relative_to(store.vault_root).as_posix()
++                                for device in devices for name in LIMITS)
++        except (OSError, ValueError):
++            notice = 'Device handoffs unavailable. Check the handoff layout and folder.\n'
++        snapshot = store.source_snapshot(NAMES, budget_chars=200000, source_directory=folder,
++                                         text_transform=opened, **({'optional_sources': sources} if sources else {}))
+     records = snapshot['records']
+     if harness == 'codex' and identity_bytes and report is not None:
+         records = separate_identity(records, identity_bytes, report)
+-    notice = ''
+     missing = snapshot['missing_sources']
+     kept = {name for name in IDENTITY if target is not None and _is_file(target / name)}
+     if kept:
+@@ -2736,10 +2783,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+                     person_count += 1
+         except (ValueError, OSError):
+             pass
++    def report_key(i, name):
++        source = records[i]['source']
++        return source if source in sources else name
++
+     def omitted_opening_files():
+         files = {}
+-        for _, body, name in sections[:len(records)]:
+-            files[name] = {'chars': len(body), 'share': 0, 'clipped': True, 'omitted': True, 'rendered_chars': 0}
++        for i, (_, body, name) in enumerate(sections[:len(records)]):
++            files[report_key(i, name)] = {'chars': len(body), 'share': 0, 'clipped': True, 'omitted': True, 'rendered_chars': 0}
+             if name in IDENTITY:
+                 files[name]['source_chars'] = 0
+         return files
+@@ -3011,7 +3062,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+                                   repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
+                                   tail=name == 'Kurallar.md' or (name == 'Journal.md' and not body.startswith('## '))))
+             if i < len(records):
+-                opening_files[name] = file_entry(i, displayed, lengths[i], omitted)
++                opening_files[report_key(i, name)] = file_entry(i, displayed, lengths[i], omitted)
+             shown.append((len(rendered + label), displayed))
+             rendered += label + displayed
+         drawings[rendered] = shown
+@@ -3050,7 +3101,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+             size -= max(1, over // 4)  # a character is at most four units
+         files[identity] = file_entry(who, lifted, len(lifted))
+         if view != topics:
+-            files['Threads.md'] = file_entry(i, view, len(view))
++            files[report_key(i, 'Threads.md')] = file_entry(i, view, len(view))
+         return text[:start] + lifted + text[start + len(old):at] + view + text[at + len(topics):]
+ 
+     needed = sum(len(body) for _, body, _ in sections)
+@@ -3149,7 +3200,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+         if record['source'] in used:
+             continue
+         if record['source'] in parked:
+-            record = _parked_part(record, whole.get('Threads.md', ''), parked[record['source']], query)
++            record = _parked_part(record, whole.get(record['source'], ''), parked[record['source']], query)
+             if record is None:
+                 continue
+         label = f'\n[Related source: {one_line(record["source"])}]\n'
+diff --git a/template/.claude/scripts/beyin_v3_preferences.py b/template/.claude/scripts/beyin_v3_preferences.py
+index a28fc36f1..e50bc2956 100644
+--- a/template/.claude/scripts/beyin_v3_preferences.py
++++ b/template/.claude/scripts/beyin_v3_preferences.py
+@@ -160,6 +160,31 @@ def save_daily_layout(vault, layout):
+     return layout
+ 
+ 
++HANDOFF_LAYOUT = '.beyin-handoff-layout.json'
++
++
++def read_handoff_layout(vault):
++    """A portable opt-in. An unreadable choice must never redirect writes to the shared notes."""
++    path = Path(vault) / HANDOFF_LAYOUT
++    try:
++        info = path.lstat()
++    except FileNotFoundError:
++        return 'single'
++    if not _is_redirected_or_nonregular(info) and info.st_size <= 1024:
++        layout = _load(path)
++        if layout in ('single', 'per-device'):
++            return layout
++    raise ValueError('Invalid ' + HANDOFF_LAYOUT + ' (expected "single" or "per-device")')
++
++
++def save_handoff_layout(vault, layout):
++    read_handoff_layout(vault)
++    if layout not in ('single', 'per-device'):
++        raise ValueError('handoff_layout must be single or per-device')
++    write_file(Path(vault) / HANDOFF_LAYOUT, (json.dumps(layout) + '\n').encode('utf-8'))
++    return layout
++
++
+ def _person_template_path(vault):
+     # Vault-owned and separate from .beyin-exclusions.json and the strict preferences schema:
+     # releases up to 3.20.0 reject an unknown component name or key in those files, but never
+diff --git a/template/.claude/scripts/beyin_v3_recap.py b/template/.claude/scripts/beyin_v3_recap.py
+index da79f7535..636d4a982 100644
+--- a/template/.claude/scripts/beyin_v3_recap.py
++++ b/template/.claude/scripts/beyin_v3_recap.py
+@@ -270,6 +270,26 @@ def _below_label(lines: list[str], index: int) -> list[str]:
+ 
+ 
+ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
++    """Read each physical note independently. A fence or a private header belongs to one note."""
++    try:
++        from beyin_v3_companion import device_directories
++        from beyin_v3_triage import _threads_source
++        source, reason = _threads_source(vault, state)
++        if reason or source is None:
++            return [], reason != 'off'
++        sources = [source, *(folder / 'Threads.md' for folder in device_directories(source.parent) or ())]
++    except Exception:
++        return [], True
++    unique, incomplete = {}, False
++    for path in sources:
++        rows, failed = _thread_nexts_from(vault, state, path)
++        incomplete |= failed
++        for row in rows:
++            unique.setdefault((_turkish_key(row['topic']), _turkish_key(row['next'])), row)
++    return list(unique.values()), incomplete
++
++
++def _thread_nexts_from(vault, state, source):
+     """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards.
+ 
+     A topic without a Next line gives its first open-work line (`Açık: …`), and the section
+@@ -277,16 +297,13 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict],
+     for the steps written below it.
+     """
+     try:
+-        from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics, _threads_source
++        from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics
+         from beyin_v3_compact import OPEN_HEADING, OPEN_WORDS, _placeholder
+         from beyin_v3_sync import parse
+     except Exception:
+         return [], True
+ 
+     try:
+-        source, reason = _threads_source(vault, state)
+-        if reason or source is None:
+-            return [], reason != 'off'
+         try:
+             source.stat()
+         except FileNotFoundError:
+@@ -331,13 +348,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict],
+                     yield step
+ 
+     found = []
+-    seen = set()
+-
+     def add(topic, step, **kind):
+-        key = (_turkish_key(topic), _turkish_key(step))
+-        if key not in seen:
+-            seen.add(key)
+-            found.append({'topic': topic, 'next': step, **kind})
++        found.append({'topic': topic, 'next': step, **kind})
+ 
+     try:
+         for raw_title, body in _thread_topics(text):
+diff --git a/tests/v3_device_handoff_test.py b/tests/v3_device_handoff_test.py
+new file mode 100644
+index 000000000..cc2c64fc3
+--- /dev/null
++++ b/tests/v3_device_handoff_test.py
+@@ -0,0 +1,203 @@
++"""Two independent indexes and a shared, otherwise ordinary Markdown companion."""
++import json
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from v3_package_helpers import isolated_env
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
++import beyin_v3_companion as companion
++import beyin_v3_preferences as prefs
++from beyin_v3_checkpoint import run_checkpoint
++from beyin_v3_compact import compact
++from beyin_v3_recap import _collect_thread_nexts
++from beyin_v3_sync import SyncEngine
++sys.path.append(str(ROOT / 'scripts'))
++from beyin_entry import human_result
++
++
++class DeviceHandoffTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        self.vault = self.root / 'a'
++        self.base = self.vault / 'Companion'
++        self.base.mkdir(parents=True)
++        (self.base / 'Last-Session.md').write_bytes(b'# Handwritten\r\nKeep this.\r\n')
++        (self.base / 'Threads.md').write_bytes(b'## Active Threads\n### Mine\n- Next: keep me\n')
++        self.a = SyncEngine(self.vault, self.root / 'state-a')
++        self.addCleanup(self.a.store.close)
++        self.a.sync()
++
++    def write(self, engine, tag, **kwargs):
++        return run_checkpoint(engine, engine.root, engine.state, {
++            'card': {'label': 'Test', 'body': 'Result ' + tag},
++            'threads': [{'heading': 'Shared', 'next_step': 'Next: follow ' + tag}],
++            'now': '2026-09-18T10:00:00',
++        }, harness='codex', session=tag, **kwargs)
++
++    def opening(self, engine):
++        return companion.context(engine.store, 8000, '0' * 24, 'codex')
++
++    def test_three_offline_writers_then_exchange_only_new_notes(self):
++        before = {p: p.read_bytes() for p in self.base.glob('*.md')}
++        cmd = [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
++               '--state', str(self.a.state), 'preferences', '--daily-layout', 'off',
++               '--handoff-layout', 'per-device']
++        result = subprocess.run(cmd, env=isolated_env(self.root / 'home'), capture_output=True, timeout=30)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        saved = json.loads(result.stdout)
++        self.assertEqual((saved['daily_layout'], saved['handoff_layout']), ('off', 'per-device'))
++        self.assertIn('Cihazlar/', human_result(saved, 'preferences'))
++        engines = [self.a]
++        for name in 'bc':
++            replica = shutil.copytree(self.vault, self.root / name)
++            engines.append(SyncEngine(replica, self.root / ('state-' + name)))
++            self.addCleanup(engines[-1].store.close)
++        folders = []
++        for engine in engines:
++            engine.sync()
++            tag = engine.root.name
++            self.assertEqual(self.write(engine, tag)['status'], 'succeeded')
++            retry = self.write(engine, tag)
++            for step in ('card', 'threads'):
++                self.assertEqual(retry['steps'][step], 'unchanged')
++            folder, = (engine.root / 'Companion/Cihazlar').iterdir()
++            folders.append(folder)
++        self.assertEqual(len({f.name for f in folders}), 3)
++        for engine in engines:
++            for folder in folders:
++                dest = engine.root / folder.relative_to(folder.parents[2])
++                if dest != folder:
++                    shutil.copytree(folder, dest)
++            self.assertEqual(engine.sync()['status'], 'succeeded')
++            with patch.object(engine.store, 'source_snapshot', wraps=engine.store.source_snapshot) as snapshot:
++                text = self.opening(engine)
++            self.assertEqual(sum('Last-Session.md' in call.args[0] for call in snapshot.call_args_list), 1)
++            self.assertIn('Keep this.', text)
++            rows, unavailable = _collect_thread_nexts(engine.root, engine.state)
++            self.assertFalse(unavailable)
++            for tag in 'abc':
++                self.assertEqual(text.count('Result ' + tag), 1, text)
++                self.assertEqual(text.count('follow ' + tag), 1, text)
++                self.assertIn('follow ' + tag, [row['next'] for row in rows])
++            for path, data in before.items():
++                self.assertEqual((engine.root / path.relative_to(self.vault)).read_bytes(), data)
++        prefs.save_handoff_layout(self.vault, 'single')
++        self.assertNotIn('follow b', self.opening(self.a))
++        self.assertTrue(all(f.is_dir() for f in folders))
++
++    def test_no_opt_in_keeps_original_paths(self):
++        self.assertEqual(self.write(self.a, 'solo')['status'], 'succeeded')
++        self.assertIn('Result solo', self.opening(self.a))
++        self.assertFalse((self.base / 'Cihazlar').exists())
++
++    def test_unreadable_layout_or_device_identity_never_falls_back_to_shared_writes(self):
++        before = (self.base / 'Last-Session.md').read_bytes()
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        (self.a.state / 'parallel-presence-device.json').write_bytes(b'{}')
++        with self.assertRaisesRegex(ValueError, 'device identity'):
++            self.write(self.a, 'broken')
++        choice = self.vault / '.beyin-handoff-layout.json'
++        choice.write_bytes(b'conflict')
++        with self.assertRaises(ValueError):
++            self.write(self.a, 'broken')
++        with self.assertRaises(ValueError):
++            prefs.save_handoff_layout(self.vault, 'single')
++        self.assertEqual(choice.read_bytes(), b'conflict')
++        self.assertEqual((self.base / 'Last-Session.md').read_bytes(), before)
++
++    def test_private_and_stale_device_notes_never_open(self):
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        self.write(self.a, 'first', dry_run=True)
++        self.assertFalse((self.a.state / 'parallel-presence-device.json').exists())
++        self.assertFalse((self.base / 'Cihazlar').exists())
++        self.assertEqual(self.write(self.a, 'first')['status'], 'succeeded')
++        folder, = (self.base / 'Cihazlar').iterdir()
++        self.assertIn('Result first', self.opening(self.a))
++        for path in folder.glob('*.md'):
++            path.write_bytes(b'---\nvisibility: private\n---\n' + path.read_bytes())
++        for synced in (False, True):
++            if synced:
++                self.a.sync()
++            self.assertNotIn('Result first', self.opening(self.a))
++            self.assertNotIn('follow first', self.opening(self.a))
++            self.assertNotIn('follow first', str(_collect_thread_nexts(self.vault, self.a.state)))
++
++    def test_private_shared_source_cannot_be_bypassed_with_a_fresh_device_file(self):
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        for path in self.base.glob('*.md'):
++            path.write_bytes(b'---\nvisibility: private\n---\n' + path.read_bytes())
++        self.assertEqual(self.write(self.a, 'private')['status'], 'failed')
++        self.assertFalse((self.base / 'Cihazlar').exists())
++
++    def test_local_only_handoff_is_not_redirected_into_default_notes(self):
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        path = self.base / 'Last-Session.md'
++        path.write_bytes(b'---\nremote_allowed: false\n---\n' + path.read_bytes())
++        self.assertEqual(self.write(self.a, 'restricted')['steps']['card']['status'], 'needs_attention')
++        self.assertNotIn('Result restricted', self.opening(self.a))
++
++    def test_closed_shared_topic_does_not_reopen_in_device_folder(self):
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        path = self.base / 'Threads.md'
++        path.write_bytes(path.read_bytes() + b'## Closed Threads\n### Shared\n- Past\n')
++        self.a.sync()
++        for dry_run in (True, False):
++            result = self.write(self.a, 'closed', dry_run=dry_run)
++            self.assertEqual(result['steps']['threads']['status'], 'needs_attention')
++        self.assertNotIn('follow closed', self.opening(self.a))
++
++    def test_post_compaction_notice_targets_own_folder_and_obeys_privacy(self):
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        self.write(self.a, 'first')
++        self.write(self.a, 'second')
++        notice, _ = companion.compact_card_notice(self.a.store, 'first')
++        self.assertIn('Result first', notice)
++        self.assertIn('Cihazlar/', notice)
++        folder, = (self.base / 'Cihazlar').iterdir()
++        path = folder / 'Last-Session.md'
++        path.write_bytes(b'---\nvisibility: private\n---\n' + path.read_bytes())
++        self.assertEqual(companion.compact_card_notice(self.a.store, 'first'), ('', ''))
++
++    def test_opening_guides_first_write_and_keeps_each_source_in_budget_report(self):
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        self.assertIn('checkpoint', self.opening(self.a))
++        self.write(self.a, 'first')
++        folder, = (self.base / 'Cihazlar').iterdir()
++        for budget in (200, 1000, 8000):
++            report = {}
++            text = companion.context(self.a.store, budget, '0' * 24, 'codex', report=report)
++            self.assertLessEqual(len(text), budget)
++            for name in ('Last-Session.md', 'Threads.md'):
++                self.assertIn(name, report['files'])
++                self.assertIn((folder / name).relative_to(self.vault).as_posix(), report['files'])
++
++    def test_auto_compact_and_replay_are_scoped_to_this_device(self):
++        prefs.save_handoff_layout(self.vault, 'per-device')
++        companion.save_limits(self.a.state, {'Last-Session.md': 1000})
++        original = self.base / 'Last-Session.md'
++        before = original.read_bytes() + b'## 2025-10-10\n' + b'x' * 1100
++        original.write_bytes(before)
++        self.a.sync()
++        for tag in 'abcdefgh':
++            self.assertEqual(self.write(self.a, tag)['status'], 'succeeded')
++        folder, = (self.base / 'Cihazlar').iterdir()
++        archive, = folder.glob('*/Last-Session-*.md')
++        self.assertIn(b'Result a', archive.read_bytes())
++        self.assertEqual(self.write(self.a, 'a')['steps']['card'], 'unchanged')
++        self.assertNotIn(b'Result a', (folder / 'Last-Session.md').read_bytes())
++        compact(self.vault, self.a.state)
++        self.assertEqual(original.read_bytes(), before)
++        self.assertFalse((self.base / 'Arşiv').exists())
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/v3_doctor_damaged_settings_test.py b/tests/v3_doctor_damaged_settings_test.py
+index deb1b6547..b8d447cff 100644
+--- a/tests/v3_doctor_damaged_settings_test.py
++++ b/tests/v3_doctor_damaged_settings_test.py
+@@ -323,7 +323,7 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
+ 
+     def test_damaged_vault_settings_files_are_named_by_doctor(self):
+         cases = (('.beyin-workspaces.json', CONFLICT), ('.beyin-person-template.json', b'{"schema": 1,'),
+-                 ('.beyin-daily-layout.json', CONFLICT))
++                 ('.beyin-daily-layout.json', CONFLICT), ('.beyin-handoff-layout.json', CONFLICT))
+         for name, damage in cases:
+             with self.subTest(name):
+                 path = self.vault / name

@@ -1,0 +1,666 @@
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index b2b1eb7e2..dd4ae1d3a 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -50,6 +50,17 @@ Her katkıya aynı ağırlıkta süreç uygulanmaz:
+ 
+ Kurulu `beyin.py` girişinin `--human` çıktısı ile Kapı (`bagla`, `ayir`, `durum`, `kapi`) ve `web` komutlarının metni pipe veya dosyaya yönlendirildiğinde UTF-8 olarak yazılır; etkileşimli terminalin kodlaması korunur.
+ 
++**Geliştirirken hızlı kontrol** (repo kökünde)
++
++```bash
++python scripts/select_v3_tests.py save --run
++python scripts/select_v3_tests.py push --run
++```
++
++`save` son commit'ten, `push` dalın yerelde bilinen takip noktasından bu yana değişen dosyalara bakar. Takip dalı yoksa `push --base main --run` gibi bir başlangıç seçin. Tek dosya için `save --files template/.claude/scripts/beyin_v3_sync.py` kullanabilirsiniz. `--run` olmadan yalnızca planı görürsünüz.
++
++Önce değişen testler, ardından dosyayı doğrudan veya dolaylı kullanan testler ve kısa temel kontroller seçilir. `push`, aynı değişiklikler için `save` seçimini de içerir. İlk taramadan sonra bağımlılık önbelleği `scripts/__pycache__` altında tutulur. 20 saniye ve 3 dakika tahmini hedeflerdir. Süreye sığmayan testler ve dinamik yüklemeler için CI tüm modülleri çalıştırır.
++
+ **Temel V3 kontrolleri** (repo kökünde):
+ 
+ ```bash
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..bbf1af874
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,108 @@
++# Verdict
++Across 30 commits, Beyin developers would have run a median of 7 modules on save and 22 before push, down from 646 in CI. The POSIX plans selected both existing checks whose failures I reproduced, with median estimated test times of 12.8 seconds on save and 170.4 seconds before push. Merge the opt-in selector now and keep full CI mandatory.
++
++## Measurements
++Run from the repository root. The commands below preview plans and inspect local history. They never run the full suite.
++```sh
++python3.11 -B scripts/select_v3_tests.py save --files template/.claude/scripts/beyin_v3_update.py
++python3.11 -B bench/replay_v3_selection.py b29a5981a --system posix --watch v3_ingest_server_test.py v3_file_writes_test.py
++python3.11 -B bench/replay_v3_selection.py b29a5981a --system windows
++python3.11 -B -m unittest discover -s tests -p v3_select_tests_test.py
++```
++Replay uses `git rev-list -30 --parents b29a5981a`, including side branches, against each first parent. It reads 1,484 distinct blobs with no checkout. Each snapshot supplies its own imports and platform timing record. Thirteen older docs snapshots lack records, so each module costs the runner default of 5 s. Merges repeat some changes.
++
++| Across 30 snapshots | Save | Push including save | Full CI |
++|---|---:|---:|---:|
++| POSIX module launches, total | 270 | 1,028 | 17,891 |
++| POSIX median serial seconds | 12.8 | 170.4 | 4,133.1 |
++| Windows median modules | 3 | 19 | 646 |
++| Windows median serial seconds | 11.2 | 171.1 | 10,951.4 |
++| Edited modules selected, POSIX | 59 | 194 | 286 |
++| Edited modules selected, Windows | 36 | 163 | 286 |
++
++Serial seconds sum historical worker costs. CI runs in parallel. The reported 25-minute wall time was never remeasured.
++For a harder comparison, hide edited test paths and plan on the parent tree using only other changed paths. All 173 eligible existing test edits were reachable, but POSIX save picked 5 and push 44 (Windows 4 and 15). Co-editing is a noisy proxy for failures. One 470-file merge accounts for 152 labels, and 13 more at d38f6f2bf mostly adopt a new test server helper absent in the parent. On the remaining eight, POSIX push picked seven, missing the 152.2 s updater suite. Normal push picked 22 of 23 edited modules outside that merge.
++
++### What actually broke
++Two previously present checks broke without their tests changing. At aa83e04e2 the phone recipe dropped a placeholder required by `v3_ingest_server_test.py` (save, POSIX with bash and curl). At 8395e0773 a renamed writer fell outside the allowlist in `v3_file_writes_test.py` (push, explicitly prioritized). Below are the relevant predicates on parent, broken revision and repair. Both gave True, False, True. The snippet first evaluates these predicates, then runs the indicated local product functions on synthetic data.
++The original release check is a counterexample. At 8395e0773 the downloader went from four values back to two. Even a complete run of the old test would have accepted four. The new test exercises the published workflow contract. The selector now picks it on save.
++I also ran small synthetic checks of the archived functions with checkout support modules. These probes failed on the parent and passed on the repair. The strengthened privacy (8983f4106), redaction (db21b216f) and raw-session (49e663c2d) tests were selected on POSIX save. Their new assertions did not exist beforehand. The separate projection fix 4d0c508ae had no new assertion, so I claim no catch there.
++```sh
++python3.11 -B - <<'PY'
++from bench.replay_v3_selection import git
++import ast, re
++for rev in ('aa83e04e2^','aa83e04e2','0b7cd6a53'):
++    doc = git('show', rev+':docs/v3/INGEST-SERVER.md').decode()
++    recipe = re.search(r'^yakala\(\) \{$.*?^\}$', doc, re.S|re.M)[0]
++    test = git('show', rev+':tests/v3_ingest_server_test.py').decode()
++    print(rev, re.search(r"for shown, value in \(\('([^']+)'", test)[1] in recipe)
++for rev in ('8395e0773^','8395e0773','b29a5981a'):
++    tree = ast.parse(git('show', rev+':tests/v3_file_writes_test.py'))
++    allowed = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and n.targets[0].id=='NEW_FILE_ONLY')
++    code = ast.parse(git('show', rev+':template/.claude/scripts/beyin_v3_update.py'))
++    writer, = [n.name for n in code.body if isinstance(n,ast.FunctionDef) and n.name.startswith('_download')
++               and any(isinstance(t,ast.Attribute) and t.attr=='write_bytes' for t in ast.walk(n))]
++    print(rev, 'beyin_v3_update.py:'+writer in allowed)
++
++import json, sqlite3, sys, tempfile
++from pathlib import Path
++root = Path('template/.claude/scripts').resolve()
++sys.path.insert(0,str(root))
++state = Path(tempfile.mkdtemp(dir='/tmp'))
++db = state / 'synthetic.sqlite'
++with sqlite3.connect(db) as c:
++    c.execute('create table receipts(payload text)')
++    c.execute('insert into receipts values(?)',(json.dumps(dict(harness='claude',session='demo',created_at='2026-01-01T00:00:00+00:00')),))
++c.close()
++for fix, suffix, check in [
++    ('49e663c2d','_hook_main',lambda m: len(m['_get_session_receipts'](db,'claude','demo',1767225600.0000007))==1),
++    ('4d0c508ae','_projections',lambda m:m['_coverage_threshold'](0,0,10.0000007)<=10),
++    ('8983f4106','',lambda m:m['_unread_privacy_wish']({'hassas':'evet'})=='hassas'),
++    ('db21b216f','_secrets',lambda m:'SyntheticMarker' not in m['redact']('parola%3D\n\nSyntheticMarker42',state)[0])]:
++    for rev in (fix+'^',fix):
++        name='beyin_v3'+suffix+'.py'
++        env={'__file__':str(root/name),'__name__':'probe'}
++        exec(compile(git('show',rev+':template/.claude/scripts/'+name),name,'exec'),env)
++        print(rev,check(env))
++PY
++```
++
++### Planning time
++Seven paired updater plans on Python 3.11, excluding interpreter startup and Git, took a median 3.837 s cold and 0.061 s warm. Both read 853 Python files (19,293,330 bytes), with 853 vs zero AST parses. The warm path still hashes the bytes to catch same-size edits. Reproduce with a fresh cache per pair.
++```sh
++python3.11 -B - <<'PY'
++import sqlite3, tempfile, statistics, time
++from scripts import select_v3_tests as s
++from unittest.mock import patch
++folder = s.Path(tempfile.mkdtemp(dir='/tmp'))
++connect, times = sqlite3.connect, [[], []]
++for i in range(7):
++    with patch.object(s.sqlite3, 'connect', lambda p, **kw: connect(folder / str(i), **kw)):
++        for series in times:
++            start = time.perf_counter()
++            links = s.worktree(s.runner.ROOT)
++            plan = s.plan(links, {'template/.claude/scripts/beyin_v3_update.py'}, s.runner.recorded_seconds()['posix'], 'save')
++            series.append(time.perf_counter() - start)
++print([statistics.median(t) for t in times], len(links), sum(s.Path(p).stat().st_size for p in links))
++PY
++```
++
++## Implementation and review
++`scripts/select_v3_tests.py` reads NUL-delimited Git changes, including untracked files and both sides of renames. Save compares to HEAD and push to the local upstream ref. Override with `--base REV` or `--files PATH ...`. Add `--run` for isolated serial workers. CI bypasses selection and uses the unchanged runner. Turkish examples are in CONTRIBUTING.md.
++Review the 13/173 s budgets (7 s planning margin) and the test order. Edited tests come first, then direct imports and literal paths, smoke checks and transitive dependents. Push preserves save. Oversize edits are reported. The ignored SQLite cache contains Python paths plus content and reference hashes. Computed imports and generated paths can escape the graph. Shared helpers can flood it (613 modules reachable for one updater edit).
++`bench/replay_v3_selection.py` measures historical selection. `tests/v3_select_tests_test.py` passed on Python 3.11 through 3.14. Two separate one-module fixtures verified actual worker exit codes 0 and 1.
++
++## Where the confidence comes from
++At b29a5981a, 647 modules define 9,932 test functions. Grouping by second underscore token gives modules / POSIX seconds. Capture (yakala) 75/155, privacy (secret, secrets, sensitive, privacy) 27/142, prompts (hook, bridge, context, search, jev, passage, strict) 71/416, receipt and checkpoint 25/144, install/update/uninstall 22/582, extras 28/444, other 399/2,255.
++An AST scan found 98 assertIn/assertEqual sites in 50 modules pairing a literal of four or more words with stdout/stderr, nine identical test-body pairs ignoring locations, and 945 explicit subprocess run/Popen/call/check_call/check_output sites in 305 modules. Count process launches separately, since helpers and loops change the total.
++
++## Next steps in order of value
++1. **M**. Get updater feedback into both local rings. Time the offline cases of `v3_update_test.py` (whole module 152 s POSIX, 482 s Windows), then split them from install/rollback fixtures.
++2. **S**. Close the demonstrated projection gap. Extend v3_receipt_coverage_test.py with edits at +0.7 µs and +1 ms and verify the first fails before 4d0c508ae.
++3. **S**. Save ten launches in v3_entry_test.py:55. Keep the non-ASCII cp1252 CLI pair and check the other five damaged stamps in both modes through the installed entry's main() with captured streams.
++4. **S**. Remove five duplicate executions after confirming equivalent import setup. Compare EscapeReviewTest in v3_yakala_escape_modifiers_test.py:18 and v3_yakala_review_test.py:353 including the fixture.
++5. **S**. Avoid a locale-dependent failure in v3_cli_json_test.py:43. Assert exit 2, empty stdout and a missing command diagnostic without requiring argparse's exact English sentence.
++
++## Rejected and unchecked
++I rejected running every reachable test because it nearly rebuilds the full suite. Matching test filenames to script stems also misses both cross-file failures. I kept process isolation for state, encoding and lock tests, and left all existing assertions intact.
++I did not run the full suite, push, run CI, test on native Windows/Linux or execute complete historical test modules. Timing records can drift and targets are estimates. Historical probes used local support modules. Git provides no complete failure ledger.
+diff --git a/bench/replay_v3_selection.py b/bench/replay_v3_selection.py
+new file mode 100644
+index 000000000..8e9cdf268
+--- /dev/null
++++ b/bench/replay_v3_selection.py
+@@ -0,0 +1,101 @@
++"""Replay V3 selections against Git blobs. Never check out or execute historical code."""
++import argparse
++from fnmatch import fnmatchcase
++from functools import lru_cache
++import io
++import json
++from pathlib import Path
++from statistics import median
++import subprocess
++import sys
++
++if not __package__:
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from scripts import select_v3_tests as selector
++
++
++def git(*args, data=None):
++    return subprocess.check_output(['git', *args], input=data, cwd=selector.runner.ROOT)
++
++
++@lru_cache(maxsize=64)
++def tree(rev):
++    files = {}
++    for entry in git('ls-tree', '-rz', rev).split(b'\0'):
++        if entry:
++            header, path = entry.split(b'\t', 1)
++            files[path.decode('utf-8', 'surrogateescape')] = header
++    return files
++
++
++def snapshot(files, blobs, system):
++    record = 'scripts/v3_test_seconds.json'
++    roots = tuple(folder + '/' for folder in selector.ROOTS)
++    ids = {path: header.split()[-1] for path, header in files.items()
++           if path.startswith(roots) and path.endswith('.py') and header.startswith(b'100')}
++    timings = files[record].split()[-1] if record in files else None
++    missing = set(ids.values())
++    if timings:
++        missing.add(timings)
++    missing.difference_update(blobs)
++    if missing:
++        data = io.BytesIO(git('cat-file', '--batch', data=b''.join(oid + b'\n' for oid in missing)))
++        for _ in missing:
++            oid, kind, size = data.readline().split()
++            assert kind == b'blob'
++            source = data.read(int(size))
++            data.read(1)
++            blobs[oid] = json.loads(source) if oid == timings else selector.references(source)
++    return {path: blobs[oid] for path, oid in ids.items()}, blobs.get(timings, {}).get(system, {})
++
++
++def compare(parent, current, changed):
++    """A normal plan sees edited tests. For a blind check hide their paths AND contents."""
++    before, old_seconds = parent
++    after, seconds = current
++    tests = {path for path in changed if path.startswith('tests/')
++             and fnmatchcase(path.split('/')[-1], selector.runner.PATTERN)}
++    edited = {path.split('/')[-1] for path in tests if path in after}
++    existing = {path.split('/')[-1] for path in tests if path in after and path in before}
++    inputs = changed - tests
++    regular = [selector.plan(after, changed, seconds, ring) for ring in ('save', 'push', 'ci')]
++    blind = [selector.plan(before, inputs, old_seconds, ring) for ring in ('save', 'push')]
++    if not inputs:
++        existing.clear()
++    return regular, blind, edited, existing
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('revision', nargs='?', default='HEAD')
++    parser.add_argument('--system', choices=['posix', 'windows'], default=selector.runner.SYSTEM)
++    parser.add_argument('--watch', nargs='+', default=[], help='also show the first ring selecting each basename')
++    args = parser.parse_args()
++    rows = git('rev-list', '-30', '--parents', '--end-of-options', args.revision).decode().splitlines()
++    blobs, totals, counts, durations = {}, [], [], []
++    print('commit     files  selected save/push/ci  edited hits/total  blind hits/total  linked  first 4 blind push misses')
++    for row in rows:
++        rev, parent, *_ = row.split()
++        before, after = tree(parent), tree(rev)
++        changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
++        regular, blind, edited, existing = compare(snapshot(before, blobs, args.system),
++                                                   snapshot(after, blobs, args.system), changed)
++        counts.append([len(p.selected) for p in regular])
++        durations.append([p.seconds for p in regular])
++        hits = [len(edited.intersection(p.selected)) for p in regular]
++        hits += [len(existing.intersection(p.selected)) for p in blind] + [len(existing)]
++        hits.append(len(existing.intersection(blind[0].distance)))
++        totals.append(hits)
++        misses = sorted(existing.difference(blind[1].selected))
++        print(rev[:9], len(changed), counts[-1], hits[:3], hits[3:6], hits[6], ','.join(misses[:4]))
++        for name in args.watch:
++            first = next((ring for ring, p in zip(selector.BUDGET, regular) if name in p.selected), 'absent')
++            print(' ', name, first)
++    print('Totals', [sum(col) for col in zip(*totals)], 'unique blobs', len(blobs))
++    for label, series in [('modules', counts), ('estimated serial seconds', durations)]:
++        print(label, 'medians', [round(median(col), 1) for col in zip(*series)],
++              'sums', [round(sum(col), 1) for col in zip(*series)])
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/select_v3_tests.py b/scripts/select_v3_tests.py
+new file mode 100644
+index 000000000..41276e67c
+--- /dev/null
++++ b/scripts/select_v3_tests.py
+@@ -0,0 +1,249 @@
++#!/usr/bin/env python3
++"""Preview the local V3 test rings. Add --run to execute the plan."""
++import argparse
++import ast
++from collections import defaultdict, deque
++from contextlib import closing
++from dataclasses import dataclass
++from fnmatch import fnmatchcase
++from hashlib import sha256
++import os
++from pathlib import Path
++import sqlite3
++import subprocess
++import sys
++
++if __package__:
++    from . import run_v3_tests as runner
++else:
++    import run_v3_tests as runner
++
++
++ROOTS = ('scripts', 'template/.claude/scripts', 'extras', 'tests')
++# Leave time for a cold graph build. The runner's records already include worker startup.
++BUDGET = {'save': 13, 'push': 173, 'ci': float('inf')}
++SMOKE = ('v3_privacy_trust_markers_test.py', 'v3_strict_context_test.py', 'v3_receipt_coverage_test.py')
++PUSH = ('v3_privacy_frontmatter_test.py', 'v3_turkish_test.py', 'v3_sync_test.py',
++        'v3_file_writes_test.py', 'v3_cli_json_test.py')
++
++
++def changes(base):
++    """Tracked edits since base (including the index) and untracked, non-ignored files."""
++    def names(*args):
++        data = subprocess.check_output(['git', *args], cwd=runner.ROOT)
++        return {os.fsdecode(item) for item in data.split(b'\0') if item}
++
++    return (names('diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', '--end-of-options', base, '--')
++            | names('ls-files', '--others', '--exclude-standard', '-z'))
++
++
++def module_path(name):
++    # The other beyin_v3.py is the CLI, invoked by path.
++    if name == 'beyin_v3':
++        return 'template/.claude/scripts/beyin_v3.py'
++    return name.replace('.', '/') + '.py'
++
++
++def key(text):
++    return sha256(text.encode('utf-8', 'surrogatepass')).digest()
++
++
++def references(source, filename='<unknown>'):
++    """Read imports without executing them, including nested imports and literal launch paths."""
++    refs = set()
++    for node in ast.walk(ast.parse(source, filename=filename)):
++        if isinstance(node, ast.Import):
++            refs.update(module_path(item.name) for item in node.names)
++        elif isinstance(node, ast.ImportFrom):
++            if node.module:
++                refs.add(module_path(node.module))
++            prefix = node.module + '.' if node.module else ''
++            refs.update(module_path(prefix + item.name) for item in node.names)
++        elif isinstance(node, ast.Call) and node.args:
++            name = getattr(node.func, 'id', None) or getattr(node.func, 'attr', None)
++            arg = node.args[0]
++            if name in ('import_module', '__import__') and isinstance(arg, ast.Constant) and isinstance(arg.value, str):
++                refs.add(module_path(arg.value))
++        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
++            value = node.value
++            if value.endswith(('.py', '.md', '.json', '.yml', '.ps1', '.js', '.sh')):
++                refs.add(value.replace('\\', '/'))
++            elif value.startswith('beyin_v3_') and value.isidentifier():
++                refs.add(module_path(value))
++    # Literal paths can occur in user data in fixtures. Cache only fingerprints.
++    return {key(ref) for ref in refs}
++
++
++def worktree(root):
++    """Hash the current bytes even on a warm hit. Stat-only caches miss same-size rewrites."""
++    cache = root / 'scripts/__pycache__' / f'select-{sys.implementation.cache_tag}.sqlite'
++    try:
++        cache.parent.mkdir(exist_ok=True)
++        with closing(sqlite3.connect(cache, timeout=0)) as db:
++            db.execute('CREATE TABLE IF NOT EXISTS imports (path TEXT PRIMARY KEY, digest BLOB, refs BLOB)')
++            old = {path: (digest, refs) for path, digest, refs in db.execute('SELECT * FROM imports')}
++    except (OSError, sqlite3.Error):
++        old = {}
++    graph, updates = {}, []
++    version = sha256(Path(__file__).read_bytes())
++    for folder in ROOTS:
++        for path in (root / folder).rglob('*.py'):
++            if path.is_symlink():
++                continue
++            name = path.relative_to(root).as_posix()
++            source = path.read_bytes()
++            fingerprint = version.copy()
++            fingerprint.update(source)
++            digest = fingerprint.digest()
++            if name in old and old[name][0] == digest:
++                data = old[name][1]
++                graph[name] = {data[i:i+32] for i in range(0, len(data), 32)}
++            else:
++                graph[name] = references(source, name)
++                updates.append((name, digest, b''.join(graph[name])))
++    if updates:
++        try:
++            with closing(sqlite3.connect(cache, timeout=0)) as db, db:
++                db.executemany('INSERT OR REPLACE INTO imports VALUES (?,?,?)', updates)
++        except sqlite3.Error:
++            pass  # Read-only checkout or another save in progress.
++    return graph
++
++
++def distances(links, changed):
++    """Multi-source BFS. Keep deleted paths as possible targets of surviving imports."""
++    callers = defaultdict(set)
++    for path, refs in links.items():
++        for ref in refs:
++            callers[ref].add(path)
++    depth = dict.fromkeys(changed, 0)
++    queue = deque(changed)
++    while queue:
++        path = queue.popleft()
++        parts = path.split('/')
++        for i, part in enumerate(parts):
++            if i and part in ('scripts', 'template', 'tests', 'extras'):
++                continue  # scripts/beyin_v3.py must not match template/.claude/scripts/beyin_v3.py.
++            for caller in callers.get(key('/'.join(parts[i:])), ()):
++                if caller not in depth:
++                    depth[caller] = depth[path] + 1
++                    queue.append(caller)
++    return depth
++
++
++@dataclass
++class Plan:
++    selected: list
++    distance: dict
++    deferred_changes: list
++    seconds: float
++
++
++def plan(links, changed, seconds, ring):
++    depth = distances(links, changed) if ring != 'ci' else {}
++    tests, distance = set(), {}
++    for path in links:
++        name = path.rsplit('/', 1)[-1]
++        if path.startswith('tests/') and fnmatchcase(name, runner.PATTERN):
++            tests.add(name)
++            if path in depth:
++                distance[name] = min(depth[path], distance.get(name, sys.maxsize))
++
++    def cost(name):
++        return seconds.get(name, runner.UNRECORDED)
++
++    if ring == 'ci':
++        return Plan(sorted(tests), {}, [], sum(map(cost, sorted(tests))))
++
++    docs = changed and all(path.endswith('.md') for path in changed)
++
++    def priority(name):
++        hops = distance.get(name)
++        if hops == 0:
++            return (0, cost(name), name)
++        if hops == 1:
++            return (1, not docs and name not in smoke, cost(name), name)
++        if name in smoke:
++            return (2, smoke.index(name), name)
++        return (3, hops, cost(name), name)
++
++    selected = []
++    total = 0
++    # Preserve every save check on push, even when a long edited module now fits.
++    for stage in ('save', 'push'):
++        smoke = ('v3_user_docs_test.py',) + SMOKE if docs else SMOKE + (PUSH if stage == 'push' else ())
++        candidates = distance.keys() | tests.intersection(smoke)
++        for name in sorted(candidates.difference(selected), key=priority):
++            if total + cost(name) <= BUDGET[stage] + 1e-9:
++                selected.append(name)
++                total += cost(name)
++        if stage == ring:
++            break
++    deferred = sorted(name for name in distance.keys() - set(selected) if distance[name] == 0)
++    return Plan(selected, distance, deferred, total)
++
++
++def execute(selection):
++    failed = []
++    for name in selection.selected:
++        print(runner.stdout_text(f'[{name}]'), flush=True)
++        result, _ = runner.run_tests(name, None)
++        if result.stdout:
++            sys.stdout.buffer.write(result.stdout)
++            sys.stdout.buffer.flush()
++        if result.returncode:
++            failed.append(name)
++    if failed:
++        print(runner.stdout_text('Failed: ' + ', '.join(failed)))
++    return int(bool(failed))
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('ring', choices=BUDGET)
++    inputs = parser.add_mutually_exclusive_group()
++    inputs.add_argument('--files', nargs='+', help='paths relative to the repository root, instead of Git')
++    inputs.add_argument('--base', help='Git revision to compare against (save: HEAD, push: upstream)')
++    parser.add_argument('--run', action='store_true', help='run each selected module in a fresh interpreter')
++    args = parser.parse_args(argv)
++    if args.ring == 'ci':
++        if args.base or args.files:
++            parser.error('CI always runs all modules')
++        if args.run:
++            return subprocess.call([sys.executable, runner.__file__], cwd=runner.ROOT)
++        changed = set()
++        links = {p.relative_to(runner.ROOT).as_posix(): set()
++                 for p in (runner.ROOT / 'tests').rglob(runner.PATTERN)}
++    else:
++        try:
++            base = args.base or ('HEAD' if args.ring == 'save' else '@{upstream}')
++            changed = ({p.replace('\\', '/').removeprefix('./') for p in args.files}
++                       if args.files else changes(base))
++            links = worktree(runner.ROOT)
++        except subprocess.CalledProcessError:
++            parser.error('Git comparison failed. Specify --base REV or --files PATH ...')
++        except (OSError, SyntaxError) as exc:
++            parser.error(f'Cannot index Python sources: {exc.filename} ({type(exc).__name__})')
++    selection = plan(links, changed, runner.recorded_seconds().get(runner.SYSTEM, {}), args.ring)
++    print(f'{args.ring}: {len(selection.selected)} modules, estimated {selection.seconds:.1f}s '
++          f'({runner.SYSTEM}, serial)')
++    if args.ring != 'ci':
++        omitted = selection.distance.keys() - set(selection.selected)
++        print(f'{len(changed)} changed files, {len(selection.distance)} linked modules, {len(omitted)} deferred to CI')
++        if not selection.distance:
++            print('No linked tests found. Smoke checks only.')
++        if selection.deferred_changes:
++            print(runner.stdout_text('Changed tests over budget: ' + ', '.join(selection.deferred_changes)))
++    if not selection.selected:
++        parser.error('No tests fit this ring. Try a wider ring.')
++    if args.run:
++        return execute(selection)
++    for name in selection.selected:
++        hops = selection.distance.get(name)
++        why = 'all' if args.ring == 'ci' else ('smoke' if hops is None else f'distance {hops}')
++        print(runner.stdout_text(f'{name}  {why}'))
++    return 0
++
++
++if __name__ == '__main__':
++    sys.exit(main())
+diff --git a/tests/v3_select_tests_test.py b/tests/v3_select_tests_test.py
+new file mode 100644
+index 000000000..c6ec93af4
+--- /dev/null
++++ b/tests/v3_select_tests_test.py
+@@ -0,0 +1,162 @@
++"""Local test rings. Synthetic sources are data, never imported by the planner."""
++from contextlib import redirect_stderr, redirect_stdout
++import io
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from bench import replay_v3_selection as replay
++from scripts import select_v3_tests as select
++
++
++def graph(files):
++    return {name: select.references(text.encode()) for name, text in files.items()}
++
++
++class SelectionTest(unittest.TestCase):
++    def test_history_reads_git_blobs_once_and_uses_the_snapshot_timing_record(self):
++        files = {'tests/v3_a_test.py': b'100644 blob a', 'scripts/v3_test_seconds.json': b'100644 blob b'}
++        record = b'{"posix":{"v3_a_test.py":2.3}}'
++        output = b'a blob 8\nimport x\n' + f'b blob {len(record)}\n'.encode() + record + b'\n'
++        blobs = {}
++        with patch.object(replay, 'git', return_value=output) as batch:
++            links, seconds = replay.snapshot(files, blobs, 'posix')
++            del files['scripts/v3_test_seconds.json']
++            self.assertEqual(replay.snapshot(files, blobs, 'posix'), (links, {}))
++        batch.assert_called_once()
++        self.assertEqual(seconds['v3_a_test.py'], 2.3)
++        self.assertEqual(links, graph({'tests/v3_a_test.py': 'import x'}))
++
++    def test_history_hides_new_tests_and_new_imports_from_blind_selection(self):
++        old = {'tests/v3_linked_test.py': 'import widget', 'tests/v3_other_test.py': ''}
++        new = {**old, 'tests/v3_other_test.py': 'import widget', 'tests/v3_new_test.py': 'import widget'}
++        regular, blind, edited, existing = replay.compare(
++            (graph(old), {}), (graph(new), {}), set(new) | {'scripts/widget.py'})
++        self.assertEqual(len(edited), 3)
++        self.assertEqual(set(regular[1].selected), edited)
++        self.assertEqual(existing, {'v3_linked_test.py', 'v3_other_test.py'})
++        self.assertEqual(blind[1].selected, ['v3_linked_test.py'])
++
++    def test_warm_cache_reparses_only_changed_bytes_even_with_same_size_and_mtime(self):
++        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
++        (root / 'scripts').mkdir()
++        (root / 'tests').mkdir()
++        path = root / 'tests/v3_sample_test.py'
++        path.write_bytes(b'import old')
++        (root / 'scripts/util.py').write_bytes(b'raise RuntimeError("never execute")')
++        stamp = path.stat().st_mtime_ns
++        cold = select.worktree(root)
++        with patch.object(select, 'references', wraps=select.references) as parsed:
++            self.assertEqual(select.worktree(root), cold)
++            parsed.assert_not_called()
++            path.write_bytes(b'import new')
++            os.utime(path, ns=(stamp, stamp))
++            warm = select.worktree(root)
++            self.assertEqual(parsed.call_count, 1)
++        self.assertEqual(select.plan(warm, {'scripts/old.py'}, {}, 'save').selected, [])
++        self.assertEqual(select.plan(warm, {'scripts/new.py'}, {}, 'save').selected, [path.name])
++
++    def test_cli_preview_skips_workers_git_failure_does_not_turn_into_smoke(self):
++        files = graph({'tests/v3_x_test.py': 'import a'})
++        with (patch.object(select, 'worktree', return_value=files),
++              patch.object(select, 'execute') as run, redirect_stdout(io.StringIO()) as out,
++              redirect_stderr(io.StringIO()), patch.object(select, 'changes') as diff):
++            self.assertEqual(select.main(['save', '--files', r'scripts\a.py']), 0)
++            self.assertIn('v3_x_test.py', out.getvalue())
++            run.assert_not_called()
++            diff.assert_not_called()
++            diff.side_effect = subprocess.CalledProcessError(128, 'git')
++            with self.assertRaises(SystemExit) as error:
++                select.main(['push', '--run'])
++            self.assertEqual(error.exception.code, 2)
++            run.assert_not_called()
++
++    def test_ci_bypasses_selection_even_with_a_broken_git_comparison(self):
++        with (patch.object(select, 'changes') as diff, patch.object(select, 'worktree') as graph_builder,
++              patch.object(subprocess, 'call', return_value=1) as launch):
++            self.assertEqual(select.main(['ci', '--run']), 1)
++            self.assertEqual(launch.call_args.args[0][1:], [select.runner.__file__])
++            diff.assert_not_called()
++            graph_builder.assert_not_called()
++
++    def test_imports_by_path_cycles_and_deleted_modules(self):
++        files = {
++            'scripts/worker.py': 'import lost as old, proxy\nraise RuntimeError()',
++            'scripts/proxy.py': 'from worker import main',
++            'tests/helpers.py': "from importlib import import_module\nx = import_module('proxy')",
++            'tests/v3_indirect_test.py': 'from tests import (helpers,)',
++            'tests/v3_direct_test.py': 'def load():\n    from lost import feature',
++            'tests/v3_path_test.py': "run(ROOT / 'scripts/worker.py')",
++            'tests/v3_other_test.py': '# import lost\nother = "lost"',
++        }
++        plan = select.plan(graph(files), {'scripts/lost.py'}, {}, 'push')
++        self.assertEqual(plan.selected, ['v3_direct_test.py', 'v3_path_test.py', 'v3_indirect_test.py'])
++        self.assertEqual(plan.distance['v3_indirect_test.py'], 4)
++
++    def test_launcher_and_engine_have_the_same_basename(self):
++        links = graph({
++            'tests/v3_cli_test.py': "CLI = ROOT / 'scripts/beyin_v3.py'",
++            'tests/v3_engine_test.py': 'import beyin_v3 as memory',
++        })
++        for path, expected in [('scripts/beyin_v3.py', 'cli'), ('template/.claude/scripts/beyin_v3.py', 'engine')]:
++            self.assertEqual(select.plan(links, {path}, {}, 'save').selected, [f'v3_{expected}_test.py'])
++
++    def test_changed_tests_first_defer_oversize_fill_gaps_and_keep_ci_complete(self):
++        links = graph({'tests/v3_' + name + '_test.py': "import widget" for name in ('a', 'b', 'c', 'd')})
++        seconds = dict(zip(sorted(path.split('/')[-1] for path in links), [4, 17, 310, 12]))
++        changes = {'scripts/widget.py', 'tests/v3_d_test.py', 'tests/v3_c_test.py'}
++        save = select.plan(links, changes, seconds, 'save')
++        self.assertEqual(save.selected, ['v3_d_test.py'])
++        self.assertEqual(save.deferred_changes, ['v3_c_test.py'])
++        push = select.plan(links, changes, seconds, 'push')
++        self.assertEqual(push.selected, ['v3_d_test.py', 'v3_a_test.py', 'v3_b_test.py'])
++        self.assertEqual(push.seconds, 33)
++        self.assertEqual(sorted(select.plan(links, set(), seconds, 'ci').selected), sorted(seconds))
++
++    def test_push_keeps_save_checks_even_if_a_large_edited_test_would_crowd_them_out(self):
++        links = graph({'tests/v3_small_test.py': 'import worker', 'tests/v3_large_test.py': ''})
++        changes = {'scripts/worker.py', 'tests/v3_large_test.py'}
++        seconds = {'v3_large_test.py': 170, 'v3_small_test.py': 10}
++        for ring in ('save', 'push'):
++            self.assertEqual(select.plan(links, changes, seconds, ring).selected, ['v3_small_test.py'])
++
++    def test_contract_documents_dynamic_hook_and_smoke_fallback(self):
++        links = graph({
++            'scripts/start.py': 'exec(read("body.py"))',
++            'tests/v3_hook_test.py': 'import start',
++            'tests/v3_recipe_test.py': "read(ROOT / 'docs/v3/GUIDE.md')",
++            'tests/v3_strict_context_test.py': '',
++        })
++        self.assertIn('v3_recipe_test.py', select.plan(links, {'docs/v3/GUIDE.md'}, {}, 'save').selected)
++        self.assertIn('v3_hook_test.py', select.plan(links, {'scripts/body.py'}, {}, 'save').selected)
++        fallback = select.plan(links, {'new.format'}, {}, 'save')
++        self.assertEqual(fallback.selected, ['v3_strict_context_test.py'])
++        self.assertEqual(fallback.seconds, select.runner.UNRECORDED)
++        self.assertFalse(fallback.distance)
++
++    def test_git_includes_untracked_and_both_sides_of_a_rename(self):
++        output = [b'scripts/old.py\x00scripts/new.py\x00', 'tests/v3_ışık test.py\x00'.encode()]
++        with patch.object(subprocess, 'check_output', side_effect=output) as git:
++            paths = select.changes('HEAD')
++        self.assertEqual(paths, {'scripts/old.py', 'scripts/new.py', 'tests/v3_ışık test.py'})
++        diff, others = [call.args[0] for call in git.call_args_list]
++        self.assertIn('--no-renames', diff)
++        self.assertIn('-z', diff)
++        self.assertIn('--others', others)
++        self.assertIn('--exclude-standard', others)
++
++    def test_one_fresh_worker_per_basename_and_nonzero_on_failure(self):
++        files = {'tests/v3_x_test.py': '', 'tests/nested/v3_x_test.py': '', 'tests/v3_y_test.py': ''}
++        plan = select.plan(graph(files), set(files), {}, 'save')
++        with patch.object(select.runner, 'run_tests', side_effect=[
++            (subprocess.CompletedProcess([], code, b''), 0.1) for code in (1, 0)
++        ]) as run, redirect_stdout(io.StringIO()):
++            self.assertEqual(select.execute(plan), 1)
++        self.assertEqual([call.args for call in run.call_args_list], [('v3_x_test.py', None), ('v3_y_test.py', None)])
++
++
++if __name__ == '__main__':
++    unittest.main()

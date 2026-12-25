@@ -1,0 +1,719 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..90a8ca33d
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,102 @@
++# Verdict
++
++When users name a note and ask for details it leaves out, Beyin can now put a linked answer second.
++On 36 synthetic Turkish questions, the answer appeared in 35 rendered prompts for each of Claude Code and Codex, up from 9, but fell to 7 when every tested link pointed to the wrong event.
++I recommend merging now for the retrieval gain, with no extra SQL statements or Markdown reads on the measured queries.
++
++## What I measured
++
++From the worktree root, run each command separately. The benchmark creates a temporary vault and disables just the new promotion for its baseline.
++
++```sh
++box=$(mktemp -d /tmp/beyin-graph.XXXXXXXX)
++HOME="$box" TMPDIR="$box" python3.11 -IBS bench/link_graph.py
++HOME="$box" TMPDIR="$box" python3.11 -IBS bench/link_graph.py --wrong-links
++HOME="$box" TMPDIR="$box" python3.11 -IBS tests/v3_link_graph_test.py
++```
++
++The fixture syncs 171 Markdown notes for 12 events, with shared seasonal indexes, minutes, links to older arrangements, tags, parent fields and some cross-folder attachments.
++It has 180 undirected edges and 24 synthetic SQLite receipts with 72 co-cited pairs.
++For example, “Mercan Kampı erken kayıt indirimi ne kadar?” names the overview. Only the contract states the discount.
++I scored the exact answer sentence in delivered text with five slots and 5,000 characters, before any client rendering.
++These are retrieval results. No language model answered the questions.
++
++| Questions | Count | Explicit top 3 before → after | Strict passages top 3 before → after |
++| --- | ---: | ---: | ---: |
++| Wikilink | 12 | 1 → 11 | 1 → 11 |
++| Relative Markdown link | 12 | 1 → 12 | 1 → 12 |
++| Child with up or parent | 12 | 3 → 12 | 3 → 12 |
++| Two hops through a checklist | 12 | 1 → 1 | 1 → 1 |
++| Individually reworded questions | 12 | 1 → 8 | 1 → 8 |
++| Title, direct answer or misleading link | 36 | 36 → 36 | 36 → 36 |
++| Paraphrase with no answer word overlap | 12 | 0 → 0 | 0 → 0 |
++| Total | 108 | 43 → 80 | 43 → 80 |
++
++Top two rose from 40 to 80 on both paths. Top five rose from 54 to 84 explicit and 51 to 82 strict.
++All first results stayed the same. No previously delivered answer fell in rank within the five slots.
++For the 36 direct links, top-three hits went from 5 to 35 on both paths.
++I also ran those 36 through the read-only hook's `prompt_context` and `fit_client` in process with the normal 5,000-character budget.
++For each of Claude Code and Codex, 9 → 35 rendered prompts contained the exact answer sentence.
++The one direct miss was Deniz Festivali. An unrelated event's team leader was named Deniz, giving that note more matching words.
++As a negative control I added a link 17 positions ahead to each copy of the 96 fictional notes in context_turkish_holdout.json.
++All 64 top-five ID lists were unchanged on each path.
++In a separate stress test, I rotated every direct answer link by four events, keeping its topic and link type.
++Top three dropped from 5 to 3 of 36 on each path and rendered answers from 9 to 7 per client. Eight previously delivered answers slipped in explicit search and seven in passages.
++This measures the cost of systematically wrong links. It says nothing about their frequency in real vaults.
++
++### Latency and work
++
++Warm in-process Python 3.11, median of 15 alternating runs per arm. SQL trace and Markdown read counters ran separately.
++The passage run used settled source signatures. The machine was shared, so small clock differences are inconclusive.
++
++| Request | Before ms | After ms | SQL statements, Markdown reads and bytes, same on both arms |
++| --- | ---: | ---: | --- |
++| Discount, explicit | 15.345 | 15.163 | 1 / 171 / 16,963 |
++| Discount, strict | 3.651 | 3.786 | 11 / 5 / 593 |
++| Title only, explicit | 13.306 | 13.347 | 1 / 171 / 16,963 |
++| Title only, strict | 3.517 | 3.549 | 9 / 5 / 539 |
++
++Discount added one link parse and 185 path normalizations. Title only added zero of either.
++Replaying the new step alone took 0.069 ms explicit and 0.072 ms strict, rising to 1.038 and 1.023 ms with 5,000 in-memory paths.
++The larger replay added unrelated filenames only. It measures lookup cost, not a 5,000-file vault.
++
++## Implementation and review
++
++The runtime diff adds 110 lines and removes 26. The standalone benchmark and regression tests ship no runtime code.
++
++- `template/.claude/scripts/beyin_v3.py` shares path maps with supersession and citation checks. Plain LF prose skips the lint import. Explicit search reranks before dictionary expansion.
++- `template/.claude/scripts/beyin_v3_passage.py` reranks admitted passages before the limit and existing evidence packing. The fallback, loose advisor pool and snapshots keep their previous ordering.
++- A unique winning name match must leave at least two detail terms uncovered. Candidates compete on missing terms covered, then total coverage. The first directly linked contender with best coverage ties the second score and takes that slot.
++- Review the eligible pool passed to link resolution. A visible namesake outside the hits must still count for ambiguity. A hidden one must have no effect. Link paths never open files. No new persistent state or sync step.
++- A stale but still eligible link can displace an equally specific answer. The link can promote only one hit and never changes admission. Body links of winners over 16,384 characters are skipped. Parent fields can still contribute.
++- `tests/v3_link_graph_test.py` failed on the original ranking. All four tests now pass on Python 3.11–3.14, including a hidden namesake and a decomposed filename. Also passed 21 title, 23 passage context, 14 status and supersession, and 5 Markdown link tests on 3.11.
++
++## Next steps in order of value
++
++1. **Receipt co-citation (M).** Potential to recover up to 11 more two-hop answers here. First build a synthetic test with a renamed, withheld, forgotten or newly private co-reference and prove it is indistinguishable from absence before considering a second signal.
++2. **Paraphrases (M).** All 12 remain out of reach. First test query terms in the visible label of the seed's link against unrelated labels on an independent fixture. Measure abstentions as well as gains before relaxing any admission rule.
++3. **Lookup cost (S).** Potential savings around 1 ms per triggered search at 5,000 paths. First measure folding just basenames, then normalizing complete paths only for matching names, including duplicate and decomposed filenames.
++
++## What I tried and rejected
++
++Offline probes took the top lexical hit as seed and offered one slot to the highest-scoring remaining admitted source, breaking ties by lexical order.
++They used a 200-result, 200,000-character pool. All 48 direct and two-hop answers were admitted on both paths.
++
++| Second-slot rule | Direct top 3 of 36, explicit / strict | Two-hop top 3 of 12, explicit / strict |
++| --- | ---: | ---: |
++| Lexical order | 5 / 5 | 1 / 1 |
++| Highest degree | 2 / 2 | 1 / 1 |
++| Shared folder and tags | 15 / 15 | 3 / 3 |
++| First adjacent hit | 30 / 27 | 1 / 1 |
++| Receipt co-citations | 11 / 11 | 12 / 9 |
++| Personalized PageRank | 36 / 36 | 1 / 1 |
++
++Four PageRank iterations with 25% restart for every seed immediately after sync took 2.729 ms median over nine runs and produced 3,771 in-memory scores.
++One extra direct hit did not justify persisting those scores or maintaining separate graphs across visibility, freshness and scope changes.
++Receipts deliberately co-cite the indirect answer in every event. That optimistic result needs independent validation.
++My first link rule moved all 12 current notices down from second to third behind older links. Comparing total coverage restored all 12.
++
++## What I did not check
++
++No personal vaults, live agents, installed hook subprocesses, Windows or Linux runs, or full suite. The repeated event structure favors accurate links.
++The control corpus has synthetic unrelated links. It cannot estimate how often real users maintain correct links, or how often two equally specific notes disagree.
+diff --git a/bench/link_graph.py b/bench/link_graph.py
+new file mode 100644
+index 000000000..e46e7552c
+--- /dev/null
++++ b/bench/link_graph.py
+@@ -0,0 +1,326 @@
++"""Synthetic Turkish event folders, answer text recall and one-slot graph ablations."""
++from collections import Counter, defaultdict
++from contextlib import nullcontext
++from itertools import combinations
++import json
++from pathlib import Path
++import posixpath
++import sqlite3
++from statistics import median
++import sys
++import tempfile
++from time import perf_counter
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / 'template/.claude/scripts'), str(ROOT / 'scripts')]
++import beyin_v3 as core
++import beyin_v3_passage as passages
++from beyin_v3_sync import SyncEngine
++from evaluate_v3_search import read_fixture, seed_store
++
++EVENTS = ('Mercan Kampı', 'Toros Şenliği', 'Poyraz Pazarı', 'Yonca Buluşması',
++          'Nilüfer Gezisi', 'Sedir Atölyesi', 'Deniz Festivali', 'Badem Sergisi',
++          'Kardelen Koşusu', 'Fener Turnuvası', 'Kumsal Pikniği', 'Çınar Panayırı')
++TOPICS = (('erken kayıt indirimi ne kadar?', 'Erken kayıt indirimi yüzde {}.'),
++          ('servis kalkış saati kaç?', 'Servis kalkış saati {}.30.'),
++          ('gönüllü ekip lideri kim?', 'Gönüllü ekip lideri {}.'),
++          ('iptal süresi nedir?', 'İptal süresi {} gün.'))
++PEOPLE = 'Ayça Filiz Demir Öykü Deniz Ozan Nehir Kaya Şule Umut Ziya Esra'.split()
++# A second wording per event, scored separately from the repeated questions.
++FREE = (
++    (0, 'Mercan Kampı için erkenden kayıt yaptırırsam indirim var mı?'),
++    (1, 'Toros Şenliği servis saatini tekrar hatırlatır mısın?'),
++    (2, 'Poyraz Pazarı gönüllü ekibinin başında kim vardı?'),
++    (3, "Yonca Buluşması'nda iptal için kaç günüm var?"),
++    (1, 'Nilüfer Gezisi sabah servis kaçta kalkıyor?'),
++    (3, 'Sedir Atölyesi için iptal süresi kaç gündü?'),
++    (0, 'Peki Deniz Festivali erken kayıt indirimi yüzde kaçtı?'),
++    (2, 'Badem Sergisi gönüllü ekibine kim liderlik ediyor?'),
++    (2, 'Kardelen Koşusu gönüllü ekip lideri olarak kimi seçmiştik?'),
++    (0, "Fener Turnuvası'na erken yazılırsak ücret düşüyor mu?"),
++    (3, 'Kumsal Pikniği iptal süresini bulabilir misin?'),
++    (1, 'Çınar Panayırı için servis kalkış saatini söyler misin?'),
++)
++
++
++def build(root, wrong=False):
++    vault = root / 'vault'
++    vault.mkdir()
++    engine = SyncEngine(vault, root / 'state')
++    questions, receipts = [], []
++
++    def note(path, body, **meta):
++        file = vault / (path + '.md')
++        file.parent.mkdir(exist_ok=True, parents=True)
++        file.write_text('---\n' + json.dumps(meta, ensure_ascii=False) + '\n---\n' + body, encoding='utf-8')
++        return file.relative_to(vault).as_posix()
++
++    hubs = [note('Dizin/' + label, ' '.join(f'[[{name}]]' for name in EVENTS[n::3]), tags=['etkinlik'])
++            for n, label in enumerate(('Yaz', 'Güz', 'Bahar'))]
++    for i, name in enumerate(EVENTS):
++        folder = f'Planlar/{i + 1:02}/'
++        attachments = 'Ekler/' if i % 2 else folder
++        # A four-event shift preserves the kind of link and the destination topic.
++        other = (i + 4) % len(EVENTS) if wrong else i
++        target_folder = 'Ekler/' if other % 2 else f'Planlar/{other + 1:02}/'
++        tag = ('açıkhava', 'kültür', 'spor')[i % 3]
++        links = [f'[[{Path(hubs[i % 3]).stem}]]']
++        documents = []
++        for j, (question, template) in enumerate(TOPICS):
++            number = (i + j) % 4
++            relation = ('wiki', 'markdown', 'parent', 'indirect')[number]
++            kind = ('Sözleşme', 'Ulaşım', 'Görevler', 'Koşullar')[j]
++            title, target = f'{kind} {i + 1:02}', f'{kind} {other + 1:02}'
++            fields = {}
++            if relation == 'wiki':
++                links.append(f'[[{target}#Bilgi|ayrıntı]]')
++            elif relation == 'markdown':
++                links.append(f'[ek](<{posixpath.relpath(target_folder + target, folder)}.md>)')
++            elif relation == 'parent':
++                fields['up' if i % 2 else 'parent'] = f'[[{EVENTS[other]}]]'
++            answer = template.format((10 + i, 7 + i, PEOPLE[i], i + 1)[j])
++            body = '## Bilgi\n' + answer + (' Değişiklik için masaya başvurun.' if i % 2 else '')
++            documents.append(note(attachments + title, body, tags=[tag, 'plan'], **fields))
++            questions.append((relation, name + ' ' + question, answer))
++            if j == FREE[i][0]:
++                questions.append(('free', FREE[i][1], answer))
++        brief = note(folder + f'Kontrol {i + 1:02}', 'Son kontroller ' + ' '.join(
++            f'[[{Path(doc).stem}]]' for doc in documents), tags=[tag])
++        links.append(f'[[{Path(brief).stem}]]')
++        # Same event in several minutes and one unlinked, fully matching answer.
++        for n, item in enumerate(('afiş baskısı', 'sahne tasarımı', 'yer seçimi', 'alan keşfi', 'nakliye')):
++            note(folder + f'Tutanak {n}', f'{name} için {item} tamamlandı. [[{Path(brief).stem}]]', tags=[tag])
++        direct = f'{name} davetiye baskı adedi {100 + i}.'
++        note(folder + 'Matbaa', direct, tags=[tag])
++        # A link to last year's arrangement competes with a more specific, unlinked update.
++        gate = f'{name.split()[0]} ziyaretçi giriş kapısı artık {i + 2} numara.'
++        note(folder + 'Duyuru', gate, tags=[tag])
++        previous = note(folder + f'Geçmiş {i + 1:02}', 'Eski ziyaretçi giriş kapısı kapandı.', tags=[tag])
++        links.append(f'[[{Path(previous).stem}]]')
++        overview = f'{name} hazırlık dosyası.'
++        seed = note(folder + name, overview + '\n' + ' '.join(links), tags=[tag, 'etkinlik'])
++        receipts.extend(([seed, brief, documents[i % 4]], [seed, documents[3 - i % 4], hubs[i % 3]]))
++        questions += [('direct', name + ' davetiye baskı adedi kaç?', direct),
++                      ('misleading', name + ' ziyaretçi giriş kapısı nerede?', gate),
++                      ('title', name + ' hakkında bilgi ver', overview),
++                      ('paraphrase', name + ' araç ne zaman hareket ediyor?', TOPICS[1][1].format(7 + i))]
++    synced = engine.sync(index_only=True)
++    assert synced['status'] == 'succeeded'
++    for i, refs in enumerate(receipts):
++        engine.store.submit_receipt(f'activity-{i}', 'Hazırlık belgeleri güncellendi.', refs, 'manual')
++    warmed = passages.warm(engine.store)
++    assert warmed['status'] == 'complete'
++    return engine.store, questions
++
++
++def graph(store):
++    rows = store._records()
++    by_path, by_name, edges, cites = {}, {}, defaultdict(set), defaultdict(Counter)
++    groups = {}
++    for row in rows:
++        key = core._link_fold(row['source'])
++        by_path.setdefault(key, []).append(row)
++        by_name.setdefault(key.rsplit('/', 1)[-1], []).append(row)
++        groups[row['source']] = set(row['tags']) | {str(Path(row['source']).parent)}
++    for row in rows:
++        src = row['source']
++        edges[src]  # include isolated notes
++        for _, key in core._link_keys(row) + [('', row.get('up') or row.get('parent'))]:
++            found = core._supersedes_matches(key, {}, by_path, by_name, src)
++            if len(found) == 1:
++                dst = found[0]['source']
++                edges[src].add(dst)
++                edges[dst].add(src)
++    with store._connect() as db:
++        for payload, in db.execute('SELECT payload FROM receipts'):
++            for a, b in combinations(json.loads(payload)['refs'], 2):
++                cites[a][b] += 1
++                cites[b][a] += 1
++    return edges, cites, groups
++
++
++def pagerank(edges, seed):
++    scores = {seed: 1.0}
++    for _ in range(4):
++        updated = Counter({seed: 0.25})
++        for src, score in sorted(scores.items()):
++            if not edges[src]:
++                updated[seed] += 0.75 * score
++            for dst in edges[src]:
++                updated[dst] += 0.75 * score / len(edges[src])
++        scores = updated
++    return scores
++
++
++def ask(store, strict, q, wide=False):
++    limits = dict(limit=200, budget_chars=200000) if wide else dict(limit=5, budget_chars=5000)
++    result = (passages.context_for(store, 'codex', q, **limits) if strict else
++              store.context_for('codex', q, explicit=True, term_dictionary=True, **limits))
++    return result['records']
++
++
++def probe(store, queries, strict, edges, cites, groups, ranks):
++    hits, total = defaultdict(Counter), Counter()
++    for group, q, answer in queries:
++        if group not in ('wiki', 'markdown', 'parent', 'indirect'):
++            continue
++        rows = ask(store, strict, q, wide=True)
++        total[group] += 1
++        if not rows:
++            continue
++        seed = rows[0]['source']
++        weights = dict(base={}, neighbor=edges[seed], hub={s: len(edges[s]) for s in edges},
++                       ppr=ranks[seed], receipts=cites[seed],
++                       folder_tags={s: len(groups[seed] & tags) for s, tags in groups.items()})
++        for method, values in weights.items():
++            def weight(r):
++                return int(r['source'] in values) if isinstance(values, set) else values.get(r['source'], 0)
++            pick = max(rows[1:], key=weight, default=None)
++            order = [rows[0], pick] + [r for r in rows[1:] if r is not pick] if pick else rows
++            if any(answer in r['text'] for r in order[:3]):
++                hits[method][group] += 1
++        hits['admitted'][group] += any(answer in r['text'] for r in rows)
++    print('probe hit@3', dict(total))
++    for key, scores in hits.items():
++        print(key, *(scores[g] for g in total))
++
++
++def baseline():
++    return patch.object(core, '_promote_linked', lambda *args: None, create=True)
++
++
++def compare(store, queries, strict):
++    before = []
++    for label, mode in [('before', baseline()), ('after', nullcontext())]:
++        hits = defaultdict(Counter)
++        changed = lost = 0
++        with mode:
++            for n, (group, q, answer) in enumerate(queries):
++                rows = ask(store, strict, q)
++                pos = next((i for i, r in enumerate(rows, 1) if answer in r['text']), 99)
++                first = rows[0]['source'] if rows else None
++                if label == 'before':
++                    before.append((first, pos))
++                changed += first != before[n][0]
++                lost += before[n][1] < pos
++                for k in (1, 2, 3, 5):
++                    hits[group][k] += pos <= k
++        print(label, 'hit@1/2/3/5', {g: list(h.values()) for g, h in hits.items()},
++              'changed winners', changed, 'worse rank in top 5', lost)
++
++
++def control(root):
++    """Unrelated, deterministic links in an existing synthetic Turkish holdout."""
++    data, _ = read_fixture(ROOT / 'tests/fixtures/v3/context_turkish_holdout.json')
++    notes = data['records']
++    for i, row in enumerate(notes):
++        dst = notes[(i + 17) % len(notes)]['source']
++        row['text'] += f'\nAyrıca [[{dst}|bağlantı]].'
++    store, _ = seed_store(core, root, data)
++    for strict in (False, True):
++        def results():
++            return [[r['id'] for r in ask(store, strict, case['query'])] for case in data['cases']]
++        with baseline():
++            before = results()
++        after = results()
++        print('holdout', 'passages' if strict else 'explicit', len(before), 'changed top 5',
++              sum(a != b for a, b in zip(before, after)))
++
++
++def rendered(store, queries):
++    from beyin_v3_hook import prompt_context
++    from beyin_v3_companion import client_budget, fit_client
++    reader = core.MemoryStore(store.state_dir, store.vault_root, read_only=True)
++    for harness in ('claude', 'codex'):
++        for label, mode in [('before', baseline()), ('after', nullcontext())]:
++            hits = 0
++            with mode:
++                for group, q, answer in queries:
++                    if group in ('wiki', 'markdown', 'parent'):
++                        payload = dict(prompt=q, cwd=str(store.vault_root))
++                        turn = prompt_context(reader, harness, payload, client_budget(harness, 5000))
++                        hits += answer in fit_client(harness, turn.text)
++            print('rendered', harness, label, hits)
++
++
++def measure(store, strict, q):
++    def read():
++        return ask(store, strict, q)
++    read()
++    times = [[], []]
++    for trial in range(15):
++        for i in (trial % 2, 1 - trial % 2):
++            with nullcontext() if i else baseline():
++                start = perf_counter()
++                read()
++                times[i].append((perf_counter() - start) * 1000)
++    connect, read_bytes = sqlite3.connect, Path.read_bytes
++    work = Counter()
++
++    def trace(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(lambda sql: work.update(['statements']))
++        return db
++
++    def source(path):
++        data = read_bytes(path)
++        if path.suffix == '.md':
++            work.update(files=1, bytes=len(data))
++        return data
++
++    for i, samples in enumerate(times):
++        work.clear()
++        with (nullcontext() if i else baseline(), patch.object(sqlite3, 'connect', trace),
++              patch.object(Path, 'read_bytes', source), patch.object(core, '_link_keys', wraps=core._link_keys) as parses,
++              patch.object(core, '_link_fold', wraps=core._link_fold) as folds):
++            read()
++        print(('before', 'after')[i], q, round(median(samples), 3), 'ms', dict(work),
++              'link parses', parses.call_count, 'path folds', folds.call_count)
++    if parses.call_count:
++        # Isolate CPU work from the filesystem. Replay the same admitted hits with
++        # extra unrelated filenames for a larger pool, without creating more files.
++        with patch.object(core, '_promote_linked') as capture:
++            read()
++        ranked, names, details, pool, *rest = capture.call_args.args
++        for n in (len(pool), 5000):
++            expanded = pool + [dict(source=f'notlar/konu{i}.md') for i in range(n - len(pool))]
++            elapsed = []
++            for _ in range(15):
++                start = perf_counter()
++                core._promote_linked(ranked.copy(), names, details, expanded, *rest)
++                elapsed.append((perf_counter() - start) * 1000)
++            print('rerank only', n, 'paths', round(median(elapsed), 3), 'ms')
++
++
++if __name__ == '__main__':
++    with tempfile.TemporaryDirectory(prefix='v3-links-') as scratch:
++        if '--wrong-links' in sys.argv:
++            store, queries = build(Path(scratch), wrong=True)
++            for strict in (False, True):
++                print('wrong links', 'passages' if strict else 'explicit')
++                compare(store, [q for q in queries if q[0] in ('wiki', 'markdown', 'parent')], strict)
++            rendered(store, queries)
++            sys.exit()
++        store, queries = build(Path(scratch))
++        edges, cites, groups = graph(store)
++        elapsed = []
++        for _ in range(9):
++            start = perf_counter()
++            ranks = {s: pagerank(edges, s) for s in edges}
++            elapsed.append((perf_counter() - start) * 1000)
++        print('notes', len(groups), 'edges', sum(map(len, edges.values())) // 2, 'receipt pairs',
++              sum(map(len, cites.values())) // 2, 'PPR entries', sum(map(len, ranks.values())),
++              'PPR ms', round(median(elapsed), 3))
++        for strict in (False, True):
++            print('passages' if strict else 'explicit')
++            if strict:
++                # After the explicit runs, settle the unchanged source signatures.
++                SyncEngine(store.vault_root, store.state_dir).sync(index_only=True)
++            with baseline():
++                probe(store, queries, strict, edges, cites, groups, ranks)
++            compare(store, queries, strict)
++            for group in ('wiki', 'title'):
++                measure(store, strict, next(q for g, q, _ in queries if g == group))
++        control(Path(scratch) / 'control')
++        rendered(store, queries)
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..9b02b3078 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -912,6 +912,21 @@ def _supersedes_matches(value, by_id, by_path, by_name, origin=""):
+             if ("/" + _link_fold(str(record.get("source", "")).replace("\\", "/").strip("/"))).endswith(suffix)]
+ 
+ 
++def _link_maps(records, wanted=None):
++    """Keep every namesake for ambiguity checks, optionally only for requested basenames."""
++    by_path, by_name = {}, {}
++    for record in records:
++        _check_deadline()
++        source = str(record.get("source", "")).replace("\\", "/").strip("/")
++        if source:
++            key = _link_fold(source)
++            name = key.rsplit("/", 1)[-1]
++            if wanted is None or name in wanted:
++                by_path.setdefault(key, []).append(record)
++                by_name.setdefault(name, []).append(record)
++    return by_path, by_name
++
++
+ def resolve_supersedes(records):
+     """Resolve trusted supersedes references to record ids and report links that do nothing.
+ 
+@@ -926,14 +941,7 @@ def resolve_supersedes(records):
+     """
+     trusted = [record for record in records if isinstance(record, dict) and _trusted_record(record)]
+     by_id = {record.get("id"): record for record in trusted if isinstance(record.get("id"), str)}
+-    by_path, by_name = {}, {}
+-    for record in trusted:
+-        source = str(record.get("source", "")).replace("\\", "/").strip("/")
+-        if not source:
+-            continue
+-        path_key = _link_fold(source)
+-        by_path.setdefault(path_key, []).append(record)
+-        by_name.setdefault(path_key.rsplit("/", 1)[-1], []).append(record)
++    by_path, by_name = _link_maps(trusted)
+     retired, dead = set(), []
+     resolved = []  # (record, raw, target) edges, applied after the cycle check
+     edges = {}
+@@ -988,8 +996,10 @@ def _link_keys(record):
+     in code are skipped.
+     """
+     text = record.get("text") if isinstance(record.get("text"), str) else ""
+-    from beyin_v3_lint import _lines_outside_code
+-    text = "\n".join(line for _, line in _lines_outside_code(text))
++    # Plain LF prose needs no masking. Keep lint off the normal prompt import path.
++    if any(mark in text for mark in ("`", "~~~", "<!--", "%%", "\r", "\0")):
++        from beyin_v3_lint import _lines_outside_code
++        text = "\n".join(line for _, line in _lines_outside_code(text))
+     keys = []
+     for match in _WIKI_LINK.finditer(text):
+         keys.append((match.group(0), _supersedes_key(match.group(0))))
+@@ -1021,16 +1031,8 @@ def rejected_dependents(records):
+     if not any(_rejected_inference(record) for record in records):
+         return [], []
+     superseded = resolve_supersedes(records)[0]
+-    by_id, by_path, by_name = {}, {}, {}
+-    for record in records:
+-        if isinstance(record.get("id"), str):
+-            by_id[record["id"]] = record
+-        source = str(record.get("source", "")).replace("\\", "/").strip("/")
+-        if not source:
+-            continue
+-        path_key = _link_fold(source)
+-        by_path.setdefault(path_key, []).append(record)
+-        by_name.setdefault(path_key.rsplit("/", 1)[-1], []).append(record)
++    by_id = {record["id"]: record for record in records if isinstance(record.get("id"), str)}
++    by_path, by_name = _link_maps(records)
+ 
+     def matches_for(key):
+         folded = _link_fold(key)
+@@ -2280,6 +2282,80 @@ def _specific_names(names, matches, wanted):
+     return {key: score for key, score in names.items() if matches.get(key, wanted) >= wanted - 1}
+ 
+ 
++def _promote_linked(ranked, names, details, pool, vocabularies=None):
++    """Promote one linked answer to second place behind a unique title hit.
++
++    Only reorder admitted hits. Resolve names against the entire eligible pool:
++    a namesake with no query words still makes a bare link ambiguous.
++    """
++    def record(i):
++        item = ranked[i][1]
++        return item[0] if vocabularies is None else item
++
++    def shared(i):
++        if vocabularies is not None:
++            return details & vocabularies[record(i)["id"]]
++        tokens = ranked[i][1][4]  # the winning passage's padded query tokens
++        return {term for term in details if " " + term + " " in tokens}
++
++    if len(ranked) < 3 or len(details) < 3:
++        return
++    seed = record(0)
++    if not names.get(seed["id"]) or sum(map(bool, names.values())) != 1:
++        return
++    missing = details - shared(0)
++    if len(missing) < 2:
++        return
++    # At least two new details. Prefer a note also naming the topic over
++    # a linked note that only matches the same details.
++    best, choices = (2, 2), []
++    for i in range(1, len(ranked)):
++        if ranked[i][0] <= 0:
++            break
++        covered = shared(i)
++        count = len(covered & missing), len(covered)
++        if count > best:
++            best, choices = count, []
++        if count == best:
++            choices.append(i)
++    if not choices or choices == [1]:
++        return
++    # Parse at most one ordinary-sized note, never the vault's bodies.
++    links = []
++    if len(seed["text"]) <= 16384 and ("[[" in seed["text"] or "](" in seed["text"]):
++        try:
++            links = _link_keys(seed)
++        except ImportError:  # standalone readers without the lint parser
++            pass
++    if not links and not any(record(i).get("up") or record(i).get("parent") for i in choices):
++        return
++    wanted = {_link_fold(key).rsplit("/", 1)[-1] for _, key in links}
++    wanted.add(_link_fold(seed["source"]).rsplit("/", 1)[-1])
++    paths, files = _link_maps(pool, wanted)
++
++    def target(key, origin, wiki=True):
++        _check_deadline()
++        found = (_supersedes_matches(key, {}, paths, files, origin["source"]) if wiki
++                 else paths.get(_link_fold(key), ()))
++        return found[0]["id"] if len(found) == 1 else None
++
++    def child(row):
++        for field in ("up", "parent"):
++            values = row.get(field)
++            for value in values if isinstance(values, list) else (values,):
++                if value and target(value, row) == seed["id"]:
++                    return True
++        return False
++
++    linked = {target(key, seed, raw.startswith("[[")) for raw, key in links}
++    for i in choices:
++        if record(i)["id"] in linked or child(record(i)):
++            # Tie the runner-up's score, keeping the winner and budget split intact.
++            score = ranked[1][0]
++            ranked.insert(1, (score, ranked.pop(i)[1]))
++            return
++
++
+ def receipt_forgotten(vault, digest):
+     """Read the identity-only marker without depending on the optional receipt CLI."""
+     folder = vault / 'receipts'
+@@ -3735,12 +3811,11 @@ class MemoryStore:
+                                                            name_scores, min_shared, dominant_weight)
+             field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                           if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
+-            if topic_search and rank_names and not fixes:
+-                details = _detail_terms(query_terms - link_terms)
+-                if len(details) >= 3:
+-                    matches = {r["id"]: len(details & vocabularies[r["id"]]) for _, r in ranked
+-                               if allowed_statuses is not None or not _is_closed_task(r)}
+-                    rank_names = _specific_names(rank_names, matches, len(details))
++            details = _detail_terms(query_terms - link_terms) if topic_search and rank_names and not fixes else set()
++            if len(details) >= 3:
++                matches = {r["id"]: len(details & vocabularies[r["id"]]) for _, r in ranked
++                           if allowed_statuses is not None or not _is_closed_task(r)}
++                rank_names = _specific_names(rank_names, matches, len(details))
+             dotted_scores = None
+             if topic_search and "." in topic:
+                 try:
+@@ -3758,6 +3833,8 @@ class MemoryStore:
+                                          task_field_matches_only=field_only, due_tiebreak=due_tiebreak,
+                                          link_terms=link_terms, dotted_scores=dotted_scores,
+                                          guess_weights=guesses, day_hits=days)
++            if details and not factors:
++                _promote_linked(ranked, rank_names, details, scanned, vocabularies)
+             if snapshot:
+                 # Due tasks tie on weight and only a few fit: the order of due_tasks_context, not the last edit.
+                 today_iso = str(today)[:10] if today else date.today().isoformat()
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..0b0a799a6 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -1275,6 +1275,13 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+     ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
+     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
+                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
++    if with_runner_up and min_shared == MIN_SHARED and limit > 1:
++        try:
++            from beyin_v3 import _promote_linked
++        except ImportError:  # mixed-version update
++            pass
++        else:
++            _promote_linked(ranked, names, details, index.records)
+     ranked = ranked[:limit]
+     if not with_runner_up:
+         return ranked
+diff --git a/tests/v3_link_graph_test.py b/tests/v3_link_graph_test.py
+new file mode 100644
+index 000000000..5e3b5e0dc
+--- /dev/null
++++ b/tests/v3_link_graph_test.py
+@@ -0,0 +1,73 @@
++"""A named note can point to the answer in another already admitted source."""
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++from beyin_v3_sync import SyncEngine
++
++
++class LinkedAnswerTest(unittest.TestCase):
++    def setUp(self):
++        scratch = tempfile.TemporaryDirectory()
++        self.addCleanup(scratch.cleanup)
++        self.root = Path(scratch.name) / 'vault'
++        self.root.mkdir()
++        self.engine = SyncEngine(self.root, self.root.parent / 'state')
++        for i in range(6):
++            self.note(f'other/run{i}', 'Servis kalkış saati henüz belli değil.')
++        self.note('other/boş', 'Hava tahmini yağmurlu.')
++
++    def note(self, path, text):
++        file = self.root / (path + '.md')
++        file.parent.mkdir(parents=True, exist_ok=True)
++        file.write_text(text, encoding='utf-8')
++
++    def check(self, expect_answer):
++        self.assertEqual(self.engine.sync(index_only=True)['status'], 'succeeded')
++        for mode in ({'explicit': True}, {'strict': True}):
++            with self.subTest(mode=mode):
++                result = self.engine.store.context_for('codex', 'Mercan Kampı servis kalkış saati kaç?',
++                                                       limit=2, **mode)
++                first, second = result['records']
++                self.assertEqual(first['source'], 'plan/Mercan Kampı.md')
++                self.assertEqual('sekiz' in second['text'], expect_answer)
++                self.assertNotIn('yanlış', second['text'])
++                self.assertEqual(second['source'], result['citations'][1]['source'])
++
++    def test_named_note_points_to_a_detail_or_is_its_parent(self):
++        for link, meta in (('[[Sözleşme#Saat|bak]]', ''), ('[bak](../ek/Sözleşme.md)', ''),
++                           ('', '---\nup: [[Mercan Kampı]]\n---\n'),
++                           ('', '---\nparent: ["[[Mercan Kampı]]"]\n---\n')):
++            with self.subTest(link=link, meta=meta):
++                self.note('plan/Mercan Kampı', 'Mercan Kampı programı. ' + link)
++                self.note('ek/Sözleşme', meta + 'Servis kalkış saati sabah sekiz. Durak meydanın karşısında.')
++                with patch.dict(sys.modules, {'beyin_v3_lint': None}):
++                    self.check(True)
++
++    def test_ambiguous_code_and_hidden_targets_do_not_compete(self):
++        self.note('ek/Sözleşme', 'Servis kalkış saati sabah sekiz. Durak meydanın karşısında.')
++        self.note('other/Sözleşme', 'Başka bir anlaşma.')
++        self.note('ek/kapalı', '---\nvisibility: private\n---\nServis kalkış saati yanlış.')
++        self.note('plan/Mercan Kampı', 'Mercan Kampı. [[Sözleşme]] `[[ek/Sözleşme]]` [[kapalı]]')
++        self.check(False)
++        self.note('plan/Mercan Kampı', 'Mercan Kampı. [[ek/Sözleşme]] [[kapalı]]')
++        self.check(True)
++
++    def test_private_namesake_cannot_suppress_a_visible_answer(self):
++        self.note('plan/Mercan Kampı', 'Mercan Kampı. [[Sözleşme]]')
++        self.note('ek/So\u0308zles\u0327me', 'Servis kalkış saati sabah sekiz. Durak meydanın karşısında.')
++        self.note('other/Sözleşme', '---\nvisibility: private\n---\nServis kalkış saati yanlış.')
++        self.check(True)
++
++    def test_a_link_cannot_displace_more_specific_evidence(self):
++        self.note('plan/Mercan Kampı', 'Mercan Kampı. [[Eski]]')
++        self.note('ek/Eski', 'Servis kalkış saati yanlış.')
++        self.note('ek/Yeni', 'Mercan servis kalkış saati sabah sekiz.')
++        self.check(True)
++
++
++if __name__ == '__main__':
++    unittest.main()

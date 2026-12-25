@@ -1,0 +1,701 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..e10f7d7c0
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,80 @@
++# Verdict
++
++People opening a synced Markdown vault get their companion, tasks and review reminders with far less waiting.
++At 20,000 notes, the opening decoded 4 notes instead of 40,004 and still verified the same four Markdown files.
++Merge now for the opening speedup, with a small disk cost and no promise of faster end-to-end search.
++
++## Measurements
++
++Synthetic Turkish Markdown, one due task, one review, one receipt, no supersedes edges. macOS, Python 3.13.11, SQLite 3.50.4.
++Each cell is **before → after** for b29a5981a versus this tree. Seven warm runs per path after warm-up, single process.
++Median wall milliseconds include new database connections. Process startup, vault generation, the two settling syncs and passage warm-up are excluded.
++
++| Path | 300 | 3,000 | 20,000 |
++|---|---:|---:|---:|
++| Opening | 8.67 → 4.55 | 82.11 → 6.85 | tbd |
++| Prompt | 10.07 → 9.90 | 112.00 → 119.07 | tbd |
++| Signed records alone | 2.85 → 1.95 | 25.74 → 26.39 | tbd |
++| Edit | 0.87 → 0.93 | 1.02 → 0.92 | tbd |
++| Stop | 0.30 → 0.64 | 0.90 → 0.67 | tbd |
++| Warm sync | 9.73 → 10.00 | 71.91 → 64.42 | tbd |
++| memory.sqlite3 bytes/note | 2553 → 2608 | 2079 → 2133 | tbd |
++| passages.sqlite3 bytes/note | 451 → 451 | 358 → 358 | 348 → 348 |
++
++Opening combines source-verified review_health with Claude companion.context(ambient_snapshot=False), as for a native session start.
++Prompt runs prompt_context on the read-only store with a warm passage index. Edit writes the checkpoint and one editor log row.
++Stop reads matching receipts and records the checkpoint. Sync runs SyncEngine.sync. An additional trace drains three queued events after a real edit.
++All timings exclude instrumentation. SQLite trace counts include transaction boundaries and trigger callbacks.
++Returned bytes count UTF-8 text and BLOBs crossing into Python. SQLite page reads and numeric columns are outside that count.
++
++| Work at 20,000 | Before | After |
++|---|---:|---:|
++| Opening SQL callbacks / returned rows | 14 / 80,004 | 34 / 40 |
++| Opening returned bytes / decoded notes | 31,300,031 / 40,004 | 8,413 / 4 |
++| Prompt callbacks / decoded notes | 64 / 20,000 | 64 / 20,000 |
++| Edit / Stop callbacks | 21 / 10 | 17 / 6 |
++| Warm sync callbacks / returned bytes | 115 / 33,305,241 | 109 / 18,496,004 |
++| Changed-note drain callbacks / decoded notes | 184 / 20,003 | 174 / 20,003 |
++
++## Repeat
++
++From the worktree, prepare an isolated baseline once. Run each measurement separately for N=300, 3000 and 20000.
++
++```sh
++work=$(mktemp -d /tmp/beyin-sql.XXXXXX)
++git archive -o "$work/old.tar" b29a5981a template/.claude/scripts
++tar -xf "$work/old.tar" -C "$work"
++export TMPDIR="$work" HOME="$work"
++N=300
++python3.13 -ISB bench/sqlite_paths.py "$N" --scripts "$work/template/.claude/scripts" --plans
++python3.13 -ISB bench/sqlite_paths.py "$N" --plans
++python3.13 -ISB bench/sqlite_paths.py "$N" --probes
++python3.13 -ISB tests/v3_sqlite_paths_test.py
++```
++
++## Implementation and review
++
++All runtime changes are in template/.claude/scripts/. Review the exact SQL predicates in pairs with their partial index definitions.
++
++- beyin_v3.py uses markdown_source_lookup for scoped snapshots only when sync certifies complete Markdown ownership in the same read transaction. Mixed or old stores keep the general lookup. Live source hashes, exclusions, scope, visibility, trust and homepage policy still apply.
++- Only the existing independent generation can skip global supersession resolution. A directory-only certificate, any edge or an invalidated proof still requires all records, including private replacements.
++- beyin_v3_sync.py adds records_dates and records_homepages inside the existing BEGIN IMMEDIATE. SQLite maintains these sparse indexes for old writers too. Readers need no migration or JSON extension. Existing databases pay two index builds on first sync.
++- The signature cache moves from epoch 4 to 5. WITHOUT ROWID clusters rows by (id, source), so the prompt join searches the primary key in place of a transient covering index. UNIQUE(source) preserves replacement semantics and duplicate id claims still invalidate trust. Either release rebuilds only this cache on epoch mismatch.
++- beyin_v3_projections.py uses the literal review predicate and reads checkpoint columns once per schema check. beyin_v3_homepages.py keeps escaped keys and legacy blobs in the candidate set and restores rowid order before write-back.
++- tests/v3_sqlite_paths_test.py checks actual query plans, work, migration, ordering and privacy. bench/sqlite_paths.py prints statements with literals masked, EXPLAIN QUERY PLAN, sizes, answer digests and work counts.
++
++## Next steps in value order
++
++1. **Single-edit sync, M.** Target the 20,000 extra payload decodes after one edit. First capture the independent generation before the write and test invalidation by an old writer, custom triggers and a new private edge before trying incremental certification.
++2. **Strict prompt, L.** Target the remaining 20,000 payloads and document rows per turn. First build a differential harness for stale counts, private replacements, inherited terms, ambiguous titles and homepage dependencies before deferring body reads.
++3. **Receipt-heavy vaults, M.** Target the session substring scan and repeated full receipt reads. First benchmark 10,000 receipts with raw and hashed sessions, tied timestamps and withheld refs. An index must keep stable insertion order and work across rollback.
++
++## Rejected
++
++The default main database uses DELETE journaling, FULL synchronous, 4 KiB pages, a 2,000 KiB cache and incremental auto-vacuum.
++I kept those settings and the sync transaction intact. WAL would change the sidecar and backup contract. Splitting sync would expose partial ownership.
++Existing event history, source lookup and write-log indexes all had consumers. No index was dropped.
++
++## Not checked
++
++No full suite, live vault, remote service, Windows or Linux run, cold-cache comparison, power-loss test or large receipt backlog.
+diff --git a/bench/sqlite_paths.py b/bench/sqlite_paths.py
+new file mode 100644
+index 000000000..0b219627e
+--- /dev/null
++++ b/bench/sqlite_paths.py
+@@ -0,0 +1,232 @@
++"""Synthetic SQLite work and warm timings. Run one size per invocation, with -B.
++
++python3 -B bench/sqlite_paths.py 3000 [--scripts path/to/older/scripts] [--plans | --probes]
++"""
++import argparse
++from collections import Counter
++from contextlib import closing
++from datetime import date
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import sqlite3
++from statistics import median
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++
++def trace(operation, plans):
++    """Run separately from timings. Count SQLite callbacks (including triggers) and returned rows."""
++    connect, loads, read = sqlite3.connect, json.loads, Path.read_bytes
++    work, statements, explanations = Counter(), Counter(), {}
++
++    def observed(database, *args, **kwargs):
++        db = connect(database, *args, **kwargs)
++
++        def statement(sql):
++            # Only generated data. Group literals so even a long series of posting probes prints once.
++            shape = re.sub(r"(?i)x?'(?:[^']|'')*'|\b\d+\b", '?', ' '.join(sql.split()))
++            for field in ('due_at', 'review_at'):
++                if f'"{field}"' in sql and shape.startswith('SELECT payload FROM records WHERE instr'):
++                    shape += '  [' + field + ']'
++            statements[shape] += 1
++            if plans and shape not in explanations and shape.startswith(('SELECT', 'UPDATE', 'INSERT', 'DELETE')):
++                cursor = db.cursor()
++                cursor.row_factory = None
++                explanations[shape] = [row[3] for row in cursor.execute('EXPLAIN QUERY PLAN ' + sql)]
++
++        def row(cursor, values):
++            work['rows'] += 1
++            for value in values:
++                if isinstance(value, (str, bytes)):
++                    work['bytes'] += len(value.encode() if isinstance(value, str) else value)
++            return values
++
++        db.row_factory = row
++        db.set_trace_callback(statement)
++        db.set_progress_handler(lambda: work.update(vm100=1), 100)
++        return db
++
++    def decode(raw, *args, **kwargs):
++        value = loads(raw, *args, **kwargs)
++        if isinstance(value, dict) and 'source_sha256' in value:
++            work['decodes'] += 1
++        return value
++
++    def read_bytes(path):
++        if path.suffix == '.md':
++            work['md_reads'] += 1
++        return read(path)
++
++    with patch.object(sqlite3, 'connect', observed), patch.object(json, 'loads', decode), patch.object(Path, 'read_bytes', read_bytes):
++        operation()
++    print(dict(sql=statements.total(), **work))
++    if plans:
++        for sql, n in statements.items():
++            print(' ', n, sql, *explanations.get(sql, []), sep=' | ')
++
++
++def measure(name, operation, plans):
++    operation()
++    wall, cpu = [], []
++    for _ in range(7):
++        start = time.perf_counter_ns()
++        used = time.process_time_ns()
++        result = operation()
++        cpu.append((time.process_time_ns() - used) / 1e6)
++        wall.append((time.perf_counter_ns() - start) / 1e6)
++        del result
++    print(f'{name:12} {median(wall):9.3f} ms {median(cpu):9.3f} CPU ms', end=' ', flush=True)
++    trace(operation, plans)
++
++
++def fixture(vault, notes):
++    for folder in ('850-Companion', 'knowledge', 'notes', 'tasks'):
++        (vault / folder).mkdir(parents=True)
++    for n in range(notes):
++        source = ['850-Companion/Core.md', 'knowledge/index.md', 'tasks/kira.md',
++                  'notes/karar.md', 'notes/mercek.md'][n] if n < 5 else f'notes/n{n:05d}.md'
++        meta = {2: 'kind: task\ndue_at: 2020-01-01\n', 3: 'review_at: 2020-01-01\n'}.get(n, '')
++        body = ('Nebula kalibrasyon planı için mercek değişti.' if n == 4 else
++                f'Bahçe notu {n}. ' + 'Domates ve biber için sulama takvimi. ' * 12)
++        (vault / source).write_bytes(f'---\n{meta}status: active\n---\n{body}\n'.encode())
++
++
++def probes(store, notes):
++    """Isolate join cost on a single set of records. Alternate order to reduce machine-load bias."""
++    with store._connect() as db:
++        db.execute('CREATE TABLE legacy(source TEXT PRIMARY KEY, id TEXT NOT NULL, size INTEGER, '
++                   'mtime_ns INTEGER, ctime_ns INTEGER, ino TEXT, payload_sha256 TEXT, seen_ns INTEGER)')
++        db.execute('INSERT INTO legacy SELECT * FROM source_signatures ORDER BY source')
++    times = {table: [] for table in ('legacy', 'source_signatures')}
++    for i in range(8):
++        for table in (times if i % 2 else reversed(times)):
++            with store._connect() as db:
++                start = time.process_time_ns()
++                rows = db.execute('SELECT r.payload,s.source,s.size,s.mtime_ns,s.ctime_ns,s.ino,s.payload_sha256 '
++                                  f'FROM records r LEFT JOIN {table} s ON s.id=r.id ORDER BY r.id')
++                count = sum(1 for _ in rows)
++                elapsed = time.process_time_ns() - start
++                assert count == notes
++                if i:
++                    times[table].append(elapsed / 1e6)
++    print('join CPU ms', {k: round(median(v), 3) for k, v in times.items()})
++    for n, option in enumerate(('', ", content=''", ", content='', detail=none, columnsize=0",
++                                ", content='', detail=none, columnsize=0, prefix='2 3'")):
++        path = store.state_dir / f'fts{n}.sqlite3'
++        with closing(sqlite3.connect(path)) as db:
++            try:
++                db.execute("CREATE VIRTUAL TABLE x USING fts5(body, tokenize='unicode61 remove_diacritics 2'" + option + ")")
++            except sqlite3.OperationalError as error:
++                print('FTS5 unavailable', error)
++                break
++            db.executemany('INSERT INTO x(rowid, body) VALUES (?, ?)', (
++                (i + 1, 'Iğdır ışık kalibrasyon' if not i else f'Bahçe notu {i}. ' + 'Domates ve biber için sulama takvimi. ' * 12)
++                for i in range(notes)))
++            db.commit()
++            hits = db.execute("SELECT count(*) FROM x WHERE x MATCH 'igdir'").fetchone()[0]
++            print('FTS5' + option, round(path.stat().st_size / notes, 2), 'bytes/note, igdir matches', hits)
++
++
++def run(args, root):
++    sys.path.insert(0, str(args.scripts.resolve()))
++    import beyin_v3 as runtime
++    import beyin_v3_companion as companion
++    import beyin_v3_hook_main as hook
++    import beyin_v3_passage as passage
++    import beyin_v3_projections as projections
++    import beyin_v3_sync as sync
++
++    vault, state = root / 'vault', root / 'state'
++    fixture(vault, args.notes)
++    engine = sync.SyncEngine(vault, state)
++    store = engine.store
++    session = hashlib.sha256(b'sample').hexdigest()[:24]
++    event = dict(harness='claude', session=session, at=time.time() - 60)
++    projections.record_checkpoints(engine, [dict(event, event='UserPromptSubmit')])
++    # Two real scans a synthetic minute apart to settle signatures without sleeping.
++    now = time.time_ns()
++    for i in (1, 2):
++        with patch.object(time, 'time_ns', lambda: now + i * 60_000_000_000):
++            result = engine.sync()
++            assert result['status'] == 'succeeded' and result['indexed'] == args.notes, result['status']
++    if args.probes:
++        probes(store, args.notes)
++        return
++    engine.receipt('first', 'Mercek değişti.', ['notes/mercek.md'], 'claude', session=session)
++    os.utime(vault / 'receipts', (event['at'], event['at']))  # past the 2-second rescan window
++    print('settled', flush=True)
++    warmed = passage.warm(store)
++    assert warmed['status'] == 'complete'
++    with store._connect() as db:
++        print(sys.version.split()[0], sqlite3.sqlite_version, args.notes,
++              {p: db.execute('PRAGMA ' + p).fetchone()[0] for p in
++               ('journal_mode', 'synchronous', 'page_size', 'cache_size', 'auto_vacuum', 'freelist_count')})
++        print('bytes/note', {p.name: round(p.stat().st_size / args.notes, 2) for p in state.glob('*.sqlite3')})
++    reader = runtime.MemoryStore(state, vault, read_only=True)
++
++    def opening():
++        reviews = projections.review_health(reader, today=date(2026, 12, 25), source_verified=True)
++        text = companion.context(reader, 12000, 'synthetic', 'claude', ambient_snapshot=False)
++        assert reviews['due_count'] == 1 and 'tasks/kira.md' in text and 'Core.md' in text
++        return reviews, text.partition('\n')[2]  # omit only the session header with the current minute
++
++    def prompt():
++        answer = hook.prompt_context(reader, 'claude', dict(prompt='Nebula kalibrasyon planı', session_id='sample'), 8000)
++        assert 'mercek.md' in answer.text
++        return answer
++
++    deliveries = iter(range(100))
++    editor = dict(session_id='sample', cwd=str(vault), tool_name='Edit',
++                  tool_input={'file_path': str(vault / 'tasks/kira.md')}, hook_event_name='PostToolUse')
++    writes = hook._editor_writes(vault, state, editor)
++    assert len(writes) == 1
++
++    def edit():
++        entry = dict(event, event='PostToolUse', delivery=f'{next(deliveries):064x}', writes=writes)
++        projections.record_checkpoints(engine, [entry])
++        hook.record_editor_writes(engine, [entry])
++
++    def stop():
++        receipts = hook._get_session_receipts(store.database, 'claude', session, event['at'], 'sample')
++        assert len(receipts) == 1
++        projections.record_checkpoints(engine, [dict(event, event='Stop')])
++
++    for value in (opening(), prompt().text):
++        print('answer', hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16])
++
++    for name, operation in [('opening', opening), ('signed', reader._signed_records), ('prompt', prompt),
++                            ('edit', edit), ('stop', stop), ('sync', engine.sync)]:
++        measure(name, operation, args.plans)
++
++    if args.plans:
++        def drain():
++            # Exercise the worker too, with a real single-note change. No child process.
++            with (vault / 'tasks/kira.md').open('ab') as out:
++                out.write(b'Yeni bilgi.\n')
++            for payload in (dict(session_id='sample', hook_event_name='UserPromptSubmit', prompt='Mercek'),
++                            editor, dict(session_id='sample', hook_event_name='Stop')):
++                hook.enqueue_event(vault, state, payload, 'claude')
++                hook.receipt_reminder(payload, state, 'claude', payload['hook_event_name'], vault)
++            drained = hook.drain_queue(vault, state)
++            assert drained['processed'] == 3
++
++        print('drain (trace only)', end=' ')
++        trace(drain, True)
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('notes', type=int, choices=(300, 3000, 20000))
++    parser.add_argument('--scripts', type=Path, default=Path(__file__).resolve().parents[1] / 'template/.claude/scripts')
++    mode = parser.add_mutually_exclusive_group()
++    mode.add_argument('--plans', action='store_true')
++    mode.add_argument('--probes', action='store_true')
++    options = parser.parse_args()
++    with tempfile.TemporaryDirectory(prefix='beyin-db-') as folder:
++        os.environ.update(HOME=folder, USERPROFILE=folder, BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
++        run(options, Path(folder).resolve())
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..ecabca61e 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2415,7 +2415,7 @@ def _check_record_depth(record, label="record"):
+         stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+ 
+ 
+-SIGNATURE_SCHEMA = 'source-signatures/4'
++SIGNATURE_SCHEMA = 'source-signatures/5'
+ 
+ 
+ @functools.lru_cache(maxsize=1)
+@@ -2481,6 +2481,16 @@ def signature_epoch(*modules):
+     return '|'.join(parts)
+ 
+ 
++def _synced_map(db):
++    """Read sync's directory proof in the same snapshot as the lookup it permits."""
++    db.execute("BEGIN")
++    try:
++        from beyin_v3_learning import _verified_map
++        return _verified_map(db)
++    except (ImportError, sqlite3.Error):
++        return None  # Mixed versions and older databases keep the general lookup.
++
++
+ class MemoryStore:
+     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
+         self.read_only = bool(read_only)
+@@ -2888,7 +2898,8 @@ class MemoryStore:
+             raise ValueError("invalid audience")
+         today_iso = str(today)[:10] if today else date.today().isoformat()
+         with self._connect() as db:
+-            rows = db.execute("SELECT payload FROM records WHERE payload LIKE '%\"due_at\"%' ORDER BY id")
++            # Literal field names match sync's sparse records_dates index, even without JSON1.
++            rows = db.execute("""SELECT payload FROM records WHERE instr(payload, '"due_at"') > 0 ORDER BY id""")
+             records = [json.loads(row[0]) for row in rows]
+         records = [record for record in records if is_due_task(record, today_iso)]
+         # Most openings have no due task: do not decode the whole index on that path.
+@@ -2901,25 +2912,24 @@ class MemoryStore:
+         due_records = _due_order([r for r in eligible if r["id"] not in superseded])
+         return pack_context(due_records, limit, budget_chars, stale_count)
+ 
+-    def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
+-        """Return a bounded, source-verified continuity set in requested order."""
+-        if (not isinstance(source_names, (list, tuple)) or
+-                not all(isinstance(name, str) and name and "/" not in name and "\\" not in name
+-                        for name in source_names) or
+-                type(budget_chars) is not int or budget_chars < 0):
+-            raise ValueError("invalid source snapshot request")
+-        if audience not in ("public", "internal", "private"):
+-            raise ValueError("invalid audience")
+-        allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
++    def _snapshot_records(self, source_names, source_directory):
+         # Decode only rows that can match; the full Python gates below still decide.
+         # Markdown-owned records: sync writes markdown_sources(id, source) in the same
+         # transaction as the payload, so their basenames are read from that small table.
+         # Other records (ingest): every writer stores _json() payloads, so a matching
+         # source contains the name exactly as _json() serializes it (Unicode, escapes).
+         # Both are supersets of the matches; anything unusual keeps the full scan.
+-        needles = list(dict.fromkeys(_json(name)[1:-1] for name in source_names))
+-        wanted = set(source_names)
++        wanted = dict.fromkeys(source_names)
+         with self._connect() as db:
++            # Sync stores canonical vault-relative POSIX paths. Only a certified directory
++            # accounts for every record, including the absence of independent ingests.
++            if isinstance(source_directory, str) and len(wanted) <= 128 and _synced_map(db):
++                prefix = "" if source_directory == "." else source_directory + "/"
++                paths = [prefix + name for name in wanted]
++                query = ("SELECT payload FROM records WHERE id IN (SELECT id FROM markdown_sources "
++                         "WHERE source IN (" + ",".join("?" * len(paths)) + ")) ORDER BY id")
++                return [json.loads(row[0]) for row in db.execute(query, paths)]
++            needles = [_json(name)[1:-1] for name in wanted]
+             try:
+                 owned = db.execute("SELECT id, source FROM markdown_sources").fetchall()
+             except sqlite3.OperationalError:
+@@ -2932,8 +2942,19 @@ class MemoryStore:
+                     " OR ".join("instr(payload, ?) > 0" for _ in needles) or "0") + ")"
+                 clause = ("id IN (" + ",".join("?" * len(ids)) + ") OR (" + other + ")") if ids else other
+                 query, params = "SELECT payload FROM records WHERE " + clause + " ORDER BY id", ids + needles
+-            records = [json.loads(row[0]) for row in db.execute(query, params)]
+-        records = self._homepage_policy(records)
++            return [json.loads(row[0]) for row in db.execute(query, params)]
++
++    def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
++        """Return a bounded, source-verified continuity set in requested order."""
++        if (not isinstance(source_names, (list, tuple)) or
++                not all(isinstance(name, str) and name and "/" not in name and "\\" not in name
++                        for name in source_names) or
++                type(budget_chars) is not int or budget_chars < 0):
++            raise ValueError("invalid source snapshot request")
++        if audience not in ("public", "internal", "private"):
++            raise ValueError("invalid audience")
++        allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
++        records = self._homepage_policy(self._snapshot_records(source_names, source_directory))
+         candidates = {name: [] for name in source_names}
+         check_link = self._link_check()
+         stale_count = 0
+@@ -3463,6 +3484,11 @@ class MemoryStore:
+     def _superseded_ids(self, records=None):
+         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
+         if records is None:
++            # A sync has already checked every row, including private replacements.
++            # A write by any version invalidates that proof. A directory alone is insufficient.
++            with self._connect() as db:
++                if _synced_map(db) == "independent":
++                    return set()
+             records = self._records()
+         # Common case: there is no edge to resolve. Avoid constructing path/name
+         # maps or rechecking trust for the entire vault. Even one hidden or stale
+diff --git a/template/.claude/scripts/beyin_v3_homepages.py b/template/.claude/scripts/beyin_v3_homepages.py
+index c5ca7364b..2d2c8c7ce 100644
+--- a/template/.claude/scripts/beyin_v3_homepages.py
++++ b/template/.claude/scripts/beyin_v3_homepages.py
+@@ -659,10 +659,13 @@ def reconcile(engine, *, on_write=None):
+     with engine.store._connect() as db:
+         # The writer emits literal ASCII field names. Keep all possible
+         # escaped spellings and non-text rows on the ordinary JSON decoder.
+-        rows = db.execute('SELECT payload FROM records')
+-        records = (json.loads(payload) for payload, in rows if not isinstance(payload, str)
+-                   or '"workspace_homepage"' in payload or r'\u00' in payload)
+-        pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
++        # Sort only the actual pages in the original table order. ORDER BY rowid in
++        # SQL makes SQLite scan the whole table instead of records_homepages.
++        rows = db.execute(r"""SELECT rowid, payload FROM records WHERE typeof(payload) != 'text'
++                              OR instr(payload, '"workspace_homepage"') OR instr(payload, '\u00')""")
++        records = ((rowid, json.loads(payload)) for rowid, payload in rows)
++        pages = [source for _, source in sorted((rowid, record['source']) for rowid, record in records
++                                                if record.get('workspace_homepage') is True)]
+         if pages:
+             indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
+     result = dict(updated=0, conflicts=[], warnings=[])
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc726..28d627ee0 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -653,9 +653,9 @@ def review_health(store, today=None, source_verified=False):
+     """
+     today = today or datetime.now().date()
+     with store._connect() as db:
+-        # _json() writes compact keys, so every record that sets the field contains this text.
++        # Keep the literal predicate in sync with records_dates so SQLite can use the partial index.
+         records = [json.loads(row[0]) for row in db.execute(
+-            'SELECT payload FROM records WHERE instr(payload, ?) > 0 ORDER BY id', ('"review_at":',))]
++            """SELECT payload FROM records WHERE instr(payload, '"review_at":') > 0 ORDER BY id""")]
+     # Triage is a source-facing read without sync: never advertise stale/private
+     # indexed metadata. Doctor retains its existing diagnostic index view, private
+     # notes counted without their names.
+@@ -1070,15 +1070,12 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
+ 
+ def _checkpoint_schema(db, state=None):
+     db.execute('CREATE TABLE IF NOT EXISTS receipt_checkpoints(harness TEXT, session TEXT, at REAL, turn_at REAL DEFAULT 0, PRIMARY KEY(harness,session))')
+-    if 'turn_at' not in {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}:
+-        db.execute('ALTER TABLE receipt_checkpoints ADD COLUMN turn_at REAL DEFAULT 0')
+-    if 'prompt_at' not in {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}:
+-        db.execute('ALTER TABLE receipt_checkpoints ADD COLUMN prompt_at REAL DEFAULT 0')
+-    # Start of the latest turn that edited a file (#212); a later conversational turn keeps it.
+-    if 'edit_at' not in {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}:
+-        db.execute('ALTER TABLE receipt_checkpoints ADD COLUMN edit_at REAL DEFAULT 0')
++    columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
++    for column in ('turn_at', 'prompt_at', 'edit_at'):
++        if column not in columns:
++            db.execute(f'ALTER TABLE receipt_checkpoints ADD COLUMN {column} REAL DEFAULT 0')
+     for column in ('project', 'project_id'):
+-        if column not in {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}:
++        if column not in columns:
+             db.execute(f'ALTER TABLE receipt_checkpoints ADD COLUMN {column} TEXT')
+     if state is not None:
+         backfill_edit_at(db, state)
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48c..ee00ec566 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -1241,9 +1241,12 @@ class _SignatureCache:
+         # New or unknown code, or no table yet: no stored signature is trusted.
+         db.execute('DELETE FROM metadata WHERE key=?', (self.REASONS,))
+         db.execute('DROP TABLE IF EXISTS source_signatures')
+-        db.execute('CREATE TABLE source_signatures(source TEXT PRIMARY KEY, id TEXT NOT NULL, size INTEGER NOT NULL, '
++        # Prompt reads in id order. Cluster the signatures in that order too, instead
++        # of building an automatic covering index on every prompt. Keep source unique
++        # for REPLACE, but let two sources claim an id so the reader can distrust both.
++        db.execute('CREATE TABLE source_signatures(source TEXT UNIQUE, id TEXT NOT NULL, size INTEGER NOT NULL, '
+                    'mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, ino TEXT NOT NULL, payload_sha256 TEXT NOT NULL, '
+-                   'seen_ns INTEGER NOT NULL)')
++                   'seen_ns INTEGER NOT NULL, PRIMARY KEY(id, source)) WITHOUT ROWID')
+         if epoch is None:
+             db.execute("DELETE FROM metadata WHERE key='source_signature_epoch'")
+         else:
+@@ -2598,6 +2601,12 @@ class SyncEngine:
+             old_owned = {id for id in old_sources}
+             old_payloads = dict(db.execute('SELECT id, payload FROM records'))
+             cache = _SignatureCache(db, old_sources, old_payloads, full=full)
++            # Old writers also maintain these sparse indexes. Neither needs JSON1.
++            db.execute("""CREATE INDEX IF NOT EXISTS records_dates ON records(id)
++                          WHERE instr(payload, '"due_at"') > 0 OR instr(payload, '"review_at":') > 0""")
++            db.execute(r"""CREATE INDEX IF NOT EXISTS records_homepages ON records(id)
++                           WHERE typeof(payload) != 'text' OR instr(payload, '"workspace_homepage"')
++                              OR instr(payload, '\u00')""")
+             records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
+             if self.unreadable_dirs:
+                 # A directory that cannot be listed hides its notes from the walk, so their records
+diff --git a/tests/v3_sqlite_paths_test.py b/tests/v3_sqlite_paths_test.py
+new file mode 100644
+index 000000000..cf272764e
+--- /dev/null
++++ b/tests/v3_sqlite_paths_test.py
+@@ -0,0 +1,169 @@
++"""Bounded SQLite work on real synced notes, including old writers and read-only clients."""
++from contextlib import contextmanager
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3 as core
++import beyin_v3_homepages as homepages
++import beyin_v3_learning as learning
++import beyin_v3_projections as projections
++from beyin_v3_sync import SyncEngine
++
++
++@contextmanager
++def observe(store):
++    statements, fetched = [], []
++    connect = store._connect
++
++    @contextmanager
++    def traced():
++        with connect() as db:
++            db.set_trace_callback(statements.append)
++            db.row_factory = lambda cursor, row: fetched.append(row) or row
++            yield db
++
++    with patch.object(store, '_connect', traced):
++        yield statements, fetched
++
++
++class SqlitePathsTest(unittest.TestCase):
++    def setUp(self):
++        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
++        self.vault, self.state = root / 'vault', root / 'state'
++        self.folder = "İşler'in"
++        self.note('Core.md', 'root')
++        self.note(self.folder + '/Core.md', 'core')
++        self.note('other/Core.md', 'other')
++        self.note(self.folder + '/Özet.md', 'hidden', visibility='private')
++        self.note('tasks/kira.md', 'due', kind='task', due_at='2020-01-01')
++        self.note('notes/idea.md', 'review', review_at='2020-01-01')
++        self.engine = SyncEngine(self.vault, self.state)
++        self.sync()
++        self.reader = core.MemoryStore(self.state, self.vault, read_only=True)
++
++    def note(self, source, key, **fields):
++        path = self.vault / source
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_bytes(('---\n' + json.dumps(dict(id=key, status='active', **fields))
++                          + '\n---\n' + key + '\n').encode())
++
++    def sync(self):
++        self.assertEqual(self.engine.sync()['status'], 'succeeded')
++
++    def plan(self, statements, needle):
++        matching = [s for s in statements if needle in s]
++        self.assertEqual(len(matching), 1, needle)
++        sql, = matching
++        with self.reader._connect() as db:
++            return ' '.join(r[3] for r in db.execute('EXPLAIN QUERY PLAN ' + sql))
++
++    def test_scoped_selection_uses_directory_and_rechecks_the_source(self):
++        names = ['Özet.md', 'Core.md', 'Core.md']
++        with observe(self.reader) as (sql, rows):
++            result = self.reader.source_snapshot(names, source_directory=self.folder)
++        self.assertEqual([r['id'] for r in result['records']], ['core', 'core'])
++        self.assertEqual(result['missing_sources'], ['Özet.md'])
++        self.assertIn('markdown_source_lookup', self.plan(sql, 'SELECT id FROM markdown_sources WHERE source'))
++        self.assertFalse(any('other/Core.md' in row for row in rows))
++        self.assertEqual(self.reader.source_snapshot(['Core.md'], source_directory='.')['records'][0]['id'], 'root')
++        self.note(self.folder + '/Core.md', 'core', visibility='private')
++        stale = self.reader.source_snapshot(names, source_directory=self.folder)
++        self.assertEqual((stale['records'], stale['stale_excluded']), ([], 1))
++
++    def test_scoped_selection_and_proof_share_one_read_transaction(self):
++        original, checks = learning._verified_map, []
++
++        def verify(db):
++            checks.append(db.in_transaction)
++            return original(db)
++
++        with patch.object(learning, '_verified_map', verify):
++            self.reader.source_snapshot(['Core.md'], source_directory=self.folder)
++        self.assertEqual(checks, [True])
++
++    def test_dates_use_sparse_indexes_and_skip_full_json_even_when_due(self):
++        with observe(self.reader) as (sql, rows):
++            due = self.reader.due_tasks_context()
++            review = projections.review_health(self.reader, source_verified=True)
++        self.assertEqual([r['id'] for r in due['records']], ['due'])
++        self.assertEqual([r['id'] for r in review['due']], ['review'])
++        for field in ('due_at', 'review_at'):
++            self.assertIn('records_dates', self.plan(sql, field))
++        self.assertEqual(sum('"source_sha256"' in str(row) for row in rows), 2)
++
++    def test_legacy_write_invalidates_both_shortcuts_and_private_edges_still_retire(self):
++        with observe(self.reader) as (_, rows):
++            self.assertEqual(self.reader._superseded_ids(), set())
++        self.assertFalse(any('"source_sha256"' in str(row) for row in rows))
++        path = self.vault / self.folder / 'extra.md'
++        path.write_bytes(b'local')
++        self.engine.store.ingest(dict(id='extra', text='local', source=self.folder + '/extra.md'))
++        self.assertEqual(self.reader.source_snapshot(['extra.md'], source_directory=self.folder)['records'][0]['id'], 'extra')
++        with self.engine.store._connect() as db:
++            db.execute("INSERT INTO records VALUES ('replacement',?)", (core._json(dict(
++                id='replacement', source='gone.md', visibility='private', supersedes=['due', 'review'])),))
++        self.assertEqual(self.reader.due_tasks_context()['records'], [])
++        self.assertEqual(projections.review_health(self.reader)['due_count'], 0)
++
++    def test_upgrade_adds_indexes_without_rewriting_notes_or_history(self):
++        store = self.engine.store
++        with store._connect() as db:
++            before = list(db.execute('SELECT * FROM events ORDER BY sequence'))
++            for name in ('records_dates', 'records_homepages'):
++                db.execute('DROP INDEX IF EXISTS ' + name)
++            db.execute("UPDATE metadata SET value='source-signatures/4' || substr(value, length(?) + 1) "
++                       "WHERE key='source_signature_epoch'", (core.SIGNATURE_SCHEMA,))
++            db.execute('DROP TABLE source_signatures')
++            db.execute('CREATE TABLE source_signatures(source TEXT PRIMARY KEY, id TEXT NOT NULL, size INTEGER NOT NULL, '
++                       'mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, ino TEXT NOT NULL, '
++                       'payload_sha256 TEXT NOT NULL, seen_ns INTEGER NOT NULL)')
++        self.assertEqual(len(self.reader.due_tasks_context()['records']), 1)
++        self.sync()
++        with store._connect() as db:
++            self.assertEqual(list(db.execute('SELECT * FROM events ORDER BY sequence')), before)
++            # Old writers use positional inserts. Two claims for an id must remain representable.
++            db.execute("INSERT INTO source_signatures SELECT 'copy.md',id,size,mtime_ns,ctime_ns,ino,"
++                       "payload_sha256,seen_ns FROM source_signatures WHERE id='core'")
++            db.execute("UPDATE records SET payload=? WHERE id='hidden'", (core._json(dict(
++                id='hidden', source='hidden.md', visibility='private', supersedes=['due', 'review'])),))
++        with observe(self.reader) as (sql, _):
++            records, unchanged = self.reader._signed_records()
++        self.assertIn('USING PRIMARY KEY', self.plan(sql, 'LEFT JOIN source_signatures'))
++        self.assertFalse(unchanged(next(r for r in records if r['id'] == 'core'), self.vault / self.folder / 'Core.md'))
++        self.assertEqual(self.reader.due_tasks_context()['records'], [])
++        self.assertEqual(projections.review_health(self.reader)['due_count'], 0)
++
++    def test_homepage_candidates_keep_row_order_escaped_keys_and_legacy_blobs(self):
++        with self.engine.store._connect() as db:
++            db.executemany('INSERT INTO records VALUES (?,?)', [
++                ('z', r'{"workspace_ho\u006depage":true,"source":"first.md"}'),
++                ('y', b'{"workspace_homepage":true,"source":"second.md"}'),
++                ('a', '{"workspace_homepage":true,"source":"third.md"}')])
++        with observe(self.engine.store) as (sql, rows), patch.object(
++                self.engine, 'note_read', return_value={'content': None}) as read:
++            homepages.reconcile(self.engine)
++        self.assertEqual([c.args[0] for c in read.call_args_list], ['first.md', 'second.md', 'third.md'])
++        self.assertIn('records_homepages', self.plan(sql, 'workspace_homepage'))
++        self.assertFalse(any('"source_sha256"' in str(row) for row in rows[:3]))
++
++    def test_checkpoints_inspect_columns_once_including_legacy_migration(self):
++        with self.engine.store._connect() as db:
++            db.execute('DROP TABLE receipt_checkpoints')
++            db.execute('CREATE TABLE receipt_checkpoints(harness TEXT, session TEXT, at REAL, PRIMARY KEY(harness,session))')
++            db.execute("INSERT INTO receipt_checkpoints VALUES ('claude','previous',5)")
++        event = dict(harness='claude', session='current', event='PostToolUse', at=10)
++        with observe(self.engine.store) as (sql, _):
++            projections.record_checkpoints(self.engine, [event])
++        self.assertEqual(sum('PRAGMA table_info' in s for s in sql), 1)
++        with self.reader._connect() as db:
++            self.assertEqual(db.execute('SELECT session,at,edit_at FROM receipt_checkpoints ORDER BY session').fetchall(),
++                             [('current', 0, 10), ('previous', 5, 0)])
++
++
++if __name__ == '__main__':
++    unittest.main()

@@ -1,0 +1,765 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..6c0e5d18c
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,105 @@
++# Verdict
++
++Turkish users get eight everyday commands, down from 13, while all 65 original commands remain available. Estimated agent help dropped from 1,636 to 119 tokens, or from 2,432 to 915 with search and receipt help included. Merge now with `onar` limited to local hook repair and `bugün` defaulting to the local day.
++
++## Measurements
++
++I measured help text delivered to an agent in one invocation, then added the two option pages an agent needs to look up a note and record the work. The estimates apply to reading those screens. They use Beyin’s [Codex budget rule](template/.claude/scripts/beyin_v3_companion.py#L271), rounding UTF-8 bytes up to groups of four for each response. Actual model tokenizers vary.
++
++| Help requested | UTF-8 bytes before → after | Estimated tokens before → after | Median ms before → after |
++| --- | ---: | ---: | ---: |
++| `--help` | 1,229 → 542 | 308 → 136 | 40.63 → 37.97 |
++| `--json --help` | 6,542 → 474 | 1,636 → 119 | 97.12 → 46.87 |
++| Above plus `context --help` and `receipt --help` | 9,725 → 3,657 | 2,432 → 915 | Size only |
++| `--help --tum` | 6,888 → 6,262 | 1,722 → 1,566 | 144.39 → 136.87 |
++
++The agent overview saves 93% by deferring the reference. The three-screen path saves 62%. Reading the entire reference saves 9%. The default human menu was already short. A separate trace counted 53 → 0 ArgumentParser constructions for `--json --help`. The new overview runs before reading the installation.
++
++Run from the worktree root with Python 3.11 and the local base commit available. This creates two synthetic layouts with just the entry, parser, import guard, stamp and pin. Each median includes startup across nine paired, alternating launches. Sizes were stable. The shared Mac was noisy, so small timing differences carry little weight.
++
++```sh
++python3.11 -IB - <<'PY'
++from pathlib import Path
++from statistics import median
++import json, os, subprocess as sp, sys, tempfile, time
++base = 'b29a5981a22f2de6767c211796bf9a8ff88cdf76'
++files = {'scripts/beyin_entry.py':'beyin.py', 'scripts/beyin_v3.py':'.claude/scripts/beyin_v3_cli.py',
++         'template/.claude/scripts/beyin_v3_import_guard.py':'.claude/scripts/beyin_v3_import_guard.py'}
++with tempfile.TemporaryDirectory() as tmp:
++    root = Path(tmp).resolve()
++    env = dict(HOME=tmp, USERPROFILE=tmp, LOCALAPPDATA=tmp, COLUMNS='80', BEYIN_V3_NO_SPAWN='1',
++               **{k:os.environ[k] for k in ('SYSTEMROOT','WINDIR') if k in os.environ})
++    for side in ('before','after'):
++        v = root / side
++        (v/'.claude/scripts').mkdir(parents=True)
++        (v/'.beyin-version').write_bytes(b'3.0.0')
++        (v/'.beyin-runtime.json').write_text(json.dumps({'state':str(root/'state')}), encoding='utf-8')
++        for src,dst in files.items():
++            (v/dst).write_bytes(sp.check_output(['git','show',base+':'+src]) if side=='before' else Path(src).read_bytes())
++    def read(side, flags):
++        return sp.check_output([sys.executable,'-IB','beyin.py',*flags.split()],cwd=root/side,env=env,timeout=10)
++    for flags in ('--help','--json --help','--help --tum'):
++        times, sizes = {'before':[], 'after':[]}, {}
++        for i in range(9):
++            for side in (list(times) if i%2==0 else list(reversed(times))):
++                start = time.perf_counter()
++                out = read(side, flags)
++                times[side].append((time.perf_counter()-start)*1000)
++                size = len(out), (len(out)+3)//4, len(out.splitlines())
++                assert sizes.setdefault(side,size)==size
++        for side in times:
++            print(flags, side, *sizes[side], round(median(times[side]),2))
++            if flags=='--json --help':
++                tasks = [len(read(side,t)) for t in ('context --help','receipt --help')]
++                print('search + receipt:', sum(tasks)+sizes[side][0], sum((n+3)//4 for n in tasks)+sizes[side][1])
++    profile = """import argparse, runpy, sys
++seen = []
++def count(frame, event, arg):
++    if event == 'call' and frame.f_code is argparse.ArgumentParser.__init__.__code__:
++        seen.append(1)
++sys.setprofile(count)
++try:
++    runpy.run_path('beyin.py',run_name='__main__')
++finally:
++    print(len(seen),file=sys.stderr)"""
++    for side in ('before','after'):
++        r = sp.run([sys.executable,'-IB','-c',profile,'--json','--help'],capture_output=True,
++                   cwd=root/side, env=env, check=True, timeout=10)
++        print(side, 'parser instances', int(r.stderr))
++PY
++```
++
++## Implementation and review
++
++- [Inventory](docs/v3/KOMUT-ENVANTERI.md) covers 52 parser commands, 13 more at the entry, and the separate `--version` flag. It lists callers, evidence, options, positional arguments, overlapping functions and Yakala subcommands. Caller roles are static evidence. A hook reminder and a direct call have distinct markers.
++- [Daily guide](docs/v3/KOMUTLAR.md) prioritizes finding a note, resuming work, reviewing the inbox, refreshing the index, settings, diagnosis, repair and updates. The other 57 commands stay available for agents, integrations and occasional administration.
++- [Entry](scripts/beyin_entry.py) resolves exact Turkish, ASCII and decomposed spellings at the command position only. A typo never runs the suggestion. Review repeated words in paths and queries, format flags and `--state` ownership. `durum` still means project binding. Bare `güncelle` installs an update. The example uses `--check`, which may download and test a package.
++- [Parser](scripts/beyin_v3.py) drops two duplicate lists from usage and documents the date default. `bugün` supplies local bounds for piped output unless given a range. Plain JSON `recap` keeps seven UTC days. Review clients scraping root help. `--json --help` still emits text and now points to `--help --tum`.
++- All 52 original parser command signatures matched the base, including choices and defaults. Tests compare the inventory with all 228 command-specific flag entries. I also ran `beyin ara`, `beyin bugün` and `beyin onar` through a temporary launcher. Search omitted the private note and repair left a healthy setup alone.
++
++Focused tests passed individually. Run each command from the repository root.
++
++```sh
++PYTHONPATH=tests python3.11 -B -m unittest v3_ilk_kullanim_mesaj_test.HelpTest
++PYTHONPATH=tests python3.14 -B -m unittest v3_ilk_kullanim_mesaj_test.HelpTest
++PYTHONPATH=tests python3.11 -B -m unittest v3_entry_test.LeadingGlobalOptionsTest
++PYTHONPATH=tests python3.11 -B -m unittest v3_user_docs_test
++PYTHONPATH=tests python3.12 -B -m unittest v3_cli_json_test
++PYTHONPATH=tests python3.13 -B -m unittest v3_rehber_test.RehberTest.test_help_lists_the_command_and_a_leading_vault_option_works
++```
++
++## Next steps by value
++
++1. **Short task examples (S).** Avoid up to 796 estimated tokens for the two option pages. Start with one tested `context` example and one source-backed `receipt` example in the agent guide. Keep consent and evidence rules next to the examples.
++2. **Build only the selected command parser (M).** Potentially avoid building 51 unrelated parsers per ordinary invocation. Extract registration for `context` first and compare usage errors, aliases, JSON routing and median startup against the full parser.
++3. **Check the eight choices with new users (S).** Reduce wrong first attempts. Give Turkish speakers the same eight tasks in shuffled order, record first-command success and compare the old and new menus before adding synonyms.
++
++## Rejected
++
++- Aliasing `durum` to `doctor` would hijack an existing Kapı command. Guessing repairs or automatically running fuzzy matches could change files unintentionally.
++- Mapping `bugün` to `recap --days 1` selects a UTC day in JSON. Local bounds also work at the edges of a Turkish calendar day.
++- Deleting `recover-views` would break existing automation even though it shares the `sync --recover-views` implementation.
++
++## Unchecked
++
++No full suite, Windows or Linux run, live update, real client, personal vault, hosted tokenizer or user study. The tests cover offline dispatch and synthetic data. Caller evidence cannot establish real-world frequency.
+diff --git a/docs/v3/KOMUT-ENVANTERI.md b/docs/v3/KOMUT-ENVANTERI.md
+new file mode 100644
+index 000000000..d173d49f9
+--- /dev/null
++++ b/docs/v3/KOMUT-ENVANTERI.md
+@@ -0,0 +1,143 @@
++# Beyin komut envanteri
++
++İlk kullanımda [sekiz günlük komut](KOMUTLAR.md) yeter. Diğer adlar ajanlar, kancalar, bakım ve eski betikler için desteklenen iç arayüzdür. Elle de çalıştırılabilirler.
++
++Kurulu `beyin.py` için 65 komut ve ayrı bir sürüm bayrağı var. [Çekirdek ayrıştırıcı](../../scripts/beyin_v3.py) 52 komut tanımlar. [Giriş noktası](../../scripts/beyin_entry.py) 13 komut daha sunar ve çekirdekte de listelenen `rehber`i kendisi yanıtlar. Aynı işi yapan Türkçe ve İngilizce adlar birer kez sayıldı.
++
++- **P** kişi için belgelenmiş kullanım, **A** ajana verilen yönerge, **T** komutu sınayan test, **H** dış kanca dağıtıcısının çağırabildiği komut.
++- **H+** yerleşik kancanın Python üzerinden paylaştığı iş, **H?** kancanın mesajında önerdiği komut. Bu iki işaret doğrudan CLI çağrısı göstermez. Roller kod ve belgelerdeki kullanımları gösterir, kullanım sıklığını ölçmez.
++- **Konum** sütununda örneğin `entry:96` [tests/v3_entry_test.py](../../tests/v3_entry_test.py) dosyasının 96. satırıdır. `@ad`, `template/.claude/scripts/beyin_v3_ad.py` dosyasını, `@cli` ise `scripts/beyin_v3.py` dosyasını gösterir. Büyük harfli belgeler `docs/v3/` altında, [beyin.md](../../beyin.md) köktedir.
++- **B**, **D**, **K**, **V** sırasıyla [beyin](../../template/.agents/skills/beyin/SKILL.md), [beyin-doktor](../../template/.agents/skills/beyin-doktor/SKILL.md), [beyin-kontrol](../../template/.agents/skills/beyin-kontrol/SKILL.md) ve [veri-cek](../../template/.agents/skills/veri-cek/SKILL.md) yönergeleridir.
++
++## Ortak seçenekler
++
++- Parametresiz `python3 beyin.py` sağlık raporu verir. Kısayol kuruluysa tek başına `beyin` seçilen ajanı açar.
++- `-h`, `--help`, `help`, `yardım` ve `yardim` kısa listeyi açar. `--json --help` adların karşılığını düz metin olarak verir. `--help --tum` tam listeyi gösterir.
++- `--human` ve `--json` çıktı biçimini seçer. Bazı işlemler daima JSON verir. `launcher` ve `user-launch` kendi seçeneklerini işler. `--vault` ve `--state` komuttan önce gelir. `web` ile `yakala` bu konumda ikisini de reddeder. Klasöre özel kurallar için [çoklu makine rehberine](MULTI-MACHINE.md) bak.
++- Aşağıda yalnız komuta özgü seçenek adları ve konumsal girdiler var. Köşeli ayraç isteğe bağlı girdiyi, eğik çizgi alternatifleri gösterir. Hangi seçeneklerin birlikte gerektiğini görmek için örneğin `python3 beyin.py ara --help` çalıştır.
++
++## Kişi için sekiz komut
++
++`bugün` ve `bugun` terminalde de JSON çıktısında da varsayılan olarak yerel takvim gününü kullanır. `recap` tek başına JSON verirken son yedi UTC gününü korur. Açıkça yazılan `--days`, `--since` ve `--until` her iki adda da [aynı kurallara](QUICKSTART.md#son-işler-recap) uyar.
++
++| Komut | Çağıran | Girdi ve seçenekler | Örtüşme ve sınır | Konum |
++| --- | --- | --- | --- | --- |
++| `context` / `ara` | P A H+ H? T | `--compact-json` `[query]` `--near-name` `--also` `--file` `--harness` `--project` `--audience` `--status` `--limit` `--budget-chars` `--no-sync` `--strip-fillers` `--share` `--list` `--jev` | `hook run prompt-context` otomatik, süre sınırlı arama yapar. | `B:69, @hook_main:2949` |
++| `recap` / `bugün` / `bugun` | P A T | `--days` `--limit` `--since` `--until` `--human` `--no-wait` | `triage` da son işleri özetler. Burada tarih aralığı seçilir. | `B:75, recap_human:135` |
++| `triage` / `bekleyenler` | P A T | `--stale-days` `--digest-days` | `recap` ile özet ortak. Bekleyen işler ve gelen kutusu da var. | `K:19, triage_private_metadata:50` |
++| `sync` / `eşitle` / `esitle` | P A H+ H? T | `--full` `--recover-views` `--passages` | `scheduled-check` ve `web` de eşitler. `--recover-views` ayrı komutla aynı. | `D:14, @hook_main:1288` |
++| `preferences` / `ayarlar` | P A H? T | `--note-language` `--profile` `--auto-sync` `--interval-minutes` `--context-mode` `--context-chars` `--companion-context-chars` `--receipt-notice` `--context-fill` `--context-fill-first` `--context-fill-repeat` `--secret-filter` `--daily-layout` `--person-template` `--update-notifications` `--last-session-chars` `--threads-chars` `--exclude-component` `--include-component` `--project-context` `--word-cap-warning` `--max-words` `--folder-questions` `--promotion` `--inbox-report` `--inbox-max-items` `--inbox-max-days` `--inbox-folder` `--index-exclude-dir` `--index-include-dir` `--index-exclude-root-dir` `--index-include-root-dir` `--session-goal` `--parallel-sessions` `--context-dedupe` `--context-share` `--hermes-attended-platform` `--hermes-unattended-platform` `--hermes-reset-platforms` | `parts` bileşenleri listeler. Ayarlar burada değişir. | `B:138, @hook_main:402` |
++| `doctor` / `doktor` | P A H? T | `--harness` `--query` | Parametresiz beyin.py ile aynı. `scheduled-check` de çalıştırır. | `D:10, @hook_main:403` |
++| `hook-reconcile` / `onar` | P A T | `--force` | `doctor` eski yolları bulur. Bu komut yedekleyip düzeltir. | `D:18, moved_vault_hooks:75` |
++| `update` / `güncelle` / `guncelle` | P A H+ T | `--check` `--plan` `--package` `--metadata-only` `--dismiss` `--rebind-state` `--restore-changed` | Kanca sürüm duyurusunu denetler. `--check` kurmadan bakar. | `@rehber:125, @hook_main:2422` |
++
++## İç komutlar · notlar, görevler ve iş kayıtları
++
++| Komut | Çağıran | Girdi ve seçenekler | Örtüşme ve sınır | Konum |
++| --- | --- | --- | --- | --- |
++| `note-create` | P A H? T | `--file` `--idempotency-key` `--evidence-ref` | `note-edit` de yeni dosya açabilir. Bu komut yapılı not oluşturur. | `B:81, @hook_main:172` |
++| `note-read` | P A H? T | `source` `--sha-only` `--must-exist` | `context` eşleşme bulur. Bu komut verilen dosyanın içeriğini ve SHA-256 değerini okur. | `B:89, @hook_main:174` |
++| `note-edit` | P A H? T | `--file` `--idempotency-key` `--evidence-ref` | `note-create` ile yeni dosya ortak. Düzenleme beklenen SHA-256 değerini doğrular. | `B:87, @hook_main:174` |
++| `homepage-create` | P A T | `--file` | `workspace` alanı kurar. Bu komut seçilen kayıtları ana sayfaya bağlar. | `@rehber:90, homepage_create:67` |
++| `task-create` | P A T | `--file` | `web` aynı komutu kullanır. Görev alanlarını doğrular. | `@rehber:35, task_create:28` |
++| `task-update` | P A T | `--file` | `web` aynı komutu kullanır. Beklenen görev sürümünü doğrular. | `@rehber:45, product:200` |
++| `receipt` | P A H? T | `--file` `--harness` `--event-id` `--summary` `--summary-file` `--evidence` `--reason` `--ref` `--link` `--session` | `checkpoint` içinde de makbuz yazılır. | `B:124, @hook_main:145` |
++| `receipt-forget-preview` | P T | `--event-id` `--hash` | `receipt-forget` varsayılanından dar, dosya ve dizin bilgisiyle sınırlı. | `QUICKSTART.md:67, receipt_forget_preview:34` |
++| `receipt-forget` | P A T | `--dry-run` `--apply` `--event-id` `--hash` | Önizleme `receipt-forget-preview` kapsamını genişletir. Yalnız `--apply` siler. | `B:154, receipt_forget:43` |
++| `checkpoint` | P T | `--file` `--harness` `--session` `--dry-run` | Kart, konu, öğrenilen ve `receipt` tek çağrıda. | `QUICKSTART.md:153, receipt_cli:123` |
++| `history` | P A T | `record_id` `--no-wait` | `note-read` güncel dosyayı, bu komut kaydın sürümlerini okur. | `B:73, entry:96` |
++| `session-writes` | P T | `--session` `--session-key` `--harness` `--source` `--client` `--audience` | `history` kayıt sürümlerini, bu komut oturum ve kaynak ilişkisini gösterir. | `RUNTIME.md:390, write_log_installed:83` |
++| `session-undo` | P A T | `--plan` `--apply` `--note` `--session` `--session-key` `--client` `--audience` | `session-writes` hangi notların değiştiğini gösterir. Geri alma burada. | `B:156, session_undo_recovery:92` |
++| `recover-views` | T | — | `sync --recover-views` ile aynı işlem. | `@cli:4502, receipt_projection_conflict:309` |
++
++## İç komutlar · inceleme ve öğrenme
++
++| Komut | Çağıran | Girdi ve seçenekler | Örtüşme ve sınır | Konum |
++| --- | --- | --- | --- | --- |
++| `audit` | P A T | `[target]` `--threshold` `--min-shared` `--limit` | `triage` eskiliği de gösterir. `audit` benzerlik ve çelişki arar. | `K:20, audit:523` |
++| `feedback` | P A H? T | `[target]` `[ok/wrong/stale]` `--list` `--session` | `audit` bulgu üretir. Burada kişi oy verir. | `@hook_main:2702, usage_feedback:73` |
++| `goal` | P A H+ T | `--set` `--session` `--harness` | `checkpoint` etkin hedefi karta taşıyabilir. | `@rehber:127, @hook_main:535` |
++| `journey` | P T | `--months` `--details` `--write` `--human` `--no-wait` | `recap` yakın sonuçları, bu komut aylık sayıları verir. | `RUNTIME.md:186, journey:87` |
++| `learn` | P A H+ H? T | `--candidate` `--source` `--scope` `--session` `--list` `--review` `--resolve` `--all` | `checkpoint` de öğrenileni kaydeder. Burada adaylar ayrıca incelenir. | `@rehber:29, @hook_main:2687` |
++| `observation` | P A T | `add/list/approve/reject` `[id]` `--session` `--harness` `--type` `--text` `--quote` `--reason` `--confirm` `--all` | `learn` gibi aday tutar. Onaylanırsa karar nota yazılır. | `B:128, observation_ledger:835` |
++| `chat-trace` | P A T | `status/on/off/write/backfill` `--harness` `--session` `--text` `--file` `--show` `--page` `--skip` `--projects-dir` `--limit` | `checkpoint` de kısa sohbet izi yazabilir. | `V:24, chat_trace:679` |
++| `lint` | P T | `--folder` | `doctor` talimat bağlantılarını, bu komut not bağlantılarını denetler. | `RUNTIME.md:14, knowledge_lint:405` |
++| `moc` | P T | `--folder` `--file` | `workspace provision` da içerik haritası oluşturabilir. | `RUNTIME.md:15, knowledge_lint:497` |
++| `selftest` | P T | `--questions` `--limit` `--mode` `--budget` `--audience` `--add-question` `--source` `--sentence` | `context` sonuçlarını beklenen kaynaklarla karşılaştırabilir. | `QUERY-EXPERIMENTS.md:8, selftest:202` |
++| `jev` | P A T | `status/off/shadow/on` `--enable` `--disable` `--provider` `--base-url` `--model` `--check` | `context --jev` danışır. Bu komut danışmanı ayarlar. | `@rehber:129, jev_toggle:103` |
++| `jev-answer` | P T | `--file` `--project` | `jev-review` gibi kaynak denetler. Hedef yanıttaki iddialar. | `JEV.md:249, jev:297` |
++| `jev-review` | P T | `--file` `--project` | `jev-memory` de önerilen kaydın kaynaklarını inceler. | `JEV.md:214, jev:290` |
++| `jev-memory` | P A T | `--file` `--project` | `jev-review` ile kanıt denetimi ortak. Bilgi türünü de inceler. | `B:150, jev:307` |
++| `jev-audit` | P T | `status/on/off` `--include-scores` `--no-include-scores` `--include-topical` `--no-include-topical` | `jev` otomatik danışmayı, bu komut yerel denetim kaydını ayarlar. | `JEV.md:292, jev_audit:70` |
++
++## İç komutlar · yerel bakım ve veri aktarımı
++
++| Komut | Çağıran | Girdi ve seçenekler | Örtüşme ve sınır | Konum |
++| --- | --- | --- | --- | --- |
++| `init` | P T | — | `sync` de yerel durumu oluşturabilir ve notları okur. | `QUICKSTART.md:246, entry:459` |
++| `parts` | P T | — | `doctor` da bileşen sorunlarını gösterir. Burada tam envanter var. | `PARTS.md:9, parts_file:537` |
++| `scheduled-check` | P T | `--notify` | İşletim sistemi zamanlayıcısı için `sync` ve `doctor` art arda. | `@scheduled:302, scheduled_check:66` |
++| `hook` | H T | `run` `prompt-context` `--harness` `--budget-ms` | `context` ile arama ortak. Burada girdi kanca olayıdır. | `PARTS.md:235, hook_run:57` |
++| `skill-import` | P T | `--source` `--name` `--plan` | `skill-sync` kurulu kopyaları eşitler. Bu komut seçilen klasörü alır. | `QUICKSTART.md:224, imports_plan:616` |
++| `skill-sync` | P A H+ T | — | Yerleşik kanca da beceri kopyalarını eşitler. | `D:14, @hook_main:1315` |
++| `companion-compact` | P A T | `--dry-run` | `web` de çalıştırır. `state-compact` ayrı veriyi temizler. | `D:20, entry:235` |
++| `state-compact` | P A H+ T | `--dry-run` | Kanca bakımın bir kısmını yapar. `companion-compact` not arşivler. | `D:22, @hook_main:1361` |
++| `mutation-queue` | P T | `--enable` `--disable` `--enqueue` `--list` `--replay` `--clear-applied` `--retry` `--dismiss` `--status` `--file` | Not, görev ve makbuz yazımını erteler. `devices` Git ile eşitler. | `MULTI-MACHINE.md:452, mutation_queue:166` |
++| `devices` | P T | `--detect` `--plan` `--apply` `--sync-once` `--level` `--phone-sync` `--push` | `--sync-once` Git işlemlerine yerel `sync` ekler. | `DEVICES.md:8, devices:328` |
++| `ingest` | P T | `--file` | `sync` dosyalardan, bu komut JSON kayıtlardan dizin oluşturur. | `QUICKSTART.md:110, ingest_batch:45` |
++| `ingest-server` | P T | `--host` `--port` `--token-file` `--token` | `yakala` da içerik toplar. Burada giriş HTTP üzerinden. | `INGEST-SERVER.md:14, ingest_token_hardening:118` |
++
++## İç komutlar · projeler ve istemciler
++
++| Komut | Çağıran | Girdi ve seçenekler | Örtüşme ve sınır | Konum |
++| --- | --- | --- | --- | --- |
++| `workspace` | P A T | `[list/create/inspect/connect/disconnect/archive/unarchive/plan/provision]` `[workspace_id]` `--id` `--name` `--kind` `--description` `--rules` `--source` `--dry-run` `--all` | `project-scope` da klasör bağlar. Bu komut alanı oluşturup yönetir. | `B:61, workspace_builder:85` |
++| `project-scope` | P T | `[list/add/remove/prune]` `--folder` `--project` `--shared-unscoped` | `workspace connect` de kasa içindeki klasörü kapsama bağlar. | `RUNTIME.md:55, project_scope_options:74` |
++| `bridge` | P T | `--harness` `--project-root` `--openbot-db` `--install` `--uninstall` `--print-config` `--event` `--context-chars` `--replace` | `kapi kur` aynı köprüyü bağlı klasörler için kurar. | `GLOBAL-BRIDGE.md:13, bridge:1118` |
++| `kapi` | P A T | `baglam [klasor]` · `kur --istemci` · `kaldir` | `bridge` altyapısı, `bagla` ile seçilen klasörler. `baglam` proje özeti verir. | `@kapi:971, kapi:724` |
++| `bagla` | P A T | `[klasor]` `--ad` | `bridge --project-root` da dış proje seçer. Burada kişi bağı onaylar. | `@kapi:966, kapi:666` |
++| `ayir` | P A T | `[klasor]` | Tek bağı kaldırır. `kapi kaldir` tüm bağları kaldırır. | `@kapi:974, kapi:786` |
++| `durum` | P A T | `[klasor]` `--hepsi` | `doctor` genel sağlığı, bu komut dış klasörün bağlantısını gösterir. | `@kapi:973, kapi:978` |
++| `launcher` | P A T | `[install/status/configure/repair/uninstall]` `--default` `--add-path` `--client` `--permission` | `user-launch` üzerinden çalışan kısayolu yönetir. | `beyin.md:246, user_launcher:31` |
++| `user-launch` | T + launcher | `[agy/claude/codex/hermes/pi/opencode/omp/kiro-cli]` + istemci seçenekleri veya bir Beyin komutu | Üretilen kısayol istemci açar veya beyin.py komutunu iletir. | `@user_launcher:226, user_launcher:36` |
++| `web` | P T | `[ac]` `--port` `--read-only` `--no-browser` · `durum` · `durdur` | Arayüz `doctor`, `sync`, `triage`, `companion-compact` ve görev komutlarını çağırır. | `@web:252, web:1287` |
++| `yakala` | P A T | Alt komut ve seçenekler aşağıda. Varsayılan `pencere`. | `ingest-server` da gelen kutusuna alır. Burada bağlantı ve dosya işlenir. | `@yakala:9960, yakala:2404` |
++
++## İç komutlar · kurulum ve yardım
++
++| Komut | Çağıran | Girdi ve seçenekler | Örtüşme ve sınır | Konum |
++| --- | --- | --- | --- | --- |
++| `recover` | P A T | — | Yarım güncellemeyi ele alır. `recover-views` makbuz görünümlerini onarır. | `beyin.md:234, entry:878` |
++| `rollback` | P A T | — | İlk kurulumu geri almak Beyin'i kaldırır. `kaldir` yalnız yolu anlatır. | `beyin.md:234, user_launcher:124` |
++| `kaldir` | P T | — | `kaldır` ve `uninstall` da yalnız kaldırma adımlarını verir. | `UPDATE.md:172, user_docs:177` |
++| `help` | P T | `--tum` / `--tüm` | `yardım`, `yardim`, `-h`, `--help` aynı kısa listeyi açar. | `QUICKSTART.md:3, entry:1059` |
++| `rehber` | A T | `[ad ...]` | `help` komutları, bu komut iş adımlarını verir. | `B:17, rehber:66` |
++| `--version` | P T | `--json` | `doctor` da kurulu sürümü gösterir. Bu bayrak yalnız sürümü okur. | `entry:43, entry:46` |
++
++## Yakala alt komutları
++
++[Yakala](YAKALA.md) ayrı bir [ayrıştırıcı](../../template/.claude/scripts/beyin_v3_yakala.py) kullanır. `--json` ortaktır. Gizli `--vault` bağımsız betik içindir. Kurulu `beyin.py` kasayı kendisi seçer. `web` betiğinin gizli `--vault` ve `--state` seçenekleri de bağımsız kullanım içindir.
++
++| `yakala` sonrasında | Girdi ve seçenekler |
++| --- | --- |
++| `ekle` | `[öğe ...]` `--neden` `--metin` `--baslik` `--arac` |
++| `hatirla` | `--grafik` |
++| `hatirla-yaninda` | `[acik/kapali]` |
++| `pencere` | `--baglam` `--hazir` `--instance` |
++| `dinle` | `--keycode` `--mods` `--tus` |
++| `isle` | `[id ...]` `--ses-yok` `--tekrar` |
++| `bitti` | `id` `--bilgi` `--ozet` |
++| `liste` | `--durum` |
++| `kur` | `--kisayol-yok` `--tus` `--klasor` `--ajan` `--ajan-gorunum` |
++| `ajan` | `[claude/codex/kapali/otomatik]` `--ayar` `--gorunum` `--ag` |
++| `ajan-gonder` | `id` `--istek` `--ses-isle` `--tani-servise-gonder` |
++| `ajan-muzik` | `[durum/audd/kapali]` `--anahtar-dosyasi` |
++| `ajan-toplu` | `[id ...]` `--neden` `--istek` `--tur` `--alan` `--limit` `--gonder` `--plan` |
++| `ajan-toplu-durum`, `ajan-toplu-iptal` | `batch_id` |
++| `ajan-devam` | — |
++| `ajan-serbest` | `id` |
++| `kisayol` | `[tus]` |
++| `kaldir`, `durum`, `sablon` | — |
++| `_ajan-worker`, `_ajan-mcp` | `--state` `--job` |
++| `_ajan-guard` | İki sayısal girdi |
++| `_mac-read`, `_win-read`, `_linux-read` | Tek girdi |
+diff --git a/docs/v3/KOMUTLAR.md b/docs/v3/KOMUTLAR.md
+index c18b46df3..d49219ee4 100644
+--- a/docs/v3/KOMUTLAR.md
++++ b/docs/v3/KOMUTLAR.md
+@@ -1,20 +1,33 @@
+ # Günlük komutlar
+ 
+-Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutları **not klasöründe** çalıştır (`cd ~/Beynim`). Windows'ta `python3` yerine `py -3` yaz.
++Bu işleri ajanından isteyebilirsin. Terminalde **not klasöründe** çalış. Windows'ta `python3` yerine `py -3` yaz.
++
++[`beyin` kısayolu](../../SETUP-V3.md#terminalden-beyin-ile-açma) kuruluysa doğrudan `beyin ara "toplantı"`, `beyin bugün` veya `beyin onar` yazabilirsin.
++
++| Ne istiyorsun? | Komut |
++| --- | --- |
++| Notlarımda ara | `python3 beyin.py ara "örnek projede hangi dil"` |
++| Bugün ne yaptık? | `python3 beyin.py bugün` |
++| Gelen kutumda ne var, hangi işler bekliyor? | `python3 beyin.py bekleyenler` |
++| Yeni ve değişen notları hemen aramaya kat | `python3 beyin.py eşitle` |
++| [Ayarları](PREFERENCES.md) göster | `python3 beyin.py ayarlar` |
++| Beyin çalışıyor mu? | `python3 beyin.py doktor` |
++| Ajanın bu klasördeki eksik veya eski kancalarını düzelt | `python3 beyin.py onar` |
++| Yeni sürüm var mı? | `python3 beyin.py güncelle --check` (kurmak için `--check` kısmını çıkar) |
++
++Türkçe harfler olmadan da yazabilirsin (`bugun`, `esitle`, `guncelle`). Önce `doktor` ile sorunu öğren. `onar` kanca ayarlarını yedekleyip düzeltir. Yarıda kalan güncellemeler için `recover` kullan.
++
++Kısa liste için `python3 beyin.py --help`, arama seçenekleri için `python3 beyin.py ara --help`, tüm komutlar için `python3 beyin.py --help --tum` yaz. Eski komut adları ve seçenekleri çalışmaya devam eder.
++
++## Kurulum ve diğer işlemler
+ 
+ | Ne istiyorsun? | Komut |
+ | --- | --- |
+-| Beyin çalışıyor mu? | `python3 beyin.py doctor` |
+-| Bugün ne yaptık, ne bekliyor? | `python3 beyin.py recap` |
+-| Notlarımda ara | `python3 beyin.py context "örnek projede hangi dil"` |
+-| Yeni ya da değişen notları hemen tanıt | `python3 beyin.py sync` |
+-| Yeni sürüm var mı, kur | `python3 beyin.py update --check`, sonra `python3 beyin.py update` |
+ | Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
+ | Tarayıcıda bak | `python3 beyin.py web ac` ([ayrıntı](WEB.md)) |
+ | Kaynak yakalama kısayolunu kur | `python3 beyin.py yakala kur` ([ayrıntı](YAKALA.md)) |
+ | Başka bir proje klasörünü Beyin'e bağla | `python3 beyin.py kapi kur` ([ayrıntı](KAPI.md)) |
+ | Terminale `beyin` yazınca Claude Code açılsın | `python3 beyin.py launcher install --default claude --add-path` ([ayrıntı](../../SETUP-V3.md#terminalden-beyin-ile-açma)) |
+-| Ayarları gör | `python3 beyin.py preferences` ([hepsi](PREFERENCES.md)) |
+ | Beyin'i nasıl kaldırırım? (yalnız anlatır) | `python3 beyin.py kaldir` ([adımlar](../../README.md#kaldırma)) |
+ 
+ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Terminalde önce sorar. Notların kalır.
+@@ -23,13 +36,13 @@ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i k
+ 
+ | Ayar | Komut |
+ | --- | --- |
+-| Daha seyrek kontrol, daha az bağlam | `python3 beyin.py preferences --profile economical` |
+-| Varsayılana dön | `python3 beyin.py preferences --profile normal` |
+-| Bu addaki klasörler aranmasın | `python3 beyin.py preferences --index-exclude-dir Danışanlar`, sonra `python3 beyin.py sync` |
++| Daha seyrek kontrol, daha az bağlam | `python3 beyin.py ayarlar --profile economical` |
++| Varsayılana dön | `python3 beyin.py ayarlar --profile normal` |
++| Bu addaki klasörler aranmasın | `python3 beyin.py ayarlar --index-exclude-dir Danışanlar`, sonra `python3 beyin.py eşitle` |
+ 
+ ## Bir not bulunamıyorsa
+ 
+-1. `python3 beyin.py sync` çalıştır ve uyarı varsa oku.
++1. `python3 beyin.py eşitle` çalıştır ve uyarı varsa oku.
+ 2. Not `Müşteriler`, `Finans`, `Özel` gibi bir klasördeyse ya da `visibility: private` taşıyorsa bilerek aranmaz. [Gizlilik](../../README.md#gizlilik)
+ 3. Notta geçen bir sözcükle yeniden ara. Arama anlamı değil sözcükleri eşleştirir.
+ 
+@@ -40,4 +53,4 @@ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i k
+ - **Güncelleme "değişmiş" ya da "silinmiş" dosya sayıp durduysa** Beyin'in bir dosyası elle değiştirilmiş ya da silinmiştir. `python3 beyin.py update --restore-changed` değiştirdiğin halin kopyasını saklar, kurulu metni geri koyar.
+ - **Başka bir hata varsa** ajanına "beyin-doktor ile kontrol et" de.
+ 
+-Bir komutun seçenekleri: `python3 beyin.py update --help`. Kısa liste: `python3 beyin.py --help`, bütün komutlar: `python3 beyin.py --help --tum` · geliştirici ayrıntıları: [QUICKSTART](QUICKSTART.md).
++[Ayrıntılı komut rehberi](QUICKSTART.md) · [Eski adlar, tüm seçenekler ve hangi komutu kim kullanıyor](KOMUT-ENVANTERI.md)
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..620ca89db 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -3074,10 +3074,15 @@ _ALWAYS_JSON_COMMANDS = frozenset(('hook', 'note-read', 'note-edit', 'homepage-c
+                                    'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
+ 
+ 
++def _global_value_flag(typed):
++    # argparse accepts unique prefixes, e.g. --st. Their values can be command names too.
++    return next((name for name in _GLOBAL_VALUE_FLAGS if len(typed) > 2 and name.startswith(typed)), None)
++
++
+ def _scan_leading_argv(argv):
+     """Scan leading global options before the subcommand (#955).
+ 
+-    Returns (command_or_none, can_default_doctor). can_default_doctor is True only
++    Returns (command_index_or_none, can_default_doctor). can_default_doctor is True only
+     when no subcommand was given and argv had no help, terminator, unknown, or
+     dangling option that argparse should handle unchanged.
+     """
+@@ -3087,9 +3092,13 @@ def _scan_leading_argv(argv):
+         arg = argv[i]
+         if arg == '--':
+             if i + 1 < len(argv):
+-                return argv[i + 1], False
++                return i + 1, False
+             return None, False
+-        if arg in _GLOBAL_VALUE_FLAGS:
++        typed, inline, _ = arg.partition('=')
++        if _global_value_flag(typed):
++            if inline:
++                i += 1
++                continue
+             if i + 1 >= len(argv):
+                 return None, False
+             nxt = argv[i + 1]
+@@ -3097,15 +3106,12 @@ def _scan_leading_argv(argv):
+                 return None, False
+             i += 2
+             continue
+-        if any(arg.startswith(flag + '=') for flag in _GLOBAL_VALUE_FLAGS):
+-            i += 1
+-            continue
+         if arg.startswith('-') and arg != '-':
+             if arg not in ('--json', '--human'):
+                 can_default = False
+             i += 1
+             continue
+-        return arg, False
++        return i, False
+     return None, can_default
+ 
+ 
+@@ -3121,7 +3127,7 @@ def _leading_values(argv):
+             i += 1
+             continue
+         typed, inline, value = argv[i].partition('=')
+-        flag = next((name for name in _GLOBAL_VALUE_FLAGS if len(typed) > 2 and name.startswith(typed)), None)
++        flag = _global_value_flag(typed)
+         if flag is None:
+             break
+         if not inline:
+@@ -3182,26 +3188,27 @@ def _known_command(cli, name):
+ 
+ 
+ # `--help`: what a person uses from day to day. `--help --tum` lists every command.
+-_EVERYDAY = (
+-    ('doctor', 'doctor', 'Bir sorun var mı, sıradaki adım ne?'),
+-    ('sync', 'sync', 'Notları yeniden oku'),
+-    ('context', 'context "aradığım konu"', 'Notlarda ara'),
+-    ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+-    ('web', 'web ac', 'Notları tarayıcıda göster'),
+-    ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
+-    ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
+-    ('launcher', 'launcher', 'Her klasörden çalışan `beyin` komutunun durumu'),
+-    ('preferences', 'preferences', 'Ayarları göster ya da değiştir'),
+-    ('update', 'update', 'Yeni sürüme geç'),
+-    ('rollback', 'rollback', 'Son güncellemeyi geri al'),
+-    ('recover', 'recover', 'Yarıda kalan güncellemeyi tamamla'),
+-    ('kaldir', 'kaldir', "Beyin'in nasıl kaldırılacağını anlat"),
+-)
++_EVERYDAY = {
++    'ara': ('context', ' "konu"', 'Notlarda ara'),
++    'bugün': ('recap', '', 'Bugünü özetle'),
++    'bekleyenler': ('triage', '', 'Gelen kutusu ve bekleyen işler'),
++    'eşitle': ('sync', '', 'Değişen notları dizine al'),
++    'ayarlar': ('preferences', '', 'Ayarları göster'),
++    'doktor': ('doctor', '', 'Beyin çalışıyor mu?'),
++    'onar': ('hook-reconcile', '', 'Yerel ajan kancalarını onar'),
++    'güncelle': ('update', ' --check', 'Sürümü kontrol et (--check olmadan kurar)'),
++}
++# Only these spellings execute. Fuzzy matches below are suggestions, even for a one-letter typo.
++_ALIASES = {name: command for alias, (command, _, _) in _EVERYDAY.items()
++            for name in (alias, turkish_to_ascii(alias))}
+ # Dispatched here, so the installed CLI's own command list does not hold them.
+ _ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, status, uninstall'),
++               ('user-launch', 'başlatıcının iç çağrısı'), ('--version', 'kurulu sürüm'),
++               ('help / yardım / yardim', 'kısa liste'),
+                ('update / rollback / recover', 'güncelle, geri al, yarım kalan işlemi tamamla'),
+                ('web', 'yerel web görünümü'), ('yakala', 'kaynak yakalama'),
+-               ('kapi / bagla / ayir / durum', 'başka proje klasörlerini bağlama'), ('kaldir', 'kaldırma adımları'))
++               ('kapi / bagla / ayir / durum', 'başka proje klasörlerini bağlama'),
++               ('kaldir / kaldır / uninstall', 'kaldırma adımları'))
+ _HELP_WORDS = frozenset(('help', 'yardim', 'yardım'))
+ _REMOVE_WORDS = frozenset(('kaldir', 'kaldır', 'uninstall'))
+ _ALL_FLAGS = ('--tum', '--tüm')
+@@ -3215,31 +3222,39 @@ _CLI_COMMANDS = frozenset((
+     'recover-views', 'rehber', 'scheduled-check', 'selftest', 'session-undo', 'session-writes', 'skill-import', 'skill-sync',
+     'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
+ # Words people try first, for the suggestion only.
+-_MEANT = {'ara': 'context', 'arama': 'context', 'search': 'context', 'bul': 'context', 'esitle': 'sync', 'senkron': 'sync',
+-          'doktor': 'doctor', 'status': 'doctor', 'guncelle': 'update', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
+-          'ayarlar': 'preferences', 'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
+-          'remove': 'kaldir', 'sil': 'kaldir', 'bagla': 'bagla', 'ayir': 'ayir', 'durum': 'durum'}
+-
+-
+-def help_lines():
+-    py = python_command() + ' beyin.py '
+-    width = max(len(typed) for _, typed, _ in _EVERYDAY)
+-    return ['Beyin: notlarınızı AI ajanınızla kullanmanızı sağlar. Komutları kasa klasöründe çalıştırın.', '',
+-            *('  ' + py + typed.ljust(width + 2) + about for _, typed, about in _EVERYDAY), '',
+-            'Bir komutun seçenekleri: ' + py + '<komut> --help', 'Bütün komutlar: ' + py + '--help --tum']
++_MEANT = {'arama': 'context', 'search': 'context', 'bul': 'context', 'senkron': 'sync',
++          'status': 'doctor', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
++          'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
++          'remove': 'kaldir', 'sil': 'kaldir'}
++
++
++def help_lines(agent=False, full=False):
++    py = python_command() + ' beyin.py'
++    lines = (['usage: ' + py + ' <komut> [--human | --json]', ''] if agent else
++             ['Not klasöründe     ' + py + ' <komut>', 'Kısayol kuruluysa  beyin <komut>', ''])
++    for alias, (command, example, about) in _EVERYDAY.items():
++        meaning = command + example if agent else about
++        if agent and command == 'recap':
++            meaning += ' (bugün, yerel gün)'
++        lines.append('  ' + (alias + example).ljust(18) + meaning)
++    if full:
++        return [*lines, '', 'Beyin komutlarının tamamı.', *('  ' + name + ': ' + about for name, about in _ENTRY_ONLY), '']
++    if agent:
++        lines.extend(('', 'İş adımları için rehber, sonuç kaydı için receipt --help'))
++    return [*lines, '', 'Seçenekler için ' + py + ' ara --help', 'Tümü için ' + py + ' --help --tum']
+ 
+ 
+ def unknown_command_lines(name):
+     """A mistyped command: the closest real one, then the everyday list."""
+     import difflib
+     typed = turkish_to_ascii(name).lower()
+-    names = {**{command: command for command in (*_CLI_COMMANDS, *(row[0] for row in _EVERYDAY))}, **_MEANT}
++    names = {name: name for name in (*_CLI_COMMANDS, *_ENTRY_COMMANDS, 'launcher', 'web', 'yakala', 'kaldir')}
++    names.update(_MEANT)
++    names.update({turkish_to_ascii(alias): alias + example for alias, (_, example, _) in _EVERYDAY.items()})
+     close = difflib.get_close_matches(typed, names, n=1, cutoff=0.6)
+     lines = ["'" + plain_text(name)[:60] + "' diye bir komut yok."]
+     if close:
+-        meant = names[close[0]]
+-        lines[0] += ' Bunu mu demek istediniz: ' + python_command() + ' beyin.py ' + next(
+-            (shown for command, shown, _ in _EVERYDAY if command == meant), meant)
++        lines[0] += ' Bunu mu demek istediniz: ' + python_command() + ' beyin.py ' + names[close[0]]
+     return [*lines, '', *help_lines()]
+ 
+ 
+@@ -3333,13 +3348,24 @@ def main(argv=None):
+     argv = [arg for arg in argv if arg not in ('--human', '--json')]
+     if argv == ['--version']:
+         return _print_version(force_json)
+-    found_command, default_doctor = _scan_leading_argv(argv)
++    position, default_doctor = _scan_leading_argv(argv)
++    found_command = argv[position] if position is not None else None
++    if found_command and found_command not in _CLI_COMMANDS:
++        target = _ALIASES.get(unicodedata.normalize('NFC', found_command))
++        if target:
++            argv[position] = found_command = target
++            # Human recap defaults to today. Piped recap defaults to seven UTC days.
++            # Keep explicit ranges (including argparse's --d, --s and --u abbreviations).
++            if target == 'recap' and not human and not any(
++                    arg.startswith(('--d', '--s', '--u')) for arg in argv[position + 1:]):
++                from datetime import date
++                today = date.today().isoformat()
++                argv.extend(('--since', today, '--until', today))
+     command = found_command if found_command is not None else 'doctor'
+     if command in _ALWAYS_JSON_COMMANDS:
+         human = False  # These commands have a JSON contract, including on a terminal.
+     guide = command == 'rehber'
+-    helping = not force_json and (found_command in _HELP_WORDS or
+-                                  found_command is None and any(arg in ('-h', '--help') for arg in argv))
++    helping = found_command in _HELP_WORDS or (found_command is None and any(arg in ('-h', '--help') for arg in argv))
+     everything = helping and any(arg in _ALL_FLAGS for arg in argv)
+     removing = found_command in _REMOVE_WORDS
+     # Kapı and web print text of their own without --human; agents read it through a pipe.
+@@ -3356,14 +3382,13 @@ def main(argv=None):
+                         stream.reconfigure(encoding='utf-8', errors='replace')
+                 except (OSError, ValueError):
+                     pass
+-    if helping and not everything:  # before the installation is read: help also works beside a broken one
+-        print_human('\n'.join(help_lines()))
+-        return 0
+-    if everything:
+-        print_human('\n'.join(['Beyin komutlarının tamamı.', *('  ' + name + ': ' + about for name, about in _ENTRY_ONLY), '']))
+-        argv = [arg for arg in argv if arg not in _ALL_FLAGS]
++    if helping:  # short help also works beside a broken installation
++        print_human('\n'.join(help_lines(agent=force_json or everything, full=everything)))
++        if not everything:
++            return 0
+         if found_command is not None:  # `beyin.py yardim --tum`
+-            argv[argv.index(found_command)] = '--help'
++            argv[position] = '--help'
++        argv = [arg for arg in argv if arg not in _ALL_FLAGS]
+     vault = Path(__file__).resolve().parent
+     stamp = vault / '.beyin-version'
+     installed_version = cli = state = None
+@@ -3371,7 +3396,7 @@ def main(argv=None):
+         if guide:  # The beyin skill's steps: text beside the runtime, so no state, index or CLI is needed.
+             _guard_scripts_folder(vault / '.claude/scripts')
+             import beyin_v3_rehber
+-            return beyin_v3_rehber.main(argv[argv.index(command) + 1:], vault, force_json, print_error)
++            return beyin_v3_rehber.main(argv[position + 1:], vault, force_json, print_error)
+         try:  # shown only; a stamp that does not decode is unknown, as in --version
+             installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
+         except (OSError, UnicodeError):
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..a270d1e8e 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -2636,7 +2636,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+     root.add_argument("--vault", required=True, type=Path, help="Existing vault directory")
+     root.add_argument("--state", type=Path, help="Local state directory outside the vault")
+     root.add_argument("--json", action="store_true", help="Format output as JSON")
+-    sub = root.add_subparsers(dest="command", required=True)
++    # The list below already describes every command. Avoid two extra unwrapped copies in usage.
++    sub = root.add_subparsers(dest="command", metavar="command", required=True)
+     sub.add_parser("init", help="Initialize local state; installs no hooks or services")
+     sync_parser = sub.add_parser("sync", help="Reconcile Markdown sources into local state")
+     sync_parser.add_argument("--full", action="store_true",
+@@ -2667,8 +2668,9 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+     hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale, and replace "
+                                "a state pin and Windows commands that belong to another operating system")
+     recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
+-    recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7); "
+-                                                "not allowed with --since/--until")
++    recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7). "
++                                                "With no date options, beyin.py bugün selects today locally in both formats. "
++                                                "Cannot combine with --since/--until")
+     recap.add_argument("--limit", type=int, default=20, help="Maximum recent receipts to return (1..100)")
+     recap.add_argument("--since", type=recap_bound, metavar="DATE",
+                        help="Explicit range start: YYYY-MM-DD (local calendar day, as daily/v3 is named) or an "
+diff --git a/tests/v3_entry_test.py b/tests/v3_entry_test.py
+index eeab57611..d64e429ba 100644
+--- a/tests/v3_entry_test.py
++++ b/tests/v3_entry_test.py
+@@ -736,6 +736,8 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
+             (['--vault=/v', '--state=/s'], None),
+             (['--vault', 'note-read'], None),
+             (['--vault', 'doctor', 'triage'], 'triage'),
++            (['--st', 'ara', 'bugün'], 'bugün'),
++            (['--v=bugün', 'ara', 'bugün'], 'ara'),
+             (['--vault', '/v', '--', 'note-read', 'notes/a.md'], 'note-read'),
+             (['--', 'triage'], 'triage'),
+             (['--'], None),
+@@ -747,7 +749,8 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
+         )
+         for argv, expected in cases:
+             with self.subTest(argv=argv):
+-                self.assertEqual(entry._scan_leading_argv(argv)[0], expected)
++                position, _ = entry._scan_leading_argv(argv)
++                self.assertEqual(argv[position] if position is not None else None, expected)
+ 
+     def test_vault_before_doctor_matches_direct_human_output(self):
+         direct = self.run_entry('doctor', '--human')
+diff --git a/tests/v3_ilk_kullanim_mesaj_test.py b/tests/v3_ilk_kullanim_mesaj_test.py
+index 4a243dc6f..15361e816 100644
+--- a/tests/v3_ilk_kullanim_mesaj_test.py
++++ b/tests/v3_ilk_kullanim_mesaj_test.py
+@@ -5,6 +5,7 @@ wrong, silent or led nowhere. Synthetic notes, a private HOME and no network.
+ """
+ import argparse
+ import contextlib
++from datetime import date
+ import importlib.util
+ import io
+ import json
+@@ -15,6 +16,7 @@ import shlex
+ import subprocess
+ import sys
+ import tempfile
++import unicodedata
+ import unittest
+ from unittest.mock import patch
+ 
+@@ -536,22 +538,81 @@ class SkillSyncMessageTest(InstalledCase):
+ 
+ 
+ class HelpTest(InstalledCase):
++    EVERYDAY = {'ara': 'context', 'bugün': 'recap', 'bekleyenler': 'triage', 'eşitle': 'sync',
++                'ayarlar': 'preferences', 'doktor': 'doctor', 'onar': 'hook-reconcile', 'güncelle': 'update'}
++
+     def test_help_is_a_short_turkish_list_and_the_full_one_stays_reachable(self):
+-        for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'), ('--human', '--help')):
++        for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'),
++                     ('--human', '--help'), ('--json', '--help')):
+             with self.subTest(args=args):
+                 text = self.beyin(*args)
+-                for command in ('doctor', 'sync', 'context', 'web', 'yakala', 'kapi', 'launcher', 'update', 'rollback', 'recover', 'kaldir'):
+-                    self.assertRegex(text, r'(?m)^  ' + re.escape(PY) + r' beyin\.py ' + command + r'\b')
++                self.assertIn(PY + ' beyin.py', text)
++                if '--json' not in args:
++                    self.assertIn('beyin <komut>', text)
++                self.assertEqual(re.findall(r'(?m)^  (\w+) ', text), list(self.EVERYDAY))
++                self.assertIn('ara "konu"', text)
++                self.assertIn('güncelle --check', text)
+                 self.assertIn('--help --tum', text)
+-                self.assertLess(len(text.splitlines()), 22)
++                self.assertLess(len(text.encode('utf-8')), 600)
+                 self.assertNotIn('homepage-create', text)
+         full = self.beyin('--help', '--tum')
+-        for command in ('homepage-create', 'rehber', 'update / rollback / recover', 'launcher', 'usage:'):
++        for command in (*self.EVERYDAY, *entry._CLI_COMMANDS, 'update / rollback / recover', 'launcher',
++                        'web', 'yakala', 'kapi', 'kaldir', 'user-launch', 'usage:'):
+             self.assertIn(command, full)
++        self.assertNotIn('{init,sync,', full)  # no duplicated wall of comma-separated names
++        self.assertIn('homepage-create', self.beyin('--json', '--help', '--tüm'))
+         self.assertIn('--package', self.beyin('update', '--help'))  # a command's own help is untouched
++        self.assertEqual(self.beyin('--state', 'yardım', 'yardım', '--tum'), full)
++        self.assertEqual(self.beyin('--state', 'rehber', 'rehber', 'gorev'), self.beyin('rehber', 'gorev'))
++
++    def test_an_agent_can_learn_the_names_without_loading_the_vault(self):
++        (self.vault / '.beyin-runtime.json').rename(self.root / 'pin.json')
++        help_text = self.beyin('--json', '--help')
++        for alias, target in self.EVERYDAY.items():
++            self.assertRegex(help_text, rf'(?m)^  {alias}\b.*\b{target}\b')
++        self.assertIn('update --check', help_text)
++        self.assertIn('yerel gün', help_text)
++        self.assertIn('rehber', help_text)
++        self.assertIn('receipt --help', help_text)
++
++    def test_turkish_commands_keep_the_original_options_including_ascii_and_decomposed_spellings(self):
++        for name, original in self.EVERYDAY.items():
++            expected = self.beyin(original, '--help')
++            for spelling in {name, entry.turkish_to_ascii(name), unicodedata.normalize('NFD', name)}:
++                with self.subTest(spelling=spelling):
++                    self.assertEqual(self.beyin(spelling, '--help'), expected)
++
++    def test_search_rewrites_only_the_command_and_keeps_the_audience(self):
++        self.note('Notlar/fikir.md', 'Kestane bugün.\n')
++        self.note('Notlar/kapali.md', '---\nvisibility: private\n---\nKestane saklı.\n')
++        self.beyin('esitle')
++        for name in ('bugün', 'Kestane'):
++            found = self.data('--vault', self.vault, '--json', 'ara', name, '--no-sync')
++            self.assertTrue(found['records'])
++            self.assertEqual(found, self.data('context', name, '--no-sync'))
++            self.assertNotIn('kapali.md', str(found))
++        self.assertEqual(self.data('ara', 'Kestane', '--audience', 'public')['records'], [])
++        self.assertEqual(self.beyin('ara', 'Kestane', '--human'), self.beyin('context', 'Kestane', '--human'))
++        # A relative --state path can have exactly the same spelling as the command.
++        for flag in ('--state', '--st'):
++            done = run_python(self.vault / 'beyin.py', [flag, 'ara', '--json', 'ara', 'Kestane'], self.root, self.env)
++            self.assertEqual(done.returncode, 0, done.stderr)
++            self.assertTrue(json.loads(done.stdout)['records'])
++            self.assertTrue((self.root / 'ara' / 'memory.sqlite3').is_file())
++            self.assertFalse((self.root / 'context').exists())
++
++    def test_today_uses_one_local_day_when_piped_and_respects_explicit_ranges(self):
++        self.assertIn('beyin.py bugün selects today locally', ' '.join(self.beyin('bugün', '--help').split()))
++        before = date.today().isoformat()
++        result = self.data('bugün', '--limit', '1')
++        self.assertIn(result['from'], (before, date.today().isoformat()))
++        self.assertEqual((result['through'], result['timezone']), (result['from'], 'local'))
++        self.assertEqual(self.data('--json', 'bugun', '--days=3'), self.data('recap', '--days', '3'))
++        self.assertEqual(self.data('bugün', '--since', before), self.data('recap', '--since', before))
++        self.assertEqual(self.beyin('bugün', '--human'), self.beyin('recap', '--human'))
+ 
+     def test_a_mistyped_command_gets_the_closest_one_and_exit_2(self):
+-        for typed, meant in (('serach', 'context'), ('docter', 'doctor'), ('eşitle', 'sync'), ('güncelle', 'update'),
++        for typed, meant in (('serach', 'context'), ('docter', 'doctor'), ('eşitl', 'eşitle'), ('güncel', 'güncelle'),
+                              ('rolback', 'rollback'), ('receit', 'receipt')):
+             with self.subTest(typed=typed):
+                 done = self.run_beyin(typed)
+@@ -564,12 +625,24 @@ class HelpTest(InstalledCase):
+     def test_the_json_forms_keep_their_contract(self):
+         self.assertIn('invalid choice', self.data('--json', 'serach', code=2)['message'])
+         self.assertIn('usage:', self.beyin('--json', '--help'))
++        for name, original, option in (('ara', 'context', '--invalid'), ('onar', 'hook-reconcile', '--invalid'),
++                                       ('güncelle', 'update', '--metadata-only')):
++            with self.subTest(name=name):
++                self.assertEqual(self.data('--json', name, option, code=2), self.data('--json', original, option, code=2))
+ 
+     def test_the_listed_commands_are_the_ones_the_parser_has(self):
+         choices = next(action.choices for action in cli.parser()._actions if isinstance(action, argparse._SubParsersAction))
+         self.assertEqual(entry._CLI_COMMANDS, frozenset(choices))
+         meant = set(entry._MEANT.values()) - entry._CLI_COMMANDS
+         self.assertLessEqual(meant, entry._ENTRY_COMMANDS | {'kaldir'})
++        table = (ROOT / 'docs/v3/KOMUT-ENVANTERI.md').read_text(encoding='utf-8')
++        rows = {line.split('`')[1]: line.split('|')[3] for line in table.splitlines()
++                if line.startswith('| `') and line.count('|') == 6}
++        self.assertEqual(rows.keys(), choices.keys() | entry._ENTRY_COMMANDS |
++                         {'web', 'yakala', 'launcher', 'user-launch', 'help', 'kaldir', '--version'})
++        for name, parser in choices.items():
++            flags = {f for action in parser._actions if action.dest != 'help' for f in action.option_strings}
++            self.assertEqual(set(re.findall(r'`(--[a-z-]+)`', rows[name])), flags, name)
+ 
+     def test_the_removal_words_print_the_steps_and_remove_nothing(self):
+         for word in ('kaldir', 'kaldır', 'uninstall'):
+diff --git a/tests/v3_user_docs_test.py b/tests/v3_user_docs_test.py
+index 4a1d91b99..a5d00f1b2 100644
+--- a/tests/v3_user_docs_test.py
++++ b/tests/v3_user_docs_test.py
+@@ -11,11 +11,11 @@ import unittest
+ 
+ from v3_package_helpers import ROOT, inherited_env, isolated_env
+ 
+-PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
++PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md', 'docs/v3/KOMUT-ENVANTERI.md',
+          'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md', 'docs/v3/MULTI-MACHINE.md')
+ BLOB = 'https://github.com/avenoxai/avenoxbeyin/blob/main/'
+ # These open a window or a browser, install a hotkey, write to the clients' or the shell's settings or need the network.
+-NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update', 'beyin.py kapi kur', 'beyin.py launcher')
++NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update', 'beyin.py güncelle', 'beyin.py kapi kur', 'beyin.py launcher')
+ COMMAND = r'[ \t]*(?:python3|py|shasum|mkdir) '
+ 
+ 
+@@ -137,11 +137,11 @@ class ShownCommandsTest(unittest.TestCase):
+                     if not command.startswith(NOT_RUN)]
+         self.assertGreater(len(commands), 7)
+         # Everything the short help lists, and the page's removal steps, have a line here.
+-        for name in ('doctor', 'sync', 'context', 'recap', 'web', 'yakala', 'kapi', 'launcher', 'preferences', 'update',
+-                     'rollback', 'recover', 'kaldir', '--help --tum'):
++        for name in ('doktor', 'eşitle', 'ara', 'bugün', 'bekleyenler', 'onar', 'ayarlar', 'güncelle --check',
++                     'web', 'yakala', 'kapi', 'launcher', 'update', 'rollback', 'recover', 'kaldir', '--help --tum'):
+             self.assertIn('`python3 beyin.py ' + name, page)
+         options = self.python('beyin.py', 'update', '--help').stdout.decode()
+-        for option in set(re.findall(r'beyin\.py update (--[a-z-]+)', ''.join(map(read, PAGES)))) - {'--help'}:
++        for option in set(re.findall(r'beyin\.py (?:update|güncelle) (--[a-z-]+)', ''.join(map(read, PAGES)))) - {'--help'}:
+             self.assertIn(option, options)
+         # Of a first install, rollback removes Beyin, as the page says.
+         for command in sorted(commands, key=lambda text: text.endswith('rollback')):

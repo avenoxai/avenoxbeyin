@@ -1,0 +1,507 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..77376e00e
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,83 @@
++# Verdict
++
++People who keep older drafts in Archive or Inbox now get more current answers to everyday searches.
++In a two-year synthetic replay, noise in the first five results fell from 115 of 115 returned slots to 43 at month 24, while all 120 historical lookups still ranked the requested card first.
++Merge the ranking change now, with the caveat that an archived reference can lose its place on a broad query.
++
++## Measurement
++
++From the repository root, use the release candidate as the control and run the same harness on both trees.
++
++```sh
++d=$(mktemp -d /tmp/beyin-replay.XXXXXXXX)
++git archive -o "$d/before.tar" b29a5981a template/.claude/scripts
++tar -xf "$d/before.tar" -C "$d"
++export HOME="$d" TMPDIR="$d"
++python3.11 -I -B bench/archive_replay.py "$d/template/.claude/scripts"
++python3.11 -I -B bench/archive_replay.py
++python3.11 -I -B tests/v3_archive_rank_test.py
++```
++
++The replay grows from 50 to 218 indexed Markdown records over January 2024 through December 2025.
++At six checkpoints the real sync engine indexes changed decisions, short expired cards, occasional
++“discussed” reminders, links, closed tasks, retired notes, private notes and trusted replacements.
++Each checkpoint has a receipt citing six current decisions and local usage events for the older rules.
++Four topics file old versions in archives, one in Inbox and one leaves them in ordinary notes.
++Each gets a short Turkish query and a conversational one on both explicit and automatic passage search.
++Noise is the count of returned slots outside that topic's current decisions and standing rule.
++Each monthly agreement expires, even if the same value is later chosen again. Empty slots are excluded.
++
++| Month | Explicit noise before → after | Passage noise before → after |
++| --- | --- | --- |
++| 1 | 8 → 8 / 58 | 8 → 8 / 55 |
++| 3 | 24 → 13 / 60 | 25 → 16 / 58 |
++| 6 | 60 → 20 / 60 | 55 → 20 / 56 |
++| 12 | 60 → 21 / 60 | 54 → 19 / 55 |
++| 18 | 60 → 23 / 60 | 54 → 19 / 55 |
++| 24 | 60 → 24 / 60 | 55 → 19 / 55 |
++
++At month 24 an actual current decision appeared in the first five on 0 → 9 of 12 queries per route.
++At rank one the change was 0 → 5 explicit and 0 → 4 passage. Historical probes add the unique
++serial of the first or previous monthly card at months 3–24. Both routes retained 60/60 at rank one.
++At month 3 the standing rule appeared on 10 → 9 explicit and 9 → 7 passage queries.
++
++## Implementation and review
++
++In ordinary search, an older archive or inbox note gets half the word-match score when a newer working note matches exactly the same query words.
++The rule compares ordinary notes with equal stored `project` values, including two missing values.
++It uses the written `updated_at` day including normalized aliases. Same-day, undated and invalid dates
++do not settle precedence. Asking for the archive or past restores ordinary ranking.
++Review `beyin_v3.py` for BM25 and fallback, `beyin_v3_passage.py` for the winning passage before
++the limit, `tests/v3_archive_rank_test.py` for regression cases and `docs/v3/MARKDOWN.md` for users.
++Admission, visibility, source validation, task ordering rules and title bonuses remain in place.
++No writes, metadata changes, scheduled jobs, new dependencies or database reads are required by the rule.
++Different folder-mapped projects without explicit project fields can still compete in unscoped searches.
++
++## Next steps in value order
++
++1. Protect useful old references (M). Aim to recover the lost rule hits without recirculating reminders.
++   At sync, resolve links using the audit resolver. Cache only unique, non-self edges by source revision.
++   At read time count edges only from still eligible, current sources in the same audience and scope.
++   First replay the archived Çınar rule with and without the reference and a private-only backlink.
++2. Measure last intentional use (M). Restore cited or confirmed versions while keeping unused captures quiet.
++   Store a last-positive timestamp keyed by the existing usage version digest on a verified receipt or
++   explicit positive vote. Batch-read once for eligible candidates, treat missing evidence as unknown.
++   First test an edit, a receipt replay and a run of automatic injections without any positive vote.
++3. Triage old unfiled material (S). Reduce the remaining ordinary-folder noise without blanket decay.
++   Start with a preview of old unlinked, uncited notes and ask the owner to file or retire them.
++   Keep this off the prompt path. A status-retired note can be requested with its exact `--status`.
++   A trusted `supersedes` edge remains binding even then. Inspect the original Markdown for history.
++
++## Tried and rejected
++
++An archive-only discount improved early results but left 25/25 noisy slots per route by month 24
++in the initial five-topic stress test. Repeated trivial inbox entries had taken every place.
++Blanket time decay would also discount old working rules. Machine-local usage `touched` mixes
++automatic injections, citations and negative feedback, and the counter table is capped at 2,000.
++State retention limits SQLite snapshots, not searchable notes. Companion compact moves older
++handoff text into private monthly files. Neither should delete or republish material for search.
++
++## Not checked
++
++No personal vault, model answers, network, full suite, live client, release install or cross-OS run.
++The replay intentionally stresses repeated vocabulary. Its rates do not predict an ordinary vault.
+diff --git a/bench/archive_replay.py b/bench/archive_replay.py
+new file mode 100644
+index 000000000..037dceb24
+--- /dev/null
++++ b/bench/archive_replay.py
+@@ -0,0 +1,167 @@
++"""Two synthetic years of changing answers. Optional argument: another runtime scripts directory."""
++from collections import Counter
++from datetime import datetime, timezone
++import hashlib
++from pathlib import Path
++import sqlite3
++from statistics import median
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
++sys.path.insert(0, str(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else SCRIPTS))
++import beyin_v3_passage as passage
++from beyin_v3_projections import render, render_receipt
++from beyin_v3_sync import SyncEngine
++import beyin_v3_usage as usage
++
++# Topic, two alternating decisions, where old cards go, current source count, conversational query.
++CASES = (
++    ('Kestane teslim güzergâhı', 'İskele', 'Sahil', 'Arşiv', 4, 'Kestane için teslim nereden yapılıyor?'),
++    ('Menekşe sahne ölçüsü', 'Altı metre', 'Sekiz metre', '📦 900-Archive', 5, 'Menekşe sahnesi kaç metre?'),
++    ('Mercan paket rengi', 'Turuncu', 'Yeşil', 'tasarım/ARŞİVLER', 3, 'Mercan paketin rengi ne oldu?'),
++    ('Çınar prova saati', 'Öğleden sonra', 'Sabah', 'Archive', 6, 'Çınar prova saatini hatırlatır mısın?'),
++    ('Martı servis ücreti', 'Otuz lira', 'Elli lira', 'inbox', 4, 'Martı servisi kaç lira?'),
++    ('Zambak atölye adresi', 'Gar', 'Çarşı', 'notes', 4, 'Zambak atölyesi nerede?'),  # unfiled control
++)
++DETAILS = (
++    'Onaylanan karar yürürlükte. Yalnızca koordinatör değiştirebilir.',
++    'Saha ekibi için uygulama kılavuzu güncellendi.',
++    'Tedarikçi sözleşmesi bu koşulla imzalandı ve teslim edildi.',
++    'Duyuru metni bugün bu bilgiyle yayımlandı. Baskı onayı alındı.',
++    'Müşteri yazışmasında teyit edildi.',
++)
++
++
++def instant(month):
++    return datetime(2024 + (month - 1) // 12, 1 + (month - 1) % 12, 15, tzinfo=timezone.utc)
++
++
++def stage(engine, previous, month):
++    """Old versions expire by agreement each month, even when a later month repeats a value."""
++    root, now = engine.root, instant(month)
++    good, refs = [], []
++
++    def write(folder, key, body, when=now, **metadata):
++        path = root / folder / (key + '.md')
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(render(dict(id=key, updated_at=when.date().isoformat(), **metadata), body + '\n'),
++                        encoding='utf-8')
++        return path.relative_to(root).as_posix()
++
++    for i, (topic, a, b, folder, count, _) in enumerate(CASES):
++        if not previous:
++            write('notes', f'prior{i}', topic + ' taslak.')
++            write('notes', f'retired{i}', topic, status='eski')
++            write('tasks', f'closed{i}', topic, kind='task', status='bitti')
++            write('notes', f'private{i}', topic, visibility='private')
++            # One old, valid reference is itself filed with the archive.
++            write(folder if i == 3 else 'knowledge', f'rule{i}',
++                  topic + ' değişirse ertesi gün tüm ekibe bildirilir.')
++        good.append({f'rule{i}'})
++        for j in range(count - 1):
++            key = f'live{i}-{j}'
++            path = write('projects', key, f'{topic} — {(a, b)[month % 2]}. {DETAILS[j]} [[rule{i}]]',
++                         supersedes=[f'prior{i}'] if not j else [])
++            if not j:
++                refs.append(path)
++            good[i].add(key)
++        for m in range(max(1, previous), month):
++            text = f'{topic} — {(a, b)[m % 2]}. Seri{i}x{m}.'
++            write(folder, f'card{i}-{m}', text, instant(m))
++            if m % 4 == 0:
++                write('inbox', f'ping{i}-{m}', topic + ' konuşuldu.', instant(m))
++
++    event = dict(event_id=f'round-{month}', refs=refs, summary='Kararlar kontrol edildi.',
++                 created_at=now.isoformat(), harness='codex')
++    receipts = root / 'receipts'
++    receipts.mkdir(exist_ok=True)
++    name = hashlib.sha256(event['event_id'].encode()).hexdigest() + '.md'
++    (receipts / name).write_text(render_receipt(event), encoding='utf-8')
++    result = engine.sync()
++    assert result['status'] == 'succeeded', result['status']
++    # A second scan beyond the signature settling window makes warm read counts
++    # independent of whether the previous rounds happened to take two seconds.
++    if month == 24:
++        with patch.object(time, 'time_ns', return_value=time.time_ns() + 5_000_000_000):
++            settled = engine.sync()
++            assert settled['status'] == 'succeeded'
++    records = engine.store._records()
++    state = engine.store.state_dir
++    usage.record_injected(state, [r for r in records if r['id'].startswith('rule')],
++                          session='replay', turn=str(month), now=now)
++    with patch.object(usage, '_timestamp', return_value=now.timestamp()):
++        usage.record_cited(state, event['event_id'], refs, engine)
++    return good, len(records)
++
++
++def work(batch, root):
++    """Count statements and Markdown opens in a separate, untimed pass."""
++    counts = Counter()
++    connect, opening = sqlite3.connect, Path.open
++
++    def traced(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(lambda sql: counts.update(['sql']))
++        return db
++
++    def opened(path, *args, **kwargs):
++        handle = opening(path, *args, **kwargs)
++        if path.suffix == '.md' and path.is_relative_to(root):
++            counts['opens'] += 1
++            counts['bytes'] += path.stat().st_size
++        return handle
++
++    with patch.object(sqlite3, 'connect', traced), patch.object(Path, 'open', opened):
++        batch()
++    return dict(counts)
++
++
++def replay(root):
++    vault = root / 'vault'
++    vault.mkdir()
++    engine = SyncEngine(vault, root / 'state')
++    store = engine.store
++    previous = 0
++    print('month records route noise/returned decision@1 decision@5 rule@5 history@1 history@5')
++    for month in (1, 3, 6, 12, 18, 24):
++        good, total = stage(engine, previous, month)
++        previous = month
++        for route in ('explicit', 'passage'):
++            def search(query):
++                today = instant(month).date().isoformat()
++                result = (store.retrieve(query, explicit=True, term_dictionary=True, today=today) if route == 'explicit'
++                          else passage.context_for(store, 'codex', query, today=today))
++                ids = [r['id'] for r in result['records']]
++                assert not any(key.startswith(('private', 'prior', 'retired')) for key in ids)
++                return ids
++
++            def batch():
++                return [search(row[j]) for j in (0, -1) for row in CASES]
++
++            rows = batch()
++            labels = good * 2
++            noise = sum(key not in valid for row, valid in zip(rows, labels) for key in row)
++            decisions = [valid - {f'rule{i}'} for i, valid in enumerate(good)] * 2
++            first = sum(bool(row) and row[0] in valid for row, valid in zip(rows, decisions))
++            found = sum(not valid.isdisjoint(row) for row, valid in zip(rows, decisions))
++            rules = sum(f'rule{i}' in row for i, row in zip(list(range(len(CASES))) * 2, rows))
++            history = [(f'card{i}-{m}', search(f'{row[0]} Seri{i}x{m}'))
++                       for i, row in enumerate(CASES) for m in sorted({1, month - 1}) if 0 < m < month]
++            print(month, total, route, f'{noise}/{sum(map(len, rows))}', first, found, rules,
++                  sum(key in ids[:1] for key, ids in history), f'{sum(key in ids for key, ids in history)}/{len(history)}')
++            if month == 24:
++                times = []
++                for _ in range(9):
++                    start = time.perf_counter_ns()
++                    result = batch()
++                    times.append((time.perf_counter_ns() - start) / 1e6)
++                    assert result == rows
++                print(route, f'median ms/{len(rows)}', round(median(times), 2), work(batch, engine.root))
++
++
++if __name__ == '__main__':
++    with tempfile.TemporaryDirectory(prefix='archive-replay-') as tmp:
++        replay(Path(tmp).resolve())
+diff --git a/docs/v3/MARKDOWN.md b/docs/v3/MARKDOWN.md
+index 035607c59..fc4553385 100644
+--- a/docs/v3/MARKDOWN.md
++++ b/docs/v3/MARKDOWN.md
+@@ -53,7 +53,7 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t
+ | `remote_allowed` | `false` | Not yerel bağlamda kalır, isteğe bağlı uzak danışmana ([Jev](JEV.md)) gönderilmez. |
+ | `supersedes` | not kimliği veya yolu, ya da liste | Gösterdiği eski notu bağlamdan çıkarır (aşağıda). |
+ | `review_at` | `2027-03-01` veya zaman damgası | Günü gelince, `sync` sonrasında `doctor` ve `triage` notu listeler. Notu gizlemez. |
+-| `updated_at` | ISO tarih | Eşit puanlı notlarda yenisini öne alır. |
++| `updated_at` | ISO tarih | Eşit puanlı notlarda yenisini öne alır. [Arşiv ve gelen kutusu sıralamasında](#arşiv-ve-gelen-kutusu) da kullanılır. |
+ | `facts` | `ad: değer` eşlemesi | Değerleri `context` aramasına katılır. |
+ | `revision` | 1 veya büyük tam sayı | Görev güncellemesinde çakışmayı yakalar. |
+ | `generated` | `true` | Dosya indekslenmez. |
+@@ -82,6 +82,20 @@ ve kasaya erişen bir ajanın dosyayı açmasını engellemez. `note-read` de ö
+ | `metadata:` altında `visibility: private` | Not indekse girmez, `sync` alanı üste taşımanı ister. |
+ | `trusted: false`, `trust: no`, `kind: untrusted`, `status: untrusted` | Not güvenilmeyen sayılır. |
+ 
++### Arşiv ve gelen kutusu
++
++Arşivdeki veya gelen kutusundaki eski bir not, aynı arama kelimeleri daha yeni bir çalışma notunda da geçiyorsa yarım kelime puanı alır.
++
++Örneğin `Kestane teslim güzergâhı` aramasında kısa bir eski taslak güncel planın gerisine düşebilir.
++Soruna `arşiv`, `eski` veya `gelen kutusu` eklersen puan düşmez. Sadece eski taslakta geçen
++bir durak adını da arayabilirsin. Dosyalar yerinde kalır.
++
++Karşılaştırma, `project` alanları aynı olan veya ikisinde de bu alan bulunmayan normal notlar arasında yapılır.
++İki notun da geçerli bir gün bilgisi olmalı. Aynı gün yazılan notlar ve görevler etkilenmez.
++Arşiv için `Arşiv`, `Arsiv`, `Archive`, bunların çoğulları ve `📦 900-Archive` gibi standart klasörler
++her derinlikte tanınır. Gelen kutusu için en üstteki `📥 000-Inbox`, `000-Inbox`, `00_Inbox`, `Inbox`,
++`Gelen Kutusu` veya `GelenKutusu` kullanılır. Gizlilik ve emekli durum kuralları her aramada geçerlidir.
++
+ ### Emekli durumlar
+ 
+ `status` alanının ilk kelimesi şunlardan biriyse not varsayılan bağlama girmez: `superseded`, `retired`, `archived`,
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..6a1685384 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2033,6 +2033,41 @@ def _link_weight(shared, link_terms):
+     return (len(shared) - count + 1) / len(shared) if count > 1 else 1.0
+ 
+ 
++_HISTORY_TERMS = _tokens("arşiv archive archives archived inbox eski geçmiş")
++_INBOX_TERMS = _tokens("gelen kutusu")
++# Doctor's ARCHIVE_HINT_DIRS after _marker folding. The standalone reader need
++# not import index settings and the companion just to classify a folder.
++_ARCHIVE_DIRS = frozenset(("archive", "archives", "arsiv", "arsivler",
++                           "900-archive", "900-arsiv", "📦 900-archive", "📦 900-arsiv"))
++_INBOX_DIRS = frozenset(("📥 000-inbox", "000-inbox", "00_inbox", "inbox", "gelen kutusu", "gelenkutusu"))
++
++
++def _older_matches(terms, hits):
++    """Older archive/inbox notes with the same matched query words as a newer working note.
++
++    Compare evidence, not just word counts. One distinguishing word restores full weight.
++    Neither task priority nor any admission threshold depends on the folder.
++    """
++    if not terms or not _HISTORY_TERMS.isdisjoint(terms) or _INBOX_TERMS.issubset(terms):
++        return set()
++    latest, pending = {}, {}
++    for record, words in hits:
++        updated = record.get("updated_at")
++        if not updated or not words or record.get("kind", "note") != "note" or _is_task(record):
++            continue
++        try:
++            day = date.fromisoformat(updated[:10])
++        except ValueError:
++            continue
++        key = record.get("project"), frozenset(words)
++        folders = record["source"].split("/")[:-1]
++        if folders and (_marker(folders[0]) in _INBOX_DIRS or any(_marker(p) in _ARCHIVE_DIRS for p in folders)):
++            pending[record["id"]] = key, day
++        else:
++            latest[key] = max(day, latest.get(key, day))
++    return {rid for rid, (key, day) in pending.items() if day < latest.get(key, day)}
++
++
+ def query_term_coverage(query, records):
+     """(terms, unmatched): a prompt's topical words and, in prompt order, those no record contains.
+ 
+@@ -3083,6 +3118,9 @@ class MemoryStore:
+                 weighted.append((weight, record))
+                 if len(details) >= 3 and weight >= 0:
+                     matches[record["id"]] = len(details & vocabularies[record["id"]])
++        older = _older_matches(terms, ((r, terms & vocabularies[r["id"]]) for _, r in weighted))
++        if older:
++            weighted = [(weight / 2 if r["id"] in older else weight, r) for weight, r in weighted]
+         if name_scores:
+             names = _specific_names(name_scores, matches, len(details))
+             weighted = [(weight + self.NAME_MATCH_STRICT_WEIGHT * names.get(record["id"], 0), record)
+@@ -3130,11 +3168,14 @@ class MemoryStore:
+         # Equal BM25 contributions can occur in different orders. Preserve the tie
+         # across hash seeds on Python 3.11 without rounding distinct scores.
+         sum_terms = math.fsum if due_tiebreak else sum
++        older = _older_matches(terms, ((r, term_counts[r["id"]].keys() & terms) for _, r in ranked))
+         for _, record in ranked:
+             counts = term_counts[record["id"]]
+             norm = self.BM25_K1 * (1 - self.BM25_B + self.BM25_B * (lengths[record["id"]] / average if average else 0))
+             weight = sum_terms(term_weights[term] * counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
+                                for term in terms if counts.get(term))
++            if record["id"] in older:
++                weight /= 2
+             if record["id"] in day_hits:
+                 weight += day_idf
+             if factors and record["id"] in factors:
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..244cc10aa 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -48,6 +48,12 @@ except ImportError:  # Older cores have no hook deadline.
+     def _check_deadline():
+         pass
+ 
++try:
++    from beyin_v3 import _older_matches
++except ImportError:  # Older cores have no archive weighting.
++    def _older_matches(terms, hits):
++        return set()
++
+ try:
+     from beyin_v3 import _detail_terms, _link_topic, _link_weight, _specific_names
+ except ImportError:  # Interrupted update with a 3.25.2 core. Only ranking refinements are optional.
+@@ -1264,15 +1270,17 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+             rank += rank_adjustments.get(record["id"], 0.0)
+         current = best.get(record["id"])
+         if current is None or rank > current[0]:
+-            best[record["id"]] = (rank, passage)
++            covered = {owner.get(word, word) for word in shared} if owner else shared
++            best[record["id"]] = (rank, passage, covered)
+             if len(details) >= 3 and rank >= 0:
+-                covered = {owner.get(word, word) for word in shared} if owner else shared
+                 matches[record["id"]] = len(details.intersection(covered))
+     # Name priority is constant across the passages of one source. Apply it
+     # once, after the admission floor and the best passage have been chosen.
+-    names = {key: _name_match_score(passage[0], name_terms) for key, (_, passage) in best.items()}
++    names = {key: _name_match_score(passage[0], name_terms) for key, (_, passage, _) in best.items()}
+     names = _specific_names(names, matches, len(details))
+-    ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
++    older = _older_matches(terms, ((p[0], shared) for _, p, shared in best.values()))
++    ranked = [((rank / 2 if key in older else rank) + 10.0 * names.get(key, 0), passage)
++              for key, (rank, passage, _) in best.items()]
+     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
+                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
+     ranked = ranked[:limit]
+diff --git a/tests/v3_archive_rank_test.py b/tests/v3_archive_rank_test.py
+new file mode 100644
+index 000000000..4b20e359e
+--- /dev/null
++++ b/tests/v3_archive_rank_test.py
+@@ -0,0 +1,95 @@
++"""An old archive or inbox note yields only to an equally specific, deliverable working note."""
++from pathlib import Path
++import sys
++import unicodedata
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++from v3_passage_test import Vault, passage
++
++
++TOPIC = 'kestane teslim güzergâhı'
++LIVE = 'Kestane teslim güzergâhı artık sahilden geçiyor. Duraklar meydan ve pazar.'
++OLD = 'Kestane teslim güzergâhı iskele.'
++
++
++class ArchiveRankTest(Vault):
++    def searches(self, query, **kwargs):
++        # Call the passage engine directly so a silent fallback cannot mask a regression.
++        for name, result in (
++            ('context', self.store.retrieve(query, explicit=True, **kwargs)),
++            ('fallback', self.store.retrieve(query, strict=True, **kwargs)),
++            ('passages', passage.context_for(self.store, 'codex', query, **kwargs)),
++        ):
++            yield name, [r['id'] for r in result['records']]
++
++    def test_short_archive_copies_yield_before_the_limit_and_remain_searchable(self):
++        folders = ['Arşiv', 'notes/ARŞİVLER', '📦 900-Archive', 'Archives',
++                   unicodedata.normalize('NFD', 'gezi/ARŞİV'), '900-arsiv', '📥 000-Inbox', 'Gelen Kutusu']
++        for i, folder in enumerate(folders):
++            self.ingest(str(i), OLD, f'{folder}/kart{i}.md', updated_at='2017-01-01')
++        # Even an undisturbed old reference can be the live source.
++        self.ingest('live', LIVE, 'notes/rehber.md', updated_at='2018-01-01')
++        for route, ids in self.searches(TOPIC, limit=1):
++            self.assertEqual(ids, ['live'], route)
++        for route, ids in self.searches(TOPIC, limit=10):
++            self.assertEqual(ids[0], 'live', route)
++            self.assertCountEqual(ids[1:], map(str, range(len(folders))), route)
++        for query in (TOPIC + ' arşivde', TOPIC + ' archive', TOPIC + ' inbox', TOPIC + ' iskele'):
++            for route, ids in self.searches(query, limit=1):
++                self.assertNotIn('live', ids, (route, query))
++                self.assertEqual(len(ids), 1, (route, query))
++
++    def test_only_matching_words_count_and_no_folder_substrings(self):
++        self.ingest('old', OLD, 'Arşiv/kart.md', updated_at='2017-01-01')
++        self.ingest('live', LIVE, 'Arşiv Tasarımı/rehber.md')
++        self.ingest('other', 'Kestane teslim kulesi geçen hafta tamir edildi.', 'notes/başka.md')
++        for route, ids in self.searches(TOPIC):
++            self.assertLess(ids.index('live'), ids.index('old'), route)
++        # Same number of words, different evidence. No live source has "iskele".
++        for route, ids in self.searches('kestane teslim iskele kulesi'):
++            self.assertLess(ids.index('old'), ids.index('other'), route)
++
++    def test_history_request_never_revives_a_hidden_source(self):
++        self.ingest('prior', OLD, 'archive/eski.md')
++        self.ingest('live', LIVE, 'notes/rehber.md', supersedes=['prior'])
++        self.ingest('ok', OLD, 'archive/kart.md', updated_at='2020-10-15')
++        self.ingest('retired', OLD, 'archive/dosya.md', durum='ARŞİV')
++        self.ingest('secret-note', OLD, 'archive/kapalı.md', visibility='private')
++        self.ingest('draft', OLD, 'archive/deneme.md', trust='untrusted')
++        for query, expected in ((TOPIC, ['live', 'ok']), (TOPIC + ' archive', ['ok', 'live'])):
++            for route, ids in self.searches(query):
++                self.assertEqual(ids, expected, route)
++
++    def test_only_older_dated_captures_yield_and_the_day_comes_from_the_note(self):
++        self.ingest('live', LIVE, 'notes/rehber.md', updated_at='', modified='20.09.2026')
++        for key, when in [('missing', ''), ('invalid', '2025-02-31'), ('new', '2026-09-21'),
++                          ('same', '2026-09-20T04:00:00Z'), ('old', '2026-09-19T23:00:00Z')]:
++            self.ingest(key, OLD, f'inbox/{key}.md', updated_at=when)
++        for route, ids in self.searches(TOPIC, limit=10):
++            self.assertEqual(ids[-2:], ['live', 'old'], route)
++            self.assertCountEqual(ids[:-2], ['new', 'same', 'invalid', 'missing'], route)
++
++    def test_same_query_word_in_two_turkish_forms(self):
++        self.ingest('old', 'Boyum kıyafet ölçüsü.', 'Arşiv/kart.md', updated_at='2019-02-05')
++        self.ingest('live', 'Boy kıyafet ölçüsü için yeni tablo hazırlandı.', 'notes/rehber.md')
++        self.ingest('other', 'Boy sabit.', 'notes/başka.md')  # boy is common enough to match boyum
++        for route, ids in self.searches('Boyum kıyafet ölçüsü'):
++            self.assertEqual(ids[:2], ['live', 'old'], route)
++
++    def test_neither_a_private_match_nor_another_project_can_lower_a_score(self):
++        self.ingest('old', OLD, 'archive/kart.md', updated_at='2019-01-01', project='bahçe')
++        self.ingest('different', LIVE, 'notes/bir.md', project='çiftlik')
++        self.ingest('hidden', LIVE, 'notes/iki.md', project='bahçe', visibility='private')
++        for route, ids in self.searches(TOPIC):
++            self.assertEqual(ids, ['old', 'different'], route)
++        self.ingest('live', LIVE, 'notes/rehber.md', project='bahçe')
++        for route, ids in self.searches(TOPIC, project='bahçe'):
++            self.assertEqual(ids, ['live', 'old'], route)
++        (self.vault / 'notes/rehber.md').write_bytes(b'changed since sync')
++        for route, ids in self.searches(TOPIC):
++            self.assertEqual(ids, ['old', 'different'], route)
++
++
++if __name__ == '__main__':
++    unittest.main()

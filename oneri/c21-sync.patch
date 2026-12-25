@@ -1,0 +1,781 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..ea99fc98d
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,75 @@
++# Verdict
++
++People syncing one edited note in a large vault now wait for one walk, even if the edit comes last.
++In a 20,000-note vault with a receipt, median sync time for that edit fell from 792 ms to 324 ms (59%).
++Merge now for the measured speedup and the fix for private edits on filesystems without a usable change time.
++
++## Measurement
++
++macOS, Python 3.14.10, synthetic 200 folders × 100 short Markdown notes, one receipt and two generated views.
++I timed `SyncEngine.sync()` including commit and homepage refresh, excluding startup, setup, editing and readback.
++Both versions saw the same files, used separate SQLite indexes and alternated order across seven edits.
++Each edit atomically replaced one file with equal-length text and restored mtime. I checked the indexed
++SHA-256 and revision after every edit. An untimed sync with the clock advanced settled signatures between edits.
++One more edit collected counters separately. Use a fresh temporary directory and the original checkout's scripts.
++
++```sh
++base=$(mktemp -d /tmp/beyin-sync.XXXXXXXX)
++git archive b29a5981a template/.claude/scripts | tar -x -C "$base"
++python3 -B bench/sync_one_edit.py --before "$base/template/.claude/scripts"
++python3 -B bench/sync_one_edit.py --before "$base/template/.claude/scripts" --first
++```
++
++| One edit, last in the walk | Before | After |
++|---|---:|---:|
++| Wall median, ms | 792.04 | 323.52 |
++| CPU median, ms | 691.82 | 259.81 |
++| Walk, scandir calls / Markdown names considered | 412 / 40,004 | 207 / 20,002 |
++| Metadata, stat / lstat | 80,022 / 2,128 | 20,020 / 1,917 |
++| Of those, signature stats | 40,001 | 20,001 |
++| SHA-256 calls / input bytes, including SQLite payloads | 40,012 / 10,058,583 | 20,013 / 5,029,945 |
++| Edited Markdown reads / bytes | 3 / 147 | 2 / 98 |
++| Frontmatter parses / record JSON decodes | 2 / 20,003 | 1 / 3 |
++| Receipt source parses / projection calls | 0 / 1 | 0 / 1 |
++| Homepage refresh calls / atomic view writes | 1 / 0 | 1 / 0 |
++| SQLite trace callbacks, including triggers | 126 | 121 |
++
++Counts are successful Python calls, including supporting directories and views. Reads count `Path.read_bytes`.
++The two remaining note reads parse the file and independently validate the bytes before indexing.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_sync.py` removes the speculative second inventory. One sorted
++  `os.walk` uses scandir and handles edits, generated files, copies, exclusions and unreadable directories in order.
++  Each hit still needs a plain path, fresh file metadata, matching owner and indexed payload hash.
++  Only newly read signatures are compared for writing. Retained warnings still follow the source.
++- `beyin_v3.py` carries the Windows device number so one fresh stat can check both receipt aliases and freshness.
++  Review hard links and the slow path for reparse points. Weak clocks now force reads as they do in retrieval.
++- Under the same SQLite writer lock, a verified edge-free map stays edge-free if all written rows have
++  aligned IDs and no supersedes edges. Any edge or missing proof keeps the existing diagnostic path.
++  Review this assumption if a future sync step adds another writer to the records table.
++- `docs/v3/MARKDOWN.md` explains freshness in Turkish. `bench/sync_one_edit.py` reproduces the comparison.
++
++## Next steps by value
++
++1. **M, reduce large-note CPU and memory.** Avoid transferring and hashing every indexed body on a hit.
++   First bind signature rows to the existing map generation with invalidation on signature writes as well as
++   record and owner changes. Prove rollback, stale metadata and homepage-policy equivalence before lazy loading.
++2. **M, avoid graph rebuilds for vaults with edges.** First profile a vault with one supersedes link and add
++   an indexed edge table updated by the same transaction. Recheck missing targets on moves and deletions.
++3. **L, reduce the remaining 20,000 metadata probes.** Prototype a platform change journal with a persisted
++   cursor and volume identity. Require a full walk on overflow, gaps, unsupported volumes or cloud ambiguity.
++
++## Tried and rejected
++
++Directory timestamps cannot prove unchanged child content. The replacement test restores the parent timestamp too.
++I replaced the initial two-walker prototype with one walk so additions and malformed files also avoid a restart.
++I kept fresh stats instead of cached DirEntry metadata and kept receipt rendering because privacy and manual
++view edits can change independently of receipt timestamps. The measured case already wrote zero views.
++
++## Not checked
++
++No full suite, native Windows, Linux, live OneDrive, real Git checkout or network filesystem.
++The scan remains linear. A provider that silently restores every trusted stat field, including the change
++time and file ID, is indistinguishable from an unchanged file without reading it. Use `sync --full` there.
++The existing separate receipts-directory cache is unchanged. The timings cover a warm index and small files.
+diff --git a/bench/sync_one_edit.py b/bench/sync_one_edit.py
+new file mode 100644
+index 000000000..e66111fc0
+--- /dev/null
++++ b/bench/sync_one_edit.py
+@@ -0,0 +1,153 @@
++"""Time a normal sync after one Markdown edit. All notes and receipts are synthetic.
++
++    python3 bench/sync_one_edit.py --notes 20000
++    python3 bench/sync_one_edit.py --before /tmp/before/template/.claude/scripts
++
++Replace the last file by default, or use --first for the other end of the walk.
++With --before both revisions see the same files in alternating order, each with
++its own index. Wall and process medians exclude fixture setup, editing, verification and a second
++sync to settle the edited note. Count work separately on the next edit.
++"""
++import argparse
++from collections import Counter
++from contextlib import ExitStack, contextmanager
++import hashlib
++import json
++import os
++from pathlib import Path
++import statistics
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++
++def count_work(sync, engine):
++    counts = Counter()
++    connect = engine.store._connect
++
++    @contextmanager
++    def traced():
++        with connect() as db:
++            db.set_trace_callback(lambda _: counts.update(['sql']))
++            yield db
++
++    def count(owner, name, key):
++        original = getattr(owner, name)
++
++        def measured(*args, **kwargs):
++            result = original(*args, **kwargs)
++            counts[key] += 1
++            if name == 'read_bytes':
++                counts['bytes_read'] += len(result)
++                if args[0].name.startswith('n-'):
++                    counts['note_reads'] += 1
++                    counts['note_bytes'] += len(result)
++            elif name == 'sha256':
++                counts['bytes_hashed'] += len(args[0]) if args else 0
++            elif name == 'loads' and isinstance(result, dict) and 'source_sha256' in result:
++                counts['records_decoded'] += 1
++            return result
++
++        stack.enter_context(patch.object(owner, name, measured))
++
++    with ExitStack() as stack:
++        stack.enter_context(patch.object(engine.store, '_connect', traced))
++        for owner, name, key in (
++                (os, 'stat', 'stat'), (os, 'lstat', 'lstat'), (os, 'scandir', 'scandir'),
++                (sync, 'numbered_copy_of', 'candidate_names'),
++                (sync, 'source_stat', 'source_stat'), (Path, 'read_bytes', 'reads'),
++                (hashlib, 'sha256', 'hashes'), (json, 'loads', 'json'),
++                (sync, '_parse_frontmatter', 'parses'), (engine, '_receipt_event', 'receipt_parses'),
++                (sync, 'project_receipts', 'project_receipts'), (engine, '_refresh_homepages', 'homepages'),
++                (sync, 'atomic', 'writes')):
++            counts[key] = 0
++            count(owner, name, key)
++        result = engine.sync()
++    return counts, result
++
++
++@contextmanager
++def runtime(scripts, modules):
++    """Keep adjacent imports and lazy imports local to each of the two checkouts."""
++    with patch.object(sys, 'path', [str(scripts.resolve()), *sys.path]), patch.dict(sys.modules, modules):
++        import beyin_v3_sync as sync
++        assert Path(sync.__file__).resolve().parent == scripts.resolve()
++        yield sync
++        modules.update({k: v for k, v in sys.modules.items() if k.startswith('beyin_v3') or k == '_portalock'})
++
++
++def run(root, args):
++    notes = args.notes
++    vault = root / 'vault'
++    for i in range(notes):
++        folder = vault / f'notlar-{i // 100:04d}'
++        if i % 100 == 0:
++            folder.mkdir(parents=True)
++        note = folder / f'n-{i:05d}.md'
++        note.write_bytes(f'---\nid: n-{i:05d}\n---\n# Plan {i}\nBirinci taslak.\n'.encode())
++    if args.first:
++        note = vault / 'notlar-0000/n-00000.md'
++    builds = [('after', Path(__file__).resolve().parents[1] / 'template/.claude/scripts')]
++    if args.before:
++        builds.insert(0, ('before', args.before))
++    modules, engines, results = {}, {}, {}
++    for label, scripts in builds:
++        modules[label] = {}
++        results[label] = dict(wall_ms=[], cpu_ms=[])
++        with runtime(scripts, modules[label]) as sync:
++            engine = engines[label] = sync.SyncEngine(vault, root / label)
++            if args.no_receipt:
++                engine.sync()
++            else:
++                engine.receipt('example', 'Completed', ['notlar-0000/n-00000.md'], 'codex')
++
++    # Advance the signature clock beyond both coarse timestamp windows without sleeping.
++    clock = time.time_ns
++    for iteration in range(args.repeat + 1):
++        with patch.object(time, 'time_ns', lambda: clock() + (iteration + 1) * 5_000_000_000):
++            for label, scripts in builds:
++                with runtime(scripts, modules[label]):
++                    settled = engines[label].sync()
++                    assert settled['indexed'] == notes
++            st = note.stat()
++            old, new = (b'taslak.', b'planim.') if iteration % 2 == 0 else (b'planim.', b'taslak.')
++            raw = note.read_bytes().replace(old, new)
++            temp = note.with_suffix('.tmp')
++            temp.write_bytes(raw)
++            os.utime(temp, ns=(st.st_atime_ns, st.st_mtime_ns))
++            temp.replace(note)
++            for label, scripts in builds:
++                engine, stats = engines[label], results[label]
++                with runtime(scripts, modules[label]) as sync:
++                    if iteration == args.repeat:
++                        stats['work'], result = count_work(sync, engine)
++                    else:
++                        start, used = time.perf_counter_ns(), time.process_time_ns()
++                        result = engine.sync()
++                        stats['cpu_ms'].append(round((time.process_time_ns() - used) / 1e6, 2))
++                        stats['wall_ms'].append(round((time.perf_counter_ns() - start) / 1e6, 2))
++                    assert result['status'] == 'succeeded' and result['indexed'] == notes
++                    with engine.store._connect() as db:
++                        payload, = db.execute('SELECT payload FROM records WHERE id=?', (note.stem,)).fetchone()
++                        row = json.loads(payload)
++                        assert row['source_sha256'] == hashlib.sha256(raw).hexdigest() and row['revision'] == iteration + 2
++            builds.reverse()
++    for stats in results.values():
++        stats['median_ms'] = statistics.median(stats['wall_ms'])
++        stats['median_cpu_ms'] = statistics.median(stats['cpu_ms'])
++    return dict(python=sys.version.split()[0], notes=notes, first=args.first, receipt=not args.no_receipt, **results)
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--before', type=Path, help='also run the scripts in this trusted local directory')
++    parser.add_argument('--notes', type=int, default=20_000)
++    parser.add_argument('--repeat', type=int, default=7)
++    parser.add_argument('--first', action='store_true')
++    parser.add_argument('--no-receipt', action='store_true')
++    args = parser.parse_args()
++    if args.notes < 2 or args.repeat < 7:
++        parser.error('need at least two notes and seven repeats')
++    with tempfile.TemporaryDirectory(prefix='beyin-one-edit-') as directory:
++        print(json.dumps(run(Path(directory).resolve(), args), indent=2))
+diff --git a/docs/v3/MARKDOWN.md b/docs/v3/MARKDOWN.md
+index 035607c59..f0fd26139 100644
+--- a/docs/v3/MARKDOWN.md
++++ b/docs/v3/MARKDOWN.md
+@@ -133,8 +133,10 @@ Aynı `id` iki notta varsa (Obsidian'da "Make a copy" kimliği de kopyalar) Beyi
+ adlarını yazar, kasanın geri kalanı çalışır. Fazla kopyayı sil ya da `id` satırını değiştir. O notlara dayanan makbuzların
+ özeti de tek `id` kalana kadar gizlenir.
+ 
+-Düzenleme, silme ve taşıma bir sonraki `sync` ile işlenir. `sync`, boyutu ve zaman damgası değişmeyen dosyayı yeniden
+-okumaz. Zaman damgasını eski haline getiren bir araç kullandıysan `python3 beyin.py sync --full` her notu okur.
++Düzenleme, silme ve taşıma bir sonraki `sync` ile işlenir. Her eşitlemede her notun dosya bilgileri kontrol edilir.
++Dosya kimliği, boyut ve zaman damgaları aynı kaldıysa Beyin daha önce doğruladığı notun içeriğini yeniden okumayabilir.
++Dosya sistemi ayrı bir değişiklik zamanı vermiyorsa notu her seferinde okur.
++Bir araç içeriği değiştirip bütün dosya bilgilerini eski haline getirdiyse `python3 beyin.py sync --full` her notu okur.
+ 
+ <a id="supersedes-references"></a>
+ ## Eski notu yenisiyle değiştirme
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..484377315 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2456,7 +2456,7 @@ def source_stat(path, follow_symlinks=True):
+         changed = _windows_change_time()(path, follow_symlinks)
+     except (ImportError, OSError, AttributeError, ValueError):
+         changed = 0
+-    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
++    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino, st_dev=st.st_dev,
+                            st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
+                            change_time=bool(changed))
+ 
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48c..3082d6ff4 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -24,7 +24,7 @@ if _MODULE_DIR not in sys.path:
+     sys.path.insert(0, _MODULE_DIR)
+ 
+ from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+-                      _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
++                      _has_change_time, _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
+                       _near_visibility, _status_word, _untrusted, unread_due_date,
+                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
+                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
+@@ -1177,8 +1177,9 @@ def numbered_copy_of(name, siblings):
+ 
+ # Warm syncs skip reading a source whose bytes were already indexed (#233). The signature is
+ # size, mtime, change time and file id: the change time moves with every content or utime
+-# change (on Windows source_stat reads it, as st_ctime is the creation time there). FAT and exFAT have no change time (st_ctime follows mtime there) and
+-# FAT keeps 2 s timestamps, HFS+ and some cloud drives 1 s: a second write in the same tick
++# change (on Windows source_stat reads it, as st_ctime is the creation time there).
++# Without change time (FAT or exFAT), lookup always requires a read. On filesystems
++# with coarse timestamps (HFS+ and some cloud drives) a second write in the same tick
+ # can leave the whole signature as it was. So, as in git's racy-clean rule, a signature is trusted
+ # only for bytes read RACY_WINDOW_NS after the source last changed, and that is established
+ # twice: by the file's own timestamps against this machine's clock, and by a second read of
+@@ -1193,6 +1194,15 @@ def _signature_epoch():
+     return signature_epoch(__file__, sys.modules[MemoryStore.__module__].__file__)
+ 
+ 
++def _map_kind(db):
++    """Which source map the last sync certified, if its invalidation triggers still agree."""
++    try:
++        from beyin_v3_learning import _verified_map
++        return _verified_map(db)
++    except (ImportError, sqlite3.Error):
++        return None
++
++
+ class _SignatureCache:
+     """Per-sync view of source_signatures, inside the sync's BEGIN IMMEDIATE transaction.
+ 
+@@ -1218,8 +1228,9 @@ class _SignatureCache:
+     def __init__(self, db, sources, payloads, full=False):
+         self.db, self.sources, self.payloads = db, sources, payloads
+         self.started = time.time_ns()
+-        self.rows, self.kept, self.pending = {}, {}, {}
+-        self.reasons, self.found = {}, {}  # as stored, and of the sources read now
++        self.map_kind = None
++        self.rows, self.kept, self.pending = {}, set(), {}
++        self.reasons = {}
+         self.full = full
+         try:
+             epoch = _signature_epoch()
+@@ -1235,6 +1246,8 @@ class _SignatureCache:
+             try:
+                 self.reasons = json.loads(stored.get(self.REASONS, '{}'))
+                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
++                if not full:
++                    self.map_kind = _map_kind(db)
+                 return
+             except (sqlite3.OperationalError, ValueError):
+                 self.reasons = {}
+@@ -1252,20 +1265,20 @@ class _SignatureCache:
+     def lookup(self, relative, st):
+         """The indexed id when the source need not be read, else None."""
+         row = self.rows.get(relative)
+-        if self.full or row is None or not row[5] or row[1:5] != _stat_signature(st):
++        # Use the same freshness rule as retrieval. Creation time or another copy
++        # of mtime cannot reveal a same-size edit whose mtime was restored.
++        if self.full or row is None or not row[5] or not _has_change_time(st) or row[1:5] != _stat_signature(st):
+             return None
+         id, payload = row[0], self.payloads.get(row[0])
+         if payload is None or self.sources.get(id) != relative or _hash(payload) != row[5]:
+             return None
+-        self.kept[relative] = row
++        self.kept.add(relative)
+         return id
+ 
+     def read(self, relative, st, id, reasons=()):
+         """Note a source that was just read into a record; `st` was taken before its bytes."""
+         if not self.enabled:
+             return
+-        if reasons:
+-            self.found[relative] = list(reasons)
+         signature, now, row = _stat_signature(st), time.time_ns(), self.rows.get(relative)
+         # When this signature was first seen. A time ahead of the clock (it was set back) starts over.
+         seen = row[6] if row is not None and row[1:5] == signature and row[6] <= now else now
+@@ -1273,24 +1286,29 @@ class _SignatureCache:
+         # row only remembers the sighting and the source is read again next time.
+         settled = (seen <= self.started - RACY_WINDOW_NS
+                    and max(st.st_mtime_ns, st.st_ctime_ns) < self.started - RACY_WINDOW_NS)
+-        self.pending[relative] = (id, signature, seen, settled)
++        self.pending[relative] = (id, signature, seen, settled, reasons)
+ 
+     def save(self, indexed):
+         """Record a signature for each read source whose payload is now indexed and owned by it.
+ 
+         One statement per kind of change, so the SQL of a sync does not grow with the vault.
+         """
+-        rows = dict(self.kept)
+-        for source, (id, signature, seen, settled) in self.pending.items():
+-            if id in indexed:
+-                rows[source] = (id, *signature, _hash(indexed[id]) if settled else '', seen)
+-        reasons = {source: said for source, said in {**{source: self.reasons[source] for source in self.kept
+-                                                        if source in self.reasons}, **self.found}.items() if source in rows}
++        # Hits already have the right row. Only compare signatures of sources just read.
++        reasons = {source: said for source, said in self.reasons.items() if source in self.kept}
++        changed = []
++        for source, (id, signature, seen, settled, said) in self.pending.items():
++            if id not in indexed:
++                continue
++            self.kept.add(source)
++            if said:
++                reasons[source] = list(said)
++            row = (id, *signature, _hash(indexed[id]) if settled else '', seen)
++            if self.rows.get(source) != row:
++                changed.append([source, *row])
+         if reasons != self.reasons:
+             self.db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
+                             (self.REASONS, json.dumps(reasons, ensure_ascii=False, sort_keys=True)))
+-        stale = sorted(self.rows.keys() - rows.keys())
+-        changed = [[source, *row] for source, row in sorted(rows.items()) if self.rows.get(source) != row]
++        stale = sorted(self.rows.keys() - self.kept)
+         try:
+             if stale:
+                 self.db.execute('DELETE FROM source_signatures WHERE source IN (SELECT value FROM json_each(?))',
+@@ -1816,109 +1834,35 @@ class SyncEngine:
+             raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
+         return raw, metadata, body, privacy_warnings
+ 
+-    def _skipped_unindexed(self, path, relative, st):
+-        """True when the ordinary scan reads this source and leaves it out without a warning."""
+-        try:
+-            _raw, metadata, _body, _warnings = self._read_source(path, st)
+-        except (ValueError, OSError, UnicodeError, RecursionError):
+-            return False
+-        if metadata.get('kind') != 'receipt' and metadata.get('generated') is not True:
+-            return False
+-        # A receipt view found for the first time is registered by the ordinary scan.
+-        return not (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index'
+-                    and is_receipt_view_source(relative, proven=True))
+-
+     def _fast_unchanged_scan(self, cache, view_paths, view_identities):
+-        """Prove every indexed source is still present and settled, or request a normal scan.
++        """A one-stat lookup for an already certified source map, or None.
+ 
+-        One os.scandir walk replaces the per-file realpath proof of the ordinary scan: each
+-        directory is checked once for a symlink or reparse point, every source must be a plain
+-        file whose stat signature and payload hash match its settled row, and the source map
+-        must carry sync's current learning_map_epoch generation. Anything else returns None.
++        The walk still visits every file. Only an unchanged, plain file may skip
++        individual path validation. All misses go to the same reader in walk order.
+         """
+-        if cache is None or cache.full or not cache.rows or len(cache.rows) != len(cache.sources):
++        if cache is None or not cache.map_kind or not cache.rows:
+             return None
+-        if any(not row[5] for row in cache.rows.values()):
++        if cache.excluded != (_names_value(self.excluded_dir_keys), _names_value(self.excluded_root_dir_keys)):
+             return None
+-        try:
+-            from beyin_v3_learning import _verified_map
+-            if not _verified_map(cache.db):
++
++        def lookup(directory, name, relative):
++            row = cache.rows.get(relative)
++            if row is None or not row[5] or relative in view_paths:
+                 return None
+-        except (ImportError, sqlite3.Error):
+-            return None
++            # A DirEntry can cache older metadata from before a file was replaced.
++            # Compare the alias and the signature from one fresh, non-following stat.
++            try:
++                st = source_stat(os.path.join(directory, name), follow_symlinks=False)
++            except OSError:
++                return None
++            if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
++                return None
++            if view_identities and (not st.st_ino or not hasattr(st, 'st_dev')
++                                    or (st.st_dev, st.st_ino) in view_identities):
++                return None  # path-based identities and aliases need the full check
++            return cache.lookup(relative, st)
+ 
+-        # The map only certifies ownership. Keep the usual payload hash and stat
+-        # checks, and leave all visibility decisions to the normal readers.
+-        if any(_path_redirected(path) for path in (self.root, *self.root.parents)):
+-            return None
+-        excluded = self.excluded_dir_keys
+-        root_excluded = self.excluded_root_dir_keys
+-        if cache.excluded != (_names_value(excluded), _names_value(root_excluded)):
+-            return None  # a list changed since the last sync
+-        report = dict(self.index_exclusions, pruned_dirs=[]) if (excluded or root_excluded) else self.index_exclusions
+-        sources = {}
+-        stack = [(str(self.root), '')]
+-        try:
+-            while stack:
+-                directory, prefix = stack.pop()
+-                if _path_redirected(directory):
+-                    return None
+-                with os.scandir(directory) as listing:
+-                    entries = sorted(listing, key=lambda entry: entry.name)
+-                if prefix and any(entry.name == '.git' for entry in entries):
+-                    continue
+-                dirs = []
+-                siblings = {entry.name.casefold(): entry.name for entry in entries if not entry.is_dir()}
+-                for entry in entries:
+-                    name = entry.name
+-                    if entry.is_dir(follow_symlinks=False):
+-                        if not scan_skips_dir(name, sensitive_excluded):
+-                            if not _utf8_name(name):
+-                                return None
+-                            dirs.append(name)
+-                        continue
+-                    if scan_skips_file(name):
+-                        continue
+-                    # Names the ordinary scan warns about or lists as a possible copy.
+-                    if not _utf8_name(name) or stamped_copy(name) or numbered_copy_of(name, siblings) is not None:
+-                        return None
+-                    relative = prefix + name
+-                    if entry.is_symlink():
+-                        return None
+-                    if relative in view_paths:
+-                        st = os.stat(entry.path, follow_symlinks=False)
+-                        if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+-                            return None
+-                        continue
+-                    # Same order as the ordinary scan: the alias check first, then the stat
+-                    # whose signature is looked up, so a replacement during the alias check
+-                    # shows up as a changed signature.
+-                    if view_identities and self._source_identity(entry.path) in view_identities:
+-                        return None
+-                    st = source_stat(entry.path, follow_symlinks=False)
+-                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+-                        return None
+-                    key = cache.lookup(relative, st)
+-                    if key is None:
+-                        # Generated notes and receipts are read and left out on every
+-                        # ordinary scan, so they never have a signature row. Read them
+-                        # the same way here; anything else is a change.
+-                        if not self._skipped_unindexed(Path(entry.path), relative, st):
+-                            return None
+-                        continue
+-                    sources[relative] = key
+-                if excluded or root_excluded:
+-                    dirs = prune_excluded(self.root, directory, dirs, excluded, report, root_excluded)
+-                for name in reversed(dirs):
+-                    stack.append((os.path.join(directory, name), prefix + name + '/'))
+-        except OSError:
+-            return None
+-        if len(sources) != len(cache.sources):
+-            return None
+-        self.index_exclusions = report
+-        self.source_ids = sources
+-        return dict.fromkeys(sources.values()), [self._frontmatter_warning(relative, reason) for relative in sources
+-                                                 for reason in cache.reasons.get(relative, ())], []
++        return lookup
+ 
+     @staticmethod
+     def _frontmatter_warning(relative, reason):
+@@ -1954,14 +1898,9 @@ class SyncEngine:
+         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
+         root_excluded = self.excluded_root_dir_keys = root_applied_keys(
+             root_keys(self.index_exclusions), EXCLUDED_DIRS)
+-        # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
++        # os.walk uses scandir. Keep a single ordered walk for hits, edits and diagnostics.
+         unreadable_dirs = self.unreadable_dirs = []
+-
+         fast = self._fast_unchanged_scan(cache, view_paths, view_identities)
+-        if fast is not None:
+-            return fast
+-        if cache is not None:
+-            cache.kept.clear()  # discard partial hits before the normal scan
+ 
+         def unlisted(error):
+             try:
+@@ -2018,7 +1957,12 @@ class SyncEngine:
+                             warning['hidden'] = True  # the copy's name is the private note's name
+                         warnings.append(warning)
+                 try:
+-                    id = self._settled_id(cache, relative, view_paths, view_identities) if plain_folder else None
++                    id = None
++                    if plain_folder:
++                        if fast and original is None:
++                            id = fast(directory, name, relative)
++                        else:
++                            id = self._settled_id(cache, relative, view_paths, view_identities)
+                     if id is None:
+                         # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
+                         path, resolved = self._scan_path(relative)
+@@ -2495,14 +2439,8 @@ class SyncEngine:
+     @staticmethod
+     def _supersedes_issues(db):
+         """Return diagnostics and whether exact ids suffice for topic lookup."""
+-        try:
+-            # An earlier sync certified aligned ids and no edge, and triggers end the certificate with
+-            # any later write to either table: then every payload would be decoded to find that again.
+-            from beyin_v3_learning import _verified_map
+-            if _verified_map(db) == 'independent':
+-                return [], True
+-        except (ImportError, sqlite3.Error):
+-            pass
++        if _map_kind(db) == 'independent':
++            return [], True
+         # Preserve full decoding and diagnostic order. An empty string is
+         # itself a broken reference in legacy data, unlike an empty list.
+         rows, aligned = [], True
+@@ -2739,7 +2677,14 @@ class SyncEngine:
+                     conflicts.append(issue)
+             # A supersedes value that retires nothing is reported, not a degraded scan: no
+             # source was excluded and the hook must not warn on every turn about it.
+-            dead_supersedes, independent = self._supersedes_issues(db)
++            # Under BEGIN IMMEDIATE the old, certified rows cannot acquire a supersedes
++            # edge except through a record we just indexed. Deletions add no edges.
++            # Check the actual new rows, including homepage projections, before renewing.
++            if cache.map_kind == 'independent' and all(
++                    records[key].get('id') == key and records[key].get('supersedes', []) == [] for key in indexed):
++                dead_supersedes, independent = [], True
++            else:
++                dead_supersedes, independent = self._supersedes_issues(db)
+             self._settle_receipt_scan(db, conflicts, view_issues)
+             # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
+             # informational (the source is safely indexed as private); they don't degrade the sync status.
+diff --git a/tests/v3_source_fast_path_test.py b/tests/v3_source_fast_path_test.py
+index 29def8035..eb6533664 100644
+--- a/tests/v3_source_fast_path_test.py
++++ b/tests/v3_source_fast_path_test.py
+@@ -101,6 +101,12 @@ class SourcePathTest(unittest.TestCase):
+             engine.store._source("a.md", _resolved=resolved)
+ 
+     def test_change_during_alias_check_precedes_warm_signature_lookup(self):
++        self.check_alias_replacement(fast=False)
++
++    def test_change_at_combined_identity_and_signature_stat_is_private(self):
++        self.check_alias_replacement(fast=True)
++
++    def check_alias_replacement(self, fast):
+         import json
+         import beyin_v3_sync as sync
+         note = self.vault / "one.md"
+@@ -115,9 +121,10 @@ class SourcePathTest(unittest.TestCase):
+             engine.sync()
+             engine.sync()
+             st = note.stat()
+-            original, touched = engine._source_identity, []
++            original = sync.source_stat if fast else engine._source_identity
++            touched = []
+ 
+-            def change_during_identity(path):
++            def change_during_identity(path, **kwargs):
+                 if Path(path) == note and not touched:
+                     touched.append(True)
+                     # Use a new file id: Windows ctime denotes creation time.
+@@ -125,16 +132,40 @@ class SourcePathTest(unittest.TestCase):
+                     replacement.write_bytes(after)
+                     os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+                     replacement.replace(note)
+-                return original(path)
++                return original(path, **kwargs)
+ 
+-            with patch.object(engine, "_source_identity", change_during_identity):
+-                engine.sync()
++            if fast:
++                with patch.object(sync, "source_stat", change_during_identity):
++                    engine.sync()
++            else:
++                with patch.object(engine, "_fast_unchanged_scan", return_value=None), \
++                        patch.object(engine, "_source_identity", change_during_identity):
++                    engine.sync()
+             self.assertTrue(touched)
+         with engine.store._connect() as db:
+             payload = db.execute("SELECT payload FROM records WHERE id='target'").fetchone()[0]
+             self.assertEqual(json.loads(payload)["visibility"], "private")
+         self.assertNotIn("SYNTHETIC_SUMMARY", (self.vault / "knowledge/v3/outcomes.md").read_text(encoding="utf-8"))
+ 
++    def test_receipt_views_do_not_double_stat_the_unrelated_notes(self):
++        import beyin_v3_sync as sync
++        cited = self.vault / 'cited.md'
++        cited.write_bytes(b'Other note.\n')
++        engine = sync.SyncEngine(self.vault, self.root / 'receipt-state')
++        engine.receipt('done', 'Recorded.', ['cited.md'], 'codex')
++        with patch.object(sync.time, 'time_ns', return_value=sync.time.time_ns() + 5_000_000_000):
++            engine.sync()
++            with patch.object(os, 'stat', wraps=os.stat) as stats:
++                self.assertEqual(engine.sync()['indexed'], 2)
++            self.assertEqual(sum(str(call.args[0]) == str(self.path) for call in stats.call_args_list), 1)
++
++    def test_windows_signature_stat_retains_the_device_of_the_file(self):
++        actual = os.stat(self.path)
++        with patch.object(os, 'name', 'nt'), patch.object(runtime, '_windows_change_time',
++                                                        return_value=lambda *args: actual.st_ctime_ns):
++            snapshot = runtime.source_stat(self.path, follow_symlinks=False)
++        self.assertEqual((snapshot.st_dev, snapshot.st_ino), (actual.st_dev, actual.st_ino))
++
+     @unittest.skipUnless(os.name == "posix", "ordinary POSIX path optimization")
+     def test_each_ordinary_read_resolves_without_rebuilding_path_objects(self):
+         original = os.path.realpath
+diff --git a/tests/v3_sync_stat_test.py b/tests/v3_sync_stat_test.py
+index 6a84e82c8..ab83f3acc 100644
+--- a/tests/v3_sync_stat_test.py
++++ b/tests/v3_sync_stat_test.py
+@@ -24,6 +24,7 @@ import sys
+ import tempfile
+ import threading
+ import time
++from types import SimpleNamespace
+ import unittest
+ from unittest.mock import patch
+ 
+@@ -228,6 +229,82 @@ class StatSignatureTest(unittest.TestCase):
+             self.assertEqual(self.oracle.sync(), result)
+         self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
+ 
++    def test_one_late_edit_scans_and_hashes_each_unchanged_note_once(self):
++        paths = [self.write(f'notes/{i // 10}/n-{i:02d}.md', id=f'n-{i}') for i in range(40)]
++        self.settle()
++        edited = paths[-1]
++        # Replace the last entry without changing file size or the folder's timestamp.
++        stamp, parent = edited.stat(), edited.parent.stat()
++        replacement = edited.with_suffix('.tmp')
++        replacement.write_bytes(edited.read_bytes().replace(b'Alpha', b'Omega'))
++        self.put_back(replacement, stamp)
++        replacement.replace(edited)
++        os.utime(edited.parent, ns=(parent.st_atime_ns, parent.st_mtime_ns))
++        # The largest directory has ten names. A global sort of forty signatures
++        # would be extra work even if the walk only visited each name once.
++        sizes = []
++
++        def ordered(rows, *args, **kwargs):
++            result = sorted(rows, *args, **kwargs)
++            sizes.append(len(result))
++            return result
++
++        with (patch.object(subject, 'source_stat', wraps=subject.source_stat) as stats,
++              patch.object(subject, '_parse_frontmatter', wraps=subject._parse_frontmatter) as parses,
++              patch.object(subject.os, 'scandir', wraps=os.scandir) as listings,
++              patch.object(subject, 'sorted', ordered, create=True),
++              patch.object(subject, '_hash', wraps=subject._hash) as hashes, self.later()):
++            result = self.engine.sync()
++        self.assertEqual(self.record('n-39')['text'], 'Omega calibration.\n')
++        self.assertEqual(sum(str(call.args[0]) == str(edited.parent) for call in listings.call_args_list), 1)
++        self.assertLessEqual(max(sizes, default=0), 10)
++        self.assertLessEqual(stats.call_count, len(paths) + 1)
++        self.assertLessEqual(hashes.call_count, len(paths) + 4)
++        self.assertEqual(parses.call_count, 1)
++        with self.later():
++            self.assertEqual(result, self.oracle.sync())
++        self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
++
++    def test_edit_without_supersedes_does_not_decode_unrelated_records(self):
++        for i in range(20):
++            self.write(f'notes/n-{i}.md', id=f'n-{i}')
++        path = self.write()
++        self.settle()
++        self.rewrite_same_size(path, b'Alpha', b'Omega')
++        decoded, parse = [], json.loads
++
++        def observe(*args, **kwargs):
++            value = parse(*args, **kwargs)
++            if isinstance(value, dict) and 'source_sha256' in value:
++                decoded.append(value['id'])
++            return value
++
++        with patch.object(json, 'loads', observe), self.later():
++            self.assertEqual(self.engine.sync()['indexed'], 21)
++        self.assertEqual(set(decoded), {'note'})
++        self.write(supersedes=['missing'])
++        self.assertEqual(self.engine.sync()['supersedes_issue_count'], 1)
++        self.write('notes/other.md', id='other')
++        self.assertEqual(self.engine.sync()['supersedes_issue_count'], 1)
++
++    def test_missing_change_time_never_hides_a_private_edit_with_mtime_restored(self):
++        path = self.write(visibility='public')
++        before = path.stat()
++
++        def weak_stat(file, follow_symlinks=True):
++            st = os.stat(file, follow_symlinks=follow_symlinks)
++            return SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns,
++                                   st_ctime_ns=before.st_ctime_ns, change_time=False,
++                                   st_ino=st.st_ino, st_mode=st.st_mode)
++
++        with patch.object(subject, 'source_stat', weak_stat):
++            self.settle()
++            path.write_bytes(path.read_bytes().replace(b'public', b'private').replace(b'Alpha', b'Beta'))
++            self.put_back(path, before)
++            self.assertEqual(path.stat().st_size, before.st_size)
++            self.sync_both()
++            self.assertEqual(self.record('note')['visibility'], 'private')
++
+     @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
+     def test_an_edit_with_its_mtime_put_back_is_indexed(self):
+         path = self.write()
+diff --git a/tests/v3_sync_warm_test.py b/tests/v3_sync_warm_test.py
+index f65a13163..1a10384e4 100644
+--- a/tests/v3_sync_warm_test.py
++++ b/tests/v3_sync_warm_test.py
+@@ -450,10 +450,13 @@ class WarmSyncTest(unittest.TestCase):
+             result = self.engine.sync()
+             self.assertEqual((result['status'], result['indexed']), ('succeeded', 2))
+             checked.assert_not_called()
+-            # The same file stops being generated: only the full scan may index it.
++            # When the file becomes a note, prove its path and parse it once in place.
+             generated.write_text(subject.render({'id': 'list', 'kind': 'note'}, 'Now a note.\n'), encoding='utf-8')
+-            self.assertEqual(self.engine.sync()['indexed'], 3)
+-            self.assertIn('catalog/list.md', [call.args[1] for call in checked.call_args_list])
++            with patch.object(self.engine, '_scan_path', wraps=self.engine._scan_path) as proven, \
++                    patch.object(self.engine, '_read_source', wraps=self.engine._read_source) as read:
++                self.assertEqual(self.engine.sync()['indexed'], 3)
++                proven.assert_any_call('catalog/list.md')
++                self.assertEqual([call.args[0] for call in read.call_args_list], [generated])
+             # A numbered copy beside its original is listed by the full scan.
+             self.write('notes/Sezon.md', id='season-original')
+             checked.reset_mock()

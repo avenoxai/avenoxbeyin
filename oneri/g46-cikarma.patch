@@ -1,0 +1,733 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..4a20d27db
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,65 @@
++# Verdict
++
++Routine health checks for Claude Code users now skip conversation history, while `doctor --hook-times` keeps the full timing report available.
++On 32 synthetic sessions, transcript reads fell from 14,368,877 bytes to zero and median in-process CPU time fell 21%.
++Merge the opt-in change now and keep the other nine packaging proposals separate.
++
++## Evidence
++
++[Feature inventory and reproduction recipes](bench/feature_costs.md) covers 112 feature groups, all 52 CLI parser commands, entry-only commands, the 87 release Python files and every extras folder.
++The estimates allocate code and named tests once, show actual work on three ordinary paths, and identify each audience and message. They are not usage statistics.
++
++| Same synthetic installation, Python 3.11.14 on macOS | Original | Default now | Explicit now |
++|---|---:|---:|---:|
++| Transcript opens / bytes read | 32 / 14,368,877 | 0 / 0 | 32 / 14,368,877 |
++| Timed prompts returned | 1,600 | absent | 1,600 |
++| Human timing lines, fast sample | 1 | 0 | 1 |
++| Median warm CLI CPU, 11 calls per arm | 88.51 ms | 70.04 ms | — |
++| Median warm CLI wall time, same calls | 158.70 ms | 104.20 ms | — |
++
++The old and explicit timing objects compared equal. All other JSON values matched between old and new defaults.
++Nine fresh-process runs per arm on the same workload shape were noisy (221 ms before, 685 ms after, 629 ms explicit).
++Even the empty control varied from 386 to 488 ms. I would promise fewer reads, not a wall-clock speedup.
++From the repository root run `python3.11 -B tests/v3_hook_times_test.py` and the [paired benchmark](bench/feature_costs.md#repeating-the-doctor-comparison).
++The installed regression failed before the patch when ordinary doctor returned the timing field. All 11 tests pass after it.
++
++## What changed and what to review
++
++1. **Automatic Claude transcript scan → explicit diagnostic.** In `scripts/beyin_v3.py` only an explicit request on a Claude-used vault enters transcript discovery. Plain, scheduled and web calls using ordinary doctor lose this work. The hook itself is unchanged.
++   Use `python3 beyin.py doctor --hook-times --human` or change JSON collectors to `doctor --hook-times --json`. On Windows use `py -3`. No state conversion.
++   Review the missing `claude_hook_times` field and the corresponding loss of the slow-hook attention item on plain doctor. Actual timeout counts and errors remain.
++   `tests/v3_hook_times_test.py` checks discovery calls, live lifecycle gating in the installed CLI, timeout counts, output and unchanged files.
++   `docs/v3/KOMUTLAR.md` and `RUNTIME.md` explain the switch in Turkish. Reverting the change restores the old behavior without a data rollback.
++
++## Next cuts, in order of value
++
++These are design proposals. The current ZIP is already the full version. Keep its names and upgrade behavior for existing users.
++Offer a smaller ZIP for new installs only after its installer and updater agree on the selection. Keep the old full ZIP as the default upgrade route.
++For each proposed optional part, **Full** below means close agent sessions, verify and extract the matching full package outside the vault, then run
++`python3 scripts/install_v3.py --vault "V" --state "S" --plan` using the existing vault and its pinned state. Review, repeat without `--plan`, then run `python3 beyin.py doctor` in V.
++Keep component exclusions. Refuse a plan that would discard edited files. Exercise full → smaller → full and rollback in disposable fixtures before offering a switch.
++Commands below follow `python3 beyin.py`. Gains are gross lines assigned to the feature, not guaranteed deletions or additive time savings.
++
++2. **Yakala desktop, cards and agent jobs (L, 16,847 lines excluding music and notices).** Separate the browser, popup and worker from standard installs. First extract URL canonicalization used by audit and process identity used by web. Keep the small inbox notice and standalone capture contract.
++   Finish active jobs, record `yakala durum` and `yakala liste`, use Full, repeat `yakala kur` with the same folder and hotkey choices, then compare status and card IDs. Never uninstall or replay pending cards during upgrade.
++3. **Local web UI (M, 2,222 lines).** Move the server, inventory and UI together. First keep task, search and receipt operations in the CLI and test installation without importing the UI. Standard installs need no browser launch or port handling.
++   Run `web durdur`, use Full, check `web ac --read-only` and `web durum`. Stop it again before restoring writable mode with `web ac`.
++4. **Jev provider and verification clients (L, 3,263 lines).** First separate local policy and evidence helpers used by homepages, compaction and search. Retain `jev status`, `jev off`, all privacy gates and local recall. Base users lose model configuration and calibration options.
++   Record the selected provider, mode and features locally. Run `jev off`, use Full, check `jev status` and remote exclusions. Restore the former mode and provider only on request. Never auto-enable or transfer a key.
++5. **Phone ingest server (M, 993 lines).** First split the listener and its options from local JSON `ingest`. Removes token and bind configuration from notebook setup.
++   Stop with Ctrl+C, use Full, restart `ingest-server` with the same host, port and private token file, check `/health` and one synthetic capture. Preserve the existing inbox and untrusted classification.
++6. **Monthly journey (M, 927 lines).** First isolate publication from sync’s page ownership check. Leave daily recap and privacy checks in place. Removes a second time-window report and publisher.
++   Keep `knowledge/v3/journey.md` and its private `MOC.md` untouched. Use Full, compare `journey --months 3`, then resume the old schedule and `--write` only if previously chosen.
++7. **Devices Git automation (L, 1,165 lines including shared helpers).** First retain local Git discovery and hardened settings needed by doctor and receipt forgetting. Split remote sync and setup plans so core never needs to rebase a user’s branch.
++   Finish any in-progress sync, preserve each machine’s `devices.json`, use Full on each and compare `devices` and `devices --detect`. Resume `devices --sync-once` explicitly. Keep push separate.
++8. **Music recognition (M, 959 lines inside capture).** First split the AudD, media tool and sample-processing functions. Plain capture then needs no recognition setup.
++   Keep existing credentials local and the status/off controls working. Use Full, run `yakala ajan-muzik durum`. For a new authorized job only, use `yakala ajan-gonder ID --istek "Şarkıyı tanı" --ses-isle --tani-servise-gonder`. Do not retry old uploads.
++9. **Obsidian map writer (S, 393 lines).** First move only the managed-region writer out of link lint. Core keeps link resolution and doctor checks with one fewer writer.
++   Preserve the original map byte for byte. Use Full, test `moc --folder F --file MOC.md` on a copy with the original names and compare everything outside the markers before resuming.
++10. **OpenBot offline SQLite inspector (S, 93 lines).** First detach `_snapshot_rows` and provider advice from bridge installation. Keep ownership checks, backup, uninstall and plain context/receipt. No third-party database parser is needed on the bridge path.
++    Users needing settings use Full and `bridge --harness openbot --project-root P --print-config --openbot-db SNAPSHOT` with their closed standalone backup. Otherwise omit the last option. A smaller build must reject the old flag before any install writes.
++
++## Rejected and unchecked
++
++I considered the OpenBot cut first. Its code is isolated, but a plain prompt never reads its database. I also rejected deleting extras or removing the timing reader outright. Extras already ship separately, and explicit timing still helps diagnose slow hooks.
++I did not run the full suite, real clients, a real vault, network services, Windows or Linux, or prove any proposed packaging change. No answer-quality improvement was measured.
+diff --git a/bench/feature_costs.md b/bench/feature_costs.md
+new file mode 100644
+index 000000000..528f835d7
+--- /dev/null
++++ b/bench/feature_costs.md
+@@ -0,0 +1,532 @@
++# What does a default Beyin installation pay for?
++
++Review of `b29a5981a` with the change to `doctor` in this worktree. The numbers mark boundaries a maintainer
++can inspect. They do not measure popularity. No personal vault, analytics or external service was used.
++
++* The [builder](../scripts/build_v3_release.py) selects **87 Python files, 96,311 source lines** before
++  embedding the Hermes assets. This includes the installer. It also takes three skill files (229 lines).
++  The 14 extras are already outside that selection. Deleting them saves an installed user zero bytes.
++* **24** Beyin Python files ran at session start, **21** on the prompt and **46** during human doctor.
++  Most of the biggest possible splits had **zero** hook work. More packaging work will not make this
++  prompt faster. The most useful immediate cut was the unrequested read of Claude history.
++* The former timing report is now available with `python3 beyin.py doctor --hook-times --human`.
++  Scripts can request `doctor --hook-times --json`. The default still reports actual timeouts.
++  See [the measurement](#repeating-the-doctor-comparison) and [the ten migration plans](../RAPOR.md).
++
++## Reading the tables
++
++**Value** is a judgment about a normal local Markdown installation. **H** protects the central workflow or data,
++**S** is useful for a particular situation or client and **N** needs a narrower workflow or separate tool.
++A niche feature can be essential to that audience. The numbered † marks refer to the proposed splits in the report.
++
++**Lines** are physical source lines including comments, blanks and embedded JS. The first five tables partition the
++release Python files once. A row owns its dedicated implementation and listed dispatch or presentation blocks.
++Shared code stays with its owner. DSH reuses existing CLI paths. These sizes are upper bounds on direct removal
++from those blocks, and exclude other changes needed to migrate users. The last two tables cover repository tools,
++skills and extras separately. Extras count all their shipped text including examples, documentation and assets.
++
++**Tests** count Python `test_*` functions by the most specific test filename prefix, with two documented splits
++[below](#allocation-key). This assigns 9,846 of 9,933 definitions in 647 V3 test modules exactly once.
++The 87 remaining definitions cover mixed product, race, platform, fixture and legacy cases. JS, shell and
++manual checks are outside the count. Zero means no dedicated test assigned. Test counts measure maintenance
++surface, not coverage, adoption or quality. Only the hook timing module was run for this change.
++
++**Start / prompt / doctor** are executed Python source lines including repeats, from fresh processes, for
++Claude `SessionStart`, Claude `UserPromptSubmit` and `doctor --human`, in that order. A single 0 means all three
++were zero. This is a work count including imports, parser setup and dispatch, with no stdlib frames, I/O wait
++or spawned workers. A line registering an option or defining a function can run even while a feature is off.
++A large loop count is a reason to profile, not a latency estimate. Setup and [trace recipe](#repeating-the-work-counts)
++are below. The last column tells who sees which output, including conditional warnings. Silent helpers share
++their caller's output. Nothing in this table counts a potential warning as a message sent on every turn.
++
++## Finding and keeping notes
++
++| Feature | Value | Lines | Tests | Start / prompt / doctor | Audience and visible effect |
++|---|:---:|---:|---:|---:|---|
++| Markdown sync, signatures and source identity · `sync` | H | 1,690 | 259 | 0 / 0 / 266 | All note owners. Sync totals, skipped files and conflicts. |
++| Frontmatter and Markdown parsing | H | 1,049 | 44 | 0 / 0 / 122 | Markdown authors. Bad property and syntax warnings. |
++| Visibility, trust and sensitive folders | H | 970 | 117 | 1,581 / 1,487 / 3,752 | Every reader. Omit withheld content, give counts and repair hints. |
++| Secrets and redaction | H | 2,507 | 306 | 0 / 0 / 1,535 | Anyone saving text. Redactions, refusals and filter health. |
++| Atomic files and error names | H | 363 | 91 | 247 / 216 / 233 | Writers. File and recovery hint on error. |
++| SQLite store, index scope and read bounds | H | 1,380 | 154 | 1,194 / 605 / 1,986 | All local searches. Lock, scope or rebuild guidance. |
++| Ingest records, including batches · `ingest` | S | 57 | 9 | 1 / 1 / 4 | Script users. JSON import or revision error. |
++| Create, read, edit and publish notes · `note-create`, `note-read`, `note-edit` | H | 2,024 | 255 | 106 / 102 / 217 | Authors and agents. Source, digest, conflict or policy feedback. |
++| Tasks, due dates and completion evidence · `task-create`, `task-update` | H | 401 | 75 | 16 / 51 / 81 | Task owners. Due items, missing evidence or revision. |
++| Revision history · `history` | S | 85 | 3 | 2 / 2 / 19 | People reconstructing edits. Ordered snapshots. |
++| Retired, superseded and rejected records | H | 346 | 51 | 52 / 52 / 250 | People correcting a note. Withholding and diagnostic counts. |
++| Turkish morphology, tokens and spelling | H | 668 | 132 | 16,839 / 21,111 / 13,418 | Turkish and voice users. Query variants and corrections. |
++| Strict and explicit context ranking · `context` | H | 1,119 | 226 | 885 / 247 / 735 | All query users. Ranked records, abstention, unmatched terms. |
++| Context packing, lists and citations | H | 592 | 49 | 90 / 523 / 85 | Agents and list readers. Short excerpts, sources, omitted count. |
++| Passage matching and evidence | H | 1,945 | 67 | 179 / 2,888 / 7,381 | Long-note readers. Selected passage with heading and date. |
++| Passage cache and warm-up | H | 518 | 85 | 100 / 8,139 / 96 | Larger vaults. Cache status on explicit sync, silent reuse. |
++| Folder projects and query scope · `project-scope` | H | 1,000 | 79 | 405 / 99 / 786 | Multi-project users. Scope listing, path and isolation warnings. |
++| Workspace registry and provisioning · `workspace` | S | 1,028 | 64 | 0 / 0 / 152 | Workspace owners. Plan, register, archive or resume. |
++| Workspace homepages · `homepage-create` | S | 868 | 93 | 92 / 60 / 174 | Workspace owners. Page attachment, managed block conflicts. |
++
++## Session and receipt lifecycle
++
++| Feature | Value | Lines | Tests | Start / prompt / doctor | Audience and visible effect |
++|---|:---:|---:|---:|---:|---|
++| Claude, Codex and shared hook dispatch | H | 1,488 | 257 | 588 / 566 / 129 | Interactive clients. Opening or prompt envelope, client header, timeout or failure. |
++| Read-only hook job and turn assembly · `hook` | S | 258 | 8 | 6 / 80 / 13 | Custom dispatchers and prompts. JSON context and timeout fields. |
++| Queue, acknowledgements and background drain | H | 504 | 23 | 74 / 74 / 109 | All hooked clients. Pending, failed or stale event counts. |
++| Companion opening, identity, people and budgets | H | 2,345 | 195 | 2,305 / 278 / 3,233 | Returning users. Identity, recall excerpt and clipping notice. |
++| Rule scopes, pins and project diagnosis | H | 673 | 91 | 694 / 38 / 1,143 | Rule authors. Pinned rules, scope match or missing space. |
++| Parallel sessions, handoff and threads | H | 698 | 49 | 75 / 22 / 111 | Concurrent sessions. Own card and open or parked topics. |
++| Hygiene and stale material | S | 1,347 | 148 | 170 / 11 / 666 | Large openings. Missing, oversized or stale companion warnings. |
++| Companion archive · `companion-compact` | S | 1,921 | 195 | 0 / 0 / 3 | Long histories. Archive plan and move counts. |
++| Continuity and deduplication | H | 730 | 73 | 0 / 134 / 52 | Follow-up turns. Prior topic, less repeated context. |
++| Context fill tracking | S | 454 | 29 | 0 / 0 / 57 | Long sessions. Remaining room or handoff cue. |
++| Correction cues | S | 255 | 12 | 57 / 49 / 0 | People correcting the assistant. Candidate correction hint. |
++| Session goals · `goal` | S | 119 | 6 | 5 / 5 / 5 | Goal users. Local goal and history, optional replay. |
++| Checkpoint handoff · `checkpoint` | H | 1,011 | 118 | 0 / 0 / 6 | Agents ending work. Step results, thread updates and failed writes. |
++| Receipt capture and source protection · `receipt` | H | 1,728 | 156 | 184 / 146 / 536 | Anyone finishing work. Idempotent receipt, sources and conflicts. |
++| Receipt views, recovery and coverage · `recover-views` | H | 1,070 | 134 | 57 / 57 / 138 | Daily-note users. Gap counts and conflicting view recovery. |
++| Receipt reminder and shell edit detection | H | 1,168 | 107 | 31 / 56 / 28 | Editing agents. One stop or deferred request per uncovered window. |
++| Receipt preview and explicit forgetting · `receipt-forget-preview`, `receipt-forget` | S | 367 | 27 | 0 / 0 / 14 | Users retracting a record. Read-only footprint, plan, apply and residue. |
++| Write history and session undo · `session-writes`, `session-undo` | H | 1,108 | 98 | 0 / 0 / 110 | People recovering edits. Changed paths, restore plan and result. |
++| Chat trace · `chat-trace` | S | 555 | 39 | 49 / 49 / 18 | Opted-in chats. Up to three save hints per session. |
++| Historical chat backfill | S | 681 | 44 | 0 | Claude history importers. Counts, selected digest and skip/write status. |
++| Claude timing scan †1 | S | 187 | 11 | 0 / 0 / 9 | Slow Claude sessions. Now explicit, one statistics line and at most one action. |
++| Observation ledger · `observation` | S | 498 | 42 | 0 / 0 / 11 | Users reviewing quotes. Candidate, approve or reject JSON. |
++| Learning candidates and review · `learn` | S | 947 | 111 | 151 / 0 / 158 | Users distilling knowledge. Pending items, missing concepts, review hint. |
++| Use counters and feedback · `feedback` | S | 505 | 39 | 205 / 267 / 101 | Users tuning recall. Doctor totals, citations and wrong/stale feedback. |
++| Offline mutation queue · `mutation-queue` | S | 1,064 | 78 | 0 / 0 / 115 | Disconnected writers. Pending, conflict, retry or dismiss. |
++| State retention and cleanup · `state-compact` | H | 834 | 39 | 0 / 0 / 284 | All local users. Preview, retained and removed counts. |
++
++## Review and optional interfaces
++
++| Feature | Value | Lines | Tests | Start / prompt / doctor | Audience and visible effect |
++|---|:---:|---:|---:|---:|---|
++| Recap and period filters · `recap` | H | 1,070 | 51 | 0 / 0 / 129 | Returning users. Recent results, dates and evidence. |
++| Triage · `triage` | S | 1,273 | 114 | 0 / 0 / 55 | Weekly reviewers. Inbox, stale tasks and open threads. |
++| Audit · `audit` | S | 881 | 74 | 0 / 0 / 6 | Curators. Duplicate, age and contradiction suggestions. |
++| Monthly journey †6 · `journey` | N | 927 | 17 | 0 / 0 / 10 | Retrospective writers. Counts and optional private report. |
++| Link lint and resolution · `lint` | S | 870 | 114 | 0 / 0 / 15,732 | Authors. Broken links and orphans, shared with doctor. |
++| Obsidian map generation †9 · `moc` | N | 393 | 7 | 0 / 0 / 22 | Obsidian curators. Managed map-of-content section and write status. |
++| Self-test · `selftest` | S | 288 | 17 | 0 / 0 / 10 | Vault maintainers. Expected source and sentence hits. |
++| Local web view and task board †3 · `web` | S | 2,222 | 93 | 0 / 0 / 1 | Visual users. Browser UI, launch/status and permission messages. |
++| Phone HTTP ingest †5 · `ingest-server` | N | 993 | 68 | 0 / 0 / 17 | Phone shortcut owners. Listener, health and acceptance or refusal. |
++| Devices and Git sync †7 · `devices` | S | 1,165 | 82 | 0 / 0 / 167 | Multi-machine users. Plans, stash warnings and conflict status. |
++| Jev remote policy and disclosure | H | 685 | 61 | 0 / 0 / 54 | Anyone with remote exclusions. Local-only decisions and disclosure. |
++| Jev provider clients and auto-context †4 · `jev`, `jev-audit` | S | 2,404 | 290 | 0 / 0 / 24 | Opted-in model users. Provider, shadow, audit and reranking information. |
++| Laya loopback †4 | N | 369 | 43 | 0 | Local model operators. Health probe and endpoint status. |
++| Jev review, memory and answer †4 · `jev-review`, `jev-memory`, `jev-answer` | N | 490 | 40 | 0 / 0 / 9 | Reviewers. Advisory evidence, quotes and claim verdicts. |
++
++## Capture
++
++| Feature | Value | Lines | Tests | Start / prompt / doctor | Audience and visible effect |
++|---|:---:|---:|---:|---:|---|
++| Yakala cards, fetch and import †2 · `yakala` | S | 4,224 | 555 | 0 / 0 / 1 | Capture users. Card status, reviewed sources and import warnings. |
++| Yakala notice and inbox count | S | 307 | 4 | 0 | Existing inbox owners. Pending card count at opening or recap. |
++| Desktop capture, popup, browser and shortcuts †2 | S | 7,204 | 546 | 0 | Shortcut users. Source selection, previews, permission and listener status. |
++| Hatırla desktop recall †2 | S | 1,143 | 110 | 0 | Clipboard users. Search results, bounded copy and delivery log. |
++| Agent processing and batch tools †2 | S | 4,276 | 445 | 0 | Agent capture users. Consent, job status, note review and batch results. |
++| Music identification †8 | N | 959 | 60 | 0 | People identifying tracks. Permission, sample handling and match status. |
++
++## Clients, installation and repair
++
++| Feature | Value | Lines | Tests | Start / prompt / doctor | Audience and visible effect |
++|---|:---:|---:|---:|---:|---|
++| Global bridge and project context · `bridge` | S | 2,485 | 187 | 162 / 154 / 1,681 | Users working outside a vault. Scope, hook plan, project summary or uninstall. |
++| Kapı · `kapi`, `bagla`, `ayir`, `durum` | S | 1,393 | 104 | 0 / 0 / 1 | Linked project owners. Connect, detach, status and denied-action explanation. |
++| Antigravity | S | 474 | 5 | 26 / 26 / 26 | Antigravity users. Conversation opening and deferred edit notices. |
++| OpenCode | S | 270 | 11 | 0 | OpenCode users. Plugin opening and lifecycle delivery. |
++| Hermes and compatibility layer | S | 849 | 85 | 0 | Hermes users. Local context, delivery and compatibility diagnostics. |
++| OMP | S | 252 | 14 | 0 / 0 / 47 | OMP users. Plugin events and stale global copy warning. |
++| Kiro | S | 85 | 7 | 0 | Kiro users. Hook bridge and trust setup. |
++| Pi | S | 233 | 33 | 0 | Pi users. Extension events, receipts and replay. |
++| DSH | S | 0 | 5 | 0 | Explicit CLI users. Shared context and manual receipt, no separate hook. |
++| OpenBot bridge | S | 331 | 14 | 0 | OpenBot users. Instruction plan, backups and uninstall. |
++| OpenBot snapshot inspector †10 | N | 93 | 2 | 0 / 0 / 1 | Offline snapshot owners. Provider, memory and access advice. |
++| Doctor and health summary · `doctor` | H | 2,126 | 118 | 0 / 0 / 3,034 | Everyone troubleshooting. Attention count, coverage, backup and repair. |
++| Instruction reference checks | S | 228 | 43 | 0 / 0 / 7,777 | Rule and skill authors. Broken links and failed scan warnings. |
++| Reconcile moved hooks · `hook-reconcile` | H | 589 | 37 | 0 / 0 / 22 | Moved vaults. Backups, stale paths and repairs. |
++| Scheduled check · `scheduled-check` | S | 453 | 43 | 0 / 0 / 65 | Scheduler users. Status and opt-in changed-issue notification. |
++| Preferences and profiles · `preferences` | H | 1,016 | 57 | 102 / 107 / 216 | All users. Profile, context, filtering and exclusions. |
++| Parts, ownership and opt-outs · `parts` | H | 450 | 95 | 25 / 0 / 383 | People replacing components. Enabled, held and disabled inventory. |
++| Skill sync and conflict handling · `skill-sync` | S | 577 | 52 | 0 / 0 / 1,081 | Multi-client authors. Copy conflicts, stale mirrors or off. |
++| Skill import plan · `skill-import` | S | 403 | 29 | 0 / 0 / 6 | People adding outside instructions. Findings before copy. |
++| Job guide · `rehber` | S | 176 | 9 | 0 / 0 / 1 | New users. Job list or selected skill steps. |
++| Launchers · `launcher`, `user-launch` | S | 602 | 33 | 0 / 0 / 2 | Shell users. Defaults, path status and uninstall. |
++| Install, managed files and removal · `kaldir` | H | 4,241 | 359 | 0 / 0 / 2,984 | All installs. Plan, ownership, backups and preserved edits. |
++| Legacy migration | H | 312 | 68 | 0 | Upgraders. Legacy files and migration status. |
++| `update`, `rollback`, `recover` | H | 1,876 | 133 | 0 / 0 / 1 | All installs. Changes, interrupted transaction or rollback. |
++| Release discovery | S | 458 | 30 | 91 / 0 / 104 | Users with notifications on. Cached update notice, at most daily per release. |
++| Import protection and lazy patterns | H | 305 | 36 | 658 / 591 / 4,665 | Every installed process. Normally silent. |
++| CLI, entry, state, help and shared dispatch · `init` | H | 2,766 | 151 | 0 / 0 / 2,064 | All users. Init, help, suggestions, version, state path and errors. |
++
++## Outside V3 runtime Python
++
++| Feature | Value | Lines | Tests | Start / prompt / doctor | Audience and visible effect |
++|---|:---:|---:|---:|---:|---|
++| Installed agent instructions | H | 229 | 11 | 0 | Agent users. On-demand operating, diagnosis and update instructions. |
++| Optional source skills | S | 299 | 23 | 0 | Source users. Checklists and external content handling. |
++| Release build and verification | H | 362 | 10 | 0 | Maintainers. Package manifest and validation results. |
++| Evaluation, perf and test tools | S | 3,661 | 149 | 0 | Contributors. Retrieval, answer, usage and latency reports. |
++| Round, example and recovery tools | S | 892 | 49 | 0 | Maintainers. Batch review, example output, restore and notice generation. |
++| Legacy templates and platform utilities | S | 4,805 | 9 | 0 | Source installs. Legacy compile, flush, graph and hook settings. |
++
++## Already optional under extras
++
++| Feature | Value | Lines | Tests | Start / prompt / doctor | Audience and visible effect |
++|---|:---:|---:|---:|---:|---|
++| Geçiştirme denetçisi | S | 216 | 17 | 0 | Claude users. Stop prompt on unresolved failures. |
++| Görsel tasarım | N | 74 | 0 | 0 | Designers. Project visual memory instructions. |
++| Hivemind | N | 3,665 | 129 | 0 | Collaborators. Peer messages and delivery reports. |
++| Kanıt denetçisi | S | 477 | 45 | 0 | Rule authors. Missing evidence warning. |
++| Kapak üretimi | N | 2,538 | 111 | 0 | Thumbnail makers. Variant jobs and review choices. |
++| Kesin sınırlar | S | 637 | 38 | 0 | Teams. Pre-action rule refusal. |
++| Kulak ve göz | N | 2,675 | 107 | 0 | Media users. File review and transcript handoff. |
++| Kullanım paneli | N | 2,842 | 72 | 0 | Operators. Local usage and latency dashboard. |
++| Rüya | S | 23,612 | 98 | 0 | Curators. Periodic reviews, proposals and queue. |
++| Silme kapısı | S | 1,411 | 27 | 0 | Deletion-sensitive users. Confirmation request. |
++| Three.js motoru | N | 1,703 | 27 | 0 | 3D creators. Local scene scaffold and previews. |
++| Uzun çıktı | S | 363 | 18 | 0 | Claude shell users. Shortened output and pointer. |
++| Video motoru | N | 1,098 | 15 | 0 | Video creators. Preflight and production guide. |
++| Web köprü | N | 1,483 | 52 | 0 | Browser AI users. Controlled export and return. |
++
++## Allocation key
++
++<details>
++<summary>Inspect a line or test allocation</summary>
++
++Names expand to `template/.claude/scripts/beyin_v3_NAME.py`. B is the base engine there. C, E and I are
++`scripts/beyin_v3.py`, `scripts/beyin_entry.py` and `scripts/install_v3.py`. A whole file takes whatever
++remains after all explicit ranges, which are inclusive. Single numbers mark a single line. Slash means
++`scripts/NAME.py`, plus means `template/.agents/skills/NAME/SKILL.md` and ! means an extras folder.
++The tilde groups the remaining .py, .sh, .ps1, .md and .json files directly in those two scripts directories
++apart from the generated test timing data. The three installed skill names follow the builder.
++
++Use `ast.walk(ast.parse(path.read_bytes()))` on `tests/v3_*_test.py`. Count each function or async function
++whose name starts with `test_`. Strip the filename wrapper, then match the longest listed prefix ending
++on an underscore boundary or the end of the name. Two OpenBot methods containing `db_inspection` go to its
++snapshot row. Methods containing `goal` in checkpoint, hook, pi and vault_rebind go to session goals.
++
++| Area | Files or line ranges | Test prefixes |
++|---|---|---|
++| Markdown sync, signatures and source identity | `sync source_paths C2641-2648 C4502-4529 E1470-1511 E2863-2879` | `sync line_endings lazy_sync source_fast source_paths source_snapshot markdown_link unrecorded_vault folder_memory` |
++| Frontmatter and Markdown parsing | `sync:147-1195` | `frontmatter long_frontmatter repeated_front_matter parser_properties sync_yaml fence_inline` |
++| Visibility, trust and sensitive folders | `B1-594 B656-752 B3331-3462 C1026-1085 E411-497` | `privacy sensitive agents_private store_sensitive outside_secret` |
++| Secrets and redaction | `secrets secret_health C2258-2397` | `secret secrets corpus_safe` |
++| Atomic files and error names | `files` | `file_writes damaged_file missing_os_link write_field` |
++| SQLite store, index scope and read bounds | `B index C723-742` | `index excluded_dirs root_excluded runtime recall_deadline vault_identity` |
++| Ingest records, including batches | `B2724-2738 C2798-2799 C4705-4744` | `ingest_batch ingest_frontmatter` |
++| Create, read, edit and publish notes | `notes note_metadata sync:2985-3278 C2800-2813 C4756-4777` | `note notes person` |
++| Tasks, due dates and completion evidence | `B753-820 B2739-2757 B2885-2903 sync:1666-1762 sync:2885-2984 sync:3279-3347 C2816-2817 C2926-2927 C4782-4793 C5217-5229` | `task` |
++| Revision history | `B2758-2821 C2928-2932 C5126-5141` | `history` |
++| Retired, superseded and rejected records | `B821-1077 B3463-3474 B3830-3875 E506-536` | `supersedes rejected memory_lifecycle` |
++| Turkish morphology, tokens and spelling | `B1280-1947` | `turkish typo term_dictionary empty_query strict_particle short_subject` |
++| Strict and explicit context ranking | `B1948-2282 B2854-2884 B3034-3253 B3475-3829 C2855-2873 C4883-5035 E2757-2762` | `strict explicit_query query_pairs candidate_counts single_term recency search_dotted search_url non_strict title context cli_context unscoped named_hook` |
++| Context packing, lists and citations | `B3876-4380 B4437-4512 C5252-5262` | `pack_context context_list context_share` |
++| Passage matching and evidence | `passage evidence hook_main:311-386` | `passage dated_evidence` |
++| Passage cache and warm-up | `passage_store E398-410` | `passage_index passage_warm passage_background passage_readonly passage_build` |
++| Folder projects and query scope | `projects B1078-1279 B4381-4402 C2955-2961 C4427-4431 E2763-2806` | `project external_project` |
++| Workspace registry and provisioning | `workspaces C3011-3023 C5193-5208` | `workspace workspaces` |
++| Workspace homepages | `homepages B3317-3330 sync:2426-2466 C2814-2815 C4778-4781 E553-590` | `homepage homepages` |
++| Claude, Codex and shared hook dispatch | `hook hook_main` | `hook synthetic_turn queued_authorship prompt_signature read_only_client` |
++| Read-only hook job and turn assembly | `hook_main:1889-2131 C2663-2667 C3158-3167` | `hook_run` |
++| Queue, acknowledgements and background drain | `hook_done hook_main:1078-1375` | `hook_done background_window context_timeouts` |
++| Companion opening, identity, people and budgets | `companion` | `companion opening_undated brief_lock` |
++| Rule scopes, pins and project diagnosis | `companion:1493-1781 companion:3222-3546 E789-847` | `rules_scoping companion_pin companion_rules companion_identity doctor_project` |
++| Parallel sessions, handoff and threads | `parallel companion:2123-2395` | `parallel threads` |
++| Hygiene and stale material | `hygiene companion:752-1065` | `hygiene companion_hygiene` |
++| Companion archive | `compact C2772-2773 C4432-4438 E1961-1990` | `compact note_compact` |
++| Continuity and deduplication | `continuity dedupe` | `continuity context_dedupe dedupe` |
++| Context fill tracking | `context_fill` | `context_fill` |
++| Correction cues | `corrections` | `correction` |
++| Session goals | `checkpoint:42-119 hook_main:526-552 C2825-2828 C4815-4824` | `goal` |
++| Checkpoint handoff | `checkpoint C2829-2833 C4825-4837 E2028-2058` | `checkpoint` |
++| Receipt capture and source protection | `projections B2822-2853 sync:2242-2409 sync:3348-3548 C2914-2925 C5068-5125` | `receipt projections` |
++| Receipt views, recovery and coverage | `projections:1071-2139 C2649` | `receipt_view receipt_coverage receipt_projection daily` |
++| Receipt reminder and shell edit detection | `shell_edits hook_main:553-1077` | `shell_edit knowledge_distillation hook_coverage` |
++| Receipt preview and explicit forgetting | `receipt_preview receipt_forget C2905-2913 C5058-5067` | `receipt_forget` |
++| Write history and session undo | `writelog C2933-2954 C4576-4654` | `write_log session_undo` |
++| Chat trace | `chat_trace C2778-2792 C4444-4501` | `chat_trace` |
++| Historical chat backfill | `chat_backfill` | `chat_backfill` |
++| Claude timing scan †1 | `chat_backfill:682-821 C2656-2657 C3772-3777 E931-932 E1181-1216 E2155` | `hook_times` |
++| Observation ledger | `observations C2990-3000 C5142-5152` | `observation observations` |
++| Learning candidates and review | `learning C3001-3010 C5153-5192` | `learning distillation` |
++| Use counters and feedback | `usage C2818-2824 C4794-4814 E2019-2027` | `usage_feedback` |
++| Offline mutation queue | `mutation C2834-2845 C4838-4861 E2059-2075` | `mutation` |
++| State retention and cleanup | `retention C2774-2777 C4439-4443 E1991-2018` | `state_retention` |
++| Recap and period filters | `recap C2463-2500 C2671-2683 C4530-4575 E1918-1949` | `recap i1161` |
++| Triage | `triage C2691-2693 C4684-4693 E1728-1733` | `triage inbox` |
++| Audit | `audit C2694-2698 C4694-4704 E1760-1765` | `audit` |
++| Monthly journey †6 | `journey C2684-2690 C4655-4683 C5247-5251 E1950-1952` | `journey` |
++| Link lint and resolution | `lint C3024-3025 C5209-5212 E591-613 E1683-1684` | `lint knowledge_lint` |
++| Obsidian map generation †9 | `lint:830-1208 C3026-3028 C5213-5216 E1685-1691` | `lint_moc` |
++| Self-test | `selftest C2962-2970 C4745-4755 E1734-1759` | `selftest` |
++| Local web view and task board †3 · `web` | `web web_inventory web_ui E3469-3472` | `web` |
++| Phone HTTP ingest †5 | `ingest_server C2501-2576 C2971-2979 C3323-3328` | `ingest_server ingest_slow ingest_token ingest_refusal` |
++| Devices and Git sync †7 | `devices C2846-2854 C4862-4882 E1677-1682` | `devices multi_machine` |
++| Jev remote policy and disclosure | `jev:1-407 C743-818 C1238-1340 E101-199` | `jev_remote jev_presend` |
++| Jev provider clients and auto-context †4 | `jev_client jev_contracts jev C2880-2901 C3686-3721 E1766-1819` | `jev` |
++| Laya loopback †4 | `laya` | `jev_laya` |
++| Jev review, memory and answer †4 | `memory_assessment jev:1001-1317 C2874-2879 C2902-2904 C5036-5057` | `jev_answer jev_evidence` |
++| Yakala cards, fetch and import †2 · `yakala` | `yakala docx E3461-3464` | `yakala adversarial_issue_299` |
++| Yakala notice and inbox count | `yakala_notice` | `yakala_notice` |
++| Desktop capture, popup, browser and shortcuts †2 | `yakala:3603-10806` | `yakala_browser yakala_popup yakala_hotkey yakala_broker yakala_desktop yakala_escape yakala_helper yakala_image yakala_klavye yakala_kur yakala_linux yakala_opera yakala_pano yakala_pipe yakala_preview yakala_smooth yakala_teardown yakala_wgc yakala_windows` |
++| Hatırla desktop recall †2 | `hatirla` | `hatirla` |
++| Agent processing and batch tools †2 | `yakala:10807-14400 yakala:15360-16041` | `yakala_ajan yakala_agent yakala_toplu yakala_codex yakala_consent yakala_enqueue` |
++| Music identification †8 | `yakala:14401-15359` | `yakala_muzik` |
++| Global bridge and project context | `bridge C2980-2982 C2984-2989 C3280-3309 C3312-3322 E2807-2862` | `bridge global_bridge` |
++| Kapı · `kapi`, `bagla`, `ayir`, `durum` | `kapi E3465-3468` | `kapi duvar` |
++| Antigravity | `hook_main:1376-1849` | `hook_antigravity` |
++| OpenCode | `opencode` | `opencode` |
++| Hermes and compatibility layer | `hermes hermes_compat` | `hermes` |
++| OMP | `omp C4370-4397` | `omp` |
++| Kiro | `kiro` | `kiro` |
++| Pi | `pi` | `pi` |
++| DSH | `–` | `dsh` |
++| OpenBot bridge | `openbot` | `openbot` |
++| OpenBot snapshot inspector †10 | `openbot:70-159 C2983 C3310-3311` | `openbot_db` |
++| Doctor and health summary | `C535-626 C1341-1636 C2651-2655 C3724-3771 C3778-4369 E903-930 E933-1180 E1217-1457 E2076-2154 E2156-2652` | `doctor backup tracked_machine` |
++| Instruction reference checks | `references` | `reference references` |
++| Reconcile moved hooks | `C1637-2184 C2668-2670 C3722-3723 E1692-1727` | `hook_reconcile moved_vault` |
++| Scheduled check | `scheduled C2660-2662 C4398-4405 E1638-1651` | `scheduled` |
++| Preferences and profiles | `preferences C2699-2771 C3336-3685 E1820-1917` | `preferences customization settings` |
++| Parts, ownership and opt-outs | `parts exclusions C2658 C3332-3335 E1953-1955` | `parts exclusions component hook_ownership` |
++| Skill sync and conflict handling | `skills C2650 C4406-4419 E1594-1610` | `skills` |
++| Skill import plan | `imports C2793-2797 C4420-4426` | `imports` |
++| Job guide | `rehber C2659` | `rehber` |
++| Launchers · `launcher`, `user-launch` | `launchers user_launcher E3319-3330` | `launchers user_launcher setup_launcher` |
++| Install, managed files and removal · `kaldir` | `I managed E3246-3300` | `install uninstall ilk_kullanim instruction_block other_hooks released_agents` |
++| Legacy migration | `migrate` | `migration legacy` |
++| `update`, `rollback`, `recover` | `update E2653-2756 E3473-3525` | `update transaction vault_rebind vault_staging` |
++| Release discovery | `releases E80-100` | `releases` |
++| Import protection and lazy patterns | `import_guard patterns` | `adjacent_import entry_stdlib hook_bytecode stdlib` |
++| CLI, entry, state, help and shared dispatch | `C E` | `cli entry error_reporting public_entry runtime_pin state_location state_write terminal_output` |
++| Installed agent instructions | `+beyin +beyin-doktor +beyin-guncelle` | `skill_descriptions user_docs` |
++| Optional source skills | `+beyin-kontrol +veri-cek` | `kontrol_skill veri_cek` |
++| Release build and verification | `/build_v3_release /verify_v3_release /verify_v3_jev_package` | `build_release verify_release verify_jev shipped_modules` |
++| Evaluation, perf and test tools | `/evaluate_v3 /evaluate_v3_answers /evaluate_v3_decisions /evaluate_v3_passages /evaluate_v3_search /evaluate_v3_usage /compare_v3_queries /measure_codex_context /perf_v3 /run_v3_tests` | `evaluate eval compare_v3 measure_codex codex_context perf run_v3 search_benchmark answer_exam decision_quality hybrid_eval semantic usage_report speed_equal` |
++| Round, example and recovery tools | `/triage_round /example_workspace_homepages /restore_v3_compact_backup /generate_v3_yakala_notice` | `triage_round example_homepages` |
++| Legacy templates and platform utilities | `~` | `render_codex hook_renderer install_ps1` |
++| Geçiştirme denetçisi | `!gecistirme-denetcisi` | `extras_gecistirme gecistirme` |
++| Görsel tasarım | `!gorsel-tasarim` | `extras_gorsel` |
++| Hivemind | `!hivemind` | `extras_hivemind` |
++| Kanıt denetçisi | `!kanit-denetcisi` | `extras_kanit kanit` |
++| Kapak üretimi | `!kapak-uretimi` | `extras_kapak kapak` |
++| Kesin sınırlar | `!kesin-sinirlar` | `extras_kesin` |
++| Kulak ve göz | `!kulak-goz` | `extras_kulak` |
++| Kullanım paneli | `!kullanim-paneli` | `extras_kullanim extras_panel kullanim_paneli` |
++| Rüya | `!ruya` | `extras_ruya ruya` |
++| Silme kapısı | `!silme-kapisi` | `extras_silme silme` |
++| Three.js motoru | `!threejs-motoru` | `extras_threejs` |
++| Uzun çıktı | `!uzun-cikti` | `extras_uzun` |
++| Video motoru | `!video-motoru` | `extras_video video_preflight` |
++| Web köprü | `!web-kopru` | `extras_web web_kopru` |
++
++</details>
++
++## Repeating the doctor comparison
++
++Run from the repository root in a POSIX shell. Both CLI versions use the same runtime and synthetic
++installation. The fixture represents a vault which has seen a Claude session. The project directory is
++under a temporary home. No user account, Git probe, network or model is needed. The byte count depends
++on the absolute path encoded in the fixture. One warm-up per arm is followed by 11 alternating pairs.
++Times exclude the initial CLI import, Python startup and rendering. The final untimed pass measures actual
++file opens and reads and compares the numbers returned. Change the baseline ref only when rerunning on
++another candidate. The first command needs the indicated commit already present locally.
++
++```sh
++work=$(mktemp -d /tmp/beyin-g46.XXXXXX)
++git show b29a5981a:scripts/beyin_v3.py > "$work/old.py"
++HOME="$work" TMPDIR="$work" python3.11 -I -B - "$work/old.py" <<'PY'
++import os, statistics, sys, time, types
++from pathlib import Path
++from unittest.mock import patch
++
++repo = Path.cwd()
++sys.path.insert(0, str(repo / "tests"))
++from v3_package_helpers import install, isolated_env
++from v3_hook_times_test import HookTimesTest
++
++def cli(source):
++    module = types.ModuleType("cli")
++    module.__file__ = str(repo / "scripts/beyin_v3.py")
++    exec(compile(source, module.__file__, "exec"), vars(module))
++    return module
++
++def compare(t):
++    state = t.root / "state"
++    env = isolated_env(t.root / "home")
++    env["PATH"] = str(t.root / "no-git")
++    os.environ.clear()
++    os.environ.update(env)
++    assert install(t.vault, state, env).returncode == 0
++    done = state / "hook-done"
++    done.mkdir(exist_ok=True)
++    (done / ("a" * 64 + ".json")).write_text('{"harness":"claude","event":"SessionEnd"}', encoding="utf-8")
++    for i in range(32):
++        records = [t.opening(0, 700)]
++        for j in range(50):
++            turn = t.turn(10 + 60*j, 1.25)
++            turn[-1]["message"] = {"role": "assistant", "content": "x"*8192}
++            records.extend(turn)
++        t.write(records, f"session{i}")
++    base = ["--vault", str(t.vault), "--state", str(state), "--json", "doctor"]
++    old = cli(Path(sys.argv[1]).read_bytes())
++    new = cli((repo / "scripts/beyin_v3.py").read_bytes())
++
++    def run(module, *flags):
++        result, code = module.main(base + list(flags), return_result=True)
++        assert code == 0 and result["lifecycle"]["claude"]["events"]
++        return result
++
++    samples = {old: [], new: []}
++    for mod in samples:
++        run(mod)
++    for k in range(11):
++        for mod in ((old, new) if k % 2 else (new, old)):
++            start, cpu = time.perf_counter_ns(), time.process_time_ns()
++            run(mod)
++            samples[mod].append(((time.perf_counter_ns()-start)/1e6, (time.process_time_ns()-cpu)/1e6))
++    opened, sizes = [], []
++    original = Path.open
++
++    def counted(path, *args, **kwargs):
++        handle = original(path, *args, **kwargs)
++        if path.parent == t.folder:
++            opened.append(path)
++            real = handle.read
++            def read(n):
++                data = real(n)
++                sizes.append(len(data))
++                return data
++            handle.read = read
++        return handle
++
++    results = []
++    for mod, flags in [(old, []), (new, []), (new, ["--hook-times"])]:
++        opened.clear()
++        sizes.clear()
++        with patch.object(Path, "open", counted):
++            data = run(mod, *flags)
++        report = data.pop("claude_hook_times", {})
++        results.append((data, report))
++        medians = [round(statistics.median(col), 2) for col in zip(*samples[mod])] if not flags else []
++        print("old" if mod is old else "new", flags, "opens", len(opened), "bytes", sum(sizes),
++              "prompts", report.get("prompt", {}).get("count", 0), "wall and CPU ms", medians)
++        assert len(opened) == (0 if mod is new and not flags else 32)
++    assert results[0][1]["prompt"]["count"] == 1600
++    assert results[0][1] == results[2][1] and not results[1][1]
++    assert results[0][0] == results[1][0]
++
++t = HookTimesTest()
++t.setUp()
++try:
++    compare(t)
++finally:
++    t.doCleanups()
++PY
++```
++
++For the separate process control, use the following in place of the lines from `base =` to the end of
++`compare`. Run once in the original source tree and once in the candidate. Change `range(32)` to `range(0)`
++or `range(4)` to repeat the smaller controls. The original measurements ran the three sizes in increasing
++order on one install per version. We used fresh processes with checked bytecode for the installed files.
++
++```python
++    from v3_package_helpers import run_python, warm_installed_runtime
++    warm_installed_runtime(t.vault)
++    def call(*args):
++        result = run_python(t.vault / "beyin.py", ["doctor", *args], t.vault, env, timeout=10)
++        assert result.returncode == 0
++        return result.stdout
++    modes = [()]
++    if b"--hook-times" in call("--help"):
++        modes.append(("--hook-times",))
++    samples = {mode: [] for mode in modes}
++    for mode in modes:
++        call("--json", *mode)
++    for k in range(9):
++        for mode in modes[::1 if k % 2 == 0 else -1]:
++            start = time.perf_counter()
++            call("--json", *mode)
++            samples[mode].append(1000 * (time.perf_counter() - start))
++    for mode in modes:
++        print(mode, statistics.median(samples[mode]), "ms", len(call("--human", *mode).splitlines()), "lines")
++```
++
++| Files | Prompt measurements if requested | Original median ms | New median ms | New with timings ms |
++|---:|---:|---:|---:|---:|
++| 0 | 0 | 386.0 | 488.3 | 301.6 |
++| 4 | 200 | 374.6 | 661.2 | 362.8 |
++| 32 | 1,600 | 220.6 | 684.8 | 628.6 |
++
++These fresh-process medians include startup and contention on a shared computer. The larger original workload
++appears faster than the empty one. The timings do not establish the direction of the end-to-end change.
++All three fixtures produced 14 human lines before, 13 now and 14 on request. With no samples the old line
++simply said that no measurements were found.
++
++## Repeating the work counts
++
++The same installed fixture supplies the companion files plus one synthetic note. With workers suppressed,
++two hook events remain pending at doctor time. This is a different fixture from the 32-session test.
++The sample produced one JSON envelope per hook (2,910 and 655 bytes) and 14 human doctor lines.
++The opening included the receipt header, companion and source context. The prompt carried one cited
++Limon record. Doctor included pending work, unused clients, Jev off, an environment override, knowledge
++freshness, vault boundary, usage and backup information. Message lengths vary with paths and versions.
++
++Run from this worktree. The first three numbers after each name are participating product files, executed
++product lines and stdout bytes. A script's top-level definitions count. The key above gives the row for each
++filename and source line. Installed `beyin.py` maps to E, `beyin_v3_cli.py` to C and `beyin_v3.py` to B.
++Replace the final loop's summary with `print(counts)` to inspect the line histogram. Count variation can
++come from session identifiers, timestamps, temporary paths and interpreter versions.
++
++```sh
++work=$(mktemp -d /tmp/beyin-g46.XXXXXX)
++HOME="$work" TMPDIR="$work" python3.11 -I -B - <<'PY'
++import json, sys, tempfile
++from pathlib import Path
++sys.path.insert(0, str(Path.cwd() / "tests"))
++from v3_package_helpers import install, isolated_env, run_python, warm_installed_runtime
++
++driver = """
++import collections, json, os, runpy, sys
++from pathlib import Path
++counts = collections.defaultdict(collections.Counter)
++def enter(frame, event, arg):
++    src = frame.f_code.co_filename
++    if event == "call" and os.path.basename(src).startswith("beyin"):
++        bucket = counts[os.path.basename(src)]
++        def line(frame, event, arg):
++            if event == "line":
++                bucket[frame.f_lineno] += 1
++        return line
++sys.argv.pop(0)
++sys.path[0] = str(Path(sys.argv[0]).parent)
++sys.settrace(enter)
++try:
++    runpy.run_path(sys.argv[0], run_name="__main__")
++finally:
++    sys.settrace(None)
++    print(json.dumps(counts), file=sys.stderr)
++"""
++with tempfile.TemporaryDirectory() as tmp:
++    home = Path(tmp).resolve()
++    vault, state = home / "vault", home / "state"
++    vault.mkdir()
++    env = isolated_env(home / "home")
++    env["PATH"] = str(home / "no-git")
++    assert install(vault, state, env).returncode == 0
++    warm_installed_runtime(vault)
++    (vault / "notes").mkdir(exist_ok=True)
++    (vault / "notes/Limon.md").write_text("# Limon feneri\nLimon feneri için sarı kutu seçildi.\n", encoding="utf8")
++    cli = vault / "beyin.py"
++    assert run_python(cli, ["sync"], vault, env).returncode == 0
++    hook = [vault / ".claude/scripts/beyin_v3_hook.py", "--vault", vault, "--state", state, "--harness", "claude"]
++    run = home / "probe.py"
++    run.write_text(driver, encoding="utf8")
++    for event in ("SessionStart", "UserPromptSubmit", "doctor"):
++        job = [cli, "doctor", "--human"] if event == "doctor" else hook
++        payload = dict(hook_event_name=event, cwd=str(vault), session_id="one", source="startup", prompt="Limon feneri")
++        r = run_python(run, job, vault, env, payload, timeout=20)
++        assert r.returncode == 0
++        counts = json.loads(r.stderr)
++        print(event, len(counts), sum(sum(lines.values()) for lines in counts.values()), len(r.stdout))
++        print({name: sum(lines.values()) for name, lines in counts.items()})
++PY
++```
+diff --git a/docs/v3/KOMUTLAR.md b/docs/v3/KOMUTLAR.md
+index c18b46df3..6b6d8f017 100644
+--- a/docs/v3/KOMUTLAR.md
++++ b/docs/v3/KOMUTLAR.md
+@@ -37,6 +37,7 @@ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i k
+ 
+ - **Kasanın klasör adını değiştirdiysen** eski adını geri ver. Yeni ad kalacaksa `python3 beyin.py update --rebind-state` çalıştır ([ayrıntı](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak)).
+ - **Güncelleme yarıda kesildiyse** `python3 beyin.py recover` çalıştır.
++- **Claude Code yavaşladıysa** `python3 beyin.py doctor --hook-times --human` ile yerel oturum kayıtlarından [kanca sürelerine](RUNTIME.md#kanca-süreleri) bakabilirsin.
+ - **Güncelleme "değişmiş" ya da "silinmiş" dosya sayıp durduysa** Beyin'in bir dosyası elle değiştirilmiş ya da silinmiştir. `python3 beyin.py update --restore-changed` değiştirdiğin halin kopyasını saklar, kurulu metni geri koyar.
+ - **Başka bir hata varsa** ajanına "beyin-doktor ile kontrol et" de.
+ 
+diff --git a/docs/v3/RUNTIME.md b/docs/v3/RUNTIME.md
+index 9492e1e27..eced29025 100644
+--- a/docs/v3/RUNTIME.md
++++ b/docs/v3/RUNTIME.md
+@@ -274,7 +274,9 @@ Kanca ve `beyin.py`, Beyin modüllerini her seferinde yeniden derlememek için v
+ 
+ ## Kanca süreleri
+ 
+-`python3 beyin.py doctor --human`, Claude Code bu kasada kullanıldıysa istem ve oturum açılışı kancalarının son yedi gündeki ortanca, en yavaş yüzde 5 (p95) ve en uzun süresini gösterir (JSON'da `claude_hook_times`). Claude Code'un zaten tuttuğu yerel oturum kayıtlarını okur; bir şey yazmaz.
++`doctor` artık Claude Code oturum kayıtlarını kendiliğinden taramaz. Beyin'in kendi kaydettiği süre aşımlarını yine gösterir. Kancalar yavaş geliyorsa kasa klasöründe `python3 beyin.py doctor --hook-times --human` çalıştır. Windows'ta `python3` yerine `py -3` yaz.
++
++Bu seçenek, Claude Code bu kasada kullanıldıysa yerel oturum kayıtlarını okur ve bir şey yazmaz. İstem ve oturum açılışı kancalarının son yedi gündeki ortanca, en yavaş yüzde 5 (p95) ve en uzun süresini gösterir. Bir betikte `claude_hook_times` alanını okuyorsan komutu `python3 beyin.py doctor --hook-times --json` olarak değiştir. Bu seçenek olmadan alan gelmez.
+ 
+ - İstem süresi bir üst sınırdır (`upper_bound: true`): istem ile eklenen bağlam arasındaki farktır. Açılışta istemcinin yazdığı süre kullanılır.
+ - `timeouts` süresi aşılan, `unmeasured` kayıt bırakmayan istemlerin sayısıdır. Alt klasörde açılan oturumlar ve başka araçların kancaları ölçülmez.
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..e6ad446fe 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -2653,6 +2653,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+                                help="Target client for read-only --query project-rule diagnosis")
+     doctor_parser.add_argument("--query", default=None,
+                                help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
++    doctor_parser.add_argument("--hook-times", action="store_true",
++                               help="Read local Claude Code session transcripts to estimate hook times for the last 7 days")
+     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
+     sub.add_parser("rehber", help="Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
+     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
+@@ -3767,7 +3769,7 @@ def main(argv=None, return_result=False, outside_check=True):
+                     result['context_timeouts'] = {'days': TIMEOUT_LOG_DAYS, 'count': len(timeouts), 'last_at': timeouts[-1]}
+             except ImportError:
+                 pass  # an interrupted update can leave an older hook module beside this CLI
+-            if done['lifecycle'].get('claude', {}).get('events'):  # other clients keep no such record (#1534)
++            if args.hook_times and done['lifecycle'].get('claude', {}).get('events'):
+                 try:
+                     from beyin_v3_chat_backfill import hook_times
+                     result['claude_hook_times'] = hook_times(vault, state)
+diff --git a/tests/v3_hook_times_test.py b/tests/v3_hook_times_test.py
+index 18e436d9f..9833e5e8e 100644
+--- a/tests/v3_hook_times_test.py
++++ b/tests/v3_hook_times_test.py
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env python3
+-"""doctor reports how long the Claude Code hooks took, from transcripts already on disk (#1534).
++"""doctor --hook-times measures Claude Code hooks from transcripts already on disk (#1534).
+ 
+ The record shapes were captured from Claude Code 2.1.107 to 2.1.358 with the installed hook: a prompt
+ hook that delivered context leaves `hook_additional_context` without a duration or a command.
+@@ -95,9 +95,30 @@ class HookTimesTest(unittest.TestCase):
+     def human(self, found, **more):
+         return entry_module().human_result(dict(more, claude_hook_times=found), 'doctor', '3.0.0')
+ 
+-    def test_installed_doctor_reports_the_times_and_writes_nothing(self):
++    def test_default_doctor_skips_transcript_discovery_even_after_claude_use(self):
++        import beyin_v3_chat_backfill as backfill
++        spec = importlib.util.spec_from_file_location('hook_times_cli', ROOT / 'scripts/beyin_v3.py')
++        cli = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(cli)
++        state = self.root / 'state'
++        done = state / 'hook-done'
++        done.mkdir(parents=True)
++        (done / ('a' * 64 + '.json')).write_text('{"harness":"claude","event":"SessionEnd"}', encoding='utf-8')
++        args = ['--vault', str(self.vault), '--state', str(state), 'doctor']
++        env = isolated_env(self.root / 'home')
++        env['PATH'] = str(self.root / 'no-git')
++        with patch.dict(os.environ, env, clear=True), patch.object(backfill, 'project_dirs', return_value=[]) as scan:
++            result, code = cli.main(args, return_result=True)
++            self.assertEqual(code, 0)
++            self.assertTrue(result['lifecycle']['claude']['events'])
++            scan.assert_not_called()
++            cli.main([*args, '--hook-times'], return_result=True)
++            scan.assert_called_once()
++
++    def test_installed_doctor_only_reports_times_on_request_and_writes_nothing(self):
+         state, env = self.root / 'state', isolated_env(self.root / 'home')
+         env.pop('CLAUDE_CONFIG_DIR', None)
++        env['PATH'] = str(self.root / 'no-git')
+         self.assertEqual(install(self.vault, state, env).returncode, 0)
+ 
+         def doctor(*args):
+@@ -109,6 +130,7 @@ class HookTimesTest(unittest.TestCase):
+                     *[line for number in range(18) for line in self.turn(60 + number * 20, 1.25)]])
+         projects = snapshot(self.projects)
+         self.assertNotIn('claude_hook_times', json.loads(doctor('--json')))  # Claude Code was never used here
++        self.assertNotIn('claude_hook_times', json.loads(doctor('--hook-times', '--json')))
+         self.assertNotIn('Kanca süreleri', doctor('--human'))
+         hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
+         base = ['--vault', self.vault, '--state', state, '--harness', 'claude']
+@@ -116,15 +138,20 @@ class HookTimesTest(unittest.TestCase):
+                                     'cwd': str(self.vault)}), (['--drain-queue'], None)):
+             self.assertEqual(run_python(hook, [*base, *args], self.vault, env, payload).returncode, 0)
+ 
+-        report = json.loads(doctor('--json'))
++        (state / 'context-timeouts.json').write_text(json.dumps({'at': [self.now - 30]}), encoding='utf-8')
++        before = snapshot(state)
++        basic = json.loads(doctor('--json'))
++        self.assertNotIn('claude_hook_times', basic.keys())
++        self.assertEqual(basic['context_timeouts']['count'], 1)
++        self.assertNotIn('Kanca süreleri', doctor('--human'))
++        report = json.loads(doctor('--hook-times', '--json'))
+         found = report['claude_hook_times']
+         self.assertEqual(found['status'], 'ok')
+         self.assertEqual({key: found['prompt'][key] for key in FIGURES},
+                          {'count': 20, 'median_ms': 1250, 'p95_ms': 4500, 'max_ms': 4500, 'upper_bound': True})
+         self.assertEqual(found['session_start'], {'count': 1, 'median_ms': 700, 'p95_ms': 700, 'max_ms': 700,
+                                                   'upper_bound': False})
+-        before = snapshot(state)
+-        human = doctor('--human')
++        human = doctor('--hook-times', '--human')
+         self.assertEqual(snapshot(state), before)
+         self.assertEqual(snapshot(self.projects), projects)
+         self.assertIn('Kanca süreleri (bilgi, Claude Code, son 7 gün)', human)

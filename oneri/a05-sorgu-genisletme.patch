@@ -1,0 +1,838 @@
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..3d96b6c7e
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,82 @@
++# Verdict
++
++Turkish speakers who label links in their own words can now retrieve a short note even when it shares no search terms with the question.
++On two synthetic bilingual vaults, correct first answers rose from 4/40 to 22/40 and correct abstentions from 18/30 to 30/30, with all 26 exact titles still first.
++Merge the narrow fallback now, allowing for a one-time passage cache rebuild and no proven latency gain.
++
++## Measurement
++
++Four independent writers worked in pairs from topic briefs. Each question writer saw neither the notes nor their labels.
++Work has 12 topics, 6 distractors and a directory, home has 8 everyday topics and a directory.
++Every note has an English body and one incoming Turkish label. Work questions are half English, home questions all Turkish.
++The controls include translation, illustration and programming requests sharing vocabulary with the notes.
++These are favorable conditions for a link-based method. The two sets were used during development.
++The first home run scored 10/16. Supporting singular Turkish past tense recovered two more.
++A success requires the answer sentence in the first returned source. A directory, even with the right link, earns nothing.
++
++| Strict Codex context | Work before → after | Home before → after |
++|---|---:|---:|
++| First answer | 4 → 10 / 24 | 0 → 12 / 16 |
++| Of those with no shared query stem in the target title or body | 0 → 6 / 15 | 0 → 12 / 16 |
++| Correctly empty | 16 → 18 / 18 | 2 → 12 / 12 |
++| Exact title first | 18 → 18 / 18 | 8 → 8 / 8 |
++| Returned records across all questions | 53 → 31 | 39 → 20 |
++| Cold sync plus passage build, ms | 20.77 → 19.70 | 26.53 → 24.80 |
++| Warm 60 or 36 prompt batch, ms | 97.04 → 83.07 | 87.02 → 83.95 |
++| Warm Markdown reads | 53 → 37 | 39 → 32 |
++| Warm Markdown bytes | 35,489 → 11,024 | 16,180 → 7,719 |
++| Cached spans and postings, bytes | 9,706 → 10,067 | 3,357 → 3,484 |
++
++Python 3.11.14, alternating versions, nine-run wall medians. Fresh states for cold runs, settled signatures for warm.
++The benchmark zeroes the race window on immutable fixtures. Counts come from a separate untimed pass.
++Cold SQL statements stayed at 831 and 423, Markdown reads at 57 and 27. Warm SQL stayed at 541 and 313.
++SQLite files stayed at 45,056 and 24,576 bytes. The extra 488 bytes of payload fit in existing pages.
++With 128 extra unrelated notes per vault, quality and read counts held. Warm batches took 280.66 → 294.61 ms
++and 135.56 → 139.51 ms. The clock was noisy. Resolving a successful label scans the in-memory filenames once.
++
++Run from this worktree against the release candidate. Add `--detail` for each result.
++
++```sh
++d=$(mktemp -d /tmp/beyin-labels.XXXXXXXX)
++git show b29a5981a:template/.claude/scripts/beyin_v3_passage.py > "$d/before.py"
++TMPDIR="$d" python3.11 -I -B bench/link_recall.py --before "$d/before.py"
++TMPDIR="$d" python3.11 -I -B bench/link_recall.py --before "$d/before.py" --extra 128
++TMPDIR="$d" python3.11 -I -B tests/v3_passage_labels_test.py
++```
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_passage.py` indexes each standalone wikilink label as one span
++  during `sync --passages` or the usual lazy build. Existing postings and offsets bind it to its target.
++  Adjacent labels cannot supply one term each. Prose paragraphs stay intact. Plain sync is unchanged.
++- Direct answers, named requests and project matches win. Only a unique admitted label sharing two
++  topical terms can expand. Extra topic words require a recall cue. No new files, settings or prompts.
++- Review the source and target checks. Both pass the strict pool and final byte verification.
++  Hidden namesakes block bare-name resolution. Only the destination supplies text, evidence and citations.
++  The private audience does not expand. No receipt mining or change to explicit search.
++- Cache version 5 rebuilds old passages once. List segmentation can change block frequencies.
++  Generic past-tense endings can misclassify intent. A stale descriptive label can point to a valid but irrelevant note.
++- `docs/v3/RUNTIME.md` gives a Turkish example. `bench/link_recall.py` contains both fixtures.
++  All 13 new tests in `tests/v3_passage_labels_test.py` failed on the original module and passed here.
++
++## Next steps by value
++
++1. **M, more coverage in existing vaults.** Measure labelled Markdown links and section links on a fresh blind set.
++   Use the existing lint parser to resolve relative paths and require a unique heading before returning its section.
++2. **S, less upgrade waiting.** Measure the rebuild cost on a large synthetic cache, then prototype invalidating
++   only documents containing labelled links. Compare their results byte for byte with a fresh full build.
++3. **M, better precision estimates.** Collect a third independently written synthetic set with ambiguous labels,
++   generic commands in past tense and sparse links. Freeze it before changing the intent rule.
++
++## Tried and rejected
++
++- Pooling link text let two unrelated links answer one question. Ranking individual rows as ordinary prose
++  put a directory ahead of a real inventory answer. Only the fallback now follows a label.
++- An unrestricted Turkish past-tense ending read the noun “kaydı” as a verb in a microphone question.
++  Requiring the ending at the end of the request fixed it.
++- Keeping destination words in each row used more space without improving first answers.
++
++## Not checked
++
++No personal vault, network, full suite, Windows or Linux run, end-to-end client startup, remote advisor or LLM answer grading.
++No claims for vaults without labelled links, long targets, inline links, or a general Turkish-English dictionary.
+diff --git a/bench/link_recall.py b/bench/link_recall.py
+new file mode 100644
+index 000000000..501a8df5b
+--- /dev/null
++++ b/bench/link_recall.py
+@@ -0,0 +1,253 @@
++"""Blind paraphrases, no-context questions and exact lookups on two synthetic bilingual vaults.
++
++For each vault, the question writer and note writer received the same topics independently.
++Compare the changed module with --before /path/to/original/beyin_v3_passage.py.
++"""
++import argparse
++from collections import Counter
++from contextlib import closing
++import importlib.util
++from pathlib import Path
++import sqlite3
++from statistics import median
++import sys
++import tempfile
++from time import perf_counter
++from unittest.mock import patch
++
++NOTES = (
++    ("Account recovery tokens", "A recovery URL expires 20 minutes after issue. Requesting another immediately invalidates the previous one.", "Şifre sıfırlama bağlantısının geçerlilik süresi"),
++    ("Card charge retries", "After a decline, the billing worker tries again at 6, 24 and 72 hours. It then suspends collection.", "Başarısız ödeme sonrası tekrar deneme takvimi"),
++    ("Delivery subsidy", "We cover standard delivery on baskets worth at least 750 TRY after discounts. Express delivery is always billed separately.", "Ücretsiz kargo alt sınırı"),
++    ("Postgres snapshot lifecycle", "Keep nightly snapshots for 21 days and the first snapshot of each month for one year.", "Veritabanı yedeklerini saklama süresi"),
++    ("Help desk pager handoff", "The primary responder changes every Monday at 09:00 Istanbul time. The outgoing responder covers the next shift as backup.", "Destek ekibi nöbet düzeni"),
++    ("Checkout idempotency", "The order service reserves the basket UUID for 24 hours. Repeated submissions return the original confirmation.", "Mükerrer siparişleri önleme"),
++    ("Media ingestion limit", "Reject individual photos over 8 MiB before resizing. The limit applies to the original file.", "Görsel yükleme boyutu sınırı"),
++    ("Billing document sequence", "Use the branch code followed by the four-digit year and a six-digit counter, as in IST-2026-000042. Restart the counter each January.", "Fatura numaralandırma biçimi"),
++    ("New hire setup", "The hiring manager owns the first-week checklist. People Operations supplies the template and reviews it quarterly.", "İşe giriş kontrol listesinin sorumlusu"),
++    ("Locale publication gate", "The regional editor must sign off on translated strings before promotion to production. A green build alone cannot publish a locale.", "Çevirileri yayına alma onayı"),
++    ("Call archive expiry", "The conferencing service purges video files 45 days after each meeting. Written minutes stay in the project folder.", "Toplantı kayıtlarının silinme süresi"),
++    ("Inventory alert floor", "Notify the warehouse lead when available units of a SKU fall below 12. Exclude reserved units from the count.", "Depoda düşük stok uyarısı"),
++    ("Session inactivity timeout", "Sign users out after 30 minutes of inactivity. Background refreshes do not extend the session.", "Oturum zaman aşımı"),
++    ("Refund settlement window", "Allow five business days for a card refund to reach the buyer after approval.", "Kart iadesinin hesaba geçmesi"),
++    ("Parcel dispatch cutoff", "Orders confirmed before 14:00 leave the warehouse the same business day.", "Aynı gün kargoya teslim saati"),
++    ("Snapshot restore drill", "Every second Friday, restore the latest snapshot into an isolated database and compare row counts.", "Yedekten geri yükleme provası"),
++    ("Thumbnail generation", "Create a 320-pixel WebP preview for each product photo. Preserve the original aspect ratio.", "Ürün görseli önizlemesi"),
++    ("Vendor invoice review", "Purchasing checks supplier invoices against the delivery receipt before Finance authorizes payment.", "Tedarikçi faturası onay süreci"),
++)
++QUESTIONS = (
++    "Şifremi unuttum e-postasındaki bağlantı bizde kaç dakika geçerli?",
++    "How long did we give users to pick a new password before the link expires?",
++    "Karttan para çekilemezse tekrar ne zaman deniyorduk?",
++    "What retry intervals did we settle on for declined payments?",
++    "Sepet kaç liraya ulaşınca kargoyu biz karşılıyorduk?",
++    "What’s our minimum spend for free delivery?",
++    "Veritabanının kaç günlük yedeğini tutmaya karar vermiştik?",
++    "How far back can we restore the database under our retention policy?",
++    "Destek ekibinde nöbeti hangi sırayla devrediyorduk?",
++    "How did we decide to rotate after-hours support coverage?",
++    "Müşteri iki kez satın al’a basınca ikinci siparişi nasıl engelliyorduk?",
++    "What did we choose to stop checkout retries from creating duplicate orders?",
++    "Bir fotoğraf en fazla kaç MB olursa yüklemeye izin veriyoruz?",
++    "Where did we set the file size limit for image uploads?",
++    "Fatura numarasını hangi kalıpta yazıyorduk?",
++    "What prefix and sequence did we agree on for invoice IDs?",
++    "Yeni başlayanların işe giriş listesinden kim sorumluydu?",
++    "Who did we put in charge of the new hire checklist?",
++    "Çeviriler yayına çıkmadan önce son onayı kimden alıyorduk?",
++    "Who signs off on localized copy before we ship?",
++    "Toplantı kayıtlarını kaç gün sonra siliyorduk?",
++    "When are we supposed to purge saved call videos?",
++    "Depoda kaç adet kalınca uyarı gönderecektik?",
++    "What inventory level did we choose for the low-stock alert?",
++)
++UNRELATED = (
++    "“Şifremi unuttum” butonu için üç kısa alternatif yazar mısın?",
++    "How do I underline a password reset link in HTML?",
++    "“Karttan para çekilemedi” mesajını daha nazik söyler misin?",
++    "What’s the difference between a declined payment and a chargeback?",
++    "“Ücretsiz kargo” İngilizcede nasıl söylenir?",
++    "Can you draw a delivery truck icon in SVG?",
++    "PostgreSQL’de boş bir veritabanı nasıl oluşturulur?",
++    "What’s the difference between a full backup and an incremental one?",
++    "Nöbet kelimesinin İngilizcede hangi anlamları var?",
++    "How do I remove duplicate rows in a spreadsheet?",
++    "Python’da bir fotoğrafı nasıl 90 derece döndürürüm?",
++    "Can you convert 8 MB to bytes using decimal units?",
++    "“Fatura numarası” ifadesini Almancaya çevirir misin?",
++    "How do I add a checkbox to a Markdown checklist?",
++    "Toplantı kaydı alırken mikrofondaki yankıyı nasıl azaltırım?",
++    "What’s the plural of warehouse?",
++    "Mercimek çorbasına ne kadar kimyon koyayım?",
++    "Why does the moon look bigger near the horizon?",
++)
++
++
++HOME = (
++    ("Swim Class Makeups", "I have seven days after a missed swimming lesson to book a makeup class.", "Yüzme dersinde telafi süresi"),
++    ("Summer Garden Care", "In summer, I water the garden every other evening.", "Yazın bahçe sulama düzeni"),
++    ("Apartment Dues", "I transfer the apartment dues on the fifth of every month.", "Apartman aidatını gönderdiğim gün"),
++    ("Bike Tire Pressure", "I inflate both tires on my bike to 45 psi.", "Bisiklet lastiklerinin hava basıncı"),
++    ("Travel Insurance", "I bought my travel insurance from Amber Kite Insurance.", "Seyahat sigortası yaptırdığım şirket"),
++    ("Family Lentil Soup", "Our family recipe calls for half a teaspoon of ground cumin per pot of lentil soup.", "Bizim mercimek çorbasının kimyon ölçüsü"),
++    ("Cloud Photo Archive", "I keep my photo archive in Google Drive under Family > Old Photos.", "Buluttaki fotoğraf arşivinin yeri"),
++    ("School Bus Pickup", "We board the school bus at the bus stop across from the neighborhood bakery.", "Okul servisine bindiğimiz durak"),
++)
++HOME_QUESTIONS = (
++    "Yüzmede kaçırdığım dersi en geç ne zamana kadar telafi edecektim?",
++    "Havuzdaki telafi hakkım ne zaman doluyordu?",
++    "Yazın bahçeyi kaç günde bir sulamaya karar vermiştik?",
++    "Sıcak aylarda bahçeye ne sıklıkla su verecektik?",
++    "Apartman aidatını her ayın kaçında havaleyle gönderecektim?",
++    "Aidat için bankadan para gönderme gününü ayın kaçı olarak belirlemiştik?",
++    "Bisikletimin lastiklerini hangi basınca kadar şişirmeye karar vermiştik?",
++    "Bisikletin tekerlerine kaç hava basıyorduk?",
++    "Seyahat sigortasını hangi şirketten yaptırmaya karar vermiştik?",
++    "Gezi için hangi sigorta firmasında karar kılmıştık?",
++    "Bizim aile tarifinde mercimek çorbasına ne kadar kimyon koyuyorduk?",
++    "Evde yaptığımız mercimek çorbasının kimyon ölçüsü neydi?",
++    "Fotoğraf arşivini bulutta nereye taşımaya karar vermiştik?",
++    "Eski fotoğrafları bulutta nerede saklayacaktık?",
++    "Okul servisine nereden binecektik?",
++    "Sabahları okul servisini beklemek için hangi noktayı seçmiştik?",
++)
++HOME_UNRELATED = (
++    "Yüzme kursuna telafi dersi talep eden kısa bir mesaj yazar mısın?",
++    "Yüzme dersinden önce hangi ısınma hareketleri yapılabilir?",
++    "Yazın bahçeyi öğle saatlerinde sulamak neden önerilmez?",
++    "Damla sulama sistemi nasıl çalışır?",
++    "Apartman aidatı havalesinin açıklama kısmına yazılabilecek örnek bir metin verir misin?",
++    "Havale ile EFT arasındaki fark nedir?",
++    "Bisiklet lastiğinde 45 PSI kaç bara denk gelir?",
++    "Bisiklet lastiğinin havası neden kendiliğinden azalır?",
++    "Seyahat sigortasında muafiyet ne anlama geliyor?",
++    "Mercimek çorbasına kimyonu pişirirken mi yoksa servis ederken mi eklemek daha iyi olur?",
++    "Buluttaki fotoğrafları silmeden telefonda nasıl yer açılır?",
++    "Okul servisine binerken çocukların uyması gereken güvenlik kurallarını sıralar mısın?",
++)
++
++
++def seed(vault, notes):
++    vault.mkdir()
++    links = []
++    for title, body, label in notes:
++        (vault / (title + '.md')).write_text(f'# {title}\n\n{body}\n', encoding='utf-8')
++        links.append(f'- [[{title}|{label}]]')
++    (vault / 'Rehber.md').write_text('# Rehber\n\n' + '\n'.join(links) + '\n', encoding='utf-8')
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--before', type=Path, help='original beyin_v3_passage.py for alternating comparisons')
++    parser.add_argument('--detail', action='store_true')
++    parser.add_argument('--extra', type=int, default=0, help='add unrelated notes to each vault')
++    args = parser.parse_args()
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++    import beyin_v3_passage as passage
++    import beyin_v3_sync as sync
++
++    versions = {}
++    if args.before:
++        spec = importlib.util.spec_from_file_location('before', args.before)
++        versions['before'] = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(versions['before'])
++    versions['after'] = passage
++    # The fixtures are immutable. Settle signatures on the second scan regardless
++    # of when the runtime's two-second race window would otherwise end.
++    with patch.object(sync, 'RACY_WINDOW_NS', 0), patch.dict(sys.modules):
++        for name, notes, questions, unrelated in [('work', NOTES, QUESTIONS, UNRELATED),
++                                                  ('home', HOME, HOME_QUESTIONS, HOME_UNRELATED)]:
++            cases = [('paraphrase', q, notes[i // 2][0]) for i, q in enumerate(questions)]
++            cases += [('unrelated', q, None) for q in unrelated]
++            cases += [('title', title, title) for title, _, _ in notes]
++            with tempfile.TemporaryDirectory(prefix='link-recall-') as tmp:
++                vault = Path(tmp) / 'vault'
++                seed(vault, notes)
++                for i in range(args.extra):
++                    (vault / f'Plot {i}.md').write_text(f'# Plot {i}\n\nCedar row {i} gets mulch annually.', encoding='utf-8')
++                print(name, len(notes) + 1 + args.extra, 'notes')
++                evaluate(sync, versions, vault, notes, cases, args.detail)
++
++
++def evaluate(sync, versions, vault, notes, cases, detail):
++    def cold(passage):
++        engine = sync.SyncEngine(vault, Path(tempfile.mkdtemp(dir=vault.parent)))
++        engine.sync()
++        if passage.warm(engine.store)['status'] != 'complete':
++            raise RuntimeError('passage cache pending')
++        return engine
++
++    def run(store):
++        return [store.context_for('codex', q, strict=True)['records'] for _, q, _ in cases]
++
++    stores, times = {}, {}
++    for key, module in versions.items():
++        sys.modules['beyin_v3_passage'] = module
++        engine = cold(module)
++        engine.sync()
++        stores[key] = engine.store
++        run(engine.store)
++        times[key] = [], []
++    for turn in range(9):
++        for key in (reversed(versions) if turn % 2 else versions):
++            module = sys.modules['beyin_v3_passage'] = versions[key]
++            start = perf_counter()
++            cold(module)
++            middle = perf_counter()
++            run(stores[key])
++            times[key][0].append(1000 * (middle - start))
++            times[key][1].append(1000 * (perf_counter() - middle))
++
++    for key, store in stores.items():
++        module = sys.modules['beyin_v3_passage'] = versions[key]
++        print(key, 'median ms (9 runs) cold sync + passages, warm batch', *[round(median(t), 3) for t in times[key]])
++        counts = Counter()
++        connect, read = sqlite3.connect, Path.read_bytes
++
++        def trace(*args, **kwargs):
++            db = connect(*args, **kwargs)
++            db.set_trace_callback(lambda _: counts.update(['statements']))
++            return db
++
++        def counted(path):
++            data = read(path)
++            if path.suffix == '.md':
++                counts['reads'] += 1
++                counts['bytes'] += len(data)
++            return data
++
++        with patch.object(sqlite3, 'connect', trace), patch.object(Path, 'read_bytes', counted):
++            cold(module)
++            print('cold sync + passages', dict(counts))
++            counts.clear()
++            results = run(store)
++            print('warm batch', dict(counts))
++        path = store.state_dir / 'passages.sqlite3'
++        with closing(sqlite3.connect(path)) as db:
++            size, = db.execute('SELECT sum(length(spans)) + (SELECT sum(length(data)) FROM postings) FROM docs').fetchone()
++        print('passages.sqlite3 bytes', path.stat().st_size, 'spans and postings', size)
++        score(module, notes, cases, results, detail)
++
++
++def score(passage, notes, cases, results, detail):
++    bodies = {title: body for title, body, _ in notes}
++    scores = Counter()
++    for (kind, query, wanted), records in zip(cases, results):
++        got = [Path(r['source']).stem for r in records]
++        if detail:
++            print(kind, query, '=>', got)
++        correct = (got[0] if got else None) == wanted
++        scores[kind] += 1
++        scores[kind + '_correct'] += correct
++        scores[kind + '_records'] += len(got)
++        if kind == 'paraphrase':
++            scores['answer_in_first'] += correct and bodies[wanted] in records[0]['text']
++            terms, _ = passage._query_terms(query, passage.STOPWORDS)
++            if not terms & passage._passage_tokens(wanted + ' ' + bodies[wanted]):
++                scores['no_shared_stem'] += 1
++                scores['no_shared_correct'] += correct
++    print(dict(scores))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/docs/v3/RUNTIME.md b/docs/v3/RUNTIME.md
+index 9492e1e27..353b3314a 100644
+--- a/docs/v3/RUNTIME.md
++++ b/docs/v3/RUNTIME.md
+@@ -240,6 +240,10 @@ python3 beyin.py sync --passages
+ 
+ Düz `sync` önbelleğe dokunmaz. Kancaların yerine başka araç kullanıyorsan bu komutu düzenli çalıştır ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve-indeksi-güncel-tutmak)).
+ 
++**Bağlantıdaki adla hatırlama.** Örneğin bir dizin notunda tek başına `- [[Trial|Deneme hesabı süresi]]` yazıyorsa “Deneme hesabı kaç gündü?” sorusu `Trial.md` içindeki İngilizce yanıtı getirebilir. Otomatik arama doğrudan yanıt bulamadığında, aynı bağlantı adında en az iki konu kelimesi eşleşirse bu yolu dener. Birden çok bağlantı eşleşirse veya aynı adı taşıyan iki dosya varsa seçim yapmaz. Klasörü de yazarak hedefi belirtebilirsin (`[[notes/Trial|Deneme hesabı süresi]]`).
++
++Yalnızca ayrı bir paragraftaki bağlantı listeleri ve metni en fazla 1.100 karakter olan hedef notlar bu yolla kullanılır. İki not da aynı aramada okunabilir olmalıdır. Bağlantı okuma izni vermez. Metin içindeki bağlantılar ve elle yapılan `context` araması bu özelliği kullanmaz.
++
+ **Süre.** İstem kancasının başlangıçtan itibaren 3,8 saniyesi vardır. Yetişmezse o turda not getirmez ve bunu [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek); kısmi sonuç verilmez. `hook-error.json` son hatayı tutar (`ContextDeadlineExceeded`), başarılı bir işçi onu silebilir. Son yedi günün aşımları `context-timeouts.json` içinde kalır ve doctor'da `context_timeouts` olarak görünür. İstem metni saklanmaz. Bağımsız `hook run prompt-context` bir şey yazmaz, süre dolarsa `timed_out` döndürür. Elle aramada bu sınır yoktur.
+ 
+ **Arka planda ısıtma.** Yalnız `context_mode: turn` iken eşitleme işçisi, önbellek yoksa, başka sürümün biçimindeyse, son ısıtmadan sonra bir istem süreyi aştıysa veya bir gün geçtiyse onu tamamlar. En çok 100 notluk yeni kasada bunu ilk istem yapar.
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..5baf6fa6e 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -111,8 +111,8 @@ CONFIG_NAME = "retrieval.json"
+ # The JSON cache of 3.34.0 and earlier. The index is built from the notes: this file is only deleted.
+ CACHE_NAME = "passages.json"
+ # 2: each passage also stores its head-only tokens; 3: a ```code``` line opens no fence; 4: a comment holds
+-# no heading and a fence may stand in a list item or a callout
+-CACHE_VERSION = 4
++# no heading and a fence may stand in a list item or a callout; 5: one passage per labelled link row
++CACHE_VERSION = 5
+ MAX_EXCLUDES = 64
+ # Tokenising budget per call for records the cache does not know yet, counted from when
+ # those records are known. At least one record is always processed, so progress is guaranteed on any machine.
+@@ -709,23 +709,35 @@ def visible_lines(lines):
+         yield "".join(parts) + line[kept:]
+ 
+ 
+-def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
++# A standalone entry. Store only the visible name in the passage postings.
++_LINK_ROW = re.compile(r" {0,3}(?:[-*+][\t ]+)?\[\[([^\[\]|#^\r\n]{1,256})\|([^\[\]|\r\n]{1,160})\]\][ \t]*")
++
++
++def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP, *, link_labels=False):
+     """Heading-aware Markdown blocks as (heading path, start, end) spans of `text`.
+ 
+     Spans index the text itself, so a delivered excerpt is a verbatim slice. Blank lines
+     separate paragraphs; ATX headings outside fenced code and comments start a section and travel as a
+     path of the two nearest headings. "#tag" lines and "# comments" inside code fences are
+-    not headings. CRLF text keeps its offsets.
++    not headings. CRLF text keeps its offsets. At index time only, a paragraph
++    made entirely of labelled links gives one span per visible label.
+     """
+     units = []
+     heads = []
+     start = last = None
++    links = None
+     offset = 0
+ 
+     def close():
+         nonlocal start, last
+         if start is not None and last is not None and text[start:last].strip():
+-            units.append((" > ".join(title for _, title in heads[-2:]), start, last))
++            head = " > ".join(title for _, title in heads[-2:])
++            # A table of contents must not pool evidence across destinations.
++            # Keep a link with its explanation if the paragraph has any prose.
++            if links:
++                units.extend((head, low, high) for low, high in links)
++            else:
++                units.append((head, start, last))
+         start = last = None
+ 
+     lines = text.splitlines(keepends=True)
+@@ -736,6 +748,7 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
+     for line, bare, shown in zip(lines, bares, visible_lines(bares)):
+         line_start, offset = offset, offset + len(line)
+         if shown is None:
++            links = None
+             start = line_start if start is None else start
+             last = line_start + len(bare)
+             continue
+@@ -750,8 +763,16 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
+         if not bare.strip():
+             close()
+             continue
+-        start = line_start if start is None else start
++        if start is None:
++            start = line_start
++            links = [] if link_labels and "[[" in shown else None
+         last = line_start + len(bare)
++        if links is not None:
++            entry = _LINK_ROW.fullmatch(shown)
++            if entry and shown == bare and entry[2].strip() == entry[2]:
++                links.append((line_start + entry.start(2), line_start + entry.end(2)))
++            else:
++                links = None
+     close()
+     spans = []
+     for head, begin, end in units:
+@@ -823,7 +844,7 @@ def _passages(record):
+     """
+     meta = _meta(record)
+     text = record["text"][:PASSAGE_TEXT_CHARS]
+-    spans = split_blocks(text)
++    spans = split_blocks(text, link_labels=True)
+     # Too many passages: merge short neighbours with a limit that starts at one block's size and
+     # doubles. Merging is by length, so a long paragraph stays its own passage.
+     limit = BLOCK_TARGET + BLOCK_OVERLAP
+@@ -1182,9 +1203,25 @@ def _weight(shared, frequency, total, size):
+     return weight / idf_max / math.log(10 + size)
+ 
+ 
++def _label_span(passage):
++    record, _, start, end, _ = passage
++    text = record["text"]
++    return start > 0 and text[start - 1] == "|" and text.startswith("]]", end)
++
++
++def _source_block(passage):
++    """If the directory itself was requested, show the original paragraph with its links."""
++    if passage and _label_span(passage):
++        record, _, start, _, tokens = passage
++        for head, low, high in split_blocks(record["text"][:PASSAGE_TEXT_CHARS]):
++            if low <= start < high:
++                return record, head, low, high, tokens
++    return passage
++
++
+ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
+            rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset(),
+-           link_terms=frozenset(), passage_filter=None, cases=None):
++           link_terms=frozenset(), passage_filter=None, cases=None, labels=None):
+     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
+ 
+     ignored: stems a query root may not become (the caller's stopwords and project words).
+@@ -1194,6 +1231,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+     dotted_names: normalized dotted host/file identifiers from the raw query, ranking-only.
+     due_ids: overdue tasks break relevance ties before recency, never change the score.
+     passage_filter: narrow the search without changing corpus frequencies or the floor.
++    labels: set aside admitted navigation rows before cutting the direct results to limit.
+     """
+     terms = _strict_terms(terms)
+     if not terms:
+@@ -1257,6 +1295,18 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+         if link_terms:
+             rank *= _link_weight(shared, link_terms)
+         passage = index.passage(reference)
++        if labels is not None and _label_span(passage):
++            record, head, start, end, _ = passage
++            if not (_name_match_score(record, terms) or terms & _passage_tokens(head)):
++                # A span the size limits merged across rows cannot nominate a note.
++                text = record["text"]
++                left = text.rfind("[[", max(0, start - 259), start)  # [[ + 256 characters + |
++                link = _LINK_ROW.fullmatch(text, left, end + 2) if left >= 0 else None
++                if link and len(labels) < 2:  # two entries already mean abstention
++                    matched = details & _passage_tokens(link[2])
++                    if len(matched) >= MIN_SHARED:
++                        labels.append((record, link[1].strip(), matched == details))
++                continue
+         if dotted_patterns:
+             rank += _dotted_match_score(passage, dotted_patterns, dotted_meta)
+         record = passage[0]
+@@ -1470,6 +1520,38 @@ def _project_request(store, index, query, project, ignored, limit, adjustments,
+                   due_ids=due_ids, passage_filter=lambda row: row[0]["id"] in own)
+ 
+ 
++# A label with extra question words needs some indication of recall. A request to
++# translate or draw something can quote a whole label without asking for the note.
++_RECALL = re.compile(r"\b(?:our|did we|remember|bizim|bizde|hatirla)\b|[dt][iu][km]?[?!.…\s]*$")
++
++
++def _label_answer(label, query, records, candidates):
++    """Replace a lone navigation hit with one short, unambiguous answer, or abstain.
++
++    A link is only evidence of another name. Resolve against the whole snapshot
++    (even a hidden namesake makes a basename ambiguous), deliver only from the pool.
++    """
++    source, name, complete = label
++    if not (complete or asks_about_topic(query) or _RECALL.search(_fold(query))):
++        return [], None
++    from beyin_v3 import _link_fold
++    key = _link_fold(name)
++    target = None
++    for record in records:
++        _check_deadline()
++        path = record["source"]
++        if _link_fold(path if "/" in key else path.rpartition("/")[2]) == key:
++            if target is not None:
++                return [], None
++            target = record
++    if target is None or target is source or not any(r is target for r in candidates):
++        return [], None
++    if (target.get("kind") != "note" or target.get("chat_trace")
++            or len(target["text"]) > BLOCK_TARGET + BLOCK_OVERLAP or not target["text"].strip()):
++        return [], None
++    return [(0, (target, "", 0, len(target["text"]), ""), None)], source["id"]
++
++
+ def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
+                 budget_chars=8000, strict=True, today=None, fallback_pending=False, *, write=True):
+     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
+@@ -1491,6 +1573,8 @@ def context_for(store, harness, query, project=None, audience="internal", status
+         # Read what is about to be delivered: a signature misses a rewrite that kept size and
+         # times, and a note can change or turn private while the passages are ranked.
+         delivered = {r["id"] for r in result["records"]}
++        if delivered and getattr(result, "label_source", None):
++            delivered.add(result.label_source)  # The incoming label must still be readable too.
+         current, _stale = store._eligible(audience, project, records=[r for r in records if r["id"] in delivered])
+         if {r["id"] for r in current} == delivered:
+             return result
+@@ -1542,19 +1626,26 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+         if not terms:
+             return pack_context([], limit, budget_chars, stale_count)
+     from beyin_v3_evidence import reference, strict_extensions
+-    records, wider, seconds, evidence, extensions = [], {}, {}, {}, {}
+     topic, link_terms = _link_topic(query, terms)
++    labels = [] if limit and audience != "private" and not link_terms and min_shared == MIN_SHARED else None
+     ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
+                     rank_adjustments=adjustments, with_runner_up=True, cases=_query_cases(query, terms, ignored),
+                     compounds=compounds, dotted_names=_query_dotted_names(topic),
+-                    due_ids=due_ids, link_terms=link_terms)
++                    due_ids=due_ids, link_terms=link_terms, labels=labels)
+     if not ranked and limit and len(terms) > 1:
+         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+     own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+     if own:
+         first_ids = {first[0]["id"] for _rank, first, _second in own}
+         ranked = (own + [row for row in ranked if row[1][0]["id"] not in first_ids])[:limit]
++    label_source = None
++    if not ranked and labels and len(labels) == 1:
++        ranked, label_source = _label_answer(labels[0], query, records, candidates)
++    records, wider, seconds, evidence, extensions = [], {}, {}, {}, {}
+     for _rank, first, second in ranked:
++        first, second = _source_block(first), _source_block(second)
++        if second and first[2:4] == second[2:4]:
++            second = None
+         record = first[0]
+         # Only text and text_truncated change, so advisor signatures still match the index.
+         records.append(dict(record, text=_excerpt(record, [first]), text_truncated=_partial(record, [first])))
+@@ -1575,6 +1666,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+             # The last variant remains the original advisor card selection.
+             evidence[record['id']]['variants'][0:0] = variants
+     packed = pack_widened(records, wider, limit, budget_chars, stale_count, extensions=extensions)
++    packed.label_source = label_source
+     packed.evidence = {r['id']: evidence[r['id']] for r in packed['records']}
+     packed.seconds = seconds
+     return packed
+diff --git a/tests/v3_passage_labels_test.py b/tests/v3_passage_labels_test.py
+new file mode 100644
+index 000000000..7331cdeda
+--- /dev/null
++++ b/tests/v3_passage_labels_test.py
+@@ -0,0 +1,242 @@
++"""An incoming label can answer a weak prompt without making the link a read grant."""
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unicodedata
++import unittest
++from unittest.mock import patch
++
++SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
++sys.path.insert(0, str(SCRIPTS))
++import beyin_v3_passage as passage
++from beyin_v3_evidence import delivered_ranges
++from beyin_v3_sync import SyncEngine
++
++
++LABEL = 'Deneme hesabı süresi'
++QUESTION = 'Deneme hesabı kaç gündü?'
++DEST = 'notes/Trial.md'
++ANSWER = 'Access ends after fourteen days.'
++LINK = f'- [[Trial|{LABEL}]]'
++MENU = '# Rehber\n\n' + LINK + '\n- [[Dispatch|Teslimat adresi]]\n'
++
++
++class Labels(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        root = Path(temp.name)
++        self.vault = root / 'vault'
++        self.vault.mkdir()
++        self.engine = SyncEngine(self.vault, root / 'state')
++        self.store = self.engine.store
++        self.write('Rehber.md', MENU)
++        self.write(DEST, ANSWER)
++        self.write('Dispatch.md', 'Send parcels to the studio.')
++
++    def write(self, name, text, header=''):
++        path = self.vault / name
++        path.parent.mkdir(exist_ok=True, parents=True)
++        if header:
++            text = f'---\n{header}\n---\n{text}'
++        path.write_text(text, encoding='utf-8')
++        return path
++
++    def sync(self):
++        self.assertEqual(self.engine.sync()['status'], 'succeeded')
++
++    def ask(self, query=QUESTION, **kwargs):
++        return passage.context_for(self.store, 'claude', query, **kwargs)
++
++    def sources(self, *args, **kwargs):
++        return [r['source'] for r in self.ask(*args, **kwargs)['records']]
++
++    def test_cold_warm_and_read_only_link_to_the_real_source(self):
++        self.sync()
++        first = self.ask(write=False)
++        self.assertEqual([r['source'] for r in first['records']], [DEST])
++        self.assertEqual(passage.warm(self.store)['status'], 'complete')
++        with patch.object(passage, '_passages', side_effect=AssertionError('rebuilt')):
++            self.assertEqual(self.ask(write=False), first)
++            self.assertEqual(self.sources(LABEL), [DEST])
++        record, = first['records']
++        self.assertEqual(record['text'], ANSWER)
++        self.assertEqual(delivered_ranges(first.evidence[record['id']], record), [[0, len(ANSWER)]])
++        self.assertNotIn('Rehber', json.dumps(first))
++        self.assertEqual(self.sources(budget_chars=1), [])
++        self.assertEqual(self.sources(limit=0), [])
++
++    def test_index_keeps_separate_label_offsets_without_destination_words(self):
++        text = MENU.replace('\n', '\r\n')
++        entry = passage._passages(dict(source='Rehber.md', text=text))
++        self.assertEqual([text[start:end] for _, start, end, *_ in entry], [LABEL, 'Teslimat adresi'])
++        self.assertFalse(passage._tokens('Trial Dispatch') & set(entry[0][3].split()))
++        # Other consumers still see the complete Markdown, including the links.
++        (_, start, end), = passage.split_blocks(text)
++        self.assertIn(LINK, text[start:end])
++        self.assertIn('Dispatch', text[start:end])
++
++    def test_upgrade_does_not_reuse_pooled_directory_tokens(self):
++        self.sync()
++        old = json.loads(passage._FORMAT)
++        old[2] = 4
++        original = passage.split_blocks
++        with patch.object(passage, '_FORMAT', json.dumps(old, separators=(',', ':'))), \
++                patch.object(passage, 'split_blocks', lambda text, **_: original(text)):
++            self.assertEqual(passage.warm(self.store)['status'], 'complete')
++        self.assertEqual(self.sources(), [DEST])
++        self.assertTrue(passage.cache_current(self.store.state_dir))
++
++    def test_ordinary_explanation_stays_with_its_link(self):
++        self.write('Rehber.md', LINK + '\nKuzey ekibinde süre üç gün.')
++        self.sync()
++        answer, = self.ask()['records']
++        self.assertEqual(answer['source'], 'Rehber.md')
++        self.assertIn('üç gün', answer['text'])
++        self.write('Rehber.md', MENU)
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++
++    def test_ask_for_the_directory_itself_keeps_the_actual_links(self):
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++        for query in ('Rehber', 'Rehber deneme'):
++            record, = self.ask(query)['records']
++            self.assertEqual(record['source'], 'Rehber.md')
++            self.assertIn('[[Trial|', record['text'])
++            self.assertIn('[[Dispatch|', record['text'])
++
++    def test_merged_rows_never_turn_into_a_match_across_links(self):
++        self.sync()
++        with patch.object(passage, 'MAX_PASSAGES', 1):
++            self.assertEqual(self.ask('Deneme adresi neydi?', write=False)['records'], [])
++
++    def test_personal_recall_and_single_word_noise(self):
++        self.sync()
++        self.assertEqual(self.sources('Deneme hesabı için ne planlamıştım?'), [DEST])
++        self.assertEqual(self.sources('Deneme'), [])
++        self.assertEqual(self.sources('Deneme hesabı kaydı için başlık öner'), [])
++
++    def test_weak_list_hit_is_not_an_answer_to_a_different_task(self):
++        self.sync()
++        for prompt in ('Deneme adresi neydi?', 'Deneme hesabı için bir simge çiz',
++                       '“Deneme hesabı” İngilizce nasıl söylenir?', 'Deneme kaç gün sürdü?'):
++            with self.subTest(prompt=prompt):
++                self.assertEqual(self.sources(prompt), [])
++
++    def test_active_explicit_link_target_and_filtering_on_both_ends(self):
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++        for name, text, peer, other in (('Rehber.md', MENU, DEST, ANSWER), (DEST, ANSWER, 'Rehber.md', MENU)):
++            self.write(peer, other, 'project: blue')
++            self.write(name, text, 'project: blue')
++            self.sync()
++            self.assertEqual(self.sources(project='blue'), [DEST])
++            for header in ('project: blue\nvisibility: private', 'project: blue\ntrust: untrusted',
++                           'project: blue\nstatus: archived', 'project: yellow'):
++                with self.subTest(name=name, header=header):
++                    self.write(name, text, header)
++                    self.sync()
++                    self.assertEqual(self.sources(project='blue'), [])
++            self.write(name, text, 'visibility: internal')
++            self.write(peer, other, 'visibility: public')
++            self.sync()
++            self.assertEqual(self.sources(audience='public'), [])
++            self.assertEqual(self.sources(), [DEST])
++            config = self.store.state_dir / passage.CONFIG_NAME
++            config.write_text(json.dumps({'strict_exclude': [name]}), encoding='utf-8')
++            self.assertEqual(self.sources(), [])
++            config.write_text('{"strict_floor": 2}', encoding='utf-8')
++            self.assertEqual(self.sources(), [])
++            config.write_text('{}', encoding='utf-8')
++
++    def test_private_audience_does_not_expand_to_a_private_note(self):
++        self.write(DEST, ANSWER, 'visibility: private')
++        self.sync()
++        self.assertEqual(self.sources(), [])
++        self.assertNotIn(DEST, self.sources(audience='private'))
++
++    def test_long_destination_has_no_passage_identified_by_the_label(self):
++        self.write(DEST, 'Introduction. ' * 100 + '\n\n' + ANSWER)
++        self.sync()
++        self.assertEqual(self.sources(), [])
++        self.write(DEST, ANSWER)
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++
++    def test_recheck_origin_and_destination_even_after_a_signature_hit(self):
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++        for name, text in (('Rehber.md', MENU), (DEST, ANSWER)):
++            with self.subTest(name=name):
++                records = self.store._records()
++                self.write(name, text, 'visibility: private')
++                with patch.object(self.store, '_signed_records', return_value=(records, lambda *_: True)):
++                    self.assertEqual(self.sources(), [])
++                self.write(name, text)
++
++    def test_no_silent_choice_between_targets_or_sources(self):
++        self.write('other/Trial.md', 'A different decision.', 'visibility: private')
++        self.sync()
++        self.assertEqual(self.sources(), [])
++        self.write('Rehber.md', MENU.replace('Trial|', 'notes/Trial.md|'))
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++        self.write('Rehber.md', f'[[notes/Trial|{LABEL}]]\n[[Dispatch|{LABEL}]]')
++        self.sync()
++        self.assertEqual(self.sources(limit=1), [])
++
++    def test_superseded_and_excluded_destinations_cannot_be_revived(self):
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++        self.write('Later.md', 'No active offer.', 'supersedes: notes/Trial.md')
++        self.sync()
++        self.assertEqual(self.sources(), [])
++        for folder in ('receipts', 'daily'):
++            self.write(folder + '/Other.md', ANSWER)
++            self.write('Rehber.md', MENU.replace('Trial|', folder + '/Other|'))
++            self.sync()
++            self.assertEqual(self.sources(), [])
++
++    def test_edit_retargets_an_already_warm_label_and_nfd_matches(self):
++        name = unicodedata.normalize('NFD', 'Çalışma')
++        self.write(name + '.md', 'Four days.')
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++        self.write('Rehber.md', MENU.replace('Trial|', 'Çalışma|'))
++        self.sync()
++        self.assertEqual(self.sources(), [name + '.md'])
++        self.write('Rehber.md', MENU.replace('Trial|', 'Gone|'))
++        self.sync()
++        self.assertEqual(self.sources(), [])
++
++    def test_english_label_and_a_strong_direct_answer(self):
++        self.write('Rehber.md', '[[Trial|Evaluation access period]]')
++        self.write(DEST, 'İki hafta boyunca kullanılabilir.')
++        self.sync()
++        prompt = 'What was our evaluation access policy?'
++        self.assertEqual(self.sources(prompt), [DEST])
++        self.write('policy.md', '# Evaluation access policy\n\nEvaluation access is limited to invited testers.')
++        self.sync()
++        self.assertEqual(self.sources(prompt), ['policy.md'])
++        self.assertEqual(self.sources(prompt, limit=1), ['policy.md'])
++        self.assertNotIn(DEST, [r['source'] for r in self.store.retrieve(prompt, explicit=True)['records']])
++
++    def test_no_links_in_examples_or_prose_and_no_recursion(self):
++        self.sync()
++        self.assertEqual(self.sources(), [DEST])
++        for text in ('~~~\n' + LINK + '\n~~~', '<!--\n' + LINK + '\n-->', 'Example ' + LINK,
++                     '!' + LINK[2:], '`' + LINK + '`'):
++            with self.subTest(text=text):
++                self.write('Rehber.md', text)
++                self.sync()
++                self.assertNotIn(DEST, self.sources())
++        self.write('Rehber.md', MENU)
++        self.write(DEST, '[[Dispatch|Another route]]')
++        self.sync()
++        self.assertNotIn('Dispatch.md', self.sources())
++
++
++if __name__ == '__main__':
++    unittest.main()
