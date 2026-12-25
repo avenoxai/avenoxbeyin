@@ -363,7 +363,8 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         def connect_nowait(path, **options):
             return sqlite3.connect(path, **(options | {'timeout': 0}))
 
-        updater.sqlite3 = SimpleNamespace(connect=connect_nowait, OperationalError=sqlite3.OperationalError)
+        updater.sqlite3 = SimpleNamespace(connect=connect_nowait, OperationalError=sqlite3.OperationalError,
+                                          DatabaseError=sqlite3.DatabaseError)
         record = self.state / 'v3-install.json'
         extra = self.path('extra-managed.md')
         planned = installer.uninstalled_content
