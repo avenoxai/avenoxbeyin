@@ -84,6 +84,13 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(before, {p:p.read_bytes() for p in before})
         self.assertEqual(stats, {p:p.stat().st_mtime_ns for p in before})
 
+    def test_a_pasted_link_reaches_the_source_as_typed(self):
+        link = 'https://example.com/ilan?id=7&region=tr&copy=2'
+        self.home_edit('-->12 Kasım<!--', '-->' + link + ' &amp; harita<!--')
+        self.cli('sync')
+        self.assertEqual(self.values()['gorusme'], link + ' & harita')
+        self.assert_replay()
+
     def test_a_source_that_became_a_link_is_judged_where_it_ends(self):
         probe = self.vault.parent / 'link-probe'
         try:

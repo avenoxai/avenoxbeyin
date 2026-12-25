@@ -6,6 +6,7 @@ beside each cell, so a crash after a source write converges without repeating it
 import errno
 import html
 import hashlib
+from html.entities import html5
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,17 @@ def _display(value):
     for character in '|`[]*':
         displayed = displayed.replace(character, '&#' + str(ord(character)) + ';')
     return displayed
+
+
+# A closed reference such as &amp; or &#124;, the only kind Markdown decodes.
+_REFERENCE = re.compile(r'&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|([A-Za-z][A-Za-z0-9]*));')
+
+
+def _shown(displayed):
+    """The value a cell shows. html.unescape alone also reads names without a semicolon: a pasted
+    link with &region=tr or &copy=2 would reach the source with a sign in place of the name."""
+    return _REFERENCE.sub(lambda match: html.unescape(match[0]) if not match[1] or match[1] + ';' in html5
+                          else match[0], displayed)
 
 
 def _markdown_text(value):
@@ -481,7 +493,7 @@ def _create_locked(engine, request):
             key = (binding.get('source'), binding.get('field'), binding.get('editable'))
             actual_cells.append(key)
             bindings[key] = binding
-            shown[key] = html.unescape(match[2])
+            shown[key] = _shown(match[2])
         if (target['content'].count('<!-- beyin-field:') != len(actual_cells) or
                 len(actual_cells) != len(expected_cells) or set(actual_cells) != expected_cells):
             raise NoteConflict('homepage selections changed')
@@ -664,7 +676,7 @@ def reconcile(engine, *, on_write=None):
                 value = _fact(metadata, field)
                 base = binding['base']
                 _display(base)
-                displayed = html.unescape(original[2])
+                displayed = _shown(original[2])
                 proposed = displayed if isinstance(base, str) else _binding(displayed)
                 _display(proposed)
                 if type(proposed) is not type(base):
