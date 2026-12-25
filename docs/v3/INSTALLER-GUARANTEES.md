@@ -37,9 +37,16 @@ Kurucu, günlükten önce yalnız şunları yapar: istenen indeks dışlama list
   olarak saklar. Önceki başarılı güncellemenin yedeği yerinde kalır.
 - Yarım bir geri almayı **ikisi de** ileriye, yani eski sürüme doğru bitirir. Yarım kaldırma yalnız ileri gider.
 - `.beyin-version` yeni sürümü ancak bütün dosyalar yerindeyken gösterir.
-- Durmuş yazarın `.beyin-update-*` kopyaları sonraki işlemde silinir. Biri kilitliyse işlem yine sürer.
+- Durmuş yazarın kasadaki `.beyin-update-*` kopyaları sonraki işlemde, state klasöründekiler bir gün sonra silinir. Biri
+  kilitliyse işlem yine sürer.
 - Başka bir makine kanca kararını bu arada değiştirdiyse o istemcinin dosyası yazılmaz (`v3_hook_ownership_test`).
 - Bozuk günlük, tek dosya yazılmadan adıyla bildirilir.
+
+Bilinen sınırlar:
+
+- Günlük yazılmadan önce durduysa iptal edilecek işlem yoktur: `rollback` bir önceki işlemi geri alır.
+- Yarım kalmış bir **geri almada** kullanıcının düzenlediği ortak dosya birleştirilmez, olduğu gibi kalır. İçinde yeni
+  sürümün kancaları varsa sonraki güncelleme durur ve `--restore-changed` yolunu gösterir.
 
 ## Ne geri alınır?
 
