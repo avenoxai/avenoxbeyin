@@ -528,6 +528,16 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         report['katman'] = {'degisen_yonetilen': [{'path': 'example.py', 'reason': 'deleted'}]}
         self.assertEqual(self.entry.doctor_attention_count(report), 2)
 
+    def test_scheduled_damaged_file_is_named_and_not_counted_twice(self):
+        scheduled = {'status': 'needs_attention', 'age_hours': 1, 'issues': {'damaged_files': 1}}
+        report = dict(healthy_report(), scheduled_check=scheduled)
+        self.assertEqual(self.entry.doctor_attention_count(report), 1)
+        text = self.entry.human_result(report, 'doctor', '3.12.0')
+        self.assertIn('bozuk dosya (1)', text)
+        self.assertIn('beyin.py doctor; düzelttikten sonra', text)
+        report['damaged_files'] = [{'file': 'memory.sqlite3', 'location': 'state'}]
+        self.assertEqual(self.entry.doctor_attention_count(report), 1)
+
     def test_scheduled_record_read_by_the_real_reader_is_counted_and_named(self):
         scripts = ROOT / 'template/.claude/scripts'
         spec = importlib.util.spec_from_file_location('v3_doctor_human_scheduled', scripts / 'beyin_v3_scheduled.py')

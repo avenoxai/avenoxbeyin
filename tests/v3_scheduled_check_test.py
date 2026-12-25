@@ -83,6 +83,24 @@ class CliTest(unittest.TestCase):
         self.assertEqual(json.loads((self.state / 'scheduled-check.json').read_text(encoding='utf-8'))['finished_at'],
                          record['finished_at'], 'a usage error records nothing')
 
+    def test_a_damaged_index_is_a_finding_and_the_last_healthy_record_does_not_stay(self):
+        self.assertEqual(self.cli('scheduled-check').returncode, 0)
+        index = self.state / 'memory.sqlite3'
+        healthy = index.read_bytes()
+        for damaged in (b'not a database' * 40, healthy[:len(healthy) // 2]):
+            with self.subTest(size=len(damaged)):
+                index.write_bytes(damaged)
+                ran = self.cli('scheduled-check')
+                self.assertEqual(ran.returncode, 4, ran.stdout + ran.stderr)
+                record = json.loads(ran.stdout)
+                self.assertEqual((record['status'], record['sync_status'], record['issues']),
+                                 ('needs_attention', 'error', {'damaged_files': 1}))
+                self.assertEqual(json.loads(self.cli('doctor').stdout)['scheduled_check']['issues'], {'damaged_files': 1})
+                self.assertEqual(index.read_bytes(), damaged, 'reported, not repaired')
+                self.assertIn('Beyin: bozuk dosya (1) - ayrinti: beyin.py doctor', scheduled.session_notice(self.state))
+                index.write_bytes(healthy)
+                self.assertEqual(self.cli('scheduled-check').returncode, 0)
+
     def test_a_running_check_skips_and_a_dead_runs_lock_file_does_not(self):
         self.state.mkdir(parents=True)
         lock = self.state / 'scheduled-check.lock'
@@ -275,6 +293,11 @@ class NotifyTest(RunCase):
         self.assertEqual(len(self.shown), 1)
         self.step(TROUBLED)
         self.assertEqual(len(self.shown), 1, 'still the same problem once the check runs again')
+
+    def test_a_failed_sync_with_no_damaged_file_stays_an_error(self):
+        record, code = self.step({'doctor': HEALTHY['doctor']})  # the stand-in sync exits 1
+        self.assertEqual((record['status'], record['error'], code), ('error', 'RuntimeError', 1))
+        self.assertEqual((self.shown, scheduled.session_notice(self.state)), ([], ''))
 
     def test_attention_leaves_a_session_line_whatever_the_notification_did(self):
         # osascript returns 0 under Focus and a toast can drop silently: "shown" proves nothing.
