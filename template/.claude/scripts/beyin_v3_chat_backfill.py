@@ -765,7 +765,9 @@ def _hook_samples(chunk, vault_keys, since, now, seen, timeouts):
             if bound:
                 if name != 'prompt' or asked is None or not HOOK_TEXT.search('\n'.join(found['content'])):
                     continue
-                took = (at - asked) * 1000
+                # Restore datetime's microsecond precision after subtracting Unix timestamps:
+                # an exact 3800 ms can otherwise fall just below the slow threshold.
+                took = round((at - asked) * 1000, 3)
             elif not _our_command(found['command']) or kind == 'hook_cancelled' and found.get('timedOut') is not True:
                 continue  # another tool's hook, or one the user interrupted
             late = None

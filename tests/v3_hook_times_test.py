@@ -272,6 +272,16 @@ class HookTimesTest(unittest.TestCase):
         self.assertAlmostEqual(prompt['median_ms'], 3920, delta=2)
         self.assertAlmostEqual(prompt['max_ms'], 3980, delta=2)
 
+    def test_prompt_reaching_the_budget_counts_as_slow(self):
+        # Exactly one in twenty reaches 3.8 s. Keep the comparison finer than the displayed milliseconds.
+        records = [line for n in range(19) for line in self.turn(n * 30, 3.799)]
+        records[1]['timestamp'] = records[1]['timestamp'].replace('.799Z', '.799999Z')
+        self.write([*records, *self.turn(600, 3.8)])
+        found = self.measure()
+        self.assertEqual(found['prompt']['slow_count'], 1)
+        self.assertEqual(found['prompt']['last_slow_at'], self.now - 3600 + 603.8)
+        self.assertTrue(found['slow'])
+
     def test_only_enough_slow_prompts_ask_for_action(self):
         opening = [self.opening(at, 9000) for at in range(25)]
         self.write([*opening, *self.turn(50, 4.5)])
