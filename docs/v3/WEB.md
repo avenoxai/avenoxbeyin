@@ -122,7 +122,9 @@ gösterilir. Bir tanım dosyasının varlığı görevin etkin olduğunu kanıtl
 Hafıza katmanlarında açılış zamanı ve yapılandırılmış dosya sınırı yer alır. Kırık
 bağlantı denetimi düğmesine basıldığında kasa için mevcut lint taraması çalışır.
 Özel olarak işaretlenmiş, bağlantılı, okunamayan veya 64 KiB üzerindeki Markdown
-dosyaları kategorilerde listelenmez. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
+dosyaları kategorilerde listelenmez. Klasör ya da dosya adında kasa sınıfı bir söz (fatura, şifre,
+müşteri...) taşıyanlar da listelenmez: `fatura-takip` adlı bir skill kurulu olsa bile görünmez.
+Bağlantılar dışında kalanların yalnız sayısı en altta yazar. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
 Token ve gecikme ölçümü için bağımsız `extras/kullanim-paneli` kullanılır.
 
 Envanter bölümünün kaynak ve kategori tasarımı @fahriburakaydin'in #1029 önerisinden gelir.

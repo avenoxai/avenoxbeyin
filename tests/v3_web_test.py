@@ -338,6 +338,35 @@ class WebPrivacyTest(WebFixture):
             self.assertGreaterEqual(links['kirik'], 1)
 
 
+    def test_inventory_lists_skills_whose_header_only_the_client_can_read(self):
+        from beyin_v3_web_inventory import inventory, preview
+        listed = {'katlanan': 'description: >\n  Birinci satır.\n\n  İkinci: satır.',
+                  'harfi-harfine': 'description: |-\n  Birinci satır.\n  # başlık',
+                  'devam-satiri': 'description: Uzun açıklama\n  devam ediyor\nvisibility: internal',
+                  'ipucu': 'description: x\nargument-hint: [pr] [öncelik]',
+                  'kancali': 'description: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: ./x.sh'}
+        withheld = {'gizli-blok': 'description: >\n  Metin.\nvisibility: private',
+                    'ozel-bayrak': 'description: |\n  Metin.\nPrivate: true',
+                    'guvensiz': 'trust: untrusted\ndescription: Metin\n  devam',
+                    'ic-gizli': 'description:\n  visibility: private',
+                    'girintili-cizgi': 'description: |\n  Metin\n  ---\nvisibility: private',
+                    'bilinmeyen': 'description: >\n  Metin.\nnot: >\n  gizli', 'kapanmamis': None, 'fatura-takip': 'description: x'}
+        for name, header in {**listed, **withheld}.items():
+            closing = '' if header is None else '\n---'
+            self.write(f'.claude/skills/{name}/SKILL.md', f'---\nname: {name}\n{header or "description: >"}{closing}\n# Gövde {name}\n')
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        vault = self.vault.resolve()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            result = inventory(vault, self.state)
+            texts = {name: preview(vault, self.state, str(vault / '.claude/skills' / name / 'SKILL.md'))
+                     for name in (*listed, *withheld)}
+        names = {row['ad'] for row in result['kategoriler']['Skill’ler'] if row['grup'] == 'Kasa'}
+        self.assertEqual(names, set(listed))
+        self.assertEqual(result['gizlenen'], len(withheld))  # a number, never a name
+        self.assertNotIn('gizli-blok', json.dumps(result))
+        self.assertEqual(texts, {**{name: f'# Gövde {name}\n' for name in listed}, **dict.fromkeys(withheld)})
+
     def test_private_untrusted_and_kasa_class_content_is_never_served(self):
         cookie, csrf = self.login()
         self.assertIn('notes/gizli.md', self.ids)  # the private rows really are in the index
@@ -1402,6 +1431,15 @@ class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_board_and_cockpit_show_every_task_the_server_sends(self):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=NODE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_the_page_says_what_it_withholds_and_why(self):
+        script = Path(__file__).with_name('v3_web_withheld_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=NODE_TIMEOUT,
