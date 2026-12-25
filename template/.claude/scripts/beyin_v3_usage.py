@@ -17,12 +17,26 @@ MAX_ENTRIES = 2000
 DEAD_WEIGHT_THRESHOLD = 10
 VERDICTS = ("ok", "wrong", "stale")
 NO_SESSION = "Geri bildirim oturumu belirlenemedi; --session ile hook'un gösterdiği oturumu belirtin."
+NAME_LEFT_OUT = ("Adı veya klasörü hassas sayılan notlar (key, token, secret, private gibi) sayaçların dışında kalır; "
+                 "bu not için geri bildirim kaydedilmedi.")
+# Sensitive as words, with plural and Turkish endings and joined names such as apikey or accesstoken:
+# the same letters inside keyword, keyif or jokey mean nothing.
+KEY_WORDS = re.compile(r"(?:(?:[a-z]*(?:api|ssh|gpg|pgp|rsa|auth|access|pass))?key|[a-z]*token)"
+                       r"(?:s|(?:ler|lar)?(?:i|im|in|imiz|iniz)?)")
 
 
 def session_key(raw):
     if isinstance(raw, str) and raw.strip() and raw != "unknown":
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
     return None
+
+
+def _sensitive_name(source):
+    source = source.replace("\\", "/")
+    name = sensitive_fold(source)
+    return (sensitive_source(source)
+            or any(part in name for part in (".env", "secret", "password", "credential", "private"))
+            or any(KEY_WORDS.fullmatch(word) for word in re.findall(r"[^\W\d_]+", name)))
 
 
 def _is_private_or_sensitive(record):
@@ -36,10 +50,7 @@ def _is_private_or_sensitive(record):
         return True
     if any(record.get(key) == "private" for key in ("status", "kind")):
         return True
-    source = record["source"].replace("\\", "/")
-    return sensitive_source(source) or any(
-        part in sensitive_fold(source) for part in (".env", "secret", "password", "credential", "private", "token", "key")
-    )
+    return _sensitive_name(record["source"])
 
 
 def _trackable(record):
@@ -276,8 +287,10 @@ def _delivered_version(db, session, note_id):
 
 
 def record_feedback(state, target, verdict, *, session):
+    # No session holds such a note, so an error about the session would send the reader the wrong way.
+    left_out = NAME_LEFT_OUT if target.strip().casefold().endswith(".md") and _sensitive_name(target) else None
     if not session or not (state / DATABASE).is_file():
-        raise ValueError(NO_SESSION)
+        raise ValueError(left_out or NO_SESSION)
     if verdict not in VERDICTS:
         raise ValueError("Geri bildirim değeri ok, wrong veya stale olmalı.")
     target = target.strip()
@@ -287,12 +300,13 @@ def record_feedback(state, target, verdict, *, session):
         db.execute("BEGIN IMMEDIATE")
         targets = None if _gap_stat(state, session) else _turn(db, session)
         if not targets:
-            raise ValueError("Bu oturumda geri bildirim verilebilecek bir not kaydı yok; --session değerini doğrulayın.")
+            raise ValueError(left_out or "Bu oturumda geri bildirim verilebilecek bir not kaydı yok; "
+                             "--session değerini doğrulayın.")
         normalized = target.replace("\\", "/")
         matches = [(note_id, source) for note_id, source in targets.items()
                    if note_id == target or source.replace("\\", "/") == normalized]
         if len(matches) != 1:
-            raise ValueError("Geri bildirim hedefi bu oturumda sunulan tek bir notla eşleşmeli.")
+            raise ValueError(left_out or "Geri bildirim hedefi bu oturumda sunulan tek bir notla eşleşmeli.")
         note_id, source = matches[0]
         db.execute(f"""INSERT INTO notes(id, source, {verdict}, touched) VALUES (?, ?, 1, ?)
                        ON CONFLICT(id) DO UPDATE SET {verdict}={verdict}+1,

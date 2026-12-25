@@ -84,8 +84,12 @@ SessionStart, `correction-cues` klasörünü bir kez listeler ve kural dosyalar�
 Otomatik bağlamda sunulan uygun notlar ve receipt'te kaynak gösterilen uygun notlar
 makineye özel `state/note-usage.sqlite3` dosyasında sayılır. Yalnız `public` ve
 varsayılan `internal` görünürlükteki notlar sayılır; özel, bilinmeyen görünürlükteki,
-güvenilmeyen ve hassas kayıtlar kapsam dışıdır. Sayaçlar not kimliği, kaynak yolu,
-sayılar ve ilişkilendirme için gerekli yerel zaman ve oturum bilgilerini tutar.
+güvenilmeyen ve hassas kayıtlar kapsam dışıdır. Hassas klasördeki notlar ile yolunda `.env`,
+`secret`, `password`, `credential`, `private` geçen ya da `key` veya `token` ayrı bir sözcük olarak
+(ekli ve `apikey` gibi birleşik biçimleriyle) bulunan notlar da sayılmaz; `keyword` veya `keyif` gibi
+sözcükler sayılmaya engel değildir. Böyle bir nota verilen geri bildirim kaydedilmez, hata nedenini
+söyler. Sayaçlar not kimliği, kaynak yolu, sayılar ve ilişkilendirme için gerekli yerel zaman ve
+oturum bilgilerini tutar.
 Not metni ve istem metni tutulmaz. Son 20.000 hook olayından birinin veya bir receipt'in tekrarı sayacı yeniden artırmaz. Hook, kullanım veritabanı kilitliyse o kaydı atlayıp bağlamı sunar.
 
 `doctor` özetinde son 30 günde en az 10 kez sunulan, hiç receipt atfı ve `ok`
