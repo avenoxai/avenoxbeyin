@@ -613,13 +613,16 @@ def visible_lines(lines):
 
     def closing(mark, index, whole):
         """The line that closes a comment opened on line `index`, or None. A mark in a code block ("%% node",
-        "A-->B" in a diagram) closes nothing unless it is the whole line: then the fence is in the comment."""
+        "A-->B" in a diagram) closes nothing unless it is the whole line: then the fence is in the comment. Nor
+        does a line with a whole comment of its own: "%% yarın bak" left open is text, not the start of that one."""
         if index < none.get((mark, whole), 0):
             return None
         fence, at = None, index + 1
         while at < len(lines) and (whole or lines[at].strip()):
             fence, code = step(fence, at)
-            if mark in lines[at] and (not code or lines[at].strip() == mark):
+            line = lines[at]
+            if mark in line and (not code or line.strip() == mark) and (
+                    line.count(mark) % 2 if mark == "%%" else "<!--" not in line[:line.index(mark)]):
                 return at
             at += 1
         none[mark, whole] = at

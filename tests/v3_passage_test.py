@@ -135,6 +135,12 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(passage.visible_lines(['%% a', '# b', '%% c', 'd']).__next__(), '\0' * 4)
         self.assertEqual(passage.split_blocks('%% a\n# b\n%% c\n\nd')[-1][0], '')
 
+    def test_an_unclosed_comment_does_not_end_on_the_next_whole_comment(self):
+        for opener, whole in (('%% yarın toparla', '%%özel: borç%%'), ('<!-- yarın toparla', '<!-- borç -->')):
+            with self.subTest(opener=opener):
+                text = f'{opener}\n\n### Kira\n\nimza\n\n### Vergi\n\narandı {whole}\n\n### Okul\n\nson'
+                self.assertEqual([head for head, _, _ in passage.split_blocks(text)], ['', 'Kira', 'Vergi', 'Okul'])
+
     def test_a_byte_order_mark_does_not_hide_the_first_heading(self):
         text = '\ufeff# Bütçe\n\nKira.\n'
         self.assertEqual([(head, text[a:b]) for head, a, b in passage.split_blocks(text)], [('Bütçe', 'Kira.')])
