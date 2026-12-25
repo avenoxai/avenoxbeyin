@@ -1169,7 +1169,7 @@ FOLD = str.maketrans('ıİ', 'iI')
 # text so a keyboard without Turkish letters (donduk, yapmistik) reads the same (#151).
 RETURNING = re.compile(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
                        r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
-                       r'|kisilig|what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
+                       r'|(?<!\d )kisilig|what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
                        r'|where were we|catch me up)')
 
 
@@ -1182,7 +1182,11 @@ def fold(text):
 # 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
 # (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
 # ş/s and ğ/g need ASCII spellings.
-_RECALLING = re.compile(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
+# 'kişili' asks about the companion's personality, not after a number: "4 kişilik çorba" is a size.
+_SIZE = ''.join(rf'(?<!{number})' for number in (
+    r'\d', r'\d ', r'\biki ', r'\büç ', r'\bdört ', r'\bbeş ', r'\baltı ', r'\byedi ', r'\bsekiz ', r'\bdokuz ',
+    r'\bon ', r'\byirmi ', r'\botuz ', r'\bkırk ', r'\belli ', r'\byüz ', r'\bkaç ', r'\btek ', r'\bçift '))
+_RECALLING = re.compile(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|' + _SIZE + r'kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
 
 
 def relevant(query):
