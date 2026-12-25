@@ -190,7 +190,16 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             continue
         session = _digest(key, file.name)[:20]
         user, marked, part, last = False, False, [], None
-        for ts, role, text, uid, queued, copy in _records(file):
+        try:
+            records = list(_records(file))
+        except ValueError:
+            # A damaged file untouched since the first lower bound holds nothing to review.
+            # Raising for it would block every later review. The time is read now: a session that is
+            # resumed during the scan also ends here, and its new message must not be passed over.
+            if datetime.fromtimestamp(file.lstat().st_mtime, UTC) >= start:
+                raise
+            continue
+        for ts, role, text, uid, queued, copy in records:
             if ts > now:
                 continue
             if ts <= start and role == "assistant":

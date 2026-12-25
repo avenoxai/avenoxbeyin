@@ -120,6 +120,34 @@ class Weekly(unittest.TestCase):
             self.view()
         self.assertEqual(len(w.history(self.proj, self.state, enabled=True)), 1)
 
+    def test_damaged_file_older_than_the_first_bound_does_not_block(self):
+        old = self.proj / "old-session.jsonl"
+        old.write_text('{"type":', encoding="utf-8")
+        stamp = (NOW - timedelta(days=90)).timestamp()
+        os.utime(old, (stamp, stamp))
+        self.add()
+        self.done(self.view())
+        self.add("yeni")
+        self.assertEqual([m["text"] for m in self.view()["messages"]], ["yeni"])
+        os.utime(old)  # touched inside the reviewed range: it may hold a lost message again
+        with self.assertRaises(ValueError):
+            self.view()
+
+    def test_an_old_session_resumed_during_the_scan_is_not_passed_over(self):
+        self.add("eski", age=60)
+        stamp = (NOW - timedelta(days=60)).timestamp()
+        os.utime(self.path, (stamp, stamp))
+        read = w.ozet.sohbet_kaydi
+
+        def resumed(row, previous):
+            if self.path.stat().st_mtime == stamp:
+                self.add("yeni")
+                os.utime(self.path, (NOW.timestamp(), NOW.timestamp()))
+            return read(row, previous)
+        with patch.object(w.ozet, "sohbet_kaydi", resumed), self.assertRaisesRegex(ValueError, "güncelleniyor"):
+            self.view()
+        self.assertEqual([m["text"] for m in self.view()["messages"]], ["yeni"])
+
     def test_bad_evidence_and_rule_need_two_user_sessions(self):
         self.add()
         self.add("Peki", role="assistant")
