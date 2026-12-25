@@ -650,7 +650,13 @@ class CheckCommandTest(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(out), self.assertRaisesRegex(AssertionError, "ücretli"):
                 kg.main([str(a) for a in args])
             answer = next(folder.glob("izle-*")) / "cevap-01.json"
-            for text in ('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": [1]}',
+            answer.write_text('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": {"input_tokens": "5"}}',
+                              encoding="utf-8")
+            with redirect_stdout(out), redirect_stderr(out):
+                code = kg.main([str(a) for a in args])
+            self.assertFalse(code, out.getvalue())  # a number written as text is still a usable saved answer
+            for text in ('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": {"input_tokens": "x"}}',
+                         '{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": [1]}',
                          '{"durum": "tamam", "yanit": "{\\"findings\\": []}", "ihlal": "gizli-metin"}', "[]", self.DEEP):
                 answer.write_text(text, encoding="utf-8")
                 message = self.main_error(*args)

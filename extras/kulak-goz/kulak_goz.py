@@ -1478,7 +1478,10 @@ def incele(komut, args):
                 eski = json.loads(yol.read_text(encoding="utf-8"))
                 # Okunamayan cevap bitmiş sayılmaz; yeniden çalıştırınca tekrar sorulur.
                 if eski.get("durum") == "tamam" and bulgulari_cikar(eski, dilim, plan["saatli"])[0] is not None:
-                    sum((eski.get("kullanim") or {}).get(a) or 0 for a in ("input_tokens", "output_tokens"))
+                    try:  # özet bu alanları int() ile toplar; "5" geçerlidir
+                        [int((eski.get("kullanim") or {}).get(a) or 0) for a in ("input_tokens", "output_tokens")]
+                    except ValueError:
+                        raise TypeError from None  # cevap duruyor, kendiliğinden yeniden sorulmasın
                     [a.get("ad") for a in eski.get("ihlal") or []]
                     return dilim, eski, True
             except ValueError:
