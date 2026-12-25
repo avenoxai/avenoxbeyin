@@ -832,7 +832,7 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
                 refs_left, end = 0, index
                 break
             refs_left -= len(refs) + 1
-            if not (vault / source).is_symlink() and _vault_file(vault, source):
+            if _plain_vault_file(vault, source):
                 readable.append((index, source, event, [source, *refs]))
         hashes = {} if current else None
         hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault, indexed_hashes=hashes)
@@ -1458,10 +1458,11 @@ def archived_receipt_view_aliases(engine, warnings):
     change inode numbers, so unchanged alias bytes at the recorded path are
     also accepted; unrelated equal-content files at other paths are not.
     """
+    from beyin_v3 import _path_redirected
     aliases = set()
     for root in (engine.root / 'knowledge/v3', engine.root / 'daily/v3', engine.root / 'daily'):
         archive_dir = root / '.archive'
-        if archive_dir.is_symlink() or not archive_dir.is_dir():
+        if _path_redirected(archive_dir) or not archive_dir.is_dir():
             continue
         try:
             engine._path((archive_dir / 'probe.md').relative_to(engine.root).as_posix())
@@ -1472,7 +1473,7 @@ def archived_receipt_view_aliases(engine, warnings):
         for sidecar in sorted(archive_dir.glob('*.md.provenance.json')):
             relative = sidecar.relative_to(engine.root).as_posix()
             try:
-                if sidecar.is_symlink() or sidecar.stat().st_size > 65536:
+                if _path_redirected(sidecar) or sidecar.stat().st_size > 65536:
                     raise ValueError('unsafe receipt view provenance')
                 engine._path(relative, existing=True)
                 data = load_json(sidecar.read_text(encoding='utf-8'))
@@ -1481,7 +1482,7 @@ def archived_receipt_view_aliases(engine, warnings):
                         data.get('archive') != archive.name or
                         not is_receipt_view_source(data.get('view'), proven=True) or
                         Path(data['view']).parent != root.relative_to(engine.root) or
-                        not isinstance(data.get('aliases'), list) or archive.is_symlink()):
+                        not isinstance(data.get('aliases'), list) or _path_redirected(archive)):
                     raise ValueError('invalid receipt view provenance')
                 engine._path(archive.relative_to(engine.root).as_posix(), existing=True)
                 digest = hashlib.sha256()
@@ -1556,9 +1557,10 @@ def _present_receipt_names(engine):
     listing error renders links unchecked instead of rewriting every view as missing;
     the receipt scan already reports that directory.
     """
+    from beyin_v3 import _path_redirected
     receipts_dir = engine.root / 'receipts'
     try:
-        if receipts_dir.is_symlink() or not receipts_dir.is_dir():
+        if _path_redirected(receipts_dir) or not receipts_dir.is_dir():
             return set()
         return set(os.listdir(receipts_dir))
     except OSError:
