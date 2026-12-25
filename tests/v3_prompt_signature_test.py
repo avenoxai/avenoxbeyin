@@ -132,6 +132,31 @@ class PromptSignatureTest(unittest.TestCase):
         self.assertEqual(result['records'], [])
         self.assertSameAsFull(result)
 
+    def test_the_context_command_and_the_opening_read_only_what_they_deliver(self):
+        # The same rule for whole notes: an explicit search, the opening's search and its open notes.
+        def whole(call):
+            read, original = [], Path.read_bytes
+            with patch.object(Path, 'read_bytes', lambda path: read.append(path.stem) or original(path)):
+                result = call()
+            with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
+                self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(call(), sort_keys=True))
+            return self.ids(result), {stem for stem in read if (self.vault / f'{stem}.md').exists()}
+        calls = {'command': lambda: self.store.retrieve(QUERY, explicit=True, limit=2),
+                 'list': lambda: self.store.retrieve(QUERY, explicit=True, limit=2, list_mode=True),
+                 'opening': lambda: self.store.context_for('claude', QUERY, limit=2),
+                 'open notes': lambda: self.store.snapshot_context(limit=2)}
+        for name, call in calls.items():
+            with self.subTest(name):
+                shown, read = whole(call)
+                self.assertEqual(len(shown), 2)
+                self.assertEqual(read, shown)
+        self.rewrite(self.note, 'visibility: internal', 'visibility: private ')
+        for name, call in calls.items():
+            with self.subTest(name + ' after a note became private'):
+                shown, _read = whole(call)
+                self.assertTrue(shown)
+                self.assertNotIn('target', shown)
+
     def test_deleted_note_is_not_delivered(self):
         self.note.unlink()
         result, read = self.search()

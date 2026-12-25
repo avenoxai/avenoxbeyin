@@ -2856,9 +2856,26 @@ class MemoryStore:
 
     def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
-        return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
-                              term_dictionary=term_dictionary)
+        return self._checked(query, project, audience, statuses=statuses, limit=limit, budget_chars=budget_chars,
+                             strict=strict, today=today, explicit=explicit, share=share, list_mode=list_mode,
+                             also=also, near_name=near_name, term_dictionary=term_dictionary)
+
+    def _checked(self, query, project, audience, **options):
+        """_retrieve without reading every note: rank with the signatures sync settled, then read what is
+        about to be delivered, as passage search does. If one of those changed, read them all."""
+        records, unchanged = self._signed_records()
+        superseded = self._superseded_ids(records)
+        for trusted in (unchanged, None):
+            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
+            result = self._retrieve(query, project, audience, **options, _verified=(eligible, stale_count, superseded))
+            if trusted is None:
+                return result
+            used = {r["id"] for r in result["records"]}
+            if options.get("term_dictionary"):  # it widens the question without being among the results
+                used |= {r["id"] for r in eligible if r["source"] == TERM_DICTIONARY_SOURCE}
+            current, _stale = self._eligible(audience, project, records=[r for r in records if r["id"] in used])
+            if {r["id"] for r in current} == used:
+                return result
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
                    *, due_tiebreak=False):
@@ -2881,9 +2898,8 @@ class MemoryStore:
         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
         those but their id, the hash of the path: every session would open with the same few old ones.
         """
-        return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                              limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
-                              today=today)
+        return self._checked("", project, audience, statuses=("active", "waiting", "inbox"), limit=limit,
+                             budget_chars=budget_chars, snapshot=True if plain_notes else "marked", today=today)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
