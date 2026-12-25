@@ -2670,6 +2670,8 @@ class MemoryStore:
                 if (written := iso_date_text(record.get(alias))) is not None:
                     record["updated_at"] = written
                     break
+        elif (written := iso_date_text(current)) is not None:
+            record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
         if (due := iso_date_text(record.get("due_at"))) is not None:
             record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):
