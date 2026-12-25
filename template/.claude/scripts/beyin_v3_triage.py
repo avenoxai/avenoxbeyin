@@ -24,6 +24,20 @@ from beyin_v3_hygiene import (
 DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?')
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True for symlinks or Windows name-surrogate reparse points (junctions)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    is_junc = getattr(os.path, 'isjunction', None)
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+        or (is_junc is not None and is_junc(path))
+    )
+
+
 def _is_safe_file(path: Path, onerror=None) -> bool:
     name = path.name
     if name.startswith('.') or name.endswith('~') or name == '.gitkeep':
@@ -858,15 +872,18 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
 
     def eligible(path):
         try:
-            mode = path.lstat().st_mode
+            info = path.lstat()
         except (FileNotFoundError, NotADirectoryError):
             return False
         except OSError:
             unreadable.add(path.name)
             return False
-        if stat.S_ISDIR(mode):
+        if (stat.S_ISLNK(info.st_mode)
+                or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)):
+            return False
+        if stat.S_ISDIR(info.st_mode):
             unreadable.add(path.name)
-        return stat.S_ISREG(mode)
+        return stat.S_ISREG(info.st_mode)
 
     from beyin_v3_companion import enabled
     if not enabled(vault):
@@ -876,14 +893,14 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
 
     for name in companions:
         c = vault / name
-        if c.is_dir() and not c.is_symlink():
+        if c.is_dir() and not _is_link_or_junction(c):
             comp_dir = c
             break
 
     if not comp_dir:
         for d in ('🔮 850-Companion', 'Companion', '850-Companion', 'companion'):
             c = vault / d
-            if c.is_dir() and not c.is_symlink():
+            if c.is_dir() and not _is_link_or_junction(c):
                 comp_dir = c
                 break
 
@@ -960,7 +977,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
 
     # Presence check for active sessions across devices
     presence_dir = vault / '.presence'
-    if presence_dir.is_dir() and not presence_dir.is_symlink():
+    if presence_dir.is_dir() and not _is_link_or_junction(presence_dir):
         active = 0
         now_ts = time.time() if now is None else now
         try:
