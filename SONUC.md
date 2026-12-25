@@ -128,8 +128,11 @@ index 48c11933..f0c36150 100644
 
 ## Testler
 
-Bütün V3 takımı (3.13) dalda koşuyor; bu satır yazılırken 532 modülün 69'u bitmişti, hata yok. `evaluate_v3.py` 19 durumda başarısız yok.
-Değişen alanların modülleri 3.11 ve 3.13'te geçti.
+Bütün V3 takımı dalda koştu (Linux, Python 3.13): 532 modül, 8.817 test, iki modülde birer başarısız test.
+İkisi de dokunulmamış tabanda (`fda80860`) aynı biçimde başarısız, yani bu daldan gelmiyor:
+`v3_extras_kapak_codex_sandbox_test` (sinyal zamanlaması) ve `v3_uninstall_user_text_test` (`database is locked`).
+Bu makineye özgü olup olmadıkları araştırılmadı. `evaluate_v3.py`: 19 durumda başarısız yok.
+Değişen alanların modülleri 3.11'de de geçti.
 
 ## Bakılmayanlar
 
