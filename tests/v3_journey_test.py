@@ -289,7 +289,7 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         closed = ''.join(f'### Konu {n}\n**Status:** closed (2026-10-{n + 10})\n{"Ne yapıldığı burada. " * 25}\n\n' for n in range(18))
         (comp / 'Threads.md').write_text('# Threads\n\n## Active Threads\n### Sera\n**Next:** Vanayı ölç\n\n'
                                          '## Closed Threads\n' + closed, encoding='utf-8')
-        line = 'Arşive taşınan kapanmış konular sayılmaz'
+        line = 'Arşivde kapanmış konu varsa sayılmaz'
 
         def publish():
             done = self._run_entry(vault, ['journey', '--write'], env)

@@ -854,7 +854,7 @@ def format_human(result: dict) -> str:
     if missing_receipts > 0:
         lines.append(f'Dosyası artık bulunmayan {missing_receipts} eski iş kaydı sayıma dahil edilmedi.')
     if omitted.get('archived_threads'):
-        lines.append('Arşive taşınan kapanmış konular sayılmaz; geçmiş ayların kapanan konu sayısı eksik olabilir.')
+        lines.append('Arşivde kapanmış konu varsa sayılmaz; geçmiş ayların kapanan konu sayısı eksik olabilir.')
     if result.get('partial') or (result.get('source_sync') or {}).get('status') == 'degraded':
         lines.append('Uyarı: bazı kaynaklar okunamadı; sayılar eksik olabilir.')
     for month, count in result.get('opened_threads', {}).items():
