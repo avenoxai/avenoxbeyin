@@ -409,7 +409,7 @@ if ($tracked.Count -eq 0) { 'izlenen sirli dosya yok' } else { $tracked }
 kopyası olabilir ve API anahtarı taşır; ikinci bölümde bir şey çıkarsa sır zaten git
 tarafından izleniyor demektir.
 Düzeltme: yedeği vault dışına taşı; Windows'ta `chmod 600` yoktur, karşılığı
-`icacls <dosya> /inheritance:r /grant:r "$env:USERNAME:(F)"`. Git izliyorsa
+`icacls <dosya> /inheritance:r /grant:r "$($env:USERNAME):(F)"`. Git izliyorsa
 `git rm --cached <dosya>` ile izlemeden çıkar, `.gitignore` kuralını doğrula, ve
 sızmış anahtarı sağlayıcıdan **iptal edip yenile**.
 
