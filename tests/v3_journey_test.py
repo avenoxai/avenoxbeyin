@@ -21,6 +21,7 @@ if str(ROOT / 'tests') not in sys.path:
 if str(ROOT / 'template/.claude/scripts') not in sys.path:
     sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
+import beyin_v3_journey as journey
 from v3_package_helpers import install, isolated_env, run_python, snapshot
 
 
@@ -340,6 +341,14 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         payload = json.loads(res.stdout.decode('utf-8'))
         self.assertEqual({row['month']: row['closed_threads'] for row in payload['months']}, {'2026-10': 1})
         self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
+
+    def test_a_comment_or_divider_inside_a_closed_thread_does_not_split_it(self):
+        for inside in ('  <!-- not -->', '<!-- not -->', '  <!--\n  iki satır\n  -->', '  ---'):
+            with self.subTest(inside=inside):
+                lines = ['- Konu', *inside.split('\n'), '  **Status:** ✅ Closed: 2026-10-14']
+                entries = journey._split_closed_section_entries(lines)
+                self.assertEqual(len(entries), 1, entries)
+                self.assertIn('2026-10-14', entries[0])
 
     def test_completed_task_uses_the_core_closed_words(self):
         """A task counts as completed only for a core closed word that is not a cancellation."""
