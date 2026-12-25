@@ -895,6 +895,8 @@ def can_retire_hook(name, item, current, previous, kept, vault):
 def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded=(), vault=None, resolve=True):
     if baseline is None or current is None: return False
     if line_endings_only(baseline, current): return True
+    if name == ".beyin-version":  # current_version reads it with a BOM too (#2209); another version is still a change
+        return line_endings_only(baseline, current.removeprefix(b"\xef\xbb\xbf"))
     # The owned-region comparisons below must not see line endings either: a CRLF rewrite
     # plus a user paragraph outside the marker block is still an unchanged block.
     baseline, current = baseline.replace(b"\r\n", b"\n"), current.replace(b"\r\n", b"\n")
