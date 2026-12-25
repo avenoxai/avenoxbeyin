@@ -15,7 +15,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import HANG_GUARD, ScratchDirectory, clean_environ, install, snapshot
+from v3_package_helpers import HANG_GUARD, ScratchDirectory, clean_environ, install, run_as_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -592,6 +592,19 @@ class LinkTest(Base):
         Path(nfc).mkdir()
         self.assertEqual(kapi._same_place(nfc, nfd), os.path.exists(nfd))
 
+    def test_a_folder_named_in_finder_keeps_its_turkish_letters(self):
+        # Finder stores ğ as g and a combining mark; the mark was dropped and the project got another name.
+        import unicodedata
+        for typed in ('Ödeme Çizgisi', 'İğne Şube', 'ığüşöç'):
+            finder = unicodedata.normalize('NFD', typed)
+            folder = git_init(self.root / 'finder' / finder)
+            with self.subTest(typed=typed):
+                result = kapi.link(self.vault, self.state, folder, confirm=self.answer('yes'))
+                self.assertEqual(ascii(result['project']), ascii(typed))
+                self.assertIn('proje adı: ' + typed + '\n', self.shown[-1])
+                self.assertEqual(kapi._name(finder), typed)  # --ad pasted in this form too
+                self.assertEqual(bridge.origin({'cwd': str(folder)}, 'claude', self.vault)['project'], typed)
+
     def test_confirmed_link_keeps_volume_uuid_in_registry_after_device_number_changes(self):
         uuid = 'a' * 32
         with patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
@@ -979,6 +992,29 @@ class BridgeKapiTest(Base):
         self.assertEqual(data['delivery'], 'unknown')
         self.assertTrue(self.cli('durum', '--json').stdout.isascii())
 
+    def test_piped_answers_are_utf8_under_a_legacy_windows_code_page(self):
+        # Until 3.15 Python gives a Windows pipe the ANSI code page: cp1254 on a Turkish system, cp1252,
+        # which has no ş, ı or ğ, on an English one. The beyin-bagla skill has the agent read these
+        # answers through such a pipe, without --human.
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 's-1'), 'Çiğdem siparişi ığdır şubesine geçti')
+
+        def run(code_page, *arguments):
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments], cwd=self.app,
+                                  env=dict(self.env, PYTHONIOENCODING=code_page), stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=120)
+            return done.returncode, done.stdout, done.stderr
+
+        self.assertIn('Çiğdem siparişi ığdır şubesine geçti', run('utf-8', 'kapi', 'baglam')[1].decode('utf-8'))
+        for arguments in (('kapi', 'baglam'), ('kapi', 'baglam', str(self.other)), ('durum',), ('durum', '--json'),
+                          ('ayir', str(self.other)), ('bagla', '--help'), ('web', 'durum')):
+            expected = run('utf-8', *arguments)
+            for code_page in ('cp1254', 'cp1252'):
+                with self.subTest(arguments=arguments, code_page=code_page):
+                    self.assertEqual(run(code_page, *arguments), expected)
+
     def test_codex_uses_the_grant_until_unlinked(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'codex').returncode, 0)
         (self.vault / 'projects' / self.app.name).mkdir(parents=True, exist_ok=True)
@@ -1090,14 +1126,14 @@ class BridgeKapiTest(Base):
     def test_a_busy_skill_can_be_removed_on_the_next_uninstall(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'codex').returncode, 0)
         skill = kapi.skill_path('codex')
-        unlink = Path.unlink
+        unlink = os.unlink
 
         def busy(path, *args, **kwargs):
-            if path == skill:
+            if Path(path) == skill:
                 raise PermissionError('busy')
             return unlink(path, *args, **kwargs)
 
-        with patch.object(Path, 'unlink', busy):
+        with patch.object(os, 'unlink', busy):
             first = kapi.uninstall(self.state, self.vault)
         self.assertEqual(first['status'], 'partial')
         self.assertIn({'skill': str(skill), 'reason': 'unreadable'}, first['kept'])
@@ -1466,6 +1502,28 @@ class BridgeKapiTest(Base):
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         self.assertEqual(self.start_text(self.app, 'linked-only'), '')
         self.assertIn('Beyin bridge active', self.start_text(roots, 'explicit-root'))
+
+    def test_a_removed_python_is_named_and_not_called_installed(self):
+        gone = self.root / 'silinen venv/bin/python3'
+
+        def by_the_removed_python(*arguments):
+            done = run_as_python(gone, self.vault / 'beyin.py', arguments, self.app, self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        clients = ['--istemci', 'claude', '--istemci', 'opencode']
+        by_the_removed_python('kapi', 'kur', *clients)
+        shown = json.loads(self.cli('durum', '--json').stdout)['clients']
+        self.assertEqual((shown['claude'], shown['opencode']), ('python_missing', 'python_missing'))
+        text = self.cli('durum').stdout
+        self.assertIn('Köprü komutundaki Python artık yok: Claude Code, OpenCode.', text)
+        self.assertNotIn('Köprü kurulu istemciler: Claude Code', text)
+        self.assertEqual(self.cli('kapi', 'kur', *clients).returncode, 0)  # the repair the text names
+        shown = json.loads(self.cli('durum', '--json').stdout)['clients']
+        self.assertEqual((shown['claude'], shown['opencode']), ('mine', 'mine'))
+        # kur does not rewrite a bridge with project roots of its own, so it must not call it kept.
+        by_the_removed_python('bridge', '--harness', 'codex', '--project-root', self.other, '--install')
+        run = self.cli('kapi', 'kur', '--istemci', 'codex', '--json')
+        self.assertEqual((run.returncode, json.loads(run.stdout)['clients']),
+                         (1, [{'harness': 'codex', 'hooks': 'python_missing'}]))
 
     def test_two_windows_for_one_folder_cannot_overwrite_each_other(self):
         # KR2 #11

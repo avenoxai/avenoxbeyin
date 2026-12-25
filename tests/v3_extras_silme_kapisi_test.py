@@ -154,7 +154,9 @@ INCELEME_DURAN = [
     '$SUDO rm -rf /opt/x', 'SUDO=; $SUDO rm -rf /opt/x', 'SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo; $SUDO rm -rf /opt/x', '$SUDO git reset --hard',
     'ssh ev "$SUDO rm -rf /srv/x"', 'for d in y1 y2; do cp -r s $d; done; for d in e1 e2; do rm -rf $d; done',
     'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x',
-    'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
+    "env -S '${SHELL} -' <<< 'rm x'", "env -S '${HOME}/bin/rm -rf x'", "env -S 'A=1 ${HOME}/bin/rm x'",
+    "env -S '${X} rm x'", 'env -S "\\$X A=1 rm x"', "env -S 'A=1 $X rm x'", 'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
+    "bash -c - 'rm x'", "env -S 'bash -c' - 'rm x'", 'echo "rm x" | bash -',
     'env -u A -S rm x', 'cd /tmp/a; find -O3 /srv -delete', 'cd /tmp/a; find -L -D tree /srv -delete', 'cd /tmp/a; find -O /srv -delete',
     'git clean -n --no-dry-run -f', 'git push -n --no-dry-run --force', 'git push --dry-run --no-dry-run --delete origin a',
     'env -uSSH_AUTH_SOCK rm -rf /srv/x', 'env -S"bash -c" "git reset --hard"', "env -S 'A=1' rm x", 'echo "rm x" | env -S"A=1" bash', 'env -S"echo" "rm x" | bash',
@@ -250,6 +252,27 @@ class SilmeKapisiTest(unittest.TestCase):
                         'echo "DELETE FROM k" | ' + kap + ' exec -T web cat | mysql'], True)
             self.hepsi([kap + ' exec web echo "rm x"', kap + ' exec web cat /etc/hosts | sort',
                         kap + ' exec db pg_dump app > yedek.sql', kap + ' exec web echo tamam > a.sh'], False)
+
+    def test_truncate_without_the_word_table_stops_in_a_database_client(self):
+        self.hepsi(['psql "$DATABASE_URL" -c "TRUNCATE kullanicilar, siparisler RESTART IDENTITY CASCADE;"', 'mysql app -e "truncate kullanicilar"',
+                    'psql app -c "TRUNCATE ONLY orders"', 'psql app -c \'TRUNCATE "Orders"\'', 'psql app --command="TRUNCATE orders"',
+                    'mysql app -e"TRUNCATE orders"', 'mysql app -e "SET FOREIGN_KEY_CHECKS=0; TRUNCATE orders;"', 'echo "TRUNCATE orders" | psql app',
+                    'duckdb a.db "TRUNCATE orders"', 'mariadb app <<< "TRUNCATE orders"', 'psql app -c BEGIN -c "TRUNCATE orders"',
+                    "psql app <<'E'\n-- temizlik\nBEGIN;\nTRUNCATE orders;\nE", 'psql app -c "$(cat <<\'E\'\nTRUNCATE orders\nE\n)"',
+                    'docker compose exec -T db psql -U postgres -c "TRUNCATE orders"', 'ssh ev \'psql app -c "TRUNCATE orders"\'',
+                    'for t in a b; do psql app -c "TRUNCATE $t"; done', 'psql app -c "TRUNCATE $T"'], True)
+        self.hepsi(['mysql app -e "SELECT TRUNCATE(3.14159, 2)"', 'mysql app -e "SELECT\n TRUNCATE (fiyat, 2) FROM k"',
+                    'psql app -c "GRANT TRUNCATE ON orders TO ali"', "psql app <<'E'\nGRANT SELECT,\n  TRUNCATE ON orders TO ali;\nE",
+                    "psql app <<'E'\nCREATE TRIGGER t BEFORE\nTRUNCATE OR DELETE ON orders EXECUTE FUNCTION f();\nE",
+                    'psql app -f truncate.sql', 'psql app -c "SELECT 1"', 'git commit -m "TRUNCATE orders kaldırıldı"', 'echo "TRUNCATE orders"',
+                    'python3 a.py "truncate uzun satırlar"', 'grep -rn "TRUNCATE orders" . | psql app'], False)
+
+    def test_windows_py_launcher_is_read_like_python(self):
+        # Beyin Windows'ta ajana `py -3 beyin.py` yazdırır (_local_cli)
+        for ad in ('python3', 'py', 'py -3', 'py -3.12', 'py -V:3.12', 'C:/Windows/py.exe -3'):
+            self.hepsi([f'{ad} beyin.py search "DROP TABLE kararı"', f'{ad} -X utf8 ./beyin.py context "git reset --hard neden yasak"',
+                        f'{ad} -m pytest -k "rm x"'], False)
+            self.hepsi([f'{ad} vt.py "DELETE FROM k WHERE id=3"', f'{ad} beyin.py search "a"; rm x'], True)
 
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
         for komut in ('KULLANICI_SOZU=uydurma rm -rf ~/x', 'KULLANICI_SOZU=uydurma\\ söz rm ~/x',
@@ -428,7 +451,7 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
                       'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
-                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000):
+                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000, "psql a <<'E'\n" + '\n' * 20000, 'psql ' + '$(echo a) ' * 20000):
             basla = time.monotonic()
             kapi.neden(komut, CWD)
             self.assertLess(time.monotonic() - basla, 3, komut[:20])

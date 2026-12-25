@@ -82,6 +82,140 @@ class HookReconcileTest(unittest.TestCase):
             "--harness", "claude",
         ])
 
+    def cli(self, *args):
+        result = subprocess.run([sys.executable, str(CLI), "--vault", str(self.vault), "--state", str(self.state), *args],
+                                capture_output=True, text=True, encoding="utf-8", cwd=self.vault, env=self.env, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def seen(self, harness):
+        """A processed event of this client, as the worker leaves it."""
+        (self.state / "hook-done").mkdir(parents=True, exist_ok=True)
+        (self.state / "hook-done" / (harness + ".json")).write_text(
+            json.dumps({"harness": harness, "event": "SessionStart"}), encoding="utf-8")
+
+    def without_events(self, *events):
+        """The Claude settings as another tool or the user leaves them: these events gone, a permission and a hook added."""
+        path = self.vault / ".claude/settings.local.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for event in events:
+            data["hooks"].pop(event)
+        data["hooks"].setdefault("Stop", []).append({"hooks": [{"type": "command", "command": "echo benim"}]})
+        data["permissions"] = {"allow": ["Bash(ls:*)"]}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_doctor_names_the_hook_entries_a_seen_client_lost_and_reconcile_puts_them_back(self):
+        self.install()
+        path = self.vault / ".claude/settings.local.json"
+        events = list(json.loads(path.read_text(encoding="utf-8"))["hooks"])
+        self.seen("claude")
+        self.assertEqual(self.doctor_report()["hook_paths"]["status"], "ok")
+        (self.vault / ".codex/hooks.json").unlink()  # nobody opened Codex here: no nagging about it
+        for lost in (["Stop"], events):
+            with self.subTest(lost=lost):
+                before = json.loads(path.read_text(encoding="utf-8"))
+                self.without_events(*lost)
+                report = self.doctor_report()
+                self.assertEqual(report["status"], "needs_attention")
+                self.assertEqual(report["hook_paths"]["missing"], [{"file": ".claude/settings.local.json", "events": lost}])
+                sys.path.insert(0, str(ROOT / "scripts"))
+                self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+                import beyin_entry
+                text = beyin_entry.human_result(report, "doctor", "3.4.0")
+                self.assertNotIn("Her şey yolunda", text)
+                self.assertNotIn("Oturum olayları normal", text)
+                self.assertIn("claude: olay görüldü (kanca kaydı eksik)", text)
+                line = next(line for line in text.splitlines() if ".claude/settings.local.json" in line)
+                for part in (*lost, "beyin.py hook-reconcile", ".beyin-parts.json", "hooks/claude"):
+                    self.assertIn(part, line)
+                self.assertNotIn("başka bir kuruluma", text)
+
+                result = self.cli("hook-reconcile")
+                row = next(row for row in result["files"] if row["file"] == ".claude/settings.local.json")
+                self.assertEqual((result["status"], row["added"], row["reconciled"]), ("reconciled", lost, len(lost)))
+                self.assertIn(", ".join(lost), beyin_entry.human_result(result, "hook-reconcile"))
+                after = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(after["permissions"], {"allow": ["Bash(ls:*)"]})
+                own = {"hooks": [{"type": "command", "command": "echo benim"}]}
+                self.assertEqual([group for group in after["hooks"].pop("Stop") if group != own],
+                                 [group for group in before["hooks"].pop("Stop") if group != own])
+                self.assertEqual(after["hooks"], before["hooks"])
+                self.assertNotIn("permissions", json.loads((self.vault / row["backup"]).read_text(encoding="utf-8"))["hooks"])
+                self.assertEqual(self.doctor_report()["hook_paths"]["status"], "ok")
+                self.assertEqual(self.cli("hook-reconcile")["status"], "ok")
+        self.install()  # the entries are the recorded ones again, so an update does not stop
+
+    def test_reconcile_writes_a_deleted_hook_file_again_with_beyins_entries_only(self):
+        path = self.vault / ".claude/settings.local.json"
+        path.parent.mkdir()
+        path.write_text('{"permissions": {"allow": ["Bash(eski:*)"]}}', encoding="utf-8")
+        self.install()
+        hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        self.seen("claude")
+        path.unlink()  # to reset the permissions
+        self.assertEqual(self.doctor_report()["hook_paths"]["missing"], [{"file": ".claude/settings.local.json", "events": list(hooks)}])
+        self.cli("hook-reconcile")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"hooks": hooks})
+        self.assertEqual(self.doctor_report()["hook_paths"]["status"], "ok")
+        self.install()
+
+    def test_reconcile_follows_doctor_when_hooks_has_another_shape(self):
+        self.install()
+        self.seen("claude")
+        path = self.vault / ".claude/settings.local.json"
+        full = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        for hooks, expected in ((None, full), ([], full), (dict(full, Stop=None), full)):
+            with self.subTest(hooks=hooks):
+                path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+                self.assertIn("missing", self.doctor_report()["hook_paths"])
+                self.cli("hook-reconcile")
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"hooks": expected})
+                self.assertEqual(self.doctor_report()["hook_paths"]["status"], "ok")
+        path.write_text('{"hooks": "kapalı"}', encoding="utf-8")  # the user's own text: say so, change nothing
+        self.seen("codex")
+        codex = self.vault / ".codex/hooks.json"
+        codex.unlink()
+        result = self.cli("hook-reconcile")
+        self.assertEqual(result["unreadable_files"], [".claude/settings.local.json"])
+        self.assertEqual([row["file"] for row in result["files"]], [".codex/hooks.json"])  # one file does not stop the other
+        self.assertEqual(path.read_text(encoding="utf-8"), '{"hooks": "kapalı"}')
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from beyin_entry import human_result
+        text = human_result(self.cli("hook-reconcile"), "hook-reconcile")
+        self.assertIn(".claude/settings.local.json", text)
+        self.assertNotIn("zaten guncel", text)
+
+    def test_reconcile_leaves_a_client_that_never_ran_here_alone(self):
+        self.install()
+        self.seen("claude")
+        codex = self.vault / ".codex/hooks.json"
+        codex.unlink()  # never opened Codex: doctor does not miss it
+        (self.vault / ".claude/settings.local.json").write_text("{}", encoding="utf-8")
+        self.assertEqual([row["file"] for row in self.cli("hook-reconcile")["files"]], [".claude/settings.local.json"])
+        self.assertFalse(codex.exists())
+
+    def test_entries_switched_off_or_kept_in_the_shared_settings_are_not_missing(self):
+        self.install()
+        self.seen("claude")
+        path = self.vault / ".claude/settings.local.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text("{}", encoding="utf-8")
+        parts = self.vault / ".beyin-parts.json"
+        for state in ("off", "replaced"):
+            parts.write_text(json.dumps({"version": 1, "parts": {"hooks/claude": state}}), encoding="utf-8")
+            self.assertNotIn("missing", self.doctor_report()["hook_paths"])
+            self.cli("hook-reconcile")
+            self.assertEqual(path.read_text(encoding="utf-8"), "{}")
+        parts.unlink()
+        self.assertIn("missing", self.doctor_report()["hook_paths"])
+        # Claude Code merges settings.json with settings.local.json: the entries still run from there.
+        (self.vault / ".claude/settings.json").write_text(json.dumps({"hooks": data["hooks"]}), encoding="utf-8")
+        self.assertNotIn("missing", self.doctor_report()["hook_paths"])
+        self.cli("hook-reconcile")
+        self.assertEqual(path.read_text(encoding="utf-8"), "{}")
+
     def test_hook_reconcile_noop_when_valid(self):
         self.install()
         # Hooks are valid initially; reconcile should do nothing
@@ -519,6 +653,40 @@ class HookReconcileTest(unittest.TestCase):
         uninstall = self.uninstall_result()
         self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
 
+    def test_a_hook_file_saved_while_the_write_waits_is_kept(self):
+        import importlib.util
+        from unittest import mock
+        self.install()
+        self.moved_vault()
+        settings = self.vault / '.claude/settings.local.json'
+        spec = importlib.util.spec_from_file_location('v3_cli_busy_settings', CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        files = cli._files()
+        real, saved = os.replace, []
+
+        def busy(source, target):
+            if Path(target) == settings.resolve() and not saved:
+                saved.append(b'{"kullanici": true}')
+                settings.write_bytes(saved[0])
+                error = PermissionError(13, 'synthetic refusal', str(source))
+                error.winerror = 32
+                raise error
+            return real(source, target)
+
+        class Windows:
+            name = 'nt'
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        with clean_environ(**self.env), mock.patch.object(os, 'replace', busy), mock.patch.object(files, 'os', Windows()):
+            error, code = cli.main(['--vault', str(self.vault), '--state', str(self.state), 'hook-reconcile'],
+                                   return_result=True)
+        self.assertEqual(settings.read_bytes(), saved[0])
+        self.assertNotEqual(code, 0)
+        self.assertIn('preserved', error['message'])
+
     def test_hash_only_hook_record_follows_the_reconcile(self):
         self.install()
         record = self.state / 'v3-install.json'
@@ -563,10 +731,13 @@ class HookReconcileTest(unittest.TestCase):
         self.assertNotEqual(runtime_path.read_bytes(), old_runtime_bytes)
         self.assertEqual(json.loads(runtime_path.read_text(encoding='utf-8'))['state'], str(self.state.resolve()))
 
-        if launcher_path.is_file():
+        if os.name == 'nt':  # padded to the byte layout of the path it is installed at
             self.assertIn(launcher_name, reconciled_file_names)
             self.assertTrue(launcher_path.with_name(launcher_name + '.bak').is_file())
             self.assertNotEqual(launcher_path.read_bytes(), old_launcher_bytes)
+        else:  # it finds beyin.py beside itself, so the move leaves nothing to repair
+            self.assertNotIn(launcher_name, reconciled_file_names)
+            self.assertEqual(launcher_path.read_bytes(), old_launcher_bytes)
 
         # Verify manifest was updated with new hashes
         manifest = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))

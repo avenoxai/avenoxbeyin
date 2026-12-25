@@ -10,6 +10,7 @@ import shutil
 import sys
 import threading
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -397,14 +398,14 @@ class OfflineUpdateTest(unittest.TestCase):
 
     def test_rollback_waits_for_an_index_in_use_empties_it_or_says_so(self):
         # Windows deletes no file that another process has open.
-        real, truncate = Path.unlink, os.truncate
+        real, truncate = os.unlink, os.truncate
         for refusals, emptied in ((2, True), (10 ** 6, True), (10 ** 6, False)):
             with self.subTest(refusals=refusals, emptied=emptied):
                 index = self.update_that_brought_the_index()
                 tries = []
 
                 def unlink(path, *args, **kwargs):
-                    if path in index and len(tries) < refusals:
+                    if Path(path) in index and len(tries) < refusals:
                         tries.append(path)
                         raise PermissionError(13, 'in use')
                     return real(path, *args, **kwargs)
@@ -413,7 +414,7 @@ class OfflineUpdateTest(unittest.TestCase):
                     if not emptied:
                         raise PermissionError(13, 'in use')
                     truncate(path, size)
-                with patch.object(Path, 'unlink', unlink), patch.object(self.module.os, 'truncate', empty), \
+                with patch.object(os, 'unlink', unlink), patch.object(self.module.os, 'truncate', empty), \
                         patch.object(self.module, 'INDEX_WAIT', 0.3 if refusals > 2 else 30):
                     result = self.module.rollback(self.vault, self.state)
                 self.assertEqual((result['status'], self.version()), ('rolled_back', '3.0.0'))
@@ -626,16 +627,16 @@ class OfflineUpdateTest(unittest.TestCase):
                 else:
                     self.assertEqual(config.read_bytes(), original)
 
-    def test_rollback_still_refuses_an_edited_codex_config_the_update_changed(self):
+    def test_rollback_keeps_a_table_added_to_a_codex_config_the_update_changed(self):
         config = self.vault / '.codex/config.toml'
         # A switch in another table is not Codex's: the update adds [features], so there is something to undo.
         config.write_bytes(b'[demo]\nhooks = true\n')
         self.module.update(self.vault, self.state, self.package)
-        edited = config.read_bytes() + b'\n[mcp_servers.demo]\ncommand = "x"\n'
-        config.write_bytes(edited)
-        with self.assertRaisesRegex(ValueError, r'rollback conflict: changed managed file \.codex/config\.toml'):
-            self.module.rollback(self.vault, self.state)
-        self.assertEqual(config.read_bytes(), edited)
+        self.assertIn(b'[features]', config.read_bytes())
+        config.write_bytes(config.read_bytes() + b'\n[mcp_servers.demo]\ncommand = "x"\n')
+        self.assertEqual(self.module.rollback(self.vault, self.state)['kept_user_text'], ['.codex/config.toml'])
+        self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8')),
+                         {'demo': {'hooks': True}, 'mcp_servers': {'demo': {'command': 'x'}}})
 
     def test_rollback_keeps_new_mtime_of_merged_settings(self):
         import os, time
@@ -675,6 +676,25 @@ class OfflineUpdateTest(unittest.TestCase):
         before = snapshot(self.vault)
         self.module.recover(self.vault, self.state)
         self.assertEqual(snapshot(self.vault), before)
+
+    def test_a_new_module_lands_before_its_neighbours_and_leaves_after_them(self):
+        # The installed release has no beyin_v3_files.py yet; the next one brings it and changes beyin_v3.py.
+        scripts = self.vault / '.claude/scripts'
+        (scripts / 'beyin_v3_files.py').unlink()
+        record = self.state / 'v3-install.json'
+        manifest = json.loads(record.read_text(encoding='utf-8'))
+        del manifest['files']['.claude/scripts/beyin_v3_files.py']
+        record.write_text(json.dumps(manifest), encoding='utf-8')
+        old, steps = (scripts / 'beyin_v3.py').read_bytes(), []
+
+        def look(phase, index=None):
+            steps.append(((scripts / 'beyin_v3_files.py').exists(), (scripts / 'beyin_v3.py').read_bytes() != old))
+        with patch.object(self.module, 'transaction_hook', side_effect=look):
+            self.module.update(self.vault, self.state, self.package)
+            self.module.rollback(self.vault, self.state)
+        self.assertNotIn((False, True), set(steps))  # a kill there leaves the new neighbour without the module
+        self.assertIn((True, True), set(steps))
+        self.assertEqual(steps[-1], (False, False))
 
     def test_recover_completes_after_a_user_note_changes_following_the_interruption(self):
         # The cutover receipt from the first install is already on disk, so recovery has no

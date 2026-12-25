@@ -228,6 +228,53 @@ class BlockListCardTest(unittest.TestCase):
                 again = yakala.capture(vault, url='https://example.com/sayfa', capture_id='a' * 32)
                 self.assertEqual(again['status'], 'ayni_yakalama')
 
+    def test_a_recapture_keeps_what_the_person_wrote_among_the_links(self):
+        first = yakala.capture(self.root, url='https://example.com/sayfa',
+                               extra_urls=['https://example.org/a', 'https://example.org/b', 'http://10.0.0.1/x'])
+        path = self.root / first['path']
+        text = path.read_text(encoding='utf-8')
+        text = text.replace('\n- https://example.org/a\n', '\n- https://example.org/a (önce bunu oku)\n')
+        text = text.replace('\n- https://example.org/b\n', '\n- https://example.org/b\n\nİkisini cuma günü karşılaştır.\n')
+        text = text.rstrip('\n') + '\n\nParolası Ayşe’de.\n'
+        path.write_text(text, encoding='utf-8', newline='\n')
+        yakala.capture(self.root, url='https://example.com/sayfa', extra_urls=['https://example.org/c', 'http://10.0.0.2/y'])
+        body = yakala.read_card(path)[1]
+        self.assertIn('## Ek bağlantılar\n\n- https://example.org/a (önce bunu oku)\n- https://example.org/b\n'
+                      '- https://example.org/c\n\nİkisini cuma günü karşılaştır.\n\n', body)
+        self.assertIn('## ' + yakala.LOCAL_LINKS + '\n\n' + yakala.LOCAL_LINKS_NOTE +
+                      '\n\n- http://10.0.0.1/x\n- http://10.0.0.2/y\n\nParolası Ayşe’de.\n', body)
+        # The last local link taken out of the list by hand: its line goes, the sentence below it stays.
+        meta, body = yakala.read_card(path)
+        body = yakala._update_links(body, yakala.LOCAL_LINKS, [], meta['ek_urller_yerel'])
+        self.assertIn('## ' + yakala.LOCAL_LINKS + '\n\nParolası Ayşe’de.\n', body)
+        self.assertNotIn('http://10.', body)
+
+    def test_a_new_link_goes_below_the_note_of_the_last_one(self):
+        a, b, c = ('https://example.org/' + name for name in 'abc')
+        for note in ('  - Ayşe önerdi, fiyat listesi burada', 'Ayşe önerdi', '  > Ayşe: buna bak',
+                     '\n  Ayşe önerdi.\n\n  Cuma sor.', '  - bak: https://example.org/fiyat\n  - Cuma sor',
+                     '  ```\n\n### örnek\n  ```'):
+            for rest in ('', '\n\nİkisini karşılaştır.', '\n\n### Sonra\n\n- https://example.org/z', '\n### Sonra\n- [z](https://z.example)'):
+                with self.subTest(note=note, rest=rest):
+                    head = '# Kart\n\n## Ek bağlantılar\n\n- ' + a + '\n- ' + b + '\n' + note
+                    out = yakala._update_links(head + rest + '\n\n## Neden\n', 'Ek bağlantılar', [a, b, c], [a, b])
+                    self.assertEqual(out, head + '\n- ' + c + rest + '\n\n## Neden\n')
+
+    def test_a_link_the_person_reformatted_is_not_added_again(self):
+        link, longer = 'https://example.org/b', 'https://example.org/b/fiyat'
+        for line in ('- [Fiyat listesi]({})', '- [x] {}', '- <{}>', '* {}', '- {}: fiyat', '1. {} (oku)', '- Fiyat: {}.',
+                     '- **{}**', '- [{0}]({0})', '- [ad](<{}>)'):
+            with self.subTest(line=line):
+                body = '## Ek bağlantılar\n\n' + line.format(link) + '\n\n'
+                self.assertEqual(yakala._update_links(body, 'Ek bağlantılar', [link], []), body)
+                other = '## Ek bağlantılar\n\n' + line.format(longer) + '\n'
+                self.assertEqual(yakala._update_links(other, 'Ek bağlantılar', [link], []), other + '- ' + link + '\n\n')
+
+    def test_a_removed_link_keeps_the_note_below_it_in_place(self):
+        body = '## Ek bağlantılar\n\n- https://example.org/a\n- https://example.org/b\n  - Ayşe önerdi\n- https://example.org/c\n\n'
+        old = ['https://example.org/' + name for name in 'abc']
+        self.assertEqual(yakala._update_links(body, 'Ek bağlantılar', old[:1], old), body.replace('- https://example.org/c\n', ''))
+
     def test_a_local_address_in_a_public_block_list_makes_the_card_private(self):
         first = yakala.capture(self.root, url='https://example.com/sayfa', extra_urls=['https://example.org/a'])
         path = self.root / first['path']

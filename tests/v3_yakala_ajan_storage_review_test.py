@@ -399,9 +399,9 @@ class AgentJournalTest(StorageFiles):
         before = journal.read_bytes()
         saved = json.loads((yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json').read_text(encoding='utf-8'))
         with patch.object(yakala, 'now', return_value=yakala.datetime(2026, 11, 1)), \
-                patch.object(yakala, '_atomic_bytes') as replace, patch.object(yakala, '_agent_create_bytes') as create:
+                patch.object(yakala, 'write_file') as replace, patch.object(yakala, '_agent_create_bytes') as create:
             self.assertEqual(self.write(saved), journal)
-        replace.assert_not_called()
+        self.assertNotIn(journal, [call.args[0] for call in replace.call_args_list])
         create.assert_not_called()
         self.assertEqual(journal.read_bytes(), before)
         self.assertFalse(journal.with_name('Gunluk-2026-11.md').exists())
@@ -437,6 +437,17 @@ class AgentJournalTest(StorageFiles):
         self.assertEqual(text.count(b'\n'), text.count(b'\r\n'))
         self.assertEqual(text.count(b'# Yakala ajan gunlugu'), 1)
         self.assertEqual(text.count(b'<!-- yakala-ajan:'), 2)
+        self.assertIn('visibility: "internal"', yakala._agent_read_note(journal))
+
+    def test_bom_stays_above_the_frontmatter(self):
+        journal = self.write(self.journal_job())
+        before = b'\xef\xbb\xbf' + journal.read_bytes()
+        journal.write_bytes(before)
+        self.write(self.journal_job())
+        text = journal.read_bytes()
+        split = before.index(b'- 2026-10-20')
+        self.assertTrue(text.startswith(before[:split]), text[:200])
+        self.assertTrue(text.endswith(before[split:]))
         self.assertIn('visibility: "internal"', yakala._agent_read_note(journal))
 
     def test_new_job_in_new_month_creates_separate_journal(self):

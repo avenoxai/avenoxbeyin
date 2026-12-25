@@ -11,7 +11,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_sync.py'
-UNSUPPORTED = 'unsupported YAML metadata; use JSON frontmatter'
 TOO_DEEP = 'frontmatter nested too deeply (at most 64 levels)'
 
 
@@ -87,7 +86,7 @@ class FlowListParseTest(unittest.TestCase):
 
     def test_malformed_flow_lists_are_still_rejected(self):
         for value in ('[a, b,]', '[a,,b]', '[,a]', '[a, [b]]', '[a, {b}]', '["a" b, c]', "['a' b]",
-                      '[a, b] # yorum', '[a, "b]', '[a, #b]', '[a, b', '[a, - b]', '[a, b: c]'):
+                      '[a, b] # yorum', '[a, "b]', '[a, # b]', '[a, b', '[a, - b]', '[a, b: c]'):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     self.module.parse(note(value))

@@ -130,7 +130,13 @@ class TraceTest(unittest.TestCase):
         save()
         payload = self.payload(1, transcript_path=str(log))
         self.assertTrue(self.trace.human_turn('codex', payload))
-        for change in ({'originator': 'codex_exec'}, {'source': 'exec'}, {'source': 'vscode'}, {'id': 'other'}):
+        # The terminal client names itself codex-tui; behind the shared daemon its source reads vscode.
+        for source in ('cli', 'vscode'):
+            save(originator='codex-tui', source=source)
+            self.assertTrue(self.trace.human_turn('codex', payload), source)
+        for change in ({'originator': 'codex_exec'}, {'source': 'exec'}, {'source': 'vscode'}, {'id': 'other'},
+                       {'originator': 'codex-tui', 'source': 'exec'}, {'originator': 'codex_vscode', 'source': 'vscode'},
+                       {'originator': 'codex-tui', 'source': {'subagent': 'review'}}):
             save(**change)
             self.assertFalse(self.trace.human_turn('codex', payload))
         save()
@@ -140,6 +146,14 @@ class TraceTest(unittest.TestCase):
         log.write_text('x' * 65_537 + '\n', encoding='utf-8')
         self.assertFalse(self.trace.human_turn('codex', payload))
         self.assertFalse((self.state / self.trace.SESSIONS).exists())
+
+    def test_codex_terminal_session_gets_the_hint_at_the_second_turn(self):
+        self.enable()
+        log = self.root / 'synthetic-rollout.jsonl'
+        log.write_text(json.dumps({'type': 'session_meta', 'payload': {
+            'id': 'synthetic-chat', 'originator': 'codex-tui', 'source': 'cli'}}) + '\n', encoding='utf-8')
+        shown = [n for n in range(1, 6) if self.trace.hint(self.state, 'codex', self.payload(n, transcript_path=str(log)))]
+        self.assertEqual(shown, [2])
 
     def test_repeat_event_does_not_count_twice_and_turn_id_is_supported(self):
         self.enable()

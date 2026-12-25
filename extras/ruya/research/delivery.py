@@ -116,7 +116,6 @@ def _ruya3_inventory(vault):
 
 
 def _ruya3_read(vault,rel):
-    from pathlib import Path
     import re,stat
     if not isinstance(rel,str) or any(not x or x.startswith('.') or re.search(r'[:\\\x00-\x1f]',x) for x in rel.split('/')):
         raise ValueError('invalid path')
@@ -177,16 +176,46 @@ def _ruya3_words(s):
 
 
 
+def _ruya3_headings(lines):
+    """(index, level, title) of each heading. A `# comment` in the frontmatter or in fenced code is none, a #tag neither."""
+    import re
+    fence,column='',0
+    header=bool(lines) and lines[0].lstrip('\ufeff').strip()=='---' and any(line.strip()=='---' for line in lines[1:])
+    for number,line in enumerate(lines):
+        if header:
+            header=not number or line.strip()!='---'
+            continue
+        if fence:
+            # Closed by at least as many of its own marks and nothing after them.
+            if line.lstrip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence=''
+                continue
+            # A fence that opened on the line of a list mark (1. ```bash) ends with that item.
+            wide=line.expandtabs(4)
+            if not wide.strip() or len(wide)-len(wide.lstrip())>=column:continue
+            fence=''
+        # ```code``` on one line opens nothing: a backtick fence has no backtick after its marks. ~~~old~~~ is struck text.
+        opened=re.match(r'(\s*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(`{3,}(?=[^`]*$)|~{3,}(?!~|.*~~))',line)
+        if opened:
+            fence,column=opened[2],len(opened[1].expandtabs(4)) if opened[1].strip() else 0
+            continue
+        mark=re.match(r' {0,3}(#{1,6})(?=[ \t]|$)',line)
+        if mark:
+            title=line[mark.end():].strip()
+            plain=title.rstrip('#')
+            yield number,len(mark[1]),(title if plain[-1:].strip() else plain).strip()
+
+
 def _ruya3_parts(text):
     """Keep the heading context. A moved paragraph under an exception is new."""
-    import re
     headings=[]
-    for line in text.splitlines():
+    lines=text.splitlines()
+    marks={number:depth for number,depth,_ in _ruya3_headings(lines)}
+    for number,line in enumerate(lines):
         line=line.strip()
         if not line:continue
-        mark=re.match(r'^(#{1,6})\s+',line)
-        if mark:
-            depth=len(mark[1])
+        if number in marks:
+            depth=marks[number]
             while headings and headings[-1][0]>=depth:headings.pop()
             headings.append((depth,line))
         yield ' '.join(h[1] for h in headings),line

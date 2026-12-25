@@ -823,6 +823,35 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), written)
         self.assertFalse(list(path.parent.glob('*.sync-conflict-*.md')))
 
+    def test_note_update_keeps_the_persons_comments_bom_and_line_endings(self):
+        path = self.vault / 'notes/plan.md'
+        path.parent.mkdir(exist_ok=True)
+        header = '\ufeff---\r\n# belgeler Drive klasöründe\r\ntitle: Plan  # geçici ad\r\ntags: [iş]\r\n---\r\n'
+        path.write_bytes((header + 'önce\r\n').encode('utf-8'))
+        self.sync.sync()
+        mutation.enqueue_mutation(self.state, 'note_update', 'notes/plan.md', {
+            'text': 'bir\niki', 'metadata': {'title': 'Yeni plan'}, 'expected_hash': _hash(path.read_bytes())})
+        result = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((result['applied'], result['conflicts']), (1, 0), result)
+        self.assertEqual(path.read_bytes().decode('utf-8'),
+                         header.replace('title: Plan ', 'title: "Yeni plan" ') + 'bir\r\niki\r\n')
+
+    def test_note_update_below_a_bare_header_and_with_windows_text_is_applied_once(self):
+        path = self.vault / 'notes/plan.md'
+        path.parent.mkdir(exist_ok=True)
+        for before, text, after in (('---\ntitle: Plan\n---', 'yeni\nmetin', '---\ntitle: Plan\n---\nyeni\nmetin\n'),
+                                    ('---\ntitle: Plan\n---\nönce\n', 'a\r\nb', '---\ntitle: Plan\n---\na\nb\n')):
+            with self.subTest(before=before):
+                path.write_bytes(before.encode('utf-8'))
+                self.sync.sync()
+                payload = {'text': text, 'metadata': {}, 'expected_hash': _hash(path.read_bytes())}
+                mutation.enqueue_mutation(self.state, 'note_update', 'notes/plan.md', payload)
+                result = mutation.replay_mutations(self.vault, self.state, self.sync)
+                self.assertEqual((result['applied'], result['failed']), (1, 0), result)
+                self.assertEqual(path.read_bytes().decode('utf-8'), after)
+                # After a crash the replay must see its own work in the note, not a conflict.
+                self.assertEqual(mutation._updated_note(self.sync, after, payload), after)
+
     def test_crash_after_note_create_with_retry_key_or_evidence_is_reconciled(self):
         # note_create drops a metadata idempotency_key and stores evidence_refs canonically (#443);
         # the replay's byte prediction must match, or an interrupted create becomes a conflict copy.
@@ -954,7 +983,7 @@ class MutationQueueTest(unittest.TestCase):
         from unittest.mock import patch
         import beyin_v3_sync
         mutation.enqueue_mutation(self.state, 'note_create', 'notes/win.md', {'text': 'win'})
-        with patch.object(beyin_v3_sync, '_safe_replace', wraps=beyin_v3_sync._safe_replace) as safe:
+        with patch.object(os, 'replace', wraps=os.replace) as safe:
             mutation.replay_mutations(self.vault, self.state, self.sync)
         self.assertIn(self.state / mutation.MUTATION_QUEUE_FILE, [Path(call.args[1]) for call in safe.call_args_list])
         self.assertFalse(list(self.state.glob('.mqueue-*')))
@@ -1367,9 +1396,14 @@ class MutationQueueTest(unittest.TestCase):
             for copy in ('a', 'b'):
                 (self.vault / f'notes/duplicate-{index}-{copy}.md').write_text(
                     render({'id': f'duplicate-{index}'}, 'Synthetic duplicate\n'), encoding='utf-8')
+        for index in range(25):  # an id another writer owns is a conflict; a copied id is not
+            (self.vault / f'notes/taken-{index}.md').write_text(
+                render({'id': f'taken-{index}'}, 'Synthetic taken id\n'), encoding='utf-8')
+            self.sync.store.ingest({'id': f'taken-{index}', 'text': 'Another writer.', 'source': 'notes/duplicate-0-a.md'})
         result = mutation.replay_mutations(self.vault, self.state, self.sync)
         details = result['source_sync']
         self.assertEqual(details['status'], 'conflict')
+        self.assertEqual(details['warning_count'], 50)
         self.assertEqual(details['conflict_count'], 25)
         self.assertEqual(len(details['conflicts']), 20)
         self.assertTrue(details['truncated'])

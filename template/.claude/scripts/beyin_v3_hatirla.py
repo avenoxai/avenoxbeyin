@@ -42,6 +42,14 @@ import threading
 import time
 
 sys.dont_write_bytecode = True  # importing the engine must not write __pycache__ into the vault
+try:
+    from beyin_v3_files import _patiently, remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def _patiently(operation, *paths, **_):
+        return operation(*paths)
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 OWNER = 'private'  # the engine's widest audience; passed only from this module, never from a CLI flag
 RESULT_LIMIT = 6
@@ -294,8 +302,7 @@ def _fsync_directory(folder):
 
 def _durable_replace(source, destination, kernel32=None):
     """os.replace, written through to disk on Windows (MOVEFILE_WRITE_THROUGH): the folder flush
-    POSIX gets from _fsync_directory has no handle-based equivalent there. Retries briefly on
-    Windows sharing violations (WinError 5/32/33), unless the destination is read-only."""
+    POSIX gets from _fsync_directory has no handle-based equivalent there."""
     if os.name != 'nt' and kernel32 is None:
         os.replace(source, destination)
         return
@@ -305,12 +312,8 @@ def _durable_replace(source, destination, kernel32=None):
         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
         kernel32.MoveFileExW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
         kernel32.MoveFileExW.restype = wintypes.BOOL
-    from beyin_v3_sync import _retry_sharing
-
-    def move(source, destination):
-        if not kernel32.MoveFileExW(str(source), str(destination), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
-            raise ctypes.WinError(ctypes.get_last_error())
-    _retry_sharing(move, source, destination)
+    if not kernel32.MoveFileExW(str(source), str(destination), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _read_lines(path):
@@ -335,11 +338,10 @@ def _change_log(state, change):
                 handle.write('\n'.join(lines) + '\n')
                 handle.flush()
                 os.fsync(handle.fileno())  # the line survives a crash or power loss after the paste
-            _durable_replace(temporary, path)
+            _patiently(_durable_replace, temporary, path)
             _fsync_directory(path.parent)
         finally:
-            if temporary.exists():
-                temporary.unlink()
+            remove_file(temporary)
 
 
 def reserve(state, result, now=None):

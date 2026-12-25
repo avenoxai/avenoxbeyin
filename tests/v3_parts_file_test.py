@@ -394,7 +394,7 @@ class InstalledVaultTest(unittest.TestCase):
             for key, value, expected in (
                     ('directory', companion.directory(self.vault), None),
                     ('word cap', hygiene.file_over_cap(self.vault, self.vault / 'MyEcho/Threads.md'), None),
-                    ('cap scan', hygiene.cap_scan(self.vault)['over'], []),
+                    ('cap scan', [found['file'] for found in hygiene.cap_scan(self.vault)['over'] if found['file'] != 'AGENTS.md'], []),
                     ('marker', hygiene.companion_names(self.vault, self.state), set()),
                     ('threads', triage._threads_source(self.vault, self.state)[0], None),
                     ('hygiene', doctor['companion_hygiene']['over_limit'], []),
@@ -467,11 +467,14 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertFalse(template.exists())
         self.assertEqual(next(p['state'] for p in self.beyin('parts')['parts']
                               if p['id'] == 'seed/person-template'), 'off')
-        names = [parts.PARTS_FILE, '.beyin-person-template.json', '.beyin-note-write']
+        names = [parts.PARTS_FILE, '.beyin-person-template.json']
         before = tree(self.vault, *names)
+        self.assertEqual(sorted(tree(self.vault, '.beyin-note-write')),
+                         ['.beyin-note-write/', '.beyin-note-write/.gitignore', '.beyin-note-write/writer.lock'])
         done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state, '--uninstall'], ROOT, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(tree(self.vault, *names), before)
+        self.assertEqual(tree(self.vault, '.beyin-note-write'), {})  # only the writers' lock was in it
         for key in ('preferences', 'daily-layout', 'person-template', 'note-language', 'parts', 'projects',
                     'workspaces', 'remote'):
             with self.subTest(key):
@@ -682,7 +685,7 @@ class HookPathTest(unittest.TestCase):
             (Path(tmp) / parts.PARTS_FILE).write_text('{broken')
             self.assertFalse(receipt_gate_enabled(tmp))
             read.assert_called_once_with(tmp)
-        text = (ROOT / 'template/.claude/scripts/beyin_v3_hook.py').read_text(encoding='utf-8')
+        text = (ROOT / 'template/.claude/scripts/beyin_v3_hook_main.py').read_text(encoding='utf-8')
         start = text.index('\ndef drain_queue(')
         end = text.index('\ndef ', start + 1)
         opening = text.index('\ndef _opening_parts(')

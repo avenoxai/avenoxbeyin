@@ -50,13 +50,13 @@ def release(version, marker):
 # Runs the real installer and stops the process for good at its last step, after the cutover
 # receipt, the version stamp and last-update.json are written: a closed terminal or power loss.
 KILLED_INSTALL = r'''
-import os, pathlib, runpy, sys
-real = pathlib.Path.unlink
-def unlink(self, *args, **kwargs):
-    if self.name == 'update-journal.json':
+import os, runpy, sys
+real = os.unlink
+def unlink(path, *args, **kwargs):
+    if os.path.basename(path) == 'update-journal.json':
         os._exit(137)
-    return real(self, *args, **kwargs)
-pathlib.Path.unlink = unlink
+    return real(path, *args, **kwargs)
+os.unlink = unlink
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 '''
@@ -280,17 +280,36 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertTrue(json.loads(rerun.stdout).get('install_resumed'))
         self.assertFalse((self.state / 'update-journal.json').exists())
 
+    def test_installer_rerun_finishes_a_stopped_rollback_of_the_first_install(self):
+        self.installed()
+        journal, hooks = self.state / 'update-journal.json', self.vault / '.codex/hooks.json'
+        def crash(phase, index=None):
+            if phase == 'after_replace' and not (self.vault / 'beyin.py').exists():
+                raise OSError('Synthetic interruption')
+        with patch.object(self.module, 'transaction_hook', side_effect=crash), self.assertRaises(OSError):
+            self.module.rollback(self.vault, self.state)
+        self.assertTrue(journal.exists())
+        own = json.dumps({'benim': 1})  # edited before anyone retries, and no beyin.py left to run rollback with
+        hooks.parent.mkdir(exist_ok=True)
+        hooks.write_text(own, encoding='utf-8')
+        rerun = install(self.vault, self.state, self.env)
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertFalse(journal.exists())
+        self.assertEqual(hooks.read_text(encoding='utf-8'), own)
+        self.installed()
+        self.assertEqual(json.loads(hooks.read_text(encoding='utf-8'))['benim'], 1)
+
     def crash_after_cutover_receipt(self):
         """An update that cuts over again (its receipt was removed) and stops right after
         writing the new receipt, before the journal records it."""
         (self.state / 'v2-migration.json').unlink()
         real, calls = self.module.atomic, []
-        def atomic(path, data):
+        def atomic(path, data, *recheck):
             if Path(path).name == 'update-journal.json':
                 calls.append(path)
                 if len(calls) == 2:
                     raise OSError('Synthetic interruption after the cutover receipt')
-            return real(path, data)
+            return real(path, data, *recheck)
         with patch.object(self.module, 'atomic', atomic):
             with self.assertRaises(OSError):
                 self.module.update(self.vault, self.state, self.package)
@@ -334,12 +353,12 @@ class RecoveryExitsTest(unittest.TestCase):
         self.installed()
         self.module.update(self.vault, self.state, self.package)
         later = rewrite_zip(self.package, self.base / 'release-3.0.2.zip', release('3.0.2', 'later'))
-        real = Path.unlink
+        real = os.unlink
         def unlink(path, *args, **kwargs):
-            if path.name == 'update-journal.json':
+            if Path(path).name == 'update-journal.json':
                 raise OSError('Synthetic interruption before the journal is removed')
             return real(path, *args, **kwargs)
-        with patch.object(Path, 'unlink', unlink):
+        with patch.object(os, 'unlink', unlink):
             with self.assertRaises(OSError):
                 self.module.update(self.vault, self.state, later)
         self.assertEqual(json.loads((self.state / 'last-update.json').read_text())['to_version'], '3.0.2')
@@ -460,6 +479,41 @@ class RecoveryExitsTest(unittest.TestCase):
             self.module.rollback(self.vault, self.state)
         self.assertEqual(snapshot(self.vault), before)
         self.assertTrue((self.state / 'last-update.json').exists())
+
+    def test_rollback_keeps_the_hooks_of_the_user_when_the_update_rewrote_the_beyin_commands(self):
+        self.installed()
+        def new_command(files):
+            name = 'scripts/install_v3.py'
+            changed = files[name].replace(b'" ; exit 0"', b'" ; exit 0 "')
+            self.assertNotEqual(changed, files[name])
+            files[name] = changed
+            manifest = json.loads(files['manifest.json'])
+            if name in manifest['files']:
+                manifest['files'][name] = hashlib.sha256(changed).hexdigest()
+            files['manifest.json'] = json.dumps(manifest).encode()
+        package = self.base / 'release-command.zip'
+        rewrite_zip(self.package, package, new_command)
+        config = self.vault / '.claude/settings.local.json'
+        before = json.loads(config.read_text(encoding='utf-8'))
+        self.module.update(self.vault, self.state, package)
+        after = json.loads(config.read_text(encoding='utf-8'))
+        self.assertNotEqual(after, before)
+        own = {'hooks': [{'type': 'command', 'command': 'echo mine'}]}
+        for data in (after, before):
+            data['hooks']['SessionStart'].append(own)
+            data['hooks']['Stop'][0]['hooks'][0]['timeout'] = 77
+        config.write_text(json.dumps(after), encoding='utf-8')
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual(json.loads(config.read_text(encoding='utf-8')), before)
+
+    def test_a_command_of_another_event_is_not_taken_for_a_rewritten_one(self):
+        def config(**events):
+            return json.dumps({'hooks': {event: [{'hooks': [{'type': 'command', 'command': command}]}]
+                                         for event, command in events.items()}}).encode()
+        # The update removed UserPromptSubmit and added Stop; the user copied the new command to a third event.
+        base, target = config(Stop='new'), config(UserPromptSubmit='old')
+        current = config(Stop='new', Notification='new')
+        self.assertEqual(self.module._with_old_commands(base, current, target), (base, current))
 
 
 if __name__ == '__main__':

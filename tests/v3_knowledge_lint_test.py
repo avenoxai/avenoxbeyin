@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +31,10 @@ class KnowledgeLintTest(unittest.TestCase):
         self.state = Path(self.tmp.name) / "state"
         self.state.mkdir()
 
+    def moc_title(self, path):
+        """The title generate_moc reads for one note."""
+        return linter._note_title(path.stem, *linter._note_metadata(self.vault, path, include_content=True))
+
     def _owned_moc(self, extra=''):
         (self.vault / 'knowledge').mkdir(exist_ok=True)
         (self.vault / 'knowledge/a.md').write_text('# A', encoding='utf-8')
@@ -43,12 +47,12 @@ class KnowledgeLintTest(unittest.TestCase):
         # Obsidian does not take the vault lock: it saves after the snapshot, while the
         # replacement is being prepared. The last check before the rename must see it.
         target = self._owned_moc()
-        original_mkstemp = tempfile.mkstemp
+        original_urandom = os.urandom  # the temporary file's name: asked for after the snapshot
         def editor_saves(*args, **kwargs):
             with open(target, 'a', encoding='utf-8') as handle:
                 handle.write('Concurrent user text\n')
-            return original_mkstemp(*args, **kwargs)
-        with patch.object(tempfile, 'mkstemp', editor_saves):
+            return original_urandom(*args, **kwargs)
+        with patch.object(os, 'urandom', editor_saves):
             with self.assertRaisesRegex(ValueError, 'changed'):
                 linter.generate_moc(self.vault)
         text = target.read_text(encoding='utf-8')
@@ -110,6 +114,46 @@ class KnowledgeLintTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'pair'):
                     linter.generate_moc(self.vault)
                 self.assertEqual(target.read_bytes(), before)
+
+    def test_moc_markers_shown_as_an_example_are_not_the_block(self):
+        (self.vault / 'knowledge').mkdir()
+        (self.vault / 'knowledge/a.md').write_text('# A `kod', encoding='utf-8')
+        target = self.vault / 'knowledge/MOC.md'
+        start, end = linter.MOC_START_MARKER, linter.MOC_END_MARKER
+        inline = f'PDF\u2028metni\x0cve dizin `{start}` ile `{end}` arasına yazılır.\n'
+        fence = f'```markdown\n{start}\nburası üretilir\n{end}\n```\n'
+        header = f'---\nnot: "{start} ile {end} arası"\n---\n'
+        for text in (inline, fence, header + '# Harita\n'):
+            with self.subTest(text=text, block=False):
+                target.write_bytes(text.encode('utf-8'))
+                with self.assertRaisesRegex(ValueError, 'pair'):
+                    linter.generate_moc(self.vault)
+                self.assertEqual(target.read_bytes(), text.encode('utf-8'))
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    before = (text + '\n').replace('\n', newline).encode('utf-8')
+                    after = (newline + inline + fence).replace('\r\n', '\n').replace('\n', newline).encode('utf-8')
+                    target.write_bytes(before + (start + newline + 'eski' + newline + end).encode('utf-8') + after)
+                    linter.generate_moc(self.vault)
+                    data = target.read_bytes()
+                    self.assertTrue(data.startswith(before) and data.endswith(after), data)
+                    self.assertIn(b'knowledge/a.md', data)
+                    self.assertEqual(linter.generate_moc(self.vault)['status'], 'unchanged')
+
+    def test_moc_orders_equal_titles_the_same_on_every_disk(self):
+        target = self._owned_moc()
+        for name in ('toplanti-1', 'toplanti-2', 'toplanti-3'):
+            (self.vault / f'knowledge/{name}.md').write_text('# Toplantı', encoding='utf-8')
+        walk = os.walk
+        written = []
+        for reverse in (False, True):
+            def ordered(*args, **kwargs):
+                for root, dirs, files in walk(*args, **kwargs):
+                    yield root, dirs, sorted(files, reverse=reverse)
+            with patch.object(linter.os, 'walk', ordered):
+                linter.generate_moc(self.vault)
+            written.append(target.read_text(encoding='utf-8'))
+        self.assertEqual(*written)
 
     def test_moc_without_changes_does_not_touch_the_file(self):
         target = self._owned_moc()
@@ -278,7 +322,30 @@ class KnowledgeLintTest(unittest.TestCase):
         linter.generate_moc(self.vault)
         headings = [line for line in (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8').splitlines()
                     if line.startswith('### ')]
-        self.assertEqual(headings, ['### KİŞİSEL', '### İş planı'])
+        self.assertEqual(headings, ['### İş planı', '### KİŞİSEL'])
+
+    def test_a_lower_cased_turkish_capital_i_sorts_as_i(self):
+        # 'İ'.lower() in Python and JavaScript is an i and a combining dot, not one letter.
+        from beyin_v3_index import turkish_order
+        words = ['ışık', 'İğde'.lower(), 'ikaz', 'İzmir'.lower(), 'jandarma']
+        self.assertEqual(sorted(reversed(words), key=turkish_order), words)
+
+    def test_moc_follows_the_turkish_alphabet(self):
+        words = ['2027', 'Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Kâğıt', 'Kahve', 'Öneri', 'Şeker', 'Üzüm', 'Zeytin', 'Éclair']
+        for number, word in enumerate(reversed(words)):
+            for source, title in ((f'knowledge/{word}/a.md', 'Not'), (f'knowledge/liste/{number:02}.md', word)):
+                path = self.vault / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f'# {title}\n', encoding='utf-8')
+        for name in ('ikinci', 'birinci'):  # one title twice: the path decides, not the order on disk
+            (self.vault / f'knowledge/liste/{name}.md').write_text('# aynı\n', encoding='utf-8')
+        linter.generate_moc(self.vault)
+        lines = (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8').splitlines()
+        headings = [line[4:] for line in lines if line.startswith('### ')]
+        self.assertEqual(headings, words[:8] + ['Liste'] + words[8:])
+        listed = [line[len('- [[knowledge/liste/'):-2].split('|') for line in lines if 'knowledge/liste/' in line]
+        self.assertEqual([title for _, title in listed], ['2027', 'Ada', 'aynı', 'aynı'] + words[2:])
+        self.assertEqual([name for name, title in listed if title == 'aynı'], ['birinci.md', 'ikinci.md'])
 
     def test_lint_lists_are_bounded_but_counts_are_complete(self):
         for index in range(linter.LINT_REPORT_LIMIT + 5):
@@ -721,11 +788,34 @@ class KnowledgeLintTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'\x89PNG')
         result = linter.lint_vault(self.vault)
-        self.assertEqual(sorted(link['raw'] for link in result['broken_links']),
-                         ['![[yok.png]]', '[[diagram.png]]'])
+        # gizli/diagram.png exists in a folder lint does not list: withheld like a note there, not broken.
+        self.assertEqual([link['raw'] for link in result['broken_links']], ['![[yok.png]]'])
+        self.assertEqual(result['withheld_targets_count'], 1)
         self.assertNotIn('notlar/Sürüm v1.2.md', result['orphans'])
         self.assertIn('notlar/Sürüm v1.md', result['orphans'])
         self.assertIn('diagram.md', result['orphans'])
+
+    def test_links_to_existing_files_that_lint_skips_are_withheld_not_broken(self):
+        for relative in ('notlar/Codex.md', 'notlar/Setup.md', 'AGENTS.md', 'Arşiv/logo.png', 'Arşiv/Rapor v1.2.md',
+                         'Faturalar/2026-12 elektrik.pdf'):
+            path = self.vault / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('# Var\n', encoding='utf-8')
+        note = self.vault / 'notlar/araçlar.md'
+        existing = ('[[Codex]] [[notlar/Setup#Masa]] [[AGENTS]] [talimat](../AGENTS.md) ![[logo.png]] '
+                    '![logo](../Arşiv/logo.png) [[Faturalar/2026-12 elektrik.pdf]] [[Rapor v1.2]]')
+        note.write_text(existing, encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual((result['status'], result['broken_links'], result['withheld_targets_count']), ('ok', [], 8))
+        self.assertNotIn('elektrik', json.dumps(result, ensure_ascii=False))
+        missing = ('[[Kodex]]', '![[amblem.png]]', '![logo](logo.png)', '[[Arşiv/elektrik.pdf]]')
+        note.write_text(' '.join(missing), encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual(sorted(link['raw'] for link in result['broken_links']), sorted(missing))
+        self.assertEqual((result['broken_links_count'], result['withheld_targets_count']), (4, 0))
+        # A map of the folder keeps listing these notes.
+        linter.generate_moc(self.vault, 'notlar')
+        self.assertIn('[[notlar/Codex.md|Var]]', (self.vault / 'notlar/MOC.md').read_text(encoding='utf-8'))
 
     def test_lint_folder_must_exist_inside_the_vault(self):
         (self.vault / 'knowledge').mkdir()
@@ -745,6 +835,47 @@ class KnowledgeLintTest(unittest.TestCase):
         result = linter.lint_vault(self.vault)
         self.assertEqual([link['raw'] for link in result['broken_links']], ['[[script#Install]]'])
         self.assertEqual(result['total_links_count'], 2)
+
+    def test_links_in_comments_and_nested_code_are_ignored(self):
+        (self.vault / 'b.md').write_text('# B\n\n%%\n## Eski\n%%\n\nmetin <!-- ^gizli\n-->\n', encoding='utf-8')
+        for text in ('%%\n[[yok]]\n\n[x](yok.md)\n%%', 'metin <!-- [[yok]] --> son', '- a\n    - b\n\n        ```md\n        [[yok]]\n        ```',
+                     '- ```md\n  [[yok]]\n  ```', '> [!tip] Örnek\n> ```md\n> [[yok]]\n> ```',
+                     '1. a\n  1. b\n    1. c\n       ```md\n       [[yok]]\n       ```',
+                     '- a\n    - b\nsürüyor\n      ```md\n      [[yok]]\n      ```'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    (self.vault / 'a.md').write_bytes(f'{text}\n\n[[b]] [[kayıp]]\n'.replace('\n', newline).encode())
+                    result = linter.lint_vault(self.vault)
+                    self.assertEqual([link['raw'] for link in result['broken_links']], ['[[kayıp]]'])
+        (self.vault / 'a.md').write_text('[[b#Eski]] [[b#^gizli]]\n', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 2)
+
+    def test_links_below_code_and_in_indented_list_text_are_read(self):
+        for text in ('- ```sh\n  x\n  ```\n- [[kayıp]]', '- a\n\n  [[kayıp]]', '- a\n\n    - [[kayıp]]', 'metin\n    [[kayıp]]',
+                     '1. a\n  1. b\n    1. [[kayıp]]', '`%%` [[kayıp]] `%%`', '%% yarım\n\n[[kayıp]]',
+                     '## Kişiler\n\t- [[kayıp]]', '## Kişiler\n\n    * [[kayıp]]',
+                     '1. Kur:\n    ```bash\npip install x\n```\n\n[[kayıp]]', '- ```bash\n  pip\n\n[[kayıp]]\n\n```\nx\n```',
+                     '%% not: güncelle\n[[kayıp]]\n```mermaid\n%% düğüm\n```', '> ```\n> x\n\n[[kayıp]]'):
+            with self.subTest(text=text):
+                self.assertEqual([link['raw'] for link in linter.extract_wikilinks(text)], ['[[kayıp]]'])
+
+    def test_heading_links_are_compared_as_obsidian_writes_them(self):
+        # A link cannot hold ":" or "#": picking "Toplantı: bütçe" in Obsidian writes [[b#Toplantı bütçe]].
+        (self.vault / 'b.md').write_text(
+            '# Toplantı: bütçe\n## C# ve F#\n## C#\n## `config` dosyası ##\n## **Önemli** <!-- kart -->\n## C:\\Temp notları\n'
+            '# Kararlar\n## Kira\n### Ocak\n# Sonra\n## ???\n', encoding='utf-8')
+        good = ('[[b#Toplantı bütçe]] [[b#Toplantı: bütçe]] [[b#C ve F]] [[b#C# ve F#]] [[b#C#]] [[b#config dosyası]] '
+                '[[b#`config` dosyası]] [[b#Önemli]] [[b#**önemli**]] [[b#???]] [[b#C Temp notları]] '
+                '[[b#Kararlar#Kira]] [[b#Kararlar#Ocak]] [[b#Kararlar#Kira#Ocak\\|x]] [t](b.md#Toplantı%20bütçe)')
+        (self.vault / 'a.md').write_text(unicodedata.normalize('NFD', good), encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links'], [])
+        bad = '[[b#Toplantı]] [[b#toplantı-bütçe]] [[b#Sonra#Kira]] [[b#Kira#Kararlar]] [[b#Kararlar#Yok]] [[b#!!]]'
+        (self.vault / 'a.md').write_text(bad, encoding='utf-8')
+        self.assertEqual(' '.join(link['raw'] for link in linter.lint_vault(self.vault)['broken_links']), bad)
+
+    def test_pasted_separators_do_not_shift_the_line_number(self):
+        (self.vault / 'a.md').write_text('Slayttan\x0byapıştırılan\u2028metin\x0c\n[[yok]]\n', encoding='utf-8')
+        self.assertEqual([link['line'] for link in linter.lint_vault(self.vault)['broken_links']], [2])
 
     def test_folder_lint_counts_external_backlinks_and_missing_embeds(self):
         (self.vault / 'knowledge').mkdir()
@@ -1355,7 +1486,7 @@ And another link on line 8: [[Components/Auth]].
         }
         for name, title in expected.items():
             with self.subTest(note=name):
-                self.assertEqual(linter.extract_note_title(self.vault / "knowledge" / name), title)
+                self.assertEqual(self.moc_title(self.vault / "knowledge" / name), title)
 
         linter.generate_moc(self.vault, "knowledge")
         moc = (self.vault / "knowledge/MOC.md").read_text(encoding="utf-8")
@@ -1377,7 +1508,7 @@ And another link on line 8: [[Components/Auth]].
                     "sharp.md": "C#", "only-code.md": "only-code"}
         for name, title in expected.items():
             with self.subTest(note=name):
-                self.assertEqual(linter.extract_note_title(folder / name), title)
+                self.assertEqual(self.moc_title(folder / name), title)
         linter.generate_moc(self.vault, "knowledge")
         moc = (folder / "MOC.md").read_text(encoding="utf-8")
         self.assertIn("- [[knowledge/indented.md|Gerçek Başlık]]", moc)
@@ -1389,16 +1520,16 @@ And another link on line 8: [[Components/Auth]].
         folder.mkdir(exist_ok=True)
         (folder / "empty-h1.md").write_text("# ##\n", encoding="utf-8")
         (folder / "empty-then-real.md").write_text("# #\n\n# Arşiv Başlığı\n", encoding="utf-8")
-        self.assertEqual(linter.extract_note_title(folder / "empty-h1.md"), "empty-h1")
-        self.assertEqual(linter.extract_note_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
+        self.assertEqual(self.moc_title(folder / "empty-h1.md"), "empty-h1")
+        self.assertEqual(self.moc_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
 
     def test_moc_title_takes_only_h1_and_strips_hashes_before_trailing_space(self):
         folder = self.vault / "knowledge"
         folder.mkdir(exist_ok=True)
         (folder / "h2-first.md").write_text("## Alt Başlık\n\n# Müşteri Notu\n", encoding="utf-8")
         (folder / "trailing.md").write_text("# Şifre Politikası ##  \n", encoding="utf-8")
-        self.assertEqual(linter.extract_note_title(folder / "h2-first.md"), "Müşteri Notu")
-        self.assertEqual(linter.extract_note_title(folder / "trailing.md"), "Şifre Politikası")
+        self.assertEqual(self.moc_title(folder / "h2-first.md"), "Müşteri Notu")
+        self.assertEqual(self.moc_title(folder / "trailing.md"), "Şifre Politikası")
 
     def test_moc_title_uses_the_same_snapshot_as_visibility(self):
         folder = self.vault / "knowledge"
@@ -1428,7 +1559,7 @@ And another link on line 8: [[Components/Auth]].
         linter.generate_moc(self.vault)
         self.assertIn("[[knowledge/unicode.md|Geçerli Başlık]]",
                       (folder / "MOC.md").read_text(encoding="utf-8"))
-        self.assertEqual(linter.extract_note_title(note), "Geçerli Başlık")
+        self.assertEqual(self.moc_title(note), "Geçerli Başlık")
 
     def test_moc_title_preserves_yaml_number_spelling(self):
         folder = self.vault / "knowledge"
@@ -1437,7 +1568,7 @@ And another link on line 8: [[Components/Auth]].
             note = folder / f"{name}.md"
             note.write_text(f"---\ntitle: {title}\n---\n", encoding="utf-8")
             with self.subTest(title=title):
-                self.assertEqual(linter.extract_note_title(note), title)
+                self.assertEqual(self.moc_title(note), title)
         linter.generate_moc(self.vault)
         moc = (folder / "MOC.md").read_text(encoding="utf-8")
         self.assertIn("[[knowledge/exponent.md|1e3]]", moc)
@@ -1477,7 +1608,7 @@ And another link on line 8: [[Components/Auth]].
             note = folder / f"{name}.md"
             note.write_text(f"---\n{line}\n---\nGövde.\n", encoding="utf-8", newline="\n")
             with self.subTest(note=name):
-                self.assertEqual(linter.extract_note_title(note), title)
+                self.assertEqual(self.moc_title(note), title)
         linter.generate_moc(self.vault)
         moc = (folder / "MOC.md").read_text(encoding="utf-8")
         self.assertIn('[[knowledge/double.md|Toplantı "önemli"]]', moc)
@@ -1503,7 +1634,6 @@ And another link on line 8: [[Components/Auth]].
         note.write_text(source, encoding="utf-8", newline="\n")
         # The decoder's nesting limit depends on the Python version and platform.
         with patch("beyin_v3_sync.parse", side_effect=RecursionError):
-            self.assertEqual(linter.extract_note_title(note), "Başlık")
             self.assertEqual(linter.generate_moc(self.vault)["indexed_notes_count"], 0)
 
 

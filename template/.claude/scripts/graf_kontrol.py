@@ -41,7 +41,7 @@ YETIM_MUAF_YOL = {
 # A nested "[" starts the next candidate, so a long run of brackets is scanned in linear time.
 WIKILINK = re.compile(r"\[\[([^\[\]]+)\]\]")
 OBSIDIAN_COMMENT = re.compile(r"%%.*?%%", re.DOTALL)
-OPEN_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+OPEN_FENCE = re.compile(r"^([ \t]*(?:>[ \t>]*)?(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$")
 KIRP = 10
 
 
@@ -115,24 +115,35 @@ def _strip_inline_code(line: str) -> str:
 
 def _wikilink_metni(text: str) -> str:
     """Remove regions where Obsidian does not create graph edges."""
-    text = OBSIDIAN_COMMENT.sub("", text)
     kept: list[str] = []
     fence_character: str | None = None
     fence_length = 0
+    quoted = False
+    column = 0  # where the text of the list item that holds the fence starts
+    blank = False
     # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
     for line in text.split("\n"):
+        if quoted and not line.lstrip().startswith(">"):
+            fence_character, quoted = None, False  # the callout is over, and its code with it
+        if column and blank and line.strip() and not line[:column].isspace():
+            if not re.match(r"[ \t]*[`~]{3,}[ \t]*$", line):
+                fence_character, column = None, 0  # the same for a list item
+        blank = not line.strip()
         match = OPEN_FENCE.match(line)
         if match:
-            marker, trailing = match.groups()
+            prefix, marker, trailing = match.groups()
             character = marker[0]
             if fence_character is None:
                 if character == "~" or "`" not in trailing:
                     fence_character = character
                     fence_length = len(marker)
+                    quoted = ">" in prefix
+                    column = len(prefix) if prefix.strip(" \t") and not quoted else 0
                     continue
             elif (
                 character == fence_character
                 and len(marker) >= fence_length
+                and quoted == (">" in prefix)
                 and not trailing.strip(" \t")
             ):
                 fence_character = None
@@ -140,7 +151,13 @@ def _wikilink_metni(text: str) -> str:
                 continue
         if fence_character is None:
             kept.append(line)
-    return "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
+    # Comments last: a mermaid "%%" line or a "%%" in inline code opens none.
+    text = "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
+    first, *rest = OBSIDIAN_COMMENT.sub("", text).split("<!--")
+    for part in rest:
+        comment, closed, after = part.partition("-->")
+        first += after if closed else "<!--" + comment
+    return first
 
 
 def _hedef(raw: str) -> str:
@@ -174,28 +191,21 @@ def _dosyalari_bul(kok: Path) -> tuple[list[Path], list[Path]]:
 def _hedef_haritasi(
     kok: Path,
     all_files: list[Path],
-) -> tuple[dict[str, set[Path]], dict[str, set[Path]]]:
+) -> dict[str, set[Path]]:
     by_path: dict[str, set[Path]] = {}
-    by_name: dict[str, set[Path]] = {}
 
-    def add(mapping: dict[str, set[Path]], key: str, path: Path) -> None:
-        mapping.setdefault(_anahtar(key), set()).add(path)
+    def add(key: str, path: Path) -> None:
+        by_path.setdefault(_anahtar(key), set()).add(path)
 
     for path in all_files:
         relative = path.relative_to(kok)
         for start in range(len(relative.parts)):
-            add(by_path, Path(*relative.parts[start:]).as_posix(), path)
-        add(by_name, path.name, path)
+            add(Path(*relative.parts[start:]).as_posix(), path)
         if path.suffix.casefold() == ".md":
             without_suffix = relative.with_suffix("")
             for start in range(len(without_suffix.parts)):
-                add(
-                    by_path,
-                    Path(*without_suffix.parts[start:]).as_posix(),
-                    path,
-                )
-            add(by_name, path.stem, path)
-    return by_path, by_name
+                add(Path(*without_suffix.parts[start:]).as_posix(), path)
+    return by_path
 
 
 def _cozumle(
@@ -203,7 +213,6 @@ def _cozumle(
     kaynak: Path,
     target: str,
     by_path: dict[str, set[Path]],
-    by_name: dict[str, set[Path]],
 ) -> set[Path]:
     key = _anahtar(target)
     candidates = set(by_path.get(key, set()))
@@ -211,8 +220,6 @@ def _cozumle(
         source_parent = kaynak.relative_to(kok).parent.as_posix()
         relative_key = _anahtar(posixpath.normpath(f"{source_parent}/{target}"))
         candidates.update(by_path.get(relative_key, set()))
-    if not candidates and "/" not in target:
-        candidates.update(by_name.get(key, set()))
     return candidates
 
 
@@ -220,7 +227,7 @@ def tara(kok: Path):
     """Return (scanned Markdown count, broken links, orphan notes)."""
     kok = kok.resolve()
     all_files, notes = _dosyalari_bul(kok)
-    by_path, by_name = _hedef_haritasi(kok, all_files)
+    by_path = _hedef_haritasi(kok, all_files)
     note_set = set(notes)
     gelen = {path: 0 for path in notes}
     kirik: list[tuple[Path, str]] = []
@@ -238,7 +245,7 @@ def tara(kok: Path):
                 or target.startswith(("http://", "https://"))
             ):
                 continue
-            candidates = _cozumle(kok, path, target, by_path, by_name)
+            candidates = _cozumle(kok, path, target, by_path)
             if not candidates:
                 kirik.append((path.relative_to(kok), target))
                 continue

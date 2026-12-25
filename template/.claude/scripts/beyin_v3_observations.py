@@ -24,6 +24,13 @@ from pathlib import Path
 import re
 import stat
 import sys
+try:
+    from beyin_v3_files import remove_file, replace_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 LEDGER = 'observations.jsonl'
 LOCK = 'observations.lock'
@@ -236,11 +243,11 @@ def open_private_new(path):
     except FileExistsError:
         raise
     except BaseException:
-        Path(path).unlink(missing_ok=True)  # created by this call, then its check failed
+        remove_file(path)  # created by this call, then its check failed
         raise
     if state != PRIVATE:
         os.close(fd)
-        os.unlink(path)
+        remove_file(path)
         raise ValueError(NOT_PRIVATE)
     return fd
 
@@ -255,10 +262,9 @@ def _moved_to_private(path):
             fresh.write(path.read_bytes())
             fresh.flush()
             os.fsync(fresh.fileno())
-        from beyin_v3_sync import _safe_replace
-        _safe_replace(temporary, path)
+        replace_file(temporary, path)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        remove_file(temporary)
         raise
 
 

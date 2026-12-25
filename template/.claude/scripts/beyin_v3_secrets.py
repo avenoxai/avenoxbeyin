@@ -23,7 +23,16 @@ import json
 import re
 import unicodedata
 
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
 from beyin_v3_secret_health import OutsideSecretRefused, health, record, refusal
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 
 # Match whole assignment names, including ASCII environment prefixes such as
@@ -61,8 +70,8 @@ _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysq
 # A camelCase prefix needs no underscore: an upper-case letter marks the seam
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
 # tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
-# such as MYSECRET.
-_SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
+# such as MYSECRET. The n of an escaped line break is no prefix: "\\nToken" is the bare name.
+_SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])(?!ecovery)))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
                 r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
@@ -72,7 +81,9 @@ _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
 # The name boundary is ASCII like the prefix. Unicode IGNORECASE lets [a-z] match
 # the Turkish İ and ı, which hid the whole value of KİŞİSEL_API_KEY=... while
 # MÜŞTERI_API_KEY=... was masked.
-_NAME_START = r"(?a:(?<![a-z0-9_]))"
+# An escaped line break before the name is a boundary as well: agents write "...\\nŞifre: V" inside
+# a shell argument, and the n of the break is no part of the label.
+_NAME_START = r"(?:(?a:(?<![a-z0-9_]))|(?-i:(?<=\\[nrt])))"
 # A value is masked whole or not at all: a mask that reports success but leaves
 # the tail of the value in the note is the worst outcome. _backtick_value builds
 # one branch per opening run of backticks.
@@ -305,16 +316,21 @@ _VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK
 # Every label starts with a Unicode word character, including Turkish
 # letters and an environment prefix's underscore. After a failed escaped
 # quote, reject punctuation before trying all label alternatives again.
-_ASSIGNMENT = re.compile(
+_ASSIGNMENT_SOURCE = (
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?P<name>""" + _SECRET_NAME +
     r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
     + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
+_ASSIGNMENT = _pattern(_ASSIGNMENT_SOURCE)
 # npm writes the name with a leading underscore: //registry.npmjs.org/:_authToken=X in .npmrc. A
 # rule of its own that runs last (_redact_secrets): among the names above, its value could be the
 # command or the label of another secret ("_authToken: redis-cli -a SECRET"), and one shared match
 # would leave that secret visible. A variable or a template (${NPM_TOKEN}) in its place stays text.
-_UNDERSCORE_ASSIGNMENT = re.compile(_ASSIGNMENT.pattern.replace(_SECRET_NAME, "_" + _SECRET_NAME))
-_UNDERSCORE_HINT = re.compile(r"_[a-z][A-Za-z0-9]*[A-Z]")
+_UNDERSCORE_SOURCE = _ASSIGNMENT_SOURCE.replace(_SECRET_NAME, "_" + _SECRET_NAME)
+_UNDERSCORE_ASSIGNMENT = _pattern(_UNDERSCORE_SOURCE)
+_LABEL = _pattern("(?i)" + _SECRET_NAME)
+# A mask an earlier write left, in the quotes of its value. An open quote means more of the value follows.
+_OLD_MASK = _pattern(r"""(\\{0,8}["'\x60]|)\[REDACTED\]\1""")
+_UNDERSCORE_HINT = _pattern(r"_[a-z][A-Za-z0-9]*[A-Z]")
 _ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
 # A label written with Markdown markup: **şifre:** V, **şifre**: V, __password:__ V,
@@ -333,15 +349,84 @@ _EMPHASIS_MARKS = r"(?:[*_~]{1,3}(?:==(?!=))?|==(?!=)[*_~]{0,3})"
 _MARKS_END = r"(?=\s|(?-i:\\{1,8}[nrt]))"
 _SEPARATOR_MARKS = (r"(?:(?(tick):" + _LABEL_MARKS + "|:" + _EMPHASIS_MARKS + ")|=(?!=)" + _EMPHASIS_MARKS
                     + ")" + _MARKS_END)
-_MARKED_ASSIGNMENT = re.compile(
-    r"""(?i)""" + _NAME_START + r"""(?P<tick>(?<=\x60))?(?=\w)""" + _SECRET_NAME
-    + r"""(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
-    + _SPACE + "*" + _SEPARATOR_MARKS + ")" + _VALUE_GAP + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
+# A short qualifier may stand between the label and the separator ("Wi-Fi şifresi (misafir): V",
+# "AWS Secret Access Key [None]: V", "Şifre 2: V"), and an Obsidian Dataview field has two colons
+# ("şifre:: V"). name(args): and Token::Name are code, so a space stands before the qualifier and
+# after the two colons. Such a label describes its field more often, see _is_described().
+_QUALIFIER = _SPACE + r"+(?:\([^()\r\n]{1,40}\)|\[[^\[\]\r\n]{1,40}\]|#?[0-9]{1,2})"
+_FIELD_COLONS = "::(?=" + _SPACE + ")"
+_QUALIFIED_LABEL = ("(?P<qualified>(?:" + _LABEL_MARKS + ")?(?:" + _FIELD_COLONS + "|" + _QUALIFIER
+                    + r"""(?:""" + _LABEL_MARKS + r"""|\\{0,8}["'])?""" + _SPACE + "*(?:" + _SEPARATOR_MARKS
+                    + "|" + _FIELD_COLONS + "|:=|=>|[:=])))")
+_MARKED_ASSIGNMENT = _pattern(
+    r"""(?i)""" + _NAME_START + r"""(?P<tick>(?<=\x60))?(?=\w)(?P<name>""" + _SECRET_NAME
+    + r""")(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
+    + _SPACE + "*" + _SEPARATOR_MARKS + "|" + _QUALIFIED_LABEL + ")" + _VALUE_GAP
+    + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
+# One label for a user name and a password ("Kullanıcı adı / şifre: ahmet / V", "username and
+# password: ahmet V"). The rules above take the first word behind it, the user name, or nothing
+# when that is short, and leave the password. Only the password is masked: this rule runs before
+# them, and _is_user_name() keeps the name beside the mask.
+_LOGIN_LABEL = (_NAME_START + r"(?:kullan[ıi]c[ıi]|user[ _-]?name|user|login|e-?(?:posta|mail)|mail|hesap)"
+                r"(?:[ ]ad(?:[ıi]|res[ıi]))?(?:" + _SPACE + "*[/&+,|\u2013-]" + _SPACE + "*|" + _SPACE
+                + "+(?:ve|and|ile)" + _SPACE + "+)")
+_LOGIN_GAP = ("(?:" + _SPACE + "*[,;|]" + _SPACE + "*|" + _SPACE + "+(?:(?:[/&\u2013\u2014-]|ve|and|ile)"
+              + _SPACE + "+|/)?|/" + _SPACE + "+)")
+_LOGIN_SECRET = r"(?:(?:şifre|sifre|parola)(?:s[ıi]|n[ıi]z|m|n)?|pass(?:word|wd)?|pwd)"
+_LOGIN_PAIR = _pattern(
+    r"""(?i)""" + _LOGIN_LABEL + _LOGIN_SECRET
+    + r"""[*_~\x60"'\\]{0,6}(?:""" + _QUALIFIER + r""")?[*_~\x60"'\\]{0,6}""" + _SPACE + r"""*(?:::|:=|=>|:|=(?!=))"""
+    r"""[*_~]{0,3}""" + _SPACE + r"""*(?:(?:\r\n?|\n)""" + _SPACE + r"""*)?"""
+    r"""[*"'\x60\\]{0,4}(?P<user>[^\s"'\x60,;|]{1,80})"""
+    r"""[*"'\x60\\]{0,4}(?P<gap>""" + _LOGIN_GAP + r""")(?P<redact>""" + _SECRET_VALUE + r""")""")
+_LOGIN_LABEL_END = _pattern("(?i)" + _LOGIN_LABEL + r"\Z")
+_LOGIN_MASK = _pattern(r"""(?i)[*"'\x60\\]{0,4}""" + _LOGIN_GAP + r"\[REDACTED\]")
+_EMAIL = _pattern(r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}")
+
+
+def _is_user_name(match, value):
+    """True when a label match took the user name of a login whose password is already masked. An
+    e-mail address or a plain word is a name; one that looks like a credential may be a password."""
+    text, start = value.strip(_MASK_MARKS), match.start('name')
+    if re.search(r'[/|,;]', text):  # `ahmet/V [REDACTED]`: the pair itself
+        return False
+    return ((_EMAIL.fullmatch(text) is not None or _CREDENTIAL_LOOK.search(text) is None)
+            and _LOGIN_MASK.match(match.string, match.end()) is not None
+            and _LOGIN_LABEL_END.search(match.string, max(0, start - 60), start) is not None)
+
+
+# A Google app password as Google shows it, four groups of four lower-case letters ("Gmail uygulama
+# şifresi: V", SMTP_PASSWORD=V). The rules above read one word, and a value with spaces is prose to
+# them. So exactly this shape is read, and it has to end there: a sentence goes on ("password: must
+# have more than eight characters"). The four groups are the rarer half, so they are searched first
+# and _match_span() looks for the label right before them.
+_APP_PASSWORD = _pattern(
+    r"""(?<![^\W_])[a-z]{4}(?:[ \u00a0][a-z]{4}){3}(?=[\\"'\x60*_~.,;:!?)\]}|<\u2019\u201d]|"""
+    + _SPACE + r"""*(?:[\r\n(#\u2013\u2014-]|\Z))""")
+_TURKISH_WORDS = frozenset(
+    'acik alta alti ayni bana bile bizi bize biri bunu bana buna daha dort eder edin eski etti evet evde evin gene gibi '
+    'giris hala hane hani hatta hepsi icin ikna ilgi isim isin kart kasa kisa kism kiza kodu kolay mail nasil niye '
+    'okul olan oldu olsa olur olup onda onun onlar once orta oysa peki rica rota sade sana sari sayi sene site size '
+    'sizi soru sene sira sona sonu sunu tane tarz uzun yani yarı yazi yedi yeni yere yeri yine yeter yoksa zaten zor '
+    'altı aynı'.split())
+_APP_PASSWORD_LABEL = _pattern(
+    r"""(?i)""" + _NAME_START + r"""(?=\w)""" + _SECRET_NAME + r"[*_~\x60]{0,6}(?:" + _QUALIFIER
+    + r""")?[*_~\x60"'\\]{0,6}""" + _SPACE + r"""*(?:::|:=|=>|[:=])[*_~\x60]{0,6}""" + _SPACE
+    + r"""*(?:(?:\r\n?|\n)""" + _SPACE + r"""*)?[*_~\x60"'\\]{0,6}\Z""")
+# Two statements that give a password without = or a colon: PHP's define( 'DB_PASSWORD', 'V' ), the
+# line of wp-config.php, and SQL's CREATE or ALTER USER, ROLE or LOGIN ... IDENTIFIED BY 'V' or
+# PASSWORD 'V'. Only the text between the quotes is masked, and one with a space is prose, as in a
+# quoted value elsewhere. Without CREATE or ALTER in the same statement the SQL words are prose too.
+_STATEMENT_PASSWORD = _pattern(
+    r"""(?i)""" + _NAME_START + r"""(?:define[ \t]*\([ \t]*(?P<mark>["'])""" + _SECRET_NAME
+    + r"""(?P=mark)[ \t]*,[ \t]*|(?:create(?:\s+or\s+replace)?|alter)\s+(?:user|role|login)\s[^;]{0,200}?"""
+    r"""(?<=\s)(?:identified\s+(?:with\s+\S{1,64}\s+)?by|password)\s+)"""
+    r"""(?P<quote>["'])(?P<redact>(?:\\\S|(?P=quote){2}|(?!(?P=quote))[^\\\s]){8,256})(?P=quote)""")
 # A Markdown table row: a cell that is only a label, then a cell that is only a value
 # (| api_key | V |, | **şifre** | `V` |). The label needs its leading pipe. A table often
 # explains its fields instead of filling them, so the value cell has to look like a
 # credential, see _is_table_text(). A pipe inside the cell is escaped.
-_TABLE_ROW = re.compile(
+_TABLE_ROW = _pattern(
     r"""(?i)(?<!\\)\|""" + _SPACE + r"""*[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)""" + _SECRET_NAME
     + r"""[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
     + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
@@ -354,9 +439,12 @@ _TABLE_ROW = re.compile(
 # assignment (token=..., token:=...), a prefixed name (GITHUB_TOKEN), another
 # secret name (access_token), the Turkish possessive (token'ı) and a value
 # that looks like a credential keep the current masking.
-_BARE_TOKEN_NAME = re.compile(r"(?i)\Atoken\Z")
-_TURKISH_LETTER = re.compile("[çğıöşüÇĞİÖŞÜ]")
-_PLACEHOLDER_VALUE = re.compile(r"\A\{[^{}]*\}")
+_BARE_TOKEN_NAME = _pattern(r"(?i)\Atoken\Z")
+# A count beside that name, grouped in thousands with dots as Turkish writes it ("Toplam token:
+# 12.500.000", "12.500.000'e ulaştı"). A plain run of digits may be a code, so it keeps the masking.
+_DOTTED_COUNT = _pattern(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:['\u2019][a-zçğıöşü]{1,20})?")
+_TURKISH_LETTER = _pattern("[çğıöşüÇĞİÖŞÜ]")
+_PLACEHOLDER_VALUE = _pattern(r"\A\{[^{}]*\}")
 _VALUE_MARKS = "\"'\x60"
 _PROSE_WORD_LIMIT = 16
 
@@ -383,20 +471,66 @@ def _reads_as_prose(value):
     return text == text.lower() and len(text) < _PROSE_WORD_LIMIT
 
 
+_MASK_MARKS = "\\.,;:!?()[]{}<>*_~|\u2026\u2018\u2019\u201c\u201d" + _VALUE_MARKS
+
+
+def _own_line(value):
+    """The part of a value on the line of its label. The outside check and Jev read the JSON form
+    of a text too, where the next line follows the value behind an escaped line break. What stands
+    there is read again as text of its own, see _secret_spans()."""
+    return _ESCAPED_BREAK.split(value, maxsplit=1)[0]
+
+
+def _without_json_end(line):
+    """A value without the end of the JSON string around it (`AES-256"}`), so that the last line of a
+    text is read there as it is in the note. A value that opens with a quote keeps its own."""
+    if line.lstrip('\\')[:1] in ('"', "'"):
+        return line
+    size = len(line.rstrip('}])"\\'))
+    quote = line.find('"', size)
+    return line if quote < 0 else line[:quote].rstrip('\\')
+
+
+def _is_masked(value):
+    """True for a value this filter, or a writer it refused, already masked: `[REDACTED]` alone or
+    with quotes, brackets or closing marks around it ("Şifre: [REDACTED].", "(şifre: [REDACTED])").
+    Any other character glued to it may be the rest of the secret."""
+    line = _own_line(value)
+    if '[REDACTED]' not in line or line.strip(_MASK_MARKS) != 'REDACTED':
+        return False
+    quote = re.match(r"""\\{0,8}["']""", value)
+    if quote and line.count(quote[0][-1]) == 1:  # the quoted value goes on behind the break
+        return all(part.strip(_MASK_MARKS) in ('', 'REDACTED') for part in _ESCAPED_BREAK.split(value))
+    return True
+
+
+def _is_token_count(name, value):
+    """True when a bare token label counts tokens."""
+    if not _BARE_TOKEN_NAME.match(name.strip()):
+        return False
+    return _DOTTED_COUNT.fullmatch(_own_line(value).strip(_MASK_MARKS)) is not None
+
+
 def _is_prose_token(match):
-    """True when an assignment match is a bare token label that names a word, or a word after a
-    colon that reaches eight characters only because its letters are decomposed (`değişti`), or
-    a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
-    value = match.group("value").strip("\\" + _VALUE_MARKS)
-    if value == '[REDACTED]' or match.re is _UNDERSCORE_ASSIGNMENT and _is_template(value.rstrip('.,;:!?)')):
+    """True when an assignment match is a bare token label that names a word or a count, or a word
+    after a colon that reaches eight characters only because its letters are decomposed (`değişti`)."""
+    value = match.group("value")
+    if (_is_user_name(match, value) or match.re.pattern == _UNDERSCORE_SOURCE and
+            (_is_masked(value) or _is_template(value.strip("\\" + _VALUE_MARKS).rstrip('.,;:!?)')))):
         return True
+    if match.string[max(0, match.start() - 2):match.start()] in ('\\n', '\\r', '\\t'):
+        # Behind an escaped line break the value ends at the next one, or at the end of the JSON string: the
+        # note line "şifre: gerekli" is as short there as it is in the note.
+        line = _own_line(value).rstrip('"\'\\}])')
+        if len(line) < 8 and len(line) < len(value):
+            return True
     if match.group("sep") != ":":
         return False
     if len(_composed(match.group("value"))) < 8:
         return _reads_as_prose(match.group("value"))
     if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
         return False
-    return _reads_as_prose(match.group("value"))
+    return _is_token_count(match.group("name"), match.group("value")) or _reads_as_prose(match.group("value"))
 
 
 # XML secret elements (<password>...</password>, <api_key>...</api_key>,
@@ -413,7 +547,7 @@ _XML_SECRET_NAME = (
     r"|secret|password|passwd|pass[_-]?phrase|subscription[_-]?key|pgpassword|mysql_pwd"
     r"|(?<=[_.-])pass|" + _TURKISH_NAME + ")"
 )
-_XML_SECRET = re.compile(
+_XML_SECRET = _pattern(
     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
     r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
 )
@@ -431,11 +565,11 @@ _EXE = r"(?:\.exe)?" + _PATH_QUOTE
 _OPTION_END = r"""(?=[\s;|&<>]|\\{1,8}(?-i:[nr])|["'\x60\\)}]+(?:[\s;|&<>,:\]]|\Z)|\Z)"""
 # The same word is a password when no .exe stands before it, when a login option does (mysql -u root -perm)
 # or when the tool itself is the command and no find or cmdlet names it: mysql.exe -perm -u root.
-_FIND_OPTION = re.compile(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
-_CMDLET_OPTION = re.compile(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
+_FIND_OPTION = _pattern(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
+_CMDLET_OPTION = _pattern(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
                             + _OPTION_END)
-_LOGIN_OPTION = re.compile(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
-_NAMES_A_FILE = re.compile(r"""(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps
+_LOGIN_OPTION = _pattern(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
+_NAMES_A_FILE = _pattern(r"""(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps
                           |(?:copy|get|join|move|new|remove|resolve|select|set|split|start|test|unblock|where)-[a-z]{2,32})
                           (?:\.exe)?(?=\s))(?:(?!&&|\|\||;)[^\r\n])*\Z""", re.X)
 # curl -u / --user and proxy credentials of one command (user:password, quoted
@@ -452,13 +586,13 @@ def _curl_credential(name, letter):
     """One of curl's two credentials, and a cheap search for its option. A command may hold both."""
     option = (r"(?:--" + name + "(?:" + _ARG_GAP + r"|=)|(?-i:-[0-46aBfgGiIjJklLMnNOpqRsSvZ#]*" + letter + ")"
               r"(?:" + _ARG_GAP + r"""|(?=\\{0,8}["']|[^\s"':;,\x60]{0,256}:)))""")
-    return re.compile(
+    return _pattern(
         r"""(?i)(?a:(?<![a-z0-9_-]))curl""" + _EXE +
         r"""(?:""" + _ARG_GAP + r"""(?!""" + option + _CURL_USER_VALUE + r"""|&&|\|\||[;|&])"""
         r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
         r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
         + _ARG_GAP + option + "(?P<redact>" + _CURL_USER_VALUE + ")"
-    ), re.compile(r"(?i)(?:\s|\\n)" + option)
+    ), _pattern(r"(?i)(?:\s|\\n)" + option)
 
 
 _CURL_USER, _CURL_USER_HINT = _curl_credential("user", "u")
@@ -475,7 +609,7 @@ _CURL_PROXY, _CURL_PROXY_HINT = _curl_credential("proxy-user", "U")
 # key does not end where the lookahead needs. One optional separator between the
 # blank runs keeps the scan linear; the leading class lets re skip to a candidate
 # letter (about 20 ms instead of 50 ms on a 480 KB note).
-_EVM_PRIVATE_KEY = re.compile(
+_EVM_PRIVATE_KEY = _pattern(
     r"""(?i)(?=[pöo])(?:(?a:(?<![a-z0-9]))|(?-i:(?<=[a-z])(?=P)))"""
     r"""(?:priv(?:ate)?[ _-]?key(?:[_-]?hex)?|[öo]zel[ _-]?anahtar(?:ı|ım|i|im)?)"""
     r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
@@ -507,7 +641,7 @@ _FLAG_VALUE = (
     r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
     r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
     r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
-_SHORT_PASSWORD_FLAG = re.compile(
+_SHORT_PASSWORD_FLAG = _pattern(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
     r"sshpass" + _EXE + "(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
     + _ARG_GAP + "(?-i:-p)(?:" + _ARG_GAP + ")?"
@@ -521,7 +655,7 @@ _SHORT_PASSWORD_FLAG = re.compile(
 # sqlcmd, osql and bcp (db.dbo.table out file); their lowercase -p prints statistics. A rule of its
 # own that runs last (_redact_secrets): its arguments may hold another tool's password, as in "osql
 # -E yerine mysql -pSECRET -P 3306", and one shared match would leave that password visible.
-_SQL_PASSWORD_FLAG = re.compile(
+_SQL_PASSWORD_FLAG = _pattern(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:(?:sqlcmd|osql)(?:\.exe)?"
     r"|bcp" + _EXE + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
     + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola))(?:" + _ARG_GAP + ")?"
@@ -531,7 +665,7 @@ _SQL_PASSWORD_FLAG = re.compile(
 # the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
 # "Token authentication is required." stays text. After a digit it goes on to its end (user:key),
 # since a masked start would hide the visible rest from every later pattern.
-_QUOTED_AUTHORIZATION = re.compile(
+_QUOTED_AUTHORIZATION = _pattern(
     r"""(?i)\bauthorization(?:\\{0,8}["'][ \t]*:[ \t]*(?:\\{0,8}["'])?|[ \t]*:[ \t]*\\{0,8}["'])"""
     r"""(?P<redact>(?:token|api-?key)[ \t]+(?:(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"""
     r"""(?:[^\s"'\x60\\]*[^\s"'\x60\\,;)\]}])?"""
@@ -540,8 +674,9 @@ _QUOTED_AUTHORIZATION = re.compile(
 # to a custom literal with spaces, which has to be seen whole.
 _KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
                r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
-_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
-                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
+_CUSTOM_PATTERNS = (_LOGIN_PAIR, _XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
+                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _APP_PASSWORD,
+                    _STATEMENT_PASSWORD, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -586,8 +721,8 @@ _PHRASE_DIGIT = (r"[\d\u00b2\u00b3\u00b9\u1369-\u1371\u19da\u2070\u2074-\u2079\u
                  r"\U00010a40-\U00010a43\U00010e60-\U00010e68\U00011052-\U0001105a\U0001f100-\U0001f10a]")
 _PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHRASE_FILL
                + r"){0,2}(?:" + _PHRASE_DIGIT + r"{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
-_PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
-_PHRASE_TOKEN = re.compile(_PHRASE_WORD)
+_PHRASE_RUN = _pattern(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
+_PHRASE_TOKEN = _pattern(_PHRASE_WORD)
 # A numbered list or a card: a list number before or after a word (`13. `, `| 13 | `,
 # `"13": "`, `shift (1)`), table cells, or a column gap (a tab, or two spaces or more)
 # between two words of a line; indentation and trailing spaces are not a column. The wallet
@@ -595,8 +730,8 @@ _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 # it (a card in two columns typed row by row, numbers sorted as strings: 1, 10, 11, 2, ...).
 # A run laid out like this is masked whole, without the check and without reading the
 # numbers.
-_PHRASE_LAYOUT = re.compile(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
-_PHRASE_NUMBER = re.compile(_PHRASE_DIGIT + "+")
+_PHRASE_LAYOUT = _pattern(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
+_PHRASE_NUMBER = _pattern(_PHRASE_DIGIT + "+")
 _PHRASE_MIN_WORDS = 12
 _BIP39_WORDS = None
 # A recovery-phrase label (English or Turkish) shortly before a run, or an object key on the
@@ -605,7 +740,7 @@ _BIP39_WORDS = None
 # secret name too (GPG_PASSPHRASE, passphrase:), and Algorand calls its 25-word recovery
 # phrase one. A Turkish key label (gizli or özel anahtar) is not a phrase label: "özel
 # anahtar kelimeler" are special keywords, and a private key is not a word list.
-_PHRASE_LABEL = re.compile(
+_PHRASE_LABEL = _pattern(
     r"(?i)(?<![^\W\d_])(?:mnemonic|seed|recovery|kurtarma|c[üu]zdan|wallet|metamask|trezor"
     r"|(?:secret|backup)[\s_-]*(?:phrase|words)|pass[\s_-]*phrase)")
 _PHRASE_LABEL_REACH = 80
@@ -767,24 +902,25 @@ BUILTIN_PATTERNS = (
     # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
     # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
     # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
-    re.compile(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+    _pattern(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
                r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
                r"-----END (?P=keytype)-----"),
     # Match PEM body lines locally, independent of whether the trailer is present.
     # A second header or a prose line cannot pull the scan into the next block.
     # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
-    re.compile(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
+    _pattern(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
                r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
                r"|MessageID):[^\r\n]*){0,8}"
                r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
                r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
                r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
                r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
-    re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
+    _pattern(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop
     # at the end of the encoded signature, preserving URL fragments and markup.
-    re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
+    _pattern(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
+    _LOGIN_PAIR,
     _ASSIGNMENT,
     _XML_SECRET,
     _CURL_USER,
@@ -797,7 +933,7 @@ BUILTIN_PATTERNS = (
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
     # "setx TYPESAFE_API_KEY komutunu kullan" stays text.
-    re.compile(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
+    _pattern(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
                r"""[ \t]+["\']?""" + _SECRET_NAME + r"""["\']?[ \t]+|setenvironmentvariable\([ \t]*["\']"""
                + _SECRET_NAME + r"""["\'][ \t]*,[ \t]*)"""
                + "(?:" + _QUOTED_VALUE + r"|(?=\S{0,%d}?\d)" % _SETX_DIGIT_REACH + _backtick_span() + "|"
@@ -809,7 +945,7 @@ BUILTIN_PATTERNS = (
     # --max-tokens stay text, as do --no-password and a next flag in place of
     # a value. An unquoted value needs a digit, as after setx, so prose such as
     # "the --password flag" stays text.
-    re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
+    _pattern(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
                + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
     # URL userinfo. A pasted connection string often holds a raw @, #, ? or /
@@ -832,7 +968,7 @@ BUILTIN_PATTERNS = (
     # not stop at an @ that another @ follows before the path: a piece of the
     # password (P@ss.w0rd"x@host, Pa@ss:5432,x@host) is not the host, and the
     # later branches read on to the last @.
-    re.compile(r"(?<=://)(?!\[)(?:"
+    _pattern(r"(?<=://)(?!\[)(?:"
                r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
                r"(?!@[^\s/?#@]*@)"
                r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
@@ -844,43 +980,43 @@ BUILTIN_PATTERNS = (
                r"(?=[^\s/@\x22\x27]*[#?])[^\s/@\x22\x27]{1,256}"
                r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
                r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))"),
-    re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
+    _pattern(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
+    _pattern(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
     # Hugging Face access token: hf_ plus exactly 34 letters or digits. A fixed length
     # keeps identifiers such as hf_TransformersAutoModelLoader out.
-    re.compile(r"\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])"),
+    _pattern(r"\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])"),
     # The key alphabet includes - and _, so only a key character may not follow; a period
     # or dash before the key, or a sentence-ending period after it, still redacts.
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])"),
-    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    _pattern(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])"),
+    _pattern(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     # A PuTTY .ppk file holds its private key as the base64 lines after
     # Private-Lines: N; the public lines and the MAC line stay.
     _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
     # A copied API-key header ends at the line or its shell/Markdown quote. The secret after a
     # colon (Frappe's token key:secret) goes with the key.
-    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+    _pattern(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
                r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
                r"""(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
     _QUOTED_AUTHORIZATION,
-    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
-    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    _pattern(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
+    _pattern(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # Provider formats with a fixed, distinctive prefix. Stripe keys use underscores,
     # so the dashed sk- pattern above never sees them (#151).
-    re.compile(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{16,255}\b"),
-    re.compile(r"\bxox[abeoprs]-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
-    re.compile(r"\bxapp-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
-    re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
-    re.compile(r"\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),
-    re.compile(r"(?<![A-Za-z0-9_.-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
+    _pattern(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{16,255}\b"),
+    _pattern(r"\bxox[abeoprs]-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
+    _pattern(r"\bxapp-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
+    _pattern(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
+    _pattern(r"\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),
+    _pattern(r"(?<![A-Za-z0-9_.-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
     # A JWT header is base64url JSON, so it always opens with eyJ; three dot-separated
     # base64url segments are required (five for an encrypted JWE). Plain base64
     # (images, blobs) has no dots.
-    re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])"),
+    _pattern(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])"),
     # Discord bot token: base64 of a numeric user id (so it starts with M, N or O),
     # a 6 character timestamp and an HMAC of at least 27 characters. Like SendGrid it
     # must stand alone: a segment of a longer dotted name is not a token.
-    re.compile(r"(?<![A-Za-z0-9_.-])[MNO][A-Za-z0-9_-]{22,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
+    _pattern(r"(?<![A-Za-z0-9_.-])[MNO][A-Za-z0-9_-]{22,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
     # Formats below follow the gitleaks default rules. A webhook URL is its own
     # credential: anyone holding the path can post, so the path is masked whole.
     # canary. and ptb. Discord hosts end in a dot, so the prefix boundary holds.
@@ -890,7 +1026,7 @@ BUILTIN_PATTERNS = (
     # The Bot API writes the token right after bot in its URLs (api.telegram.org/bot<id>:...,
     # /file/bot<id>:...), as curl lines, client logs and HTTP errors show it; a browser may
     # copy the colon percent-encoded.
-    re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
+    _pattern(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
     _prefixed(r"shp", r"(?:at|ca|pa|ss)_[a-fA-F0-9]{32}(?![A-Za-z0-9_])"),
     _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
     _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
@@ -906,7 +1042,7 @@ BUILTIN_PATTERNS = (
     # Artifactory, Dynatrace and Scalingo. A shorter run or another alphabet stays text.
     _prefixed(r"pplx-", r"[A-Za-z0-9]{48}(?![A-Za-z0-9])"),
     _prefixed(r"hv", r"(?:s\.[A-Za-z0-9_-]{90,120}|b\.[A-Za-z0-9_-]{138,300})(?![A-Za-z0-9_-])"),
-    re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}(?![A-Za-z0-9_=-])"),
+    _pattern(r"(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}(?![A-Za-z0-9_=-])"),
     _prefixed(r"gl", r"(?:(?:rt|dt|ft|soat|ffct|cbt|imt|agent)-[A-Za-z0-9_-]{20,}|ptt-[a-f0-9]{40}"
               r"|oas-[A-Za-z0-9_-]{64})(?![A-Za-z0-9_-])"),
     _prefixed(r"gl", r"(?:c_[A-Za-z0-9+/]{32,400}={0,3}|sa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8})(?![A-Za-z0-9+/=_])"),
@@ -949,7 +1085,7 @@ BUILTIN_PATTERNS = (
     # Azure AD client secret: three characters, a digit, Q~ and 31 to 34 more. The match
     # starts at Q~ so re can search for that literal; the four characters before it stay,
     # and the first three are the hint the Azure portal itself shows for every secret.
-    re.compile(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
+    _pattern(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
 
     # Signing and client secrets with a fixed prefix: a Google OAuth client secret is
     # GOCSPX- and 28 characters; a Stripe or Svix webhook signing secret is whsec_ and
@@ -961,6 +1097,8 @@ BUILTIN_PATTERNS = (
     _EVM_PRIVATE_KEY,
     # Last: a value taken here must not hide the first word of a form above (Bearer ...).
     _MARKED_ASSIGNMENT,
+    _APP_PASSWORD,
+    _STATEMENT_PASSWORD,
     _TABLE_ROW,
 )
 
@@ -980,6 +1118,7 @@ _PROVIDER_TOKEN_PATTERNS = (
 )
 
 
+@names_file('secret-patterns.txt')
 def _custom_literals(state):
     """Load bounded literal values, not executable regular expressions."""
     path = Path(state) / 'secret-patterns.txt'
@@ -1000,14 +1139,14 @@ def _custom_literals(state):
     return values
 
 
-_BASIC_AUTH = re.compile(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
+_BASIC_AUTH = _pattern(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
 
 
 # Default_Ignorable_Code_Point characters outside category Cf (DerivedCoreProperties),
 # plus the blank Braille cell: each renders as nothing or as a blank, so a token
 # written with one inside still reads and copies as the whole token. The tag block
 # U+E0000-E0FFF holds the supplementary variation selectors.
-_INVISIBLE = re.compile(
+_INVISIBLE = _pattern(
     '[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f'
     '\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]')
 # A Markdown backslash escape of token punctuation next to a token character, another
@@ -1018,7 +1157,7 @@ _INVISIBLE = re.compile(
 # render as the bare character. The neighbours are read before any reference is decoded,
 # so ';' (a reference's end) and '&' (its start) count as token neighbours. A backslash
 # elsewhere (C:\Users, \n, a lone \- before a list item) is left alone.
-_ESCAPE_OR_ENTITY = re.compile(
+_ESCAPE_OR_ENTITY = _pattern(
     r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
     r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
     r"|\\{1,2}(?=[:=])"
@@ -1028,7 +1167,7 @@ _ESCAPE_OR_ENTITY = re.compile(
 # A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
 # some copied texts hold it. Each of these pairs composes to one letter, so the probe reads the
 # label rules' spelling (şifre, özel) and a custom literal in either form.
-_DECOMPOSED = re.compile('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|[aAiIuU]\u0302|I\u0307')
+_DECOMPOSED = _pattern('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|[aAiIuU]\u0302|I\u0307')
 
 
 def _composed(text):
@@ -1108,16 +1247,16 @@ def _without_format(text, positions=None):
     return visible
 
 
-_STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
+_STATUS_LABEL = _pattern(_TURKISH_NAME, re.IGNORECASE)
 _PLACEHOLDER_WORDS = frozenset({
     'pass', 'passwd', 'password', 'secret', 'token', 'apikey', 'api_key',
     'api-key', 'passphrase', 'changeme', 'change_me', 'change-me', 'changeit',
     'placeholder', 'redacted', '[redacted]', 'your_password', 'your-password',
     'your_secret', 'your-secret', 'your_token', 'your-token', 'your_api_key',
     'your-api-key', 'your_passphrase', 'your-passphrase', 'none', 'null',
-    'empty', 'undefined',
+    'empty', 'undefined', 'password_here',
 })
-_PLACEHOLDER_TEMPLATE = re.compile(
+_PLACEHOLDER_TEMPLATE = _pattern(
     r"(?:\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^{}\s]+\}|\([^()\s]+\))"
     r"|#\{[^{}\s]+\}|\{\{[^{}\s]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%"
     r"|@[A-Za-z0-9_.-]+@|<[^<>\s]+>)"
@@ -1156,12 +1295,12 @@ def _is_curl_user_placeholder(raw):
 # What stands in the value of a short password flag in documentation and code: a template
 # (<parola>, [parola], {password}, {{ password }}, %s), a variable name and a port mapping
 # (docker run --name mysql -p3306:3306).
-_FLAG_TEMPLATE = re.compile(
+_FLAG_TEMPLATE = _pattern(
     r"<[^<>]+>|\[[^\[\]]+\]|\{[^{}]+\}|\{\{[^{}]+\}\}|%s|%\([^()\s]+\)s|[A-Z]+(?:_[A-Z]+)+"
     r"|(?:[0-9.]+:)?[0-9]{1,5}(?:-[0-9]{1,5})?:[0-9]{1,5}(?:-[0-9]{1,5})?(?:/(?:tcp|udp))?")
 _TURKISH_PLACEHOLDERS = frozenset({'parola', 'şifre', 'sifre'})
-_FLAG_SUFFIX = re.compile(r"[\u2018\u2019][a-zçğıöşü]{1,20}")
-_CREDENTIAL_LOOK = re.compile(r"[0-9@#$%^&*+=~!]|[a-z][A-Z]|\A[a-z]{16,}\Z")
+_FLAG_SUFFIX = _pattern(r"[\u2018\u2019][a-zçğıöşü]{1,20}")
+_CREDENTIAL_LOOK = _pattern(r"[0-9@#$%^&*+=~!]|[a-z][A-Z]|\A[a-z]{16,}\Z")
 
 
 def _is_flag_text(raw, attached):
@@ -1198,12 +1337,12 @@ def _is_flag_text(raw, attached):
 
 # A variable or a template beside a Markdown label. The shell expands $PASS and $pass, while
 # $ecretVal9 is a password that starts with a dollar sign.
-_SHELL_VARIABLE = re.compile(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
-_WEB_ADDRESS = re.compile(r"(?i)<?[a-z][a-z0-9+.-]{1,20}://")
+_SHELL_VARIABLE = _pattern(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
+_WEB_ADDRESS = _pattern(r"(?i)<?[a-z][a-z0-9+.-]{1,20}://")
 _ALGORITHM_NAME = r"(?i:argon2(?:id|i|d)|base(?:32|58|64)url|[a-z]{2,8}[0-9]{1,4}with[a-z]{2,8})"
 # One piece of a table cell that explains a field: a word, a number, a word with a short
 # number (SHA256) or a number with a unit (128k), and algorithm names of another shape.
-_TABLE_WORD = re.compile(
+_TABLE_WORD = _pattern(
     r"[A-Za-z]*[0-9]{0,4}|[0-9]+[A-Za-z]{0,3}|[0-9]{2}T[0-9]{2}|" + _ALGORITHM_NAME)
 
 
@@ -1213,7 +1352,7 @@ def _is_template(text):
     return _is_placeholder(text) or _FLAG_TEMPLATE.fullmatch(text) is not None
 
 
-def _is_marked_text(value):
+def _is_marked_text(value, qualified=False):
     """True when what follows a label with Markdown marks is not a credential.
 
     Notes describe a field in this form more often than they fill it ("**API key:** Settings
@@ -1224,10 +1363,12 @@ def _is_marked_text(value):
     changes nothing.
     """
     if '[REDACTED]' in value:
-        return sum(map(str.isalnum, value.replace('[REDACTED]', ''))) < 8
+        return _is_masked(value) or sum(map(str.isalnum, value.replace('[REDACTED]', ''))) < 8
     # Jev scans the JSON form too: the next line follows a word behind an escaped line break,
     # and the end of the string adds a quote and closing brackets.
-    line = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0]
+    line = _own_line(value)
+    if qualified:  # a plain label keeps the stricter reading: `**şifre:** Kx7mQ2v"` may end in a quote
+        line = _without_json_end(line)
     if len(line) < 8 and len(line) < len(value):
         return True
     text = line.strip(' .,;:!?()[]}*_~"\'\x60\\')
@@ -1235,6 +1376,96 @@ def _is_marked_text(value):
         return True
     return (_WEB_ADDRESS.match(text) is not None or _is_template(text)
             or _is_template(line.strip('*_~"\'\x60\\')))
+
+
+_DATE = r"[0-9]{1,4}([-./])[0-9]{1,2}\1[0-9]{1,4}"
+_DIGIT_TEXT = _pattern(
+    r"(?i)(?:1password|(?:[0-9]{1,2}:[0-9]{2}|20[0-9]{2}-Q[1-4])(?=['\u2019]|\Z)|" + _DATE
+    + r"(?:[-\u2013/]" + _DATE.replace(r"\1", r"\2") + r")?)(?:['\u2019t].{0,20})?")
+# Where a login or a key is kept, or the address it is for: a wikilink or a Markdown link, a path
+# from a root, a file by its ending, an IP address, a host with a common ending.
+_POINTER = _pattern(
+    r"(?i)!?\[\[.+|\[[^\[\]]+\]\(.+|(?:~|\.{1,2}|[a-z]:|\$home|\$\{home\}|%[a-z]+%)[/\\].+|%[a-z]+%\..+|/[a-z]+/.+"
+    r"|[\w./\\-]+\.(?:md|txt|json|ya?ml|toml|ini|conf|cfg|env|key|pem|crt|kdbx?|pdf|docx?|xlsx?|csv|html?|php|py|js|ts|sh)"
+    r"|(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:[:/][0-9]{1,5})?(?:/[\w./-]*)?"
+    r"|(?:[a-z0-9-]+\.)+(?:com|net|org|io|ai|dev|app|co|tr|local|lan|home|internal|cloud)(?::[0-9]{1,5})?(?:/[\w./-]*)?")
+# The same words without a random part: "server1" and "id_ed25519", not "Kx7mQ2vLp9".
+_POINTER_WORD = _pattern(r"(?:[a-z\u00c0-\u024f]+|[A-Z\u00c0-\u024f][a-z\u00c0-\u024f]*|[A-Z]+)?[0-9]{0,8}")
+# What a key or token label with a qualifier describes: numbers of a usage note ("48.213/12.500",
+# "200.000-1.000.000", "~12500000/ay", "128K-200K", "$15.00/milyon"), the name of a model, a type or an
+# algorithm ("gpt-6.2-sol", "AES-256-GCM"), a variable, and a key that is already cut short ("sk-...9f3a").
+_GROUPED = r"[0-9]{1,3}(?:[.,][0-9]{3})+(?![0-9])"
+_SHORT_COUNT = r"[0-9]{1,4}(?:[.,][0-9]{1,2})?[KkMm]"
+_COUNTS = _pattern(r"[~\u2248%]?(?:" + _GROUPED + r"|[0-9]+(?=/))(?:/[0-9]+(?![.,0-9])|[-\u2013/]" + _GROUPED
+                     + r")*(?:/[a-zçğıöşü]{1,10})?(?:['\u2019][a-zçğıöşü]{1,20})?"
+                     r"|" + _SHORT_COUNT + r"(?:[-\u2013/]" + _SHORT_COUNT + r")*(?:/[a-zçğıöşü]{1,10})?"
+                     r"|[$\u20ac\u20ba][0-9]+(?:[.,][0-9]+)*(?:/[a-zçğıöşü0-9]{1,10})?")
+_KEY_NAME_OR_PART = _pattern(r"[A-Z]+(?:_[A-Z]+[0-9]{0,2}|_[0-9]{1,2})+|[\w-]{0,8}(?:\.{3}|\u2026|\*{3,})[\w-]{0,6}")
+_KEY_LABEL = _pattern(r"(?i)(?:token|key|anahtar)[^ _-]*\Z")
+_ALGORITHM = r"(?:AES|RSA|ECDSA|SHA|HMAC|PKCS|HS|RS|ES|PS|GCM|CBC|CTR|PEM|DER|JWT|JWE|GPT|GLM|API|SSH|TLS)[0-9]{0,4}"
+_MODEL_WORD = _pattern(r"[a-z]+[0-9]{0,2}|[A-Z]{1,2}[a-z]+[0-9]{0,2}|n8n|" + _ALGORITHM + "|[0-9]{1,4}[A-Za-z]{0,2}|20[0-9]{6}")
+
+
+def _is_pointer(text):
+    """True when a value names a place (a note, a file, an address) and not a credential."""
+    return (_POINTER.fullmatch(text) is not None
+            and (text.startswith(('[', '!', '~', '.', '$', '%'))
+                 or all(map(_POINTER_WORD.fullmatch, re.split(r"[-_./:\\]", text)))))
+
+
+def _is_described(name, value):
+    """True when what follows a label with a qualifier is not a credential.
+
+    Beside the test of _is_marked_text() the value needs a digit, or is a run of 16 or more
+    lower-case letters: "Şifre (en az 8 karakter): kullanıcı/yönetici belirler" stays text. A
+    date, the app 1Password and a place hold digits and stay text, and so do a count beside a bare
+    token label and the name of a model beside a key or token label. A password may be made of
+    words and a number too, so its label does not get the last two.
+    """
+    line = _without_json_end(_own_line(value))
+    text = line.strip(_MASK_MARKS)
+    if not any(map(str.isdigit, text)):
+        return re.fullmatch("[a-z]{16,}", text) is None
+    if _DIGIT_TEXT.fullmatch(text) or _is_pointer(line.strip('.,;:!?*_"\'\x60')) or _is_pointer(text):
+        return True
+    name = name.strip()
+    if _BARE_TOKEN_NAME.match(name) and (text.isdigit() or _COUNTS.fullmatch(line.strip('.,;:!?()*_"\'\x60'))):
+        return True
+    pieces = re.split(r"[-_./:]", text)
+    return _KEY_LABEL.search(name) is not None and (
+        _KEY_NAME_OR_PART.fullmatch(text) is not None or _KEY_NAME_OR_PART.fullmatch(line) is not None
+        or len(pieces) > 1 and any(piece.isalpha() or re.fullmatch(_ALGORITHM, piece) for piece in pieces)
+        and all(map(_MODEL_WORD.fullmatch, pieces)))
+
+
+_FIELD_FOLLOWS = _pattern(r"""\\{0,8}["']?""" + _SPACE + r"*[:=](?!=)")
+
+
+def _is_login_text(match):
+    """True when the second word behind the label of a login is not its password. The password may
+    come first and the address second; then the label rule masks it. A slash splits the pair, so a
+    password without a digit is one there when it looks generated. Behind a comma a mixed-case word is
+    a name as often ("WhatsApp'tan sor", createdAt), so it takes a symbol there; behind a blank or "ve"
+    the sentence may simply go on ("ikisi de Bitwarden içinde"). The label of the next field is no
+    password ("admin, newPassword: V"): the rules behind this one read its value."""
+    value, gap = match['redact'], match['gap'].strip()
+    text = _own_line(value).strip(_MASK_MARKS)
+    if _is_marked_text(value) or _EMAIL.fullmatch(text) and '@' not in match['user']:
+        return True
+    if match['user'].strip('.:(').lower() in ('bkz', 'bakınız', 'see'):
+        return True
+    label = _NEXT_LABEL.match(match.string, match.start('redact'))
+    if label is not None and label.end() >= match.end('redact'):
+        return True
+    if gap == ',' and not any(map(str.isdigit, text)) and (_own_line(value).endswith(':')
+                                             or _FIELD_FOLLOWS.match(match.string, match.end('redact'))):
+        return True
+    if not _is_described('', value):
+        return False
+    if gap == ',' and re.search(r"[@#$%^&*+=~!]", text) is None:
+        return True
+    return (not gap or gap.isalpha() or any(map(str.isdigit, text))
+            or _CREDENTIAL_LOOK.search(text) is None)
 
 
 def _is_table_text(value):
@@ -1262,9 +1493,35 @@ def _is_table_text(value):
 
 
 def _match_span(pattern, text, match):
+    if pattern in _ASSIGNMENTS:
+        return None if _is_prose_token(match) else match.span()
+    if pattern is _LOGIN_PAIR:
+        return None if _is_login_text(match) else match.span('redact')
     if pattern is _MARKED_ASSIGNMENT:
         start, stop = match.span('redact')
-        return None if _is_marked_text(text[start:stop]) else (start, stop)
+        value = text[start:stop]
+        if _is_user_name(match, value):
+            return None
+        if (_is_marked_text(value, match['qualified'] is not None) or _is_token_count(match['name'], value)
+                or match['qualified'] is not None and _is_described(match['name'], value)):
+            return None
+        return start, stop
+    if pattern is _APP_PASSWORD:
+        # Two groups on the BIP39 list are words ("secret: this must stay safe"); random letters
+        # hit that list about once in 170,000 passwords. The same goes for everyday Turkish words.
+        words = re.split("[ \u00a0]", match[0])
+        start = match.start()
+        if (_APP_PASSWORD_LABEL.search(text, max(0, start - 160), start) is None
+                or sum(word in _bip39_index() or word in _TURKISH_WORDS for word in words) > 1):
+            return None
+        return match.span()
+    if pattern is _STATEMENT_PASSWORD:
+        # Words joined by _ or - that hold a label name the value ('csrf_token', 'your_password_here').
+        value = match['redact']
+        words = re.fullmatch(r"[a-zçğıöşü]+(?:[_-][a-zçğıöşü]+)+", value.lower()) and value in (value.lower(), value.upper())
+        named = words and re.search(r"(?<![^_-])(?:pass(?:word)?|(?:parola|şifre|sifre)[a-zçğıöşü]*|token|secret|key|anahtar)(?![^_-])",
+                                    value.lower())
+        return None if named or _is_template(value) else match.span('redact')
     if pattern is _TABLE_ROW:
         start, stop = match.span('redact')
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
@@ -1295,7 +1552,7 @@ def _match_span(pattern, text, match):
 
 # A status word is a known password-lifecycle verb in a finite form, or a
 # fixed word. Any other lowercase word (zorbalikxq) may be the password itself.
-_STATUS_WORD = re.compile(
+_STATUS_WORD = _pattern(
     r"(?:(?:değiştiril|değiş|yenilen|sıfırlan|güncellen|doğrulan|belirlen|ertelen|unutul)"
     r"(?:[dt][ıiuü]|m[ae]d[ıi]|(?:m[ae]y)?[ae]c[ae]k|(?:m[ae])?m[ıiuü]ş(?:t[ıiuü]r)?)"
     r"|yok|unchanged)")
@@ -1314,26 +1571,59 @@ def _is_status_line(text, start, end):
     return _STATUS_WORD.fullmatch(word) is not None and _STATUS_LABEL.fullmatch(label) is not None
 
 
-def _keep_prose_token(kept):
-    """The replacement of an assignment match: a prose token label stays text."""
-    def replace(match):
-        if _is_prose_token(match):
-            kept.append(match)
-            return match.group(0)
-        return '[REDACTED]'
-    return replace
+# The value group of the rules that read a label and the word behind it. That word ends at a blank,
+# so behind an escaped line break, or behind an outer label ("Token (panel): **Şifre:** V"), it may
+# hold the label of the next secret, whose value stands after the blank.
+_VALUE_GROUPS = {_ASSIGNMENT: 'value', _UNDERSCORE_ASSIGNMENT: 'value', _MARKED_ASSIGNMENT: 'redact', _LOGIN_PAIR: 'redact'}
+_ESCAPED_BREAK = _pattern(r"\\{1,8}[nrt]")
+_NEXT_LABEL = _pattern(r"(?i)[^\w\s]{0,6}(?=\w)(?:" + _SECRET_NAME + "|" + _LOGIN_LABEL + _LOGIN_SECRET
+                         + r")[^\w\s]{0,6}(?:" + _QUALIFIER + r")?[^\w\s]{0,6}" + _SPACE + r"*[:=][^\w\s]{0,6}")
+_LABEL_SIGN = _pattern(r"[:=][^\w\s]{0,6}\Z")
+# Every value given back to the scan is read once more for each label in it. Beyond this length it
+# is masked whole instead, so a long run of labels without a blank stays linear.
+_REREAD_LIMIT = 8192
+
+
+def _secret_spans(pattern, text):
+    """The spans of the secrets a pattern finds in a text, in order.
+
+    A value that turns out to be text is read again from its start, and a masked value ends before
+    an escaped line break that opens the next label: no label is lost inside the value of another.
+    """
+    group, position = _VALUE_GROUPS.get(pattern), 0
+    if group is None:
+        yield from filter(None, (_match_span(pattern, text, match) for match in pattern.finditer(text)))
+        return
+    while (match := pattern.search(text, position)) is not None:
+        span, position = _match_span(pattern, text, match), match.end()
+        start, stop = match.span(group)
+        if span is None:
+            if stop - start <= _REREAD_LIMIT:
+                position = start
+            elif pattern.search(text, start, stop):
+                span = match.span() if pattern in _ASSIGNMENTS else (start, stop)
+        elif text[start] not in _VALUE_MARKS + '\\':
+            for line in _ESCAPED_BREAK.finditer(text, start, stop):
+                label = _NEXT_LABEL.match(text, line.end())
+                if label is not None and label.end() >= stop:
+                    span, position = (span[0], line.start()), line.start()
+                    break
+            else:
+                # The next label glued to the value without a blank: `V1<br>**Parola:** V2`.
+                if _LABEL_SIGN.search(text, max(start, stop - 8), stop):
+                    for edge in re.compile(r'(?<![^\W_])(?=[^\W_])').finditer(text, max(start + 1, stop - 80), stop):
+                        label = _NEXT_LABEL.match(text, edge.start())
+                        if label is not None and label.end() >= stop:
+                            span, position = (span[0], edge.start()), edge.start()
+                            break
+        if span is not None:
+            yield span
 
 
 def _sub_normalized(pattern, text, positions, status_source=None):
     parts, mapped, spans = [], [], []
     end, count = 0, 0
-    for match in pattern.finditer(text):
-        span = _match_span(pattern, text, match)
-        if span is None:
-            continue
-        if pattern in _ASSIGNMENTS and _is_prose_token(match):
-            continue
-        mstart, mstop = span
+    for mstart, mstop in _secret_spans(pattern, text):
         start, stop = positions[mstart], positions[mstop - 1] + 1
         if status_source is not None and pattern is _ASSIGNMENT and _is_status_line(status_source, start, stop):
             continue
@@ -1399,21 +1689,9 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
                     pattern, result, range(len(result)), result if preserve_status else None)
                 if spans:
                     collect(spans)
-            elif preserve_status and pattern is _ASSIGNMENT:
-                spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
-                         if not _is_status_line(result, m.start(), m.end())
-                         and not _is_prose_token(m)]
-                result, matches = _restore_original(result, spans)
-            elif pattern in _ASSIGNMENTS:
-                kept = []
-                result, matches = pattern.subn(_keep_prose_token(kept), result)
-                matches -= len(kept)
-            elif pattern in _CUSTOM_PATTERNS or pattern is _CURL_PROXY:
-                spans = []
-                for match in pattern.finditer(result):
-                    span = _match_span(pattern, result, match)
-                    if span is not None:
-                        spans.append((span[0], span[1], '[REDACTED]'))
+            elif pattern in _ASSIGNMENTS or pattern in _CUSTOM_PATTERNS or pattern is _CURL_PROXY:
+                spans = [(start, stop, '[REDACTED]') for start, stop in _secret_spans(pattern, result)
+                         if not (preserve_status and pattern is _ASSIGNMENT and _is_status_line(result, start, stop))]
                 result, matches = _restore_original(result, spans)
             else:
                 result, matches = pattern.subn('[REDACTED]', result)
@@ -1437,7 +1715,50 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     return _restore_original(text, spans, collect)
 
 
+def _is_masked_field(match, value):
+    """True when an assignment match is a name and the mask an earlier write left there: `"parola": "[REDACTED]"`.
+
+    What stands before the label has to read as the start of a name (`github_token`): glued to one, a
+    secret is part of it (`DB=<secret>_password=[REDACTED]`). In a JSON or shell text the next line is glued
+    to the mask (`[REDACTED]\\nParola: ...`): only a label or a plain word there is no secret."""
+    name = match["name"].strip()
+    if not (_OLD_MASK.fullmatch(value) or _is_masked(value)) or len(name) > 40:
+        return False
+    if value.lstrip('\\')[:1] in ('"', "'") and _own_line(value).count(value.lstrip('\\')[0]) == 1:
+        return False  # an open quote: the rest of the value stands behind the mask
+    for line in _ESCAPED_BREAK.split(value)[1:]:
+        label, sign, rest = re.fullmatch(r'([^:=]*)([:=]?)(.*)', line, re.S).groups()
+        word, rest = label.strip(_MASK_MARKS), rest.strip(_MASK_MARKS)
+        if (_CREDENTIAL_LOOK.search(word) or not (sign or word == 'REDACTED' or _reads_as_prose(word))
+                or rest != 'REDACTED' and (not _reads_as_prose(rest) or any(True for _ in _secret_spans(_ASSIGNMENT, line)))):
+            return False
+    prefix = name[:max(at for at in range(len(name)) if at == 0 or _LABEL.fullmatch(name, at))]
+    return len(prefix) <= 12 and not any(letter.isdigit() for letter in prefix)
+
+
+def _holds_only_masks(text, result):
+    """True when all that masking a text again changed are the fields of its old masks."""
+    parts, end = [], 0
+    for start, stop in _secret_spans(_ASSIGNMENT, text):
+        match = _ASSIGNMENT.match(text, start)
+        if match is None or not _is_masked_field(match, text[match.start('value'):stop]):
+            return False
+        parts += text[end:start], '[REDACTED]'
+        end = stop
+    return result == ''.join(parts) + text[end:]
+
+
 def redact(text, state, *, preserve_status=False, late=True):
+    result, count = _redact_all(text, state, preserve_status=preserve_status, late=late)
+    # A note that holds nothing but masks has no secret: masking those again would drop the names of its
+    # fields, and refuse every edit of it. Only the whole result tells: beside one more masked character,
+    # an old mask left alone can keep the neighbouring secret visible.
+    if count and '[REDACTED]' in text and _holds_only_masks(text, result):
+        return text, 0
+    return result, count
+
+
+def _redact_all(text, state, *, preserve_status=False, late=True):
     # late=False leaves out the two rules of 3.34.0 that run last on what the others left (_redact_secrets).
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
@@ -1639,7 +1960,7 @@ def _numbered_key(name):
         isinstance(name, str) and _PHRASE_NUMBER.search(name) is not None)
 
 
-def recovery_phrase_spans(value, sequences=(list, tuple)):
+def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     """Recovery phrases split over the string values of a structured value.
 
     A phrase sent one word per list element, per numbered key or per object is in no
@@ -1659,6 +1980,10 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     does (see _PHRASE_LAYOUT): a number value, a string that is only a number, or a key that
     carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
     `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
+    prose: the value is the header of a note, where a map of one-word values is a word list to learn
+    and a number can be a year or a level. Unless the run, or its part in one field of the header, is as
+    long as a wallet makes it (12, 15, 18, 21 or 24 words), a number there counts once, as a place on a card (1 to 24), and more than four of them
+    stand between the words of a phrase.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
@@ -1667,9 +1992,18 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     # marks: numbers met so far in document order (number values, number-only strings, keys
     # with a number); each leaf keeps the count met up to it.
     leaves, stack, marks = [], [((), value, False, False, False, False)], 0
+    numbers = []  # the place each number names, None when it names none
+
+    def counts(number):
+        found = re.findall(r'\d+', unicodedata.normalize('NFKC', str(number))) if prose else ()
+        # `bip39_7` names place 7; 0.7 names none.
+        place = found and int(found[-1 if isinstance(number, str) else 0][-9:])
+        numbers.append(place if place and place <= 24 else None)
+        return 1
+
     while stack:
         path, item, named, numbered, in_list, entry = stack.pop()
-        marks += numbered
+        marks += numbered and counts(path[-1])
         if isinstance(item, str):
             # Read as the probe reads it: an invisible character, a Markdown escape or a
             # character reference turns neither a list number (`&#49;`, `1​`) nor an
@@ -1678,12 +2012,11 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             if len(bare) <= 64:
                 bare = _without_format(bare).strip()
             if bare and not _PHRASE_NUMBER.fullmatch(bare):
-                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1),
-                               marks))
+                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1), marks, numbered))
             elif bare:
-                marks += 1
+                marks += counts(bare)
         elif isinstance(item, (int, float)) and not isinstance(item, bool):
-            marks += 1
+            marks += counts(item)
         elif isinstance(item, dict):
             stack.extend(((*path, name), child,
                           named or (isinstance(name, str)
@@ -1719,8 +2052,17 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
 
     def whole(start, end):
         entries, first, last = 0, None, None
+        sizes = {}  # words of the run, whole and in each field: `type: note` beside a card is a list word too
+        for index, _, _ in touched(start, end) if prose else ():
+            size = len(_PHRASE_TOKEN.findall(probe, max(start, probe_starts[index]),
+                                             min(end, probe_starts[index + 1] - 1)))
+            for field in (None, leaves[index][0][:1]):
+                sizes[field] = sizes.get(field, 0) + size
+        words = prose and not set(sizes.values()) & set(_PHRASE_BIP39_SIZES)
         for index, _, _ in touched(start, end):
-            _, _, named, entry, _ = leaves[index]
+            _, _, named, entry, _, numbered = leaves[index]
+            if words:
+                entry = numbered
             if named:
                 return True
             if entry:
@@ -1731,7 +2073,8 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             last = index
         # A number between the first and the last string of the run.
         return entries >= _PHRASE_MIN_WORDS or (
-            first is not None and leaves[last][4] > leaves[first][4])
+            first is not None and (len(set(numbers[leaves[first][4]:leaves[last][4]]) - {None}) > 4 if words
+                                  else leaves[last][4] > leaves[first][4]))
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
             for match in _RECOVERY_PHRASE.finditer(probe, whole)]

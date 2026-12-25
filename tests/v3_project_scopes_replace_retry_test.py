@@ -13,8 +13,8 @@ import beyin_v3_projects
 
 
 def windows_os(replace):
-    """beyin_v3_sync's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
-    return patch("beyin_v3_sync.os", SimpleNamespace(**{**vars(os), "name": "nt", "replace": replace}))
+    """beyin_v3_files's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+    return patch("beyin_v3_files.os", SimpleNamespace(**{**vars(os), "name": "nt", "replace": replace}))
 
 
 class ProjectScopesReplaceRetryTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class ProjectScopesReplaceRetryTests(unittest.TestCase):
                 return original_replace(src, dst)
 
             payload = {"folders": {"alpha": "alpha"}, "shared_unscoped": False}
-            with windows_os(flaky_replace), patch("beyin_v3_sync.time.sleep"):
+            with windows_os(flaky_replace), patch("beyin_v3_files.time.sleep"):
                 beyin_v3_projects._save_project_scopes(vault, payload)
 
             self.assertEqual(len(calls), 2)

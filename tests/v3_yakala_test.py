@@ -446,6 +446,14 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala.kind_of('https://m.youtube.com/watch?v=1'), 'youtube')
         self.assertEqual(yakala.kind_of('https://x.com/a/status/1'), 'x')
         self.assertEqual(yakala.kind_of('https://mail.google.com/mail/u/0/#inbox/1'), 'mail')
+        for mail in ('https://outlook.live.com/mail/0/inbox/id/A', 'https://outlook.office365.com/mail/inbox/id/A',
+                     'https://outlook.cloud.microsoft/mail/inbox/id/A', 'https://mail.yahoo.com/d/folders/1/messages/2',
+                     'https://mail.yandex.com.tr/?uid=1#message/3', 'https://mail.yandex.ru/#inbox',
+                     'https://www.icloud.com/mail/', 'https://www.icloud.com/mail'):
+            self.assertEqual(yakala.kind_of(mail), 'mail', mail)
+        for page in ('https://www.icloud.com/notes/', 'https://www.icloud.com/mailing-list', 'https://yandex.com.tr/mail-nedir',
+                     'https://mail.yandex.example.org/', 'https://yahoo.com/news', 'https://notmail.yahoo.com/'):
+            self.assertEqual(yakala.kind_of(page), 'makale', page)
         self.assertEqual(yakala.kind_of(None, app='Mail'), 'mail')
         self.assertEqual(yakala.kind_of(None), 'metin')
         self.assertEqual(yakala.slug('Kısa tut, İyi düşün: ağ'), 'kisa-tut-iyi-dusun-ag')

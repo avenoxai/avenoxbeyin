@@ -36,7 +36,7 @@ Read https://avenox.io/beyin.md and follow it exactly to build my second brain.
 ```
 
 Bu tek satırlık giriş önce platformu ayırır: macOS/Linux mevcut `SETUP.md` yolunda kalır, yerel
-Windows `SETUP-WINDOWS.md` + PowerShell kurucusuna geçer, WSL ise tamamen aynı Linux dağıtımı
+Windows `docs/SETUP-WINDOWS-V2.md` + PowerShell kurucusuna geçer, WSL ise tamamen aynı Linux dağıtımı
 içinde kalan POSIX yolunu kullanır. Böylece Windows'ta Bash/macOS komutları çalıştırılmaz.
 
 Ya da macOS, Linux veya WSL'de repoyu doğrudan klonla, üç komut:
@@ -74,7 +74,7 @@ Yerel Windows için ayrı bir kurulum yolu vardır:
 ```powershell
 git clone https://github.com/avenoxai/avenoxbeyin.git
 cd avenoxbeyin
-claude "Read SETUP-WINDOWS.md and follow it exactly to set up my second brain."
+claude "Read docs/SETUP-WINDOWS-V2.md and follow it exactly to set up my second brain."
 ```
 
 Gereksinimler kurulumdan önce **çalıştırılarak** denetlenir (PowerShell 7,
@@ -197,7 +197,7 @@ Antigravity CLI, [Obsidian](https://obsidian.md) ve Python 3 (macOS/Linux'ta `py
 | --- | --- | --- |
 | macOS | **test edildi** | hepsi: kancalar, `daily/`, `knowledge/`, 🧠 masaüstü kısayolu |
 | Linux | **test edilmedi** | kurulum `uname` ile dallanır: Homebrew, Obsidian cask ve macOS `.app` adımları atlanır, yerine XDG `.desktop` kısayolu yazılır. Vault, kancalar ve scriptler taşınabilir yazıldı ama gerçek bir Linux masaüstünde doğrulanmadı. Denersen sorun aç. |
-| Windows | WSL, **veya** yerel Windows | Tek satırlık `beyin.md` girişi iki yolu ayırır. Yerel Windows için [`SETUP-WINDOWS.md`](../SETUP-WINDOWS.md). WSL'de motor ve vault aynı Linux dağıtımında, Linux dosya sisteminde kalır; Windows Obsidian ile karma çalışma doğrulanmış sayılmaz. Bkz. [`docs/WINDOWS-PORT.md`](WINDOWS-PORT.md). |
+| Windows | WSL, **veya** yerel Windows | Tek satırlık `beyin.md` girişi iki yolu ayırır. Yerel Windows için [`SETUP-WINDOWS-V2.md`](SETUP-WINDOWS-V2.md). WSL'de motor ve vault aynı Linux dağıtımında, Linux dosya sisteminde kalır; Windows Obsidian ile karma çalışma doğrulanmış sayılmaz. Bkz. [`docs/WINDOWS-PORT.md`](WINDOWS-PORT.md). |
 
 Masaüstü kısayolu macOS'ta `osacompile` ve AppKit kullanır, ikisi de Linux'ta yoktur. Vault'un
 kendisi düz Markdown, yani her yerde açılır; kurulum akışının tamamı için doğrulanmış tek platform
@@ -243,7 +243,7 @@ On macOS, Linux, or WSL, install with `git clone https://github.com/avenoxai/ave
 avenoxbeyin && claude "Read SETUP.md and follow it exactly to set up my second brain from this
 template."` Codex can follow the same `SETUP.md`; its project hooks are rendered with absolute
 paths and require one-time approval in `/hooks`. On native Windows, use the same clone but ask
-Claude Code to read `SETUP-WINDOWS.md`; do not run the Bash installer. Already running v1 or v2.0?
+Claude Code to read `docs/SETUP-WINDOWS-V2.md`; do not run the Bash installer. Already running v1 or v2.0?
 The same command detects it and hands the work to one committed script, `scripts/upgrade.sh`:
 additive only, your memory files are never touched, the settings merge is idempotent, and it takes
 a **verified** git snapshot before it changes anything. Two things it will ask you about, and stop

@@ -31,7 +31,6 @@ import os
 import re
 import queue
 import threading
-import tempfile
 import time
 import urllib.error
 import socket
@@ -39,6 +38,15 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
+try:
+    from beyin_v3_files import names_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 
 DEFAULTS = dict(mode='off', model='jev-1.13.0', provider='typesafe',
                 base_url='https://api.typesafe.ai', rubric_version='retrieval-v1',
@@ -420,6 +428,7 @@ def killed(vault):
     return kill_source(vault) is not None
 
 
+@names_file('jev.json')
 def _supplied(vault):
     path = Path(vault) / 'jev.json'
     if not path.exists(): return {}
@@ -431,6 +440,7 @@ def _supplied(vault):
     return supplied
 
 
+@names_file('jev.json')
 def load_config(vault, kill=None):
     """kill: the kill switch already read for this request; None reads it here."""
     config = _validated(dict(DEFAULTS, **_supplied(vault)))
@@ -1309,11 +1319,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                                reported_model=result['reported_model'],confidence_provenance=result['confidence_provenance'],
                                quantized_probability_count=result['quantized_probability_count'])
                     if provider=='openrouter': entry['reported_provider']=result['reported_provider']
-                    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as handle:
-                        os.chmod(handle.name,0o600)
-                        json.dump(entry,handle)
-                        temporary=handle.name
-                    os.replace(temporary,path)
+                    write_file(path,json.dumps(entry).encode('utf-8'),mode=0o600,durable=False)
             except OSError: result['diagnostics'].append('cache_write_failed')
     except Exception as exc:
         safe_codes={'config_invalid','env_file_invalid','endpoint_invalid','payload_invalid','budget_exceeded','answers_invalid','credentials_missing','deadline_exceeded','purpose_invalid','configuration_changed','credential_in_setting',
@@ -1380,7 +1386,7 @@ def log_event(vault, row):
         if path.is_symlink(): return
         if path.exists() and path.stat().st_size>LOG_LIMIT:
             lines=path.read_text(encoding='utf-8-sig',errors='replace').splitlines()
-            path.write_text('\n'.join(lines[len(lines)//2:])+'\n',encoding='utf-8')
+            write_file(path,('\n'.join(lines[len(lines)//2:])+'\n').encode('utf-8'),mode=0o600)
         with path.open('a+b') as handle:
             append_log_line(handle, dict(row,at=round(time.time(),3)))
         os.chmod(path,0o600)
@@ -1541,6 +1547,11 @@ def probe(vault):
     return server
 
 
+@names_file('jev.json')
+def _damaged_block(vault):
+    raise ValueError('config_invalid')
+
+
 def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     """The only writer of jev.json. Valid keys a user added by hand are kept; _supplied rejects the rest.
 
@@ -1583,7 +1594,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         if not spec.custom_base and set(options) - {'model'}:
             raise ValueError('laya_option_requires_laya_provider')
         if not isinstance(supplied.get(name, {}), dict):
-            raise ValueError('config_invalid')
+            _damaged_block(vault)
         try:
             supplied[name] = _model_block(spec, dict(supplied.get(name, {}), **options))
         except ValueError as exc:
@@ -1594,7 +1605,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         raise ValueError('laya_option_requires_laya_provider')
     if supplied.get('provider')=='laya':
         import beyin_v3_laya as adapter
-        if not isinstance(supplied.get('laya',{}),dict): raise ValueError('config_invalid')
+        if not isinstance(supplied.get('laya',{}),dict): _damaged_block(vault)
         block=dict(supplied.get('laya',{}),**options)
         try: effective=adapter.validate(block)
         except ValueError: raise ValueError('laya_option_invalid' if options else 'config_invalid') from None
@@ -1610,14 +1621,6 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         raise ValueError('credential_in_setting')  # `jev off` must work on any file
     folder=Path(vault); folder.mkdir(parents=True,exist_ok=True)
     path=folder/'jev.json'
-    if path.is_symlink(): raise ValueError('config_invalid')
-    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=folder,delete=False) as handle:
-        os.chmod(handle.name,0o600)
-        json.dump(supplied,handle,ensure_ascii=False)
-        temporary=handle.name
-    from beyin_v3_sync import _safe_replace  # a hook reading the file blocks the rename for a moment on Windows
-    try: _safe_replace(temporary,path)
-    except OSError:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+    if path.is_symlink(): _damaged_block(folder)
+    write_file(path,json.dumps(supplied,ensure_ascii=False).encode('utf-8'),mode=0o600)
     return status(vault)

@@ -1,22 +1,26 @@
 """User-scoped command that opens a native client inside the selected vault."""
 import errno
-import argparse
 from contextlib import contextmanager
 import hashlib
+import importlib.util
 import io
 import json
 import ntpath
 import os
 from pathlib import Path, PureWindowsPath
-import platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
-import sysconfig
-import tempfile
-import zipfile
+from types import SimpleNamespace
+
+try:
+    from beyin_v3_files import about, explain
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
+    def explain(_exc):
+        return {}
 
 CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
 MODES = {'codex': {'read-only': ['--sandbox', 'read-only'], 'workspace-write': ['--sandbox', 'workspace-write']},
@@ -95,7 +99,7 @@ def update_path(directory, data, config, remove=False):
             head, tail = current.split(block)
             remaining = head + (b'\n' if head and tail and not head.endswith(b'\n') else b'') + tail
             if not remaining and data.get('created_profile'):
-                path.unlink()
+                _files().remove_file(path)
             else:
                 # One rename: an interrupted removal leaves the profile as it was, block included,
                 # and a rerun finishes it. A symlinked profile keeps its link and its mode.
@@ -221,8 +225,12 @@ def npm_program(shim):
 def wrapper(vault):
     args = [sys.executable, '-I', str(vault / 'beyin.py'), 'user-launch']
     if os.name != 'nt':
+        import shlex
         return ('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n').encode()
     # The console stub shipped with CPython's bundled pip accepts argv without cmd.exe.
+    import platform
+    import sysconfig
+    import zipfile
     arch = '64-arm' if platform.machine().upper() == 'ARM64' else ('64' if sys.maxsize > 2**32 else '32')
     relative = f'pip/_vendor/distlib/t{arch}.exe'
     bundled = Path(sysconfig.get_path('stdlib')) / 'ensurepip/_bundled'
@@ -245,7 +253,28 @@ def wrapper(vault):
     return stub + ('#!"' + sys.executable + '" -I\n').encode() + data.getvalue()
 
 
-def write_file(path, content, create=False, mode=None):
+def _files():
+    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
+    def load(name):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    try:
+        return load('beyin_v3_files')
+    except FileNotFoundError:  # interrupted update, rollback
+        return SimpleNamespace(write_file=lambda path, data, **_: load('beyin_v3_update').atomic(path, data),
+                               remove_file=lambda path: Path(path).unlink(missing_ok=True))
+
+
+def write_file(path, content, create=False, mode=0o600):
+    if not create:
+        _files().write_file(path, content, mode=mode)
+        return
+    import tempfile
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.beyin-launcher-')
     tmp = Path(name)
     try:
@@ -253,17 +282,12 @@ def write_file(path, content, create=False, mode=None):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        if mode is not None:
-            tmp.chmod(mode)
-        if create:
-            tmp.chmod(0o700)
-            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
-                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
-            os.link(tmp, path)
-        else:
-            os.replace(tmp, path)
+        tmp.chmod(0o700)
+        if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
+        os.link(tmp, path)  # never replaces a command that is already there
     finally:
-        tmp.unlink(missing_ok=True)
+        _files().remove_file(tmp)
 
 
 def save(path, data):
@@ -284,18 +308,55 @@ def settings_lock(directory):
         yield
 
 
-def uninstall_bound(vault):
+def vault_gone(path):
+    """True only when nothing is at the recorded vault path any more: it was renamed, moved or deleted.
+    A path that cannot be checked (another disk, no permission) proves nothing."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    return False
+
+
+def same_vault(path, vault):
+    """The recorded path is this folder: spelled the same, in another letter case or Unicode form on a
+    volume that does not tell them apart, or through a link left at the old name."""
+    try:
+        return path == str(vault) or os.path.samefile(path, vault)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def bound_vault():
+    """The vault path the user command opens; None without one or with settings that cannot be read."""
     _, config = directories()
-    if config.is_file() and not config.is_symlink():
-        try:
-            data = json.loads(config.read_text(encoding='utf-8-sig'))
-        except (OSError, ValueError):
-            return
-        if isinstance(data, dict) and data.get('vault') == str(vault):
-            manage(vault, ['uninstall'])
+    if not config.is_file() or config.is_symlink():
+        return None
+    try:
+        data = json.loads(config.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return None
+    return data.get('vault') if isinstance(data, dict) else None
+
+
+def uninstall_bound(vault, moved_from=None):
+    """moved_from: the path this vault had when it was installed, once nothing is there any more."""
+    bound = bound_vault()
+    if same_vault(bound, vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
+        manage(vault, ['uninstall'])
+
+
+def renew_bound(vault, moved_from):
+    """Point the command of a vault that moved at its new path; None when it opens another vault."""
+    if bound_vault() != moved_from or not vault_gone(moved_from):
+        return None
+    return manage(vault, ['repair'], report=False)
 
 
 def manage(vault, argv, report=True):
+    import argparse
     parser = argparse.ArgumentParser(prog='beyin launcher')
     parser.add_argument('action', choices=('install', 'status', 'configure', 'repair', 'uninstall'), nargs='?', default='status')
     parser.add_argument('--default', choices=CLIENTS)
@@ -315,27 +376,41 @@ def manage_locked(vault, opt, directory, config, report):
     if config.is_symlink():
         raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
     exists = config.is_file()
-    data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
-    if exists and (not isinstance(data, dict) or data.get('vault') != str(vault)):
-        raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(config))
+    with about(config):
+        data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
+        if not isinstance(data, dict):
+            raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
+    # A vault that is gone from its recorded path cannot be opened by the command any more, so the
+    # settings are free for the vault the user stands in: the same one renamed, or another one.
+    moved = exists and not same_vault(data.get('vault'), vault)
+    if moved and not vault_gone(data.get('vault')):
+        raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(data.get('vault')) + ' (' + str(config) + ')')
     if opt.action == 'status':
-        print(json.dumps({'installed': exists and command.is_file(), 'command': str(command), **data}, ensure_ascii=False))
+        report = {'installed': exists and command.is_file(), 'command': str(command), **data}
+        if moved:
+            report.update(vault_missing=True, hint='Kayıtlı kasa artık bu yolda değil. Komutu bu kasaya bağlamak için: '
+                          'beyin.py launcher repair')
+        print(json.dumps(report, ensure_ascii=False))
         return 0
+    if moved and opt.action == 'configure':
+        raise ValueError('Kayıtlı kasa artık yerinde değil: ' + str(data.get('vault')) + '. Önce beyin.py launcher repair çalıştırın.')
     if opt.action != 'install' and not exists:
         raise ValueError('Önce launcher install --default ile kurun')
     if opt.action == 'install' and not (opt.default or data.get('default')):
         raise ValueError('--default gerekli')
+    # An interrupted takeover leaves the new command beside the old settings: that one is Beyin's too.
     if command.is_symlink() or (command.exists() and (not exists or
-            hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256'))):
+            hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256')) and
+            not (moved and command.read_bytes() == wrapper(vault))):
         raise ValueError('Mevcut komut korundu: ' + str(command) + '. Bu dosyayı başka yere taşıyıp yeniden deneyin.')
     if opt.action == 'uninstall':
         try:
-            command.unlink(missing_ok=True)
+            _files().remove_file(command)
         except PermissionError as exc:
             raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher uninstall') from exc
         if data.get('path_setup'):
             update_path(directory, data, config, remove=True)
-        config.unlink()
+        _files().remove_file(config)
         return 0
     data['vault'] = str(vault)
     data['default'] = opt.default or data['default']
@@ -346,7 +421,15 @@ def manage_locked(vault, opt, directory, config, report):
         data.setdefault('permissions', {})[client] = opt.permission
     if opt.add_path:
         data['add_path'] = True
-    if not command.exists():
+    if moved and command.exists():
+        content = wrapper(vault)
+        try:
+            write_file(command, content, mode=0o700)
+        except PermissionError as exc:
+            raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher repair') from exc
+        data['sha256'] = hashlib.sha256(content).hexdigest()
+        save(config, data)
+    elif not command.exists():
         other = path_command('beyin')
         if not other and os.name == 'nt':
             # A dormant .cmd/.ps1 in this directory would acquire a new competitor on PATH.
@@ -362,10 +445,19 @@ def manage_locked(vault, opt, directory, config, report):
         write_file(command, content, create=True)
     else:
         save(config, data)
+    missing = None
+    try:
+        native(data['default'])
+    except ValueError:
+        # Said before the shell profile changes, so the user can still stop and pick another client.
+        missing = (data['default'] + ' bu terminalin PATH ayarında bulunamadı. beyin komutu, bu istemci kurulup yeni bir '
+                   'terminal açılınca çalışır. Başka istemci seçmek için: beyin.py launcher configure --default <istemci>')
+        print(missing, file=sys.stderr, flush=True)
     if opt.add_path or (opt.action == 'repair' and data.get('add_path')):
         update_path(directory, data, config)
     if not report:
-        return {'command': str(command), 'default': data['default'], 'path_setup': data.get('path_setup')}
+        return {'command': str(command), 'default': data['default'], 'path_setup': data.get('path_setup'),
+                **({'client_missing': missing} if missing else {})}
     print(str(command))
     if data.get('path_setup'):
         print('Yeni oturumda beyin komutunu kullanabilirsiniz.')
@@ -383,13 +475,16 @@ def entry(vault, argv):
         if argv[:1] == ['launcher']:
             return manage(vault, argv[1:])
         _, config = directories()
-        data = json.loads(config.read_text(encoding='utf-8-sig'))
-        if data['vault'] != str(vault):
+        with about(config):
+            data = json.loads(config.read_text(encoding='utf-8-sig'))
+            bound = data['vault']
+        if bound != str(vault):
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
             # Project binding and external-write privacy are derived from the caller's cwd.
             return subprocess.call([sys.executable, '-I', '-X', 'utf8', str(vault / 'beyin.py'), *argv])
-        client = argv[0] if argv else data['default']
+        with about(config):
+            client = argv[0] if argv else data['default']
         if client not in CLIENTS:
             raise ValueError('Geçersiz istemci')
         mode = data.get('permissions', {}).get(client, 'inherit')
@@ -407,5 +502,6 @@ def entry(vault, argv):
                                  'İstemcinin .exe veya standart npm kurulumunu kullanın.')
         return subprocess.call([*program, *args], cwd=vault, env=client_environment())
     except (OSError, KeyError, ValueError, StopIteration) as exc:
-        print(f'Beyin launcher: {exc}', file=sys.stderr)
+        found = explain(exc)
+        print(f'Beyin launcher: {exc}' + ('\n' + found['hint'] + '\nDosya: ' + found['file'] if found else ''), file=sys.stderr)
         return 1

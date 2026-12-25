@@ -205,6 +205,53 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(result["synced"], [])
         self.assertFalse((self.vault / ".claude/skills/sample").exists())
 
+    def mirrored(self, side, name, text):
+        """A skill made at one root and linked to the others by symlink mode; skipped where links are not allowed."""
+        self.write(side, name, text)
+        self.assertIn(name, module().sync_skills(self.vault, self.state, mode="symlink")["synced"])
+        if not (self.vault / ".kiro/skills" / name).is_symlink():
+            self.skipTest("symlink unavailable on host")
+
+    def test_a_dead_mirror_link_is_not_a_copy_of_a_deleted_skill(self):
+        m = module()
+        self.mirrored(".claude", "fatura", "v1")  # .agents got a copy, .kiro a link to the Claude folder
+        shutil.rmtree(self.vault / ".claude/skills/fatura")
+        self.assertEqual(m.sync_skills(self.vault, self.state, mode="symlink")["conflicts"], ["fatura"])
+        self.assertEqual((self.vault / ".agents/skills/fatura/SKILL.md").read_text(encoding="utf-8"), "v1")
+        shutil.rmtree(self.vault / ".agents/skills/fatura")
+        self.assertEqual(m.sync_skills(self.vault, self.state, mode="symlink")["conflicts"], [])
+        self.assertEqual([p.name for p in self.vault.glob(".*/skills/*") if not p.name.startswith(".")], [])
+        # The name is free again and the new skill reaches every client.
+        self.write(".claude", "fatura", "v2")
+        self.assertEqual(m.sync_skills(self.vault, self.state, mode="symlink")["synced"], ["fatura"])
+        for side in (".agents", ".kiro"):
+            self.assertEqual((self.vault / side / "skills/fatura/SKILL.md").read_text(encoding="utf-8"), "v2")
+
+    def test_deleting_the_linked_original_leaves_no_conflict_behind(self):
+        self.mirrored(".agents", "fatura", "v1")  # Claude and Kiro hold only links
+        shutil.rmtree(self.vault / ".agents/skills/fatura")
+        result = module().sync_skills(self.vault, self.state, mode="symlink")
+        self.assertEqual((result["conflicts"], result["unmanaged"]), ([], []))
+
+    def test_an_import_can_take_the_name_a_dead_mirror_link_held(self):
+        self.mirrored(".agents", "fatura", "v1")
+        shutil.rmtree(self.vault / ".agents/skills/fatura")
+        source = Path(self.tmp.name) / "fatura"
+        source.mkdir()
+        (source / "SKILL.md").write_text("v2", encoding="utf-8", newline="\n")
+        self.assertEqual(module().import_skill(self.vault, self.state, source, mode="symlink")["synced"], ["fatura"])
+
+    def test_only_the_dead_link_of_a_recorded_skill_is_removed(self):
+        self.mirrored(".agents", "canli", "v1")
+        self.mirrored(".agents", "tasinan", "v1")
+        root = self.vault / ".claude/skills"
+        (root / "tasinan").unlink()
+        (root / "tasinan").symlink_to("../../belgeler/tasinan")  # the person's own link, dead for now
+        (root / "kayitsiz").symlink_to("../../.agents/skills/kayitsiz")  # no sync here wrote this one
+        result = module().sync_skills(self.vault, self.state, mode="symlink")
+        self.assertEqual((result["conflicts"], result["unmanaged"]), (["tasinan"], ["kayitsiz"]))
+        self.assertTrue(all((root / name).is_symlink() for name in ("canli", "tasinan", "kayitsiz")))
+
     def test_failed_reimport_preserves_the_previous_state_row(self):
         m = module()
         source = Path(self.tmp.name) / "source"

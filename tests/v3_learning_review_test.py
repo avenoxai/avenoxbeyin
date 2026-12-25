@@ -54,16 +54,17 @@ class LearningReviewTest(unittest.TestCase):
     def test_stop_and_review_agree_on_examples_and_negative_declarations(self):
         for summary in ('~~~md\nÖğrenilen: örnek\n~~~', '    Learned: indented example',
                         '> Learned: quoted example', '<!--\nDers: gizli\n-->', 'Öğrenilen:\n- Başlık',
-                        'Örnek `a\nÖğrenilen: gizli\nb`', '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
+                        'Örnek `a\nÖğrenilen: gizli\nb`', '<details>\nÖğrenilen: gizli\n</details>',
+                        '---\nders: gizli\n---\nİş bitti.', '[a](x.md "\nÖğrenilen: `gizli`") burada', '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
                         'Öğrenilen: HİÇBİRİ', 'Öğrenilen: yok (rutin)', 'Machine learning: examples',
                         'Learned: <one sentence>', 'Öğrenilen: <tek cümle>'):
             with self.subTest(summary=summary):
-                self.assertFalse(hook._has_declared_learning(summary))
-        self.assertFalse(hook._is_bare_no_learning('~~~\nÖĞRENİLEN: yok\n~~~'))
+                self.assertNotEqual(learning.receipt_learning(summary)[0], 'declared')
+        self.assertNotEqual(learning.receipt_learning('~~~\nÖĞRENİLEN: yok\n~~~')[0], 'bare_none')
         for summary in ('## ÖĞRENİLEN: Kayıt denetlendi', '- **Ders:** Sıralama değişti',
                         'KALICI ÖĞRENİM: yoklama tamamlanır', 'Learned: retry once'):
             with self.subTest(summary=summary):
-                self.assertTrue(hook._has_declared_learning(summary))
+                self.assertEqual(learning.receipt_learning(summary)[0], 'declared')
 
     def test_only_meaningful_label_content_can_trigger_learning(self):
         for text, kind in (

@@ -2,15 +2,24 @@
 """Machine-local note counters and session-bound feedback."""
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
+from functools import wraps
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
-import tempfile
 import unicodedata
 
+try:
+    from beyin_v3_files import remove_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import _untrusted, effective_visibility, sensitive_fold, sensitive_source
 
 DATABASE = "note-usage.sqlite3"
@@ -18,12 +27,26 @@ MAX_ENTRIES = 2000
 DEAD_WEIGHT_THRESHOLD = 10
 VERDICTS = ("ok", "wrong", "stale")
 NO_SESSION = "Geri bildirim oturumu belirlenemedi; --session ile hook'un gösterdiği oturumu belirtin."
+NAME_LEFT_OUT = ("Adı veya klasörü hassas sayılan notlar (key, token, secret, private gibi) sayaçların dışında kalır; "
+                 "bu not için geri bildirim kaydedilmedi.")
+# Sensitive as words, with plural and Turkish endings and joined names such as apikey or accesstoken:
+# the same letters inside keyword, keyif or jokey mean nothing.
+KEY_WORDS = re.compile(r"(?:(?:[a-z]*(?:api|ssh|gpg|pgp|rsa|auth|access|pass))?key|[a-z]*token)"
+                       r"(?:s|(?:ler|lar)?(?:i|im|in|imiz|iniz)?)")
 
 
 def session_key(raw):
     if isinstance(raw, str) and raw.strip() and raw != "unknown":
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
     return None
+
+
+def _sensitive_name(source):
+    source = source.replace("\\", "/")
+    name = sensitive_fold(source)
+    return (sensitive_source(source)
+            or any(part in name for part in (".env", "secret", "password", "credential", "private"))
+            or any(KEY_WORDS.fullmatch(word) for word in re.findall(r"[^\W\d_]+", name)))
 
 
 def _is_private_or_sensitive(record):
@@ -37,10 +60,7 @@ def _is_private_or_sensitive(record):
         return True
     if any(record.get(key) == "private" for key in ("status", "kind")):
         return True
-    source = record["source"].replace("\\", "/")
-    return sensitive_source(source) or any(
-        part in sensitive_fold(source) for part in (".env", "secret", "password", "credential", "private", "token", "key")
-    )
+    return _sensitive_name(record["source"])
 
 
 def _trackable(record):
@@ -79,6 +99,19 @@ def version_warnings(state, records):
                     if key in versions and verdict in ("wrong", "stale")}
     except (sqlite3.Error, ValueError):
         return {}  # Previous schema, contention or damaged counters cannot block retrieval.
+
+
+def _names_database(run):
+    """An unreadable or damaged counter database is named; a locked one is not damaged."""
+    @wraps(run)
+    def named(state, *args, **kwargs):
+        try:
+            return run(state, *args, **kwargs)
+        except sqlite3.DatabaseError as exc:
+            if 'locked' not in str(exc):
+                exc.beyin_file = str(state / DATABASE)
+            raise
+    return named
 
 
 def _connect(state, *, mode="rw", timeout=0):
@@ -158,12 +191,7 @@ def missed_delivery(state, session):
                 return  # No previous target could be mistaken for this delivery.
     except sqlite3.Error:
         pass  # An exclusive writer may even block the read.
-    with tempfile.NamedTemporaryFile(dir=state, delete=False) as marker:
-        pass
-    try:
-        os.replace(marker.name, _gap(state, session))
-    finally:
-        Path(marker.name).unlink(missing_ok=True)
+    write_file(_gap(state, session), b'', durable=False)
 
 
 def _gap_stat(state, session):
@@ -184,7 +212,7 @@ def record_injected(state, records, *, session, turn, now=None, keep_target=Fals
         raise
     # A replay, older delivery or failed commit cannot restore a binding.
     if won and gap and gap == _gap_stat(state, session):
-        _gap(state, session).unlink(missing_ok=True)
+        remove_file(_gap(state, session))
 
 
 def _record_injected(state, records, session, turn, now, keep_target):
@@ -282,9 +310,14 @@ def _delivered_version(db, session, note_id):
     return key if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) else None
 
 
+@_names_database
 def record_feedback(state, target, verdict, *, session):
+    # No session holds such a note, so an error about the session would send the reader the wrong way.
+    # The words above the vault in a full path (/private/tmp on a Mac) say nothing about the note.
+    left_out = (NAME_LEFT_OUT if target.strip().casefold().endswith(".md") and not os.path.isabs(target.strip())
+                and _sensitive_name(target) else None)
     if not session or not (state / DATABASE).is_file():
-        raise ValueError(NO_SESSION)
+        raise ValueError(left_out or NO_SESSION)
     if verdict not in VERDICTS:
         raise ValueError("Geri bildirim değeri ok, wrong veya stale olmalı.")
     target = target.strip()
@@ -294,13 +327,17 @@ def record_feedback(state, target, verdict, *, session):
         db.execute("BEGIN IMMEDIATE")
         targets = None if _gap_stat(state, session) else _turn(db, session)
         if not targets:
-            raise ValueError("Bu oturumda geri bildirim verilebilecek bir not kaydı yok; --session değerini doğrulayın.")
-        normalized = unicodedata.normalize("NFC", target.replace("\\", "/"))
+            raise ValueError(left_out or "Bu oturumda geri bildirim verilebilecek bir not kaydı yok; "
+                             "--session değerini doğrulayın.")
+        normalized = target.replace("\\", "/")
         matches = [(note_id, source) for note_id, source in targets.items()
-                   if note_id == target
-                   or unicodedata.normalize("NFC", source.replace("\\", "/")) == normalized]
+                   if note_id == target or source.replace("\\", "/") == normalized]
+        if not matches:  # a decomposed (NFD) file name looks the same as the typed path
+            normalized = unicodedata.normalize("NFC", normalized)
+            matches = [(note_id, source) for note_id, source in targets.items()
+                       if unicodedata.normalize("NFC", source.replace("\\", "/")) == normalized]
         if len(matches) != 1:
-            raise ValueError("Geri bildirim hedefi bu oturumda sunulan tek bir notla eşleşmeli.")
+            raise ValueError(left_out or "Geri bildirim hedefi bu oturumda sunulan tek bir notla eşleşmeli.")
         note_id, source = matches[0]
         db.execute(f"""INSERT INTO notes(id, source, {verdict}, touched) VALUES (?, ?, 1, ?)
                        ON CONFLICT(id) DO UPDATE SET {verdict}={verdict}+1,
@@ -339,6 +376,7 @@ OPENING_MAX_FLAGGED_NOTES = 64
 OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 
 
+@_names_database
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
 

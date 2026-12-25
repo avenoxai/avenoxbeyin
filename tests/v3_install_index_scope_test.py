@@ -55,13 +55,13 @@ class ReviewNameTest(unittest.TestCase):
     def test_private_looking_names_in_any_spelling(self):
         for name in ('🔐 400-Vault', 'Personal-Finance', 'Wallet', 'MyWallet', 'PersonalFinance', 'Cüzdanım',
                      'CÜZDAN', '20_Finances', 'API Keys', 'Taxes 2025', 'Banka Hesapları', 'Hassas', 'Confidential',
-                     'Payroll', 'Pasaportlar', 'Passports', 'Anahtarlarım'):
+                     'Payroll', 'Pasaportlar', 'Passports', 'Anahtarlarım', 'Health', 'Danışanlar'):
             with self.subTest(name=name):
                 self.assertTrue(self.index.review_name(name))
 
     def test_ordinary_notes_folders_are_not_named(self):
         for name in ('Projects', 'Key Ideas', 'Memory Bank', 'Keyboard Shortcuts', 'Vaultwarden Notes',
-                     'Anahtar Kelimeler', 'Personal', 'Health', '📦 900-Archive', 'Kurallar', 'Yazar Kasa',
+                     'Anahtar Kelimeler', 'Personal', '📦 900-Archive', 'Kurallar', 'Yazar Kasa',
                      'Bankacılık Tarihi Okumaları', 'Taxonomy'):
             with self.subTest(name=name):
                 self.assertFalse(self.index.review_name(name))
@@ -380,7 +380,8 @@ class InstallerTest(unittest.TestCase):
         code, result = self.installer(vault, state)
         self.assertEqual(code, 0, result)
         self.assertNotIn('index_exclusions', result)
-        self.assertNotIn('index_scope', result)
+        # The install names the private-looking folder it will search, as --plan does, and leaves it searched.
+        self.assertEqual((result['index_scope']['review'], result['index_scope'].get('excluded_dirs')), (['🔐 400-Vault'], None))
         self.assertFalse((state / 'index.json').exists())
         self.assertEqual(self.beyin(vault, 'sync')[0], 0)
         self.assertIn('🔐 400-Vault/icerik.md', self.indexed(state))
@@ -400,13 +401,12 @@ if fault == 'exit':
         os._exit(9)
     install_v3.install = install
 else:
-    import tempfile
-    real = tempfile.mkstemp
-    def mkstemp(*args, **kwargs):
-        if kwargs.get('prefix') == '.index-':  # beyin_v3_index.save, nothing else
+    real = os.replace
+    def replace(source, target):
+        if os.path.basename(target) == 'index.json':
             raise OSError(errno.ENOSPC, 'No space left on device')
-        return real(*args, **kwargs)
-    tempfile.mkstemp = mkstemp
+        return real(source, target)
+    os.replace = replace
 sys.argv = ['install_v3.py'] + sys.argv[3:]
 raise SystemExit(install_v3.main())
 '''

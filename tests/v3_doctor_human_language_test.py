@@ -91,7 +91,11 @@ ATTENTION_GRID = (
     ('hook error', {'hook-error.json': {'at': 1.0, 'error': 'OSError'}}, 1),
     ('pending events', {'status': 'pending', 'pending_events': 2}, 1),
     ('stale hook paths', {'hook_paths': {'status': 'stale', 'stale': [{'file': '.codex/hooks.json', 'reason': 'unreadable'}]}}, 1),
+    ('lost hook entries', {'hook_paths': {'status': 'stale', 'checked': 20, 'missing': [
+        {'file': '.claude/settings.local.json', 'events': ['Stop']}]}}, 1),
     ('stale bridges', {'global_bridge_paths': {'status': 'stale', 'stale': [{'harness': 'codex'}]}}, 1),
+    ('bridge without its Python', {'global_bridge_paths': {'status': 'stale', 'stale': [
+        {'harness': 'codex', 'event': 'Stop', 'reason': 'python_missing'}]}}, 1),
     ('stale omp copy', {'omp_global_hook': {'path': '/home/u/.omp/agent/hooks/pre/beyin-v3.ts', 'stale': True}}, 1),
     ('skill conflict', {'skill_conflicts': ['beyin']}, 1),
     ('instruction conflict', {'instruction_conflicts': [{'file': 'AGENTS.md', 'snippet': 'derle'}]}, 1),
@@ -233,7 +237,7 @@ ATTENTION_GRID = (
 INFORMATION_LINE = re.compile('|'.join((
     r'.*\(bilgi\)',
     r'Beyin \S', r'Henüz gerçek bir istemci oturumu gözlenmedi', r'Oturum olayları normal şekilde gözleniyor',
-    r'Sağlık kontrolü tamamlandı', r'Bekleyen iş: 0$',
+    r'Sağlık kontrolü tamamlandı', r'Bekleyen iş: 0$', r'İlk adım: bu klasörü ',
     r'Henüz oturum gözlenmeyen istemciler: ', r'[a-z]+: olay görüldü$',
     r'Akıllı bağlam desteği \(Jev\): ', r'Bağlam doluluk hatırlatması: (etkin|kapalı)',
     r'Son bilgi damıtması: (bugün|\d+ gün önce|henüz kavram notu)', r'Oturum kaydı kapsamı: ', r'Hermes: \d+ oturumda',
@@ -277,6 +281,15 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
                 self.assertIn(expected_phrase, text)
                 self.assertNotIn('skipped (', text)
                 self.assertNotIn(tracked['reason'], text)
+
+    def test_skill_conflict_line_gives_the_possible_reasons_and_all_three_folders(self):
+        # One copy with node_modules/.bin links, or a copy deleted on one side: there are no "two versions".
+        text = self.entry.human_result(dict(healthy_report(), skill_conflicts=['fatura', 'pdf-araci']), 'doctor', '3.12.0')
+        line = next(line for line in text.splitlines() if 'fatura' in line)
+        for part in ('eşitlenmedi: fatura, pdf-araci.', 'biri silinmiş', 'sembolik bağlantı', '.agents/skills', '.claude/skills',
+                     '.kiro/skills', 'beyin.py skill-sync'):
+            self.assertIn(part, line)
+        self.assertNotIn('İki sürüm', text)
 
     def test_note_usage_uses_plain_turkish_without_dead_weight_jargon(self):
         report = dict(
@@ -431,14 +444,14 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
 
     def test_every_counted_item_prints_its_own_line(self):
         baseline = self.entry.human_result(healthy_report(), 'doctor', '3.12.0').splitlines()
-        self.assertEqual(baseline[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
+        self.assertEqual(baseline[0], 'Her şey yolunda; sırada ilk oturumu açmak var.')
         for label, overrides, expected in ATTENTION_GRID:
             with self.subTest(label):
                 report = dict(healthy_report(), **overrides)
                 count = self.entry.doctor_attention_count(report)
                 self.assertEqual(count, expected)
                 lines = self.entry.human_result(report, 'doctor', '3.12.0').splitlines()
-                self.assertEqual(lines[0], 'Her şey yolunda; yapmanız gereken bir şey yok.' if expected == 0
+                self.assertEqual(lines[0], 'Her şey yolunda; sırada ilk oturumu açmak var.' if expected == 0
                                  else f'Bakmanız gereken {expected} şey var.')
                 new = [line for line in lines[1:] if line not in baseline and not line.startswith('Ajanınıza "beyin doktor"')]
                 if expected:
@@ -790,7 +803,7 @@ class DoctorHumanInstalledCliTest(unittest.TestCase):
             self.assertEqual(len(records), 1)
             cli('mutation-queue', '--dismiss', records[0]['mutation_id'])
             settled = cli('doctor', '--human')
-            self.assertEqual(settled.splitlines()[0], 'Her şey yolunda; yapmanız gereken bir şey yok.', settled)
+            self.assertEqual(settled.splitlines()[0], 'Her şey yolunda; sırada ilk oturumu açmak var.', settled)
 
 
 class LastCheckTimeTest(unittest.TestCase):

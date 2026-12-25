@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socketserver
 import subprocess
 import sys
@@ -252,6 +253,18 @@ class JobsRefsTest(unittest.TestCase):
         edits = next(b for b in bodies if b"image[]" in b)
         self.assertEqual(edits.count(b'name="image[]"'), 4)
         self.assertIn(b"A calm desk cover.", edits)
+
+    def test_reference_type_comes_from_the_content_not_the_file_name(self):
+        # Browsers save JPEG as .jfif; the API refuses application/octet-stream or a type that does not fit the bytes.
+        refs = {"urun.jfif": JPEG, "urun": JPEG, "urun.png": JPEG, "doku.webp": WEBP, "logo.jpg": png_bytes()}
+        for name, data in refs.items():
+            (self.pack / name).write_bytes(data)
+        code, stdout, stderr, bodies = self.run_api(self.jobs({"id": "k1", "prompt": "a cover", "refs": list(refs)}))
+        self.assertEqual(code, 0, stdout + stderr)
+        sent = re.findall(rb'filename="([^"]*)"\r\nContent-Type: ([^\r]*)\r\n', bodies[0])
+        self.assertEqual([(name.decode(), kind.decode()) for name, kind in sent],
+                         [("urun.jfif", "image/jpeg"), ("urun", "image/jpeg"), ("urun.png", "image/jpeg"),
+                          ("doku.webp", "image/webp"), ("logo.jpg", "image/png")])
 
     def test_dry_run_shows_where_every_reference_and_prompt_file_comes_from(self):
         shared = self.tmp / "marka"

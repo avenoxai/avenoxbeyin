@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 
 import beyin_v3 as runtime
 import beyin_v3_companion as companion
-import beyin_v3_hook as hook
+from beyin_v3_learning import receipt_learning
 import beyin_v3_sync as sync_module
 
 
@@ -236,15 +236,15 @@ class SystemicPromisesVerificationTest(unittest.TestCase):
             "- **Ne yapıldı:** Büyük bir mimari refactor yapıldı.\n"
             "- **Öğrenilen:** yok (rutin kontrol)\n"
         )
-        has_learning = hook._has_declared_learning(receipt_with_no_learning)
+        has_learning = receipt_learning(receipt_with_no_learning)[0] == 'declared'
         # PROOF: Returns False! So hook skips reminder and allows session to exit without saving!
         self.assertFalse(has_learning, "Hook should treat 'Öğrenilen: yok' as False (bypassing reminder)")
 
         # Built-in bypass regex matches these:
-        self.assertFalse(hook._has_declared_learning("- **Ders:** yok"))
-        self.assertFalse(hook._has_declared_learning("- **Öğrenilenler:** hiçbiri"))
-        self.assertFalse(hook._has_declared_learning("- **Learned:** none"))
-        self.assertFalse(hook._has_declared_learning("- **Öğrenilen:** -"))
+        self.assertNotEqual(receipt_learning("- **Ders:** yok")[0], 'declared')
+        self.assertNotEqual(receipt_learning("- **Öğrenilenler:** hiçbiri")[0], 'declared')
+        self.assertNotEqual(receipt_learning("- **Learned:** none")[0], 'declared')
+        self.assertNotEqual(receipt_learning("- **Öğrenilen:** -")[0], 'declared')
 
     # -------------------------------------------------------------------------
     # PROMISE 6: Çalışma Alanları İzolasyonu (Workspace Boundaries & Leakage)

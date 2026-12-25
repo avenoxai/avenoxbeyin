@@ -9,8 +9,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
 
+import beyin_v3_files as files
 import beyin_v3_scheduled as scheduled
-import beyin_v3_sync as sync
 
 
 def _win_perm_error(winerror):
@@ -38,8 +38,8 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(sync, 'os', windows_os(flaky_replace)),
-                mock.patch.object(sync.time, 'sleep'),
+                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+                mock.patch.object(files.time, 'sleep'),
             ):
                 scheduled._write(target, {'schema': 1, 'status': 'ok'})
 
@@ -56,9 +56,9 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(5)
 
             with (
-                mock.patch.object(sync, 'os', windows_os(denied)),
-                mock.patch.object(sync, '_read_only', return_value=True),
-                mock.patch.object(sync.time, 'sleep') as sleep,
+                mock.patch.object(files, 'os', windows_os(denied)),
+                mock.patch.object(files, '_read_only', return_value=True),
+                mock.patch.object(files.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
                     scheduled._write(target, {'schema': 1, 'status': 'ok'})
@@ -76,17 +76,16 @@ class ScheduledReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(33)
 
             with (
-                mock.patch.object(sync, 'os', windows_os(locked)),
-                mock.patch.object(sync, '_read_only', return_value=False),
-                mock.patch.object(sync.time, 'sleep') as sleep,
+                mock.patch.object(files, 'os', windows_os(locked)),
+                mock.patch.object(files, '_read_only', return_value=False),
+                mock.patch.object(files.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
                     scheduled._write(target, {'schema': 1, 'status': 'ok'})
 
-            self.assertEqual(len(calls), 5)
-            self.assertEqual(sleep.call_count, 4)
-            leftovers = list(Path(tmp).glob('.scheduled-*'))
-            self.assertEqual(leftovers, [])
+            self.assertEqual(len(calls), len(files.WAITS) + 1)
+            self.assertEqual(sleep.call_count, len(files.WAITS))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 if __name__ == '__main__':

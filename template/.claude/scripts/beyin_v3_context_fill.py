@@ -13,6 +13,11 @@ from pathlib import Path
 
 from beyin_v3_notes import _unlinked
 from beyin_v3_learning import _ledger_lock
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
 
 CONTEXT_FILL_FILE = "context-fill.json"
 CONTEXT_FILL_DIR = "context-fill"
@@ -144,7 +149,7 @@ def _cleanup_old_states(state_dir):
     if len(files) > MAX_STATE_FILES:
         files.sort()
         for _, path in files[:-MAX_STATE_FILES]:
-            path.unlink(missing_ok=True)
+            remove_file(path)
 
 
 def _usage_tokens(usage):
@@ -434,7 +439,7 @@ def reset_session_state(state_dir, session_id):
         path = _session_state_path(state_dir, session_digest)
         if path.is_file():
             with _ledger_lock(path.parent, timeout=0.25, lock_name="writer.lock"):
-                path.unlink(missing_ok=True)
+                remove_file(path, waits=())  # a short hook; the next count replaces the file
     except (OSError, ValueError):
         pass
 

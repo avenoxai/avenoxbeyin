@@ -9,8 +9,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
 
+import beyin_v3_files as files
 import beyin_v3_parallel as parallel
-import beyin_v3_sync as sync
 
 
 def _win_perm_error(winerror):
@@ -38,8 +38,8 @@ class ParallelReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(sync, 'os', windows_os(flaky_replace)),
-                mock.patch.object(sync.time, 'sleep'),
+                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+                mock.patch.object(files.time, 'sleep'),
             ):
                 saved = parallel.save_settings(state, True)
 
@@ -60,8 +60,8 @@ class ParallelReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(sync, 'os', windows_os(flaky_replace)),
-                mock.patch.object(sync.time, 'sleep'),
+                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+                mock.patch.object(files.time, 'sleep'),
             ):
                 ok = parallel._write(target, {'schema': 1, 'session': 'abc'})
 
@@ -79,9 +79,9 @@ class ParallelReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(5)
 
             with (
-                mock.patch.object(sync, 'os', windows_os(denied)),
-                mock.patch.object(sync, '_read_only', return_value=True),
-                mock.patch.object(sync.time, 'sleep') as sleep,
+                mock.patch.object(files, 'os', windows_os(denied)),
+                mock.patch.object(files, '_read_only', return_value=True),
+                mock.patch.object(files.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
                     parallel.save_settings(state, True)

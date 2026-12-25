@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3  # noqa: E402
 import beyin_v3_audit  # noqa: E402
 import beyin_v3_bridge  # noqa: E402
+import beyin_v3_hygiene  # noqa: E402
 import beyin_v3_jev  # noqa: E402
 import beyin_v3_lint  # noqa: E402
 import beyin_v3_projections  # noqa: E402
@@ -87,6 +89,12 @@ class PrivacyFrontmatterTest(unittest.TestCase):
     def test_history_of_a_note_whose_unreadable_header_says_private_is_withheld(self):
         for front, shown in (('visibility: private\nplan: {a: [}', False), ('tags:\n- GİZLİ', False),
                              ('visibility: gizli', False), ('Visibility: "hidden"', False),
+                             ('özel not: evet', False), ('Kişiye özel: "evet"  # aile', False),
+                             (unicodedata.normalize('NFD', 'özel: evet'), False),
+                             ('kişiye özel:\n  - evet', False), ('kişiye özel:\n- evet', False),
+                             (unicodedata.normalize('NFD', 'izinler:\n  özel: evet'), False),
+                             (unicodedata.normalize('NFD', 'trust: verified\ngörev: x\nplan: {a: [}'), True),
+                             ('paylaşım izni: yok', False), ('özel not: hayırlısı\nplan: {a: [}', True),
                              ('visibility: public\nplan: {a: [}', True), ('plan: {a: [}', True), (None, True)):
             with self.subTest(front=front):
                 self.write_note('notes/dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY.\n')
@@ -98,6 +106,19 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 self.engine.sync()
                 self.assertEqual(self.records(), [])
                 self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
+
+    def test_a_private_note_sync_reads_no_text_from_is_not_named_or_served(self):
+        forms = {'utf-16': lambda text: text.encode('utf-16'),
+                 'latin-5': lambda text: text.encode('iso-8859-9'), 'too large': lambda text: text.encode() + b'x' * (16 * 1024 * 1024)}
+        for name, form in forms.items():
+            for front, shown in (('visibility: private\n', False), ('tags: [gizli]\n', False), ('', True)):
+                with self.subTest(name, front=front):
+                    self.write_note('notes/dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY ığdır.\n')
+                    self.engine.sync()
+                    (self.vault / 'notes/dava.md').write_bytes(form(f'---\nid: dava\n{front}---\nZirkon HISTORY_CANARY ığdır.\n'))
+                    warning = next(w for w in self.engine.sync()['warnings'] if w['source'] == 'notes/dava.md')
+                    self.assertEqual(warning.get('kind') != 'privacy_refused', shown)
+                    self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
 
     def test_private_looking_property_that_hides_nothing_is_said(self):
         hinted = {
@@ -434,7 +455,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         entry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(entry)
         human = entry.human_result(doctor, 'doctor', '3.19.0')
-        self.assertNotEqual(human.splitlines()[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
+        self.assertNotIn('Her şey yolunda', human)
         self.assertIn('Gizlilik yazımı uyarısı: 2 notun gizlilik alanı standart dışı yazılmış', human)
         for leaked in ('Saglik Raporu', 'Banka Sifresi', 'CANARY'):
             self.assertNotIn(leaked, human)
@@ -507,6 +528,81 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         ('number', 'remote_allowed: true\nRemote_allowed: 1\n'),
         ('json-repeated', '{"remote_allowed": false, "remote_allowed": true}\n'),
     )
+
+    def test_a_private_note_in_another_encoding_stays_private_everywhere(self):
+        from beyin_v3_checkpoint import _withheld_refs
+        for encoding, line in (('utf-16', 'visibility: private'), ('cp1254', 'özel: true')):
+            with self.subTest(encoding=encoding):
+                note = self.write_note('knowledge/a.md', '---\nid: h\ntitle: A\n---\nZirkon ESKI.\n')
+                self.engine.sync()
+                self.assertTrue(self.engine.store.history('h'))
+                note.write_bytes(f'---\nid: h\n{line}\n---\nZirkon GIZLI.\n'.encode(encoding))
+                (self.vault / 'knowledge/a (1).md').write_text('Zirkon kopya.\n', encoding='utf-8')
+                self.engine.sync()
+                self.assertEqual(self.engine.store.history('h'), [])
+                self.assertEqual(_withheld_refs(self.vault, self.state, ['knowledge/a.md']), ['knowledge/a.md'])
+                self.assertFalse(beyin_v3_triage._scan_allowed(note, self.vault, frozenset()))
+                rows = [row for row in self.engine._scan()[1] if row['source'].startswith('knowledge/a')]
+                self.assertTrue(rows)
+                self.assertTrue(all(row.get('hidden') or row.get('kind') == 'privacy_refused' for row in rows), rows)
+        plain = self.write_note('knowledge/b.md', '')
+        plain.write_bytes('---\ntitle: Çiçek\n---\nAçık.\n'.encode('cp1254'))
+        self.assertTrue(beyin_v3_triage._scan_allowed(plain, self.vault, frozenset()))
+        # One odd character or byte must not turn the rest of an open UTF-8 note into other words.
+        for tail in ('\ufffd'.encode(), b'\xff'):
+            plain.write_bytes('---\nbaşlık: Gizli Bahçe\n---\nAçık '.encode() + tail)
+            self.assertEqual(_withheld_refs(self.vault, self.state, ['knowledge/b.md']), [])
+
+    def test_an_indented_rule_does_not_end_a_header_with_a_private_mark_below_it(self):
+        for block in ('|', '>', '!!str |', '', 'düz metin'):
+            for line in ('  Metin\n  ---', '  ---', '\xa0---', '  ---\n  ---', '  ---\nnot: a'):
+                with self.subTest(block=block, line=line):
+                    text = f'---\ndescription: {block}\n{line}\nvisibility: private\n---\nZirkon GIZLI.\n'
+                    note = self.write_note('knowledge/blok.md', text)
+                    self.engine.sync()
+                    self.assertEqual(self.records(), [])
+                    self.assertTrue(beyin_v3_sync.header_hides(text))
+                    self.assertTrue(beyin_v3_hygiene.private_note(text))
+                    self.assertIsNone(beyin_v3_audit._auditable(note, 'knowledge/blok.md'))
+                    self.assertFalse(beyin_v3_triage._scan_allowed(note, self.vault, frozenset()))
+
+    def test_an_indented_rule_keeps_a_trust_or_remote_mark_below_it(self):
+        for mark in ('trust: untrusted', 'trusted: false', 'remote_allowed: false'):
+            for above in ('description: |\n  Metin', 'description:', 'title: Bir'):
+                with self.subTest(mark=mark, above=above):
+                    note = self.write_note('knowledge/isaret.md', f'---\n{above}\n  ---\n{mark}\n---\nZirkon.\n')
+                    self.engine.sync()
+                    self.assertEqual(self.records(), [])
+                    self.assertFalse(beyin_v3_triage._scan_allowed(note, self.vault, frozenset()))
+
+    def test_an_open_note_closed_by_an_indented_rule_is_still_read(self):
+        for body in ('Zirkon AÇIK.', '# Gizli Bahçe\n\nZirkon gizli bir tarif.', '- Zirkon: gizli'):
+            with self.subTest(body=body):
+                note = self.write_note('knowledge/acik.md', f'---\ntitle: Bir\n  ---\n{body}\n\n---\n\nSon.\n')
+                self.engine.sync()
+                self.assertEqual([row['source'] for row in self.records()], ['knowledge/acik.md'])
+                self.assertTrue(beyin_v3_triage._scan_allowed(note, self.vault, frozenset()))
+
+    def test_doctor_and_audit_do_not_name_a_private_note_in_another_encoding(self):
+        import os
+        from beyin_v3_hygiene import cap_scan, closed_tasks
+        body = ('Zirkon üretim hattı bakım planı ve ölçüm sonuçları burada durur. ' * 8)
+        for encoding, line in (('utf-16', 'visibility: private'), ('cp1254', 'özel: true')):
+            with self.subTest(encoding=encoding):
+                note = self.write_note('knowledge/concepts/x.md', '')
+                note.write_bytes(f'---\n{line}\n---\n{body}'.encode(encoding))
+                self.assertIsNone(beyin_v3_audit._auditable(note, 'knowledge/concepts/x.md'))
+                self.assertNotIn('x.md', json.dumps(beyin_v3_projections.knowledge_freshness(self.vault, None)))
+                task = self.write_note('tasks/t.md', '')
+                task.write_bytes(f'---\nkind: task\nstatus: done\n{line}\n---\nBitti.\n'.encode(encoding))
+                os.utime(task, (1, 1))
+                done = closed_tasks(self.vault)
+                self.assertEqual((done['closed'], done['closed_private_count']), ([], 1))
+                self.assertNotIn('x.md', json.dumps(cap_scan(self.vault, cap=20)))
+        glued = self.write_note('knowledge/concepts/x.md', '')
+        glued.write_bytes(b'---\n\xffvisibility: private\n---\n' + body.encode())
+        self.assertTrue(beyin_v3_sync.raw_header_hides(glued.read_bytes()))
+        self.assertTrue(beyin_v3_sync.raw_header_hides('---\ntags: [özel\xa0]\n---\nx\n'.encode('cp1254')))
 
     def test_remote_flags_in_any_letter_case_keep_a_note_local(self):
         paths = {f'notes/{name}.md': self.write_note(f'notes/{name}.md', f'---\n{header}---\nZirkon {name}.\n')
@@ -761,6 +857,7 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         for front in ('visibility: gizli', 'visibility: özel', 'tags: [ev, #gizli]', 'tags: [ev, #private] # not',
                       'tags: [private] # bkz [[Aile]]', 'tags: [aile, gizli] # [taslak]', 'tags: [ev, #gizli] # [x]',
                       'tags: ["[iş]#acil", private] # not', "tags: ['a] # b', gizli]",
+                      'tags: [[Aile], "#gizli"] # not', "tags: [['a] # b', ev], gizli] # not", 'tags: [[gizli], ev]',
                       '{"ayar": {"remote_allowed": false}}', '{"ayar": {"visibility": "private"}}'):
             with self.subTest(front=front):
                 path = self.write('notes/r.md', f'---\n{front}\n---\nZirkon body\n')
@@ -848,16 +945,16 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         conflict = '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n'
         values = ('true', 'false', 'yes', 'no', 'evet', 'hayır', 'HAYIR', '1', '0', 'on', 'off', 'doğru',
                   '"true"', "'no'", '', 'x', 'hayır # kapalı')
-        # (header, the spelling sync reads): sync refuses a quoted key and a zero-indent list item
-        # outright; the strict reader accepts both, so they are judged by their plain spelling.
+        # (header, the spelling sync reads): sync refuses a quoted key outright; the strict reader
+        # accepts it, so it is judged by its plain spelling.
         headers = [(f'{key}: {value}'.rstrip(),) * 2
                    for key in ('private', 'Private', 'PRIVATE', 'gizli', 'Gizli', 'GİZLİ', 'gızlı') for value in values]
         headers += [(f'"private": {value}'.rstrip(), f'private: {value}'.rstrip()) for value in values]
         headers += [(header,) * 2 for header in (
             'tags: [private]', 'tags: [work, Private]', 'Tags: work, gizli', 'tags: private', 'tags: ["#private"]',
             'tags:\n  - work\n  - private', 'tags: [private-notes, privacy]', 'tags:\n  - privacy\n  - notes/private',
-            'title: Toplanti', 'tag: gizli', 'private: false\ntags: [work]')]
-        headers += [('tags:\n- Gizli/saglik', 'tags:\n  - Gizli/saglik'), ('tags:\n- privacy', 'tags:\n  - privacy')]
+            'title: Toplanti', 'tag: gizli', 'private: false\ntags: [work]',
+            'tags:\n- Gizli/saglik', 'tags:\n- privacy')]
         count = 0
         for index, (header, readable) in enumerate(headers):
             variants = {'clean': f'---\n{header}\n---\nZirkon body\n',
@@ -958,8 +1055,9 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         held = {
             'notes/Bosanma Davasi.md': '---\nvisibility: private\nplan: {a: [}\n---\nZirkon dava.\n',
             'notes/Tahlil Sonucu.md': '---\ntags:\n- GİZLİ\n- ev\n---\nZirkon tahlil.\n',
+            'notes/Terapi Notu.md': '---\nkişiye özel: evet\n---\nZirkon terapi.\n',
             'notes/Maas Pazarligi.md': '---\ntitle: Bir\ntitle: İki\nprivate: true\n---\nZirkon maas.\n',
-            'notes/Vergi Borcu.md': '---\nid: 2024\nvisibility: private\n---\nZirkon vergi.\n',  # a value sync refuses
+            'notes/Vergi Borcu.md': '---\nid: [2024]\nvisibility: private\n---\nZirkon vergi.\n',  # a value sync refuses
             'notes/Miras Payi.md': '---\nvisibility: private\n---\nZirkon miras, ağabeyim.\n',
         }
         for name, text in {**named, **held}.items():
@@ -973,7 +1071,69 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
                 self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
         shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
         self.assertEqual([w['source'] for w in shown['warnings'] if 'source' in w], [*named])
+        self.assertEqual(shown['warning_count'], 7)  # `tags:` with an unindented `- GİZLİ` is read now: private, no refusal
+
+    def test_only_sync_names_a_file_sync_copy_of_a_private_note(self):
+        private = '---\nvisibility: private\n---\nZirkon seans.\n'
+        held = {
+            'notes/Doktor Randevusu 2.md': private,  # iCloud
+            'notes/Doktor Randevusu (1).md': '\ufeff---\r\ntitle: Seans\r\nGizli: evet\r\n---\r\nZirkon seans.\r\n',
+            'notes/Doktor Randevusu (Ali-PC conflicted copy 2026-11-04).md': private,  # Dropbox
+            'notes/Doktor Randevusu.sync-conflict-20261104-101010-ABCDEF1.md': '---\n{"visibility": "private"}\n---\nZirkon.\n',
+        }
+        named = {'notes/open 2.md': 'Zirkon acik not.\n',
+                 'notes/open (Ali-PC conflicted copy 2026-11-04).md': '# Not\nvisibility: private\n'}
+        for name, text in {**named, **held, 'notes/Doktor Randevusu.md': private}.items():
+            (self.vault / name).write_text(text, encoding='utf-8', newline='')
+        synced = json.loads(self.cli('sync').stdout)
+        self.assertLessEqual({*named, *held}, {w['source'] for w in synced['warnings']})
+        for args in (('context', 'Zirkon'), ('recap',), ('history', 'yok')):
+            with self.subTest(command=args[0]):
+                proc = self.cli(*args)
+                self.assertNotIn('Doktor Randevusu', proc.stdout + proc.stderr)
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*named})
         self.assertEqual(shown['warning_count'], 7)
+
+    def test_only_sync_names_a_private_note_refused_for_another_reason(self):
+        held = {
+            'notes/Bosanma Davasi.md': '---\nvisibility: private\nproject: [a, b]\n---\nZirkon.\n'.encode(),
+            'notes/Tahlil Sonucu.md': '---\ntags: [gizli]\nstatus: [a, b]\n---\nZirkon.\n'.encode(),
+            'notes/Maas Pazarligi.md': '---\nvisibility: private\nbaşlık: şey\n---\nZirkon.\n'.encode('cp1254'),
+            'notes/Terapi Notu.md': '---\nGİZLİ: evet\n---\nZirkon.\n'.encode('cp1254'),
+            'notes/Miras.md': '---\nerişim: gizli\nid: 2024\n---\nZirkon.\n'.encode(),  # no known field, but the word
+            'notes/Uzun Baslik.md': (' ---\n' + ''.join(f'k{n}: v\n' for n in range(900)) +
+                                     'visibility: private\nxx yy\n---\nZirkon.\n').encode(),
+            'notes/Kapanmayan.md': ('---\n' + 'k: v\n' * 230000 + 'visibility: private\n').encode(),  # over 1 MiB
+            'notes/Vasiyet.md': '---\nvisibility: private\n---\nZirkon.\n'.encode('utf-16'),  # Notepad "Unicode"
+        }
+        named = {'notes/Gizli Bahce.md': '---\ntitle: Bahçe\nproject: [a, b]\n---\nZirkon.\n'.encode(),
+                 'notes/Eski Not.md': '---\nbaşlık: şey\n---\nZirkon gizli.\n'.encode('cp1254')}
+        for number, name in enumerate(held):
+            (self.vault / name).write_text(f'---\nid: eski{number}\n---\nHISTORY_CANARY\n', encoding='utf-8', newline='\n')
+        self.cli('sync')
+        for name, raw in {**named, **held}.items():
+            (self.vault / name).write_bytes(raw)
+        synced = json.loads(self.cli('sync').stdout)
+        self.assertLessEqual({*named, *held}, {w['source'] for w in synced['warnings']})
+        for args in (('context', 'Zirkon'), ('recap',), *(('history', f'eski{number}') for number in range(len(held)))):
+            with self.subTest(command=args):
+                proc = self.cli(*args)
+                self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
+                self.assertNotIn('HISTORY_CANARY', proc.stdout)
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*named})
+
+    def test_a_copy_that_is_not_private_keeps_its_name(self):
+        for name, front in (('Gezi', 'private: false'), ('Kitap', 'title: Gizli Bahçe')):
+            for suffix in ('', ' 2', ' (Ali-PC conflicted copy 2026-11-04)'):
+                (self.vault / f'notes/{name}{suffix}.md').write_text(
+                    f'---\n{front}\n---\nZirkon acik.\n', encoding='utf-8', newline='\n')
+        self.cli('sync')
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w},
+                         {f'notes/{name}{suffix}.md' for name in ('Gezi', 'Kitap')
+                          for suffix in (' 2', ' (Ali-PC conflicted copy 2026-11-04)')})
 
     def test_only_sync_names_alias_private_notes(self):
         synced = json.loads(self.cli('sync').stdout)
@@ -984,12 +1144,12 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         proc = self.cli('note-create', '--file', self.request('nc.json', {'source': 'notes/new.md', 'text': 'Zirkon yeni.'}))
         created = json.loads(proc.stdout)
         self.assert_count_only('note-create', proc, created['source_sync'])
-        self.assertEqual(created['warnings'], created['source_sync']['warnings'])
+        self.assertEqual(created['warnings'], [])  # none is about the new note
         proc = self.cli('task-create', '--file', self.request('tc.json', {
             'source': 'tasks/t1.md', 'text': 'Yap.', 'metadata': {'id': 't1', 'status': 'active', 'owner': 'me'}}))
         created = json.loads(proc.stdout)
         self.assert_count_only('task-create', proc, created['source_sync'])
-        self.assertEqual(created['warnings'], created['source_sync']['warnings'])
+        self.assertEqual(created['warnings'], [])  # none is about the new note
         proc = self.cli('task-update', '--file', self.request('tu.json', {
             'id': 't1', 'expected_revision': 1, 'changes': {'status': 'waiting'}}))
         self.assert_count_only('task-update', proc, json.loads(proc.stdout)['source_sync'])

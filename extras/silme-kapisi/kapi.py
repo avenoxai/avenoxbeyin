@@ -32,6 +32,9 @@ SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
+# TABLE sözcüğü isteğe bağlıdır. Onsuz biçim yalnız veritabanı istemcisinde, ifadenin başında aranır; GRANT ... TRUNCATE ON,
+# BEFORE TRUNCATE OR DELETE ve TRUNCATE(3.14, 2) silmez.
+BOSALT = re.compile(r'(?:^(?:--\w+=|-\w*[ce])?|;)[ \t]*TRUNCATE\s+(?!O[NR]\b|\()\S', re.IGNORECASE | re.MULTILINE)
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
@@ -360,7 +363,9 @@ def komutu_denetle(sozler, d, giris):
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
-    if re.fullmatch(r'python[\d.]*', ad):
+    if re.fullmatch(r'python[\d.]*|py', ad):
+        if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
+            args = args[1:]
         _, kalan = ayir(args, {'-W', '-X'})
         if args and args[0].yazi == '-m':
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
@@ -409,6 +414,7 @@ def bol(metin):
 
 def sarmali_soy(sozler, d, giris):
     """sudo, env, timeout, xargs gibi önekleri atar. (kalan sözcükler, durum, bitti mi)"""
+    bolundu = False
     while sozler:
         ad = posixpath.basename(sozler[0].yazi)
         if ad not in SARMAL:
@@ -425,12 +431,14 @@ def sarmali_soy(sozler, d, giris):
                 if not metin and kalan:
                     bolunen, kalan = kalan[0], kalan[1:]
                     metin = bolunen.yazi
-                sozler = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan]
+                sozler, bolundu = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan], True
                 continue
         if ad in ('sudo', 'doas') and not kalan and set(harfler(secenekler, 'ugpCDRThU')) & set('si'):
             giris.calissin(d)
         kalan = kalan[ad in ONCE_ARGUMAN:]
-        while kalan and ad in ('env', 'sudo') and (ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'):  # env "PATH=$PATH" rm x
+        while kalan and ad in ('env', 'sudo') and (
+                ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'  # env "PATH=$PATH" rm x
+                or bolundu and kalan[1:] and kalan[1].yazi != '-' and re.fullmatch(r'\$(?:\w+|\{\w+\})', kalan[0].yazi)):  # env -S '${X} rm x': X boşsa komut rm'dir
             kalan = kalan[1:]
         if ad == 'flock' and kalan and kalan[0].yazi == '-c':
             kalan = kalan[1:]
@@ -456,6 +464,8 @@ def kabuk_metni(sozler, d, giris, uzak=False, ayni_kabuk=False):
 
 def kabuk(args, d, giris):
     secenekler, kalan = ayir(args, {'-o', '-O', '+o', '--rcfile', '--init-file'})
+    if kalan[:1] and kalan[0].yazi == '-':
+        kalan = kalan[1:]  # tek '-' de '--' gibi seçenekleri bitirir
     if 'c' in harfler(secenekler, 'oO') and kalan:
         kabuk_metni(kalan[:1], d, giris)
     elif kalan and 's' not in harfler(secenekler, 'oO'):
@@ -639,7 +649,9 @@ def sqlite(args, d, giris):
 
 
 def sunucu_veritabani(args, d, giris):
-    if sql_argumani(s.yazi for s in args):
+    yazilar = [s.yazi for s in args]
+    gelen = [y for akis in (giris, *(s.akis for s in args)) for y in akis.yazilar + akis.govdeler]
+    if sql_argumani(yazilar) or any(BOSALT.search(y) for y in yazilar + gelen):
         raise Durdu('veritabanı silme')
     argumanlari_denetle(args, d)
     giris.calissin(d)

@@ -60,6 +60,7 @@ class HookBytecodeCacheTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         self.scripts = self.vault / '.claude/scripts'
         shutil.rmtree(self.scripts / '__pycache__', ignore_errors=True)
+        shutil.rmtree(self.cache, ignore_errors=True)  # the commands above keep theirs there too
 
     def hook(self, session, state=None, *flags, **env):
         payload = {'session_id': session, 'hook_event_name': 'UserPromptSubmit', 'cwd': str(self.vault),
@@ -83,6 +84,82 @@ class HookBytecodeCacheTest(unittest.TestCase):
         written = compiled.stat().st_mtime_ns
         self.hook('two')
         self.assertEqual(compiled.stat().st_mtime_ns, written)
+
+    def test_commands_share_the_cache_and_a_damaged_file_costs_nothing(self):
+        def run(*command, **env):
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *command], capture_output=True, text=True,
+                                  encoding='utf-8', cwd=self.vault, env={**self.env, **env}, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            return done.stdout
+        expected = run('context', 'kuantum', PYTHONDONTWRITEBYTECODE='1')
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(run('context', 'kuantum'), expected)
+        self.assertVaultClean()
+        [cli], [core] = self.cached('beyin_v3_cli'), self.cached()
+        written = core.stat().st_mtime_ns
+        whole = cli.read_bytes()
+        cli.write_bytes(whole[:len(whole) // 2])
+        self.assertEqual(run('context', 'kuantum'), expected)
+        self.assertEqual((cli.read_bytes(), core.stat().st_mtime_ns), (whole, written))
+        self.hook('one')
+        self.assertEqual(core.stat().st_mtime_ns, written)
+
+    def test_the_hook_program_itself_is_kept_and_follows_its_source(self):
+        self.hook('one')
+        [compiled] = self.cached('beyin_v3_hook_main')
+        written = compiled.stat().st_mtime_ns
+        self.hook('two')
+        self.assertEqual(compiled.stat().st_mtime_ns, written)
+        marker = self.root / 'version.txt'
+        program = self.scripts / 'beyin_v3_hook_main.py'
+        program.write_text(program.read_text(encoding='utf-8').replace(
+            '\ndef main(', f"\nPath({str(marker)!r}).write_text(__name__ + Path(__file__).name)\n\n\ndef main(", 1), encoding='utf-8')
+        self.assertIn('kuantum.md', self.hook('three'))
+        self.assertEqual(marker.read_text(), '__main__beyin_v3_hook.py')
+
+    def test_a_missing_hook_program_is_quiet_only_during_an_update(self):
+        (self.scripts / 'beyin_v3_hook_main.py').unlink()
+        command = [sys.executable, str(self.scripts / 'beyin_v3_hook.py'), '--vault', str(self.vault), '--state', str(self.state)]
+        for harness, event, answer in (('claude', 'Stop', {}), ('antigravity', 'Stop', {'decision': 'stop'})):
+            def run():
+                return subprocess.run([*command, '--harness', harness, '--event', event], input='{}', capture_output=True,
+                                      text=True, encoding='utf-8', env=self.env, timeout=60)
+            self.assertNotEqual(run().returncode, 0)
+            (self.state / 'update-journal.json').write_text('{}', encoding='utf-8')
+            done = run()
+            self.assertEqual((done.returncode, json.loads(done.stdout)), (0, answer), done.stderr)
+            (self.state / 'update-journal.json').unlink()
+
+    def test_a_missing_hook_program_is_named_to_everyone_else(self):
+        (self.scripts / 'beyin_v3_hook_main.py').unlink()
+        # The modules that borrow from the hook go on without it when it cannot be imported.
+        code = ("import sys; sys.path.insert(0, sys.argv[1])\ntry:\n    import beyin_v3_hook\n"
+                "except ImportError as exc:\n    print(exc)")
+        done = subprocess.run([sys.executable, '-c', code, str(self.scripts)], capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertIn('beyin_v3_hook_main.py', done.stdout, done.stderr)
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'hook-reconcile'], capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('beyin_v3_hook_main.py', done.stdout + done.stderr)
+        # A vault from before the split has the whole hook in one file; the new package reconciles it too.
+        (self.scripts / 'beyin_v3_hook.py').write_text('# one file\n', encoding='utf-8')
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'hook-reconcile'], capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_hook_starts_through_a_link_to_its_file(self):
+        linked = self.root / 'link.py'
+        try:
+            linked.symlink_to(self.scripts / 'beyin_v3_hook.py')
+        except OSError:
+            self.skipTest('file links are not available')
+        done = subprocess.run([sys.executable, str(linked), '--vault', str(self.vault), '--state', str(self.state),
+                               '--harness', 'claude', '--event', 'Stop'], input='{}', capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_only_beyin_modules_are_kept(self):
         self.hook('one')

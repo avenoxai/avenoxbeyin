@@ -6,21 +6,29 @@ import unicodedata
 MARK = re.compile(r"(?i)(?:^\s*(?:[-*+]|\d+[.)])?\s*\[\s\]|\b(?:açık(?:\s+iş(?:ler)?)?|sıradaki|bekliyor|next|todo|open|pending)(?=\s|[.:]|$)|\bstatus:\s*(?:active|in_progress)\b)")
 DONE = re.compile(r"(?i)(?:(?:[-*+]|\d+[.)])\s*)?\[x\]")
 # A backtick fence has no backtick after its run: a ```code``` line is inline code.
-FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})(.*)")
+# It may open on the line of a list mark (1. ```bash) and then ends with that item. ~~~old~~~ is struck text.
+FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(`{3,}(?=[^`]*$)|~{3,}(?!~|.*~~))")
 STATES = ("tracked", "closed", "parked", "missing", "uncertain")
 
 
 def inventory(notes):
     items = []
     for key, text in sorted(notes.items()):
-        fence = ""
+        fence, column = "", 0
         for n, raw in enumerate(text.splitlines(),1):
             line = raw.strip()
-            mark = FENCE.match(line)
-            if mark and (not fence or mark[1].startswith(fence) and not mark[2].strip()):
-                fence = "" if fence else mark[1]
-                continue
-            if fence or not MARK.search(unicodedata.normalize("NFC", line)) or DONE.match(line):
+            if fence:
+                wide = raw.expandtabs(4)
+                if line.startswith(fence) and not line.strip(fence[0]):
+                    fence = ""
+                    continue
+                if not line or len(wide) - len(wide.lstrip()) >= column:
+                    continue
+                fence = ""
+            mark = FENCE.match(raw)
+            if mark:
+                fence, column = mark[2], len(mark[1].expandtabs(4)) if mark[1].strip() else 0
+            if not MARK.search(unicodedata.normalize("NFC", line)) or DONE.match(line):
                 continue
             tag = hashlib.sha256(f"{key}\0{n}\0{line}".encode()).hexdigest()[:16]
             items.append(dict(id=tag,source=key,line=n))

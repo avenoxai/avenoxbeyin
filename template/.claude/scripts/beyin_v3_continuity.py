@@ -8,10 +8,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import unicodedata
 
+try:
+    from beyin_v3_files import remove_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _tokens, pack_context
 
 TTL_SECONDS = 1200
@@ -243,19 +251,19 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
     projects = {r.get('project') for r in records}
     if (not terms or terms & (FAREWELL | SHIFT) or not records or len(projects) != 1 or
             (next(iter(projects)) is not None and not isinstance(next(iter(projects)), str))):
-        path.unlink(missing_ok=True)
+        remove_file(path)
         return
     # A fresh result displaced the previous topic. If the new one cannot
     # establish its own reference, a later pronoun must not resurrect the old one.
     if not (terms - ACTIONS - DEICTIC - GENERIC) and not _delivered_literal(query, records):
-        path.unlink(missing_ok=True)
+        remove_file(path)
         return
     now = time.time() if now is None else now
     from beyin_v3_evidence import delivered_ranges
     refs, indexed = [], None
     for record in records[:MAX_REFS]:
         if not all(k in record for k in ('id', 'revision', 'source_sha256')):
-            path.unlink(missing_ok=True)
+            remove_file(path)
             return
         ref = getattr(delivered, 'evidence', {}).get(record['id'])
         ranges = delivered_ranges(ref, record) if ref else []
@@ -272,7 +280,7 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
                     and original['text'].startswith(text)):
                 ranges = [[0, len(text)]]
         if not ranges or len(ranges) > MAX_RANGES:
-            path.unlink(missing_ok=True)
+            remove_file(path)
             return  # Never silently replace one member of an ambiguous topic.
         refs.append(dict({k: record[k] for k in ('id', 'revision', 'source_sha256')}, ranges=ranges))
     value = dict(version=2, at=now, project=next(iter(projects)), refs=refs)
@@ -280,7 +288,6 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
         previous = path.stat(follow_symlinks=False)
     except OSError:
         previous = None
-    temporary = None
     try:
         path = _path(store, harness, session, create=True)
         if path is None:
@@ -290,21 +297,13 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
         files = sorted((p for p in path.parent.glob('*.json') if not p.is_symlink() and p != path),
                        key=lambda p: p.stat().st_mtime, reverse=True)
         for candidate in files[MAX_SESSIONS - 1:]:
-            candidate.unlink(missing_ok=True)
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as handle:
-            temporary = handle.name
-            os.chmod(temporary, 0o600)
-            json.dump(value, handle)
-        from beyin_v3_sync import _safe_replace
-        _safe_replace(temporary, path)
+            remove_file(candidate)
+        write_file(path, json.dumps(value).encode('utf-8'), mode=0o600, durable=False)
     except (OSError, ValueError):
         # Prefer a miss to the earlier topic. If another turn has already
         # replaced the file, its successful write is not ours to invalidate.
         try:
             if previous is not None and os.path.samestat(previous, path.stat(follow_symlinks=False)):
-                path.unlink(missing_ok=True)
+                remove_file(path)
         except OSError:
             pass
-    finally:
-        if temporary:
-            Path(temporary).unlink(missing_ok=True)

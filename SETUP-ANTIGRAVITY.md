@@ -13,7 +13,7 @@ aşağıdaki Antigravity farklarını kullan.
    doğrulama kurallarını değiştirme.
 2. Önkoşulda `claude` yerine `agy` ara. `python3 -V` ve `agy --version` gerçekten sıfırla
    bitmeden diske yazma. API anahtarı isteme; kullanıcının mevcut Antigravity oturumunu kullan.
-3. Yerel Windows'ta Bash yolunu çalıştırma. `SETUP-WINDOWS.md` içindeki yerel Windows akışını
+3. Yerel Windows'ta Bash yolunu çalıştırma. `docs/SETUP-WINDOWS-V2.md` içindeki yerel Windows akışını
    izle ve kurucuyu `-Harness Antigravity` ile çağır.
 4. macOS, Linux veya WSL'de `SETUP.md` MODE A akışını uygula. PHASE 2'de hem
    `render_codex_hooks.py` hem `render_antigravity_hooks.py` çalışmalı.

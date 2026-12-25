@@ -143,7 +143,8 @@ Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin i
 
 ## Görmek ve geri almak
 
-- `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler.
+- `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler. Köprü
+  komutundaki Python kaldırıldıysa o istemciyi ayrıca söyler; `kapi kur` onu yeniden yazar.
   Bütün bağlı klasörlerin yollarıyla listesi yalnız `beyin.py durum --hepsi` ile (sana göre;
   skill bunu ajana önermez).
 - `beyin.py ayir`: bulunduğun klasörün Kapı bağını kaldırır: Beyin'in kendiliğinden gönderdiği
@@ -206,8 +207,8 @@ Kancalar istemci ayarında kalır; Kapı'dan önceki köprü proje kökü olmaya
 geçer, oturumlar etkilenmez. Skill'deki komutlar eski sürümde hata verir. Temiz dönmek için önce
 `beyin.py kapi kaldir`.
 
-Vault'u kaldırmadan (`install_v3.py --uninstall`, ya da temiz bir kurulumda `uninstalled` diyen
-`rollback`) önce de `beyin.py kapi kaldir` çalıştır: kaldırmadan sonra bu komut kalmaz, skill'ler
-silinmiş CLI'yı gösterir. Bu sürümle kurulan kanca vault betiği yoksa sessizce geçer; daha eski
-bir `kapi kur`dan kalan kanca o durumda her oturumda istemci hatası verir. Sıra için
+Vault'u kaldırınca (`install_v3.py --uninstall`, ya da temiz bir kurulumda `uninstalled` diyen
+`rollback`) Kapı da istemcilerden kaldırılır. Elle değiştirdiğin ya da başka bir ayar klasöründe
+duran dosyalar kalır, sonuç onları adıyla yazar. 3.37.0'dan önceki kurucu bunu yapmaz: orada
+önce `beyin.py kapi kaldir` çalıştır. Sıra için
 [UPDATE.md](UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).

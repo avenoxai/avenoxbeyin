@@ -5,7 +5,6 @@ from pathlib import Path
 import posixpath
 import re
 import sys
-import tempfile
 import unicodedata
 
 try:
@@ -13,6 +12,15 @@ try:
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
     def read_settings_bytes(path):
         return Path(path).read_bytes()
+try:
+    from beyin_v3_files import names_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
 
@@ -143,6 +151,7 @@ def _classify_scope_entries(vault_root, folders, warn):
             "invalid_entries": invalid, "duplicate_folders": duplicate, "missing_folders": missing}
 
 
+@names_file(PROJECT_SCOPES_FILE)
 def read_project_scopes(vault_root):
     """None when the vault has no scope file: every gate keeps its exact-field behavior.
 
@@ -257,23 +266,7 @@ def check_project_scopes(vault_root):
 def _save_project_scopes(vault_root, data):
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    fd, temp_path = tempfile.mkstemp(prefix=".beyin-projects-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            from beyin_v3_sync import _safe_replace
-        except ImportError:  # an older beyin_v3_sync.py beside this file (interrupted update, rollback)
-            _safe_replace = os.replace
-        _safe_replace(temp_path, path)
-    finally:
-        if os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+    write_file(path, content, keep_edits=True)
 
 
 def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
@@ -288,20 +281,10 @@ def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
         return _manage(vault_root, action, folder, project, shared_unscoped)
 
 
-def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
-    """CLI handler for beyin.py project-scope list|add|remove|prune."""
-    if shared_unscoped is not None and action != "add":
-        raise ValueError("--shared-unscoped is only supported with project-scope add; "
-                         "use project-scope add --folder <existing-folder> --project <project> "
-                         "--shared-unscoped on|off")
-    vault_root = Path(vault_root)
+@names_file(PROJECT_SCOPES_FILE)
+def _check_before_edit(vault_root, action):
+    """Never replace malformed user configuration with an empty object."""
     path = vault_root / PROJECT_SCOPES_FILE
-
-    if action == "list":
-        report = check_project_scopes(vault_root)
-        report["action"] = "list"
-        return report
-
     if path.is_symlink():
         raise ValueError('project scopes must be a regular vault-local file')
     if path.exists():
@@ -327,6 +310,23 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
                 raise ValueError(f"project scope names must be non-empty strings: "
                                  f"{_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
                                  "fix it or run project-scope prune")
+
+
+def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
+    """CLI handler for beyin.py project-scope list|add|remove|prune."""
+    if shared_unscoped is not None and action != "add":
+        raise ValueError("--shared-unscoped is only supported with project-scope add; "
+                         "use project-scope add --folder <existing-folder> --project <project> "
+                         "--shared-unscoped on|off")
+    vault_root = Path(vault_root)
+    path = vault_root / PROJECT_SCOPES_FILE
+
+    if action == "list":
+        report = check_project_scopes(vault_root)
+        report["action"] = "list"
+        return report
+
+    _check_before_edit(vault_root, action)
 
     if action == "add":
         if not folder or not isinstance(project, str) or not project.strip():
@@ -432,10 +432,17 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
 
 
 
+def _names_projects(name) -> bool:
+    """'Projeler', '🚀 Projeler', '01 Projects' and names ending in '-Projects' or '-Projeler' (the
+    official template's '🏰 300-Projects'). An emoji and a number before the word say nothing."""
+    lower = name.lower()
+    return (lower.endswith(('-projects', '-projeler', '_projects', '_projeler'))
+            or not name.startswith('.') and re.sub(r'^[\W\d_]+', '', lower) in ('projects', 'projeler'))
+
+
 def candidate_project_folders(vault_root=None) -> list[str]:
     """Candidate project parent folders for rule discovery and project resolution (#467).
-    Prioritizes standard conventions and discovers root directories ending with
-    '-Projects' or '-Projeler' (such as official template '🏰 300-Projects').
+    Prioritizes standard conventions and discovers root directories by _names_projects.
     """
     seen = set()
     result = []
@@ -454,13 +461,8 @@ def candidate_project_folders(vault_root=None) -> list[str]:
             if root.is_dir():
                 for entry in sorted(root.iterdir()):
                     if entry.is_dir() and not entry.is_symlink():
-                        name = entry.name
-                        lower = name.lower()
-                        if (
-                            lower.endswith(('-projects', '-projeler', '_projects', '_projeler')) or
-                            lower in ('projects', 'projeler')
-                        ):
-                            add(name)
+                        if _names_projects(entry.name):
+                            add(entry.name)
         except OSError:
             pass
 
@@ -472,11 +474,22 @@ def is_project_parent_folder(name: str, vault_root=None) -> bool:
         return False
     if name in candidate_project_folders(vault_root):
         return True
-    lower = name.lower()
-    return (
-        lower in ('projects', 'projeler') or
-        lower.endswith(('-projects', '-projeler', '_projects', '_projeler'))
-    )
+    return _names_projects(name)
+
+
+def _vault_spelling(parent, name):
+    """The vault's own name of the project folder that `name` opens in `parent`.
+
+    A volume that ignores letter case or Unicode form opens Magaza for magaza too, but notes carry
+    the vault's spelling and a project is matched by its exact name.
+    """
+    try:
+        with os.scandir(parent) as entries:
+            names = [entry.name for entry in entries]
+    except OSError:
+        return name
+    key = _scope_key(name)
+    return name if name in names else next((entry for entry in names if _scope_key(entry) == key), name)
 
 
 def resolve_active_project(vault, cwd):
@@ -517,7 +530,7 @@ def resolve_active_project(vault, cwd):
             for folder in candidate_project_folders(vault_root):
                 target = vault_root / folder / cand
                 if target.is_dir() and not target.is_symlink():
-                    return cand
+                    return _vault_spelling(target.parent, cand)
         return None
 
     try:
@@ -546,7 +559,6 @@ def resolve_active_project(vault, cwd):
 def _project_rule_triggers(store, query):
     """Read opted-in triggers only from current, agent-visible Markdown rule records."""
     from beyin_v3 import _status_allowed
-    from beyin_v3_recap import source_filter
     allowed = None
     superseded = None
     with store._connect() as db:
@@ -569,6 +581,7 @@ def _project_rule_triggers(store, query):
         ):
             continue
         if allowed is None:
+            from beyin_v3_recap import source_filter  # only a vault with rule triggers needs it
             allowed = source_filter(store.vault_root, store.state_dir)
         if allowed(source):
             if superseded is None:

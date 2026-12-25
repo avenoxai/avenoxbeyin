@@ -19,6 +19,16 @@ import re
 import stat
 import time
 import unicodedata
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 LEARNING_STATE_FILE = "learning-state.jsonl"
 LEARNING_LOCK_FILE = "learning-state.lock"
@@ -26,16 +36,16 @@ LEARNING_LOCK_FILE = "learning-state.lock"
 
 # A receipt is an agent's account of work. A label is a reason for a review, never evidence
 # that a claim is correct or permission to promote it to a user preference.
-_LEARNING_LABEL = re.compile(
+_LEARNING_LABEL = _pattern(
     r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
     r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$", re.I)
 # Agents often write the whole summary on one line. There the label counts only as a new
 # sentence, "... geçti. Öğrenilen: ...", so "machine learning: ..." stays prose,
 # and so do school words, "Plan hazır. Ders: matematik, 10:00": those labels need their own line.
-_INLINE_LABEL = re.compile(
+_INLINE_LABEL = _pattern(
     r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?:Öğrenilen(?:ler)?|Ogrenilen(?:ler)?|Kal[ıi]c[ıi][ \t]+(?:öğrenim|ogrenim)(?:ler)?|"
     r"Learned|Lessons?[ \t]+learned)[*_]{0,3}:)")
-_NO_LEARNING = re.compile(
+_NO_LEARNING = _pattern(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
     r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
@@ -611,7 +621,7 @@ def _created_at(item: dict) -> float | None:
         return None
 
 
-_HASHED_SESSION = re.compile(r"[0-9a-f]{24}")
+_HASHED_SESSION = _pattern(r"[0-9a-f]{24}")
 
 
 def _matches_session(item: dict, target: str | None, *, include_cli_fallback: bool = False) -> bool:
@@ -878,13 +888,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
                     continue  # Preserve a malformed entry verbatim.
                 count += 1
             # Same byte-preserving resolver contract as the independent #493 fix.
-            temp = ledger.parent / (ledger.name + ".tmp")
-            with open(temp, "w", encoding="utf-8", newline="") as out:
-                _owner_only(temp)
-                out.writelines(records)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(temp, ledger)
+            write_file(ledger, "".join(records).encode("utf-8"), mode=0o600)
     except (OSError, UnicodeDecodeError) as exc:
         if strict:
             # Exception messages can contain private paths or ledger contents.

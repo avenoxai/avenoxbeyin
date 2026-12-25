@@ -55,7 +55,7 @@ py -3 -I -B -X utf8 auto/runner.py view
 .\schedule.ps1 -Apply
 ~~~
 
-PowerShell `schedule.ps1` için betik çalıştırmanın kapalı olduğunu söylerse (“running scripts is disabled on this system”) aynı pencerede `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force` çalıştırıp komutu yineleyin. Windows'un varsayılan ayarı yerel betikleri de durdurur. Bu izin yalnız o pencerede geçerlidir. Dosyalar indirilen bir ZIP'ten geldiyse ve betiğin imzalı olmadığı söylenirse (“is not digitally signed”) `Unblock-File .\schedule.ps1` çalıştırıp yineleyin.
+PowerShell `schedule.ps1` için betik çalıştırmanın kapalı olduğunu söylerse (“running scripts is disabled on this system”) aynı pencerede `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force` çalıştırıp komutu yineleyin. Windows'un varsayılan ayarı yerel betikleri de durdurur. Bu izin yalnız o pencerede geçerlidir. Dosyalar indirilen bir ZIP'ten geldiyse ve betiğin imzalı olmadığı söylenirse (“is not digitally signed”) `Unblock-File .\schedule.ps1` çalıştırıp yineleyin. Kullanıcı adınızda Türkçe harf varsa ve Python yolu bulunamazsa komuta `-Python "PYTHON.EXE YOLU"` ekleyin.
 
 **start yalnız yeni araştırmada, bir kez** çalıştırılır. İlk ücretli döngüyü hemen başlatır. Başarısızsa veritabanını sıfırlamayın. status ile sonuca bakın. Merkez için view, sürekli kullanım için zamanlama adımını uygulayın. İlk yedi gün rapor aralığıdır. Sürekli modda sonraki aralıklar 48 saatte bir devam eder. Görevler oturum açıkken çalışır. Haftalık pazar 12.00, aylık kontrol her gün 12.30. Aylık rapor ilk günden itibaren başarılı olduğu ayda tekrarlanmaz. Başarısız deneme bir kez yinelenebilir. `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Get-ScheduledTaskInfo` ile doğrulayın.
 
@@ -65,7 +65,7 @@ PowerShell `schedule.ps1` için betik çalıştırmanın kapalı olduğunu söyl
 
 Sürekli araştırmayı açmadan da haftalık veya aylık görev kurabilirsiniz. Kurulum denetimi sırasında kapattığınız izinler plandan düşer. Yeni açtığınız izinler için planı yeniden çalıştırın.
 
-Görevleri durdurmak için `.\schedule.ps1 -Disable -Apply` kullanın. Bu işlem ayarlar veya Python kaldırılmış olsa da çalışır. Yeniden açmak için `.\schedule.ps1 -Enable` ile planı görün, ardından `.\schedule.ps1 -Enable -Apply` çalıştırın. Yalnız izinli, bu kuruluma ve aynı Python yoluna ait devre dışı görevler mevcut saatlerinde yeniden açılır. Araştırma için trial, dönemler için reviews altına DUR adlı boş dosya koyun. chat iznini kapatın ve yalnız eklediğiniz kancayı kaldırın. Devam eden çağrı tamamlanabilir. [Otomasyon, denetim ve geri dönüş](OTOMASYON.md) · [Değişiklikler](CHANGELOG.md)
+Görevleri durdurmak için `.\schedule.ps1 -Disable -Apply` kullanın. Bu işlem ayarlar veya Python kaldırılmış olsa da çalışır. Yeniden açmak için `-Disable -Apply` yerine önce `-Enable` ile planı görün, ardından `-Enable -Apply` verin. Yalnız izinli, bu kuruluma ve aynı Python yoluna ait devre dışı görevler mevcut saatlerinde yeniden açılır. Araştırma için trial, dönemler için reviews altına DUR adlı boş dosya koyun. chat iznini kapatın ve yalnız eklediğiniz kancayı kaldırın. Devam eden çağrı tamamlanabilir. [Otomasyon, denetim ve geri dönüş](OTOMASYON.md) · [Değişiklikler](CHANGELOG.md)
 
 ## Elle kullanım
 
@@ -87,18 +87,19 @@ python -I -B -X utf8 ruya.py history --enable --project P --state S
 
 ## Haftalık dosyalar
 
-Yerel okuyucu veya kullanıcı, SKILL.md'deki göreve göre ayıklanmış kanıtları ve önerileri oluşturur. Komut satırı bunları denetler. `preview --show-local` çıktısından parti kimliği ve ilgili mesajların kimlikleri alınır. Notlara kısa takma kimlik verin. Aynı yerel notta birden fazla konu varsa satırlara ayırın. Örneğin aşağıda yer alan kurgusal notun satır kimliğini önce `inventory` ile alın. Her aday satır için bir denetim şarttır. “Açık” sözcüğü yanlış eşleşebilir. Aday satır sayısı ile görev sayısı farklı olabilir. Envanter, seçilmemiş notların tamlığına ilişkin bir garanti vermez.
+Yerel okuyucu veya kullanıcı, SKILL.md'deki göreve göre ayıklanmış kanıtları ve önerileri oluşturur. Komut satırı bunları denetler. `preview --show-local` çıktısından parti kimliği, tarama anı (`at`) ve ilgili mesajların kimlikleri alınır. Notlara kısa takma kimlik verin. Aynı yerel notta birden fazla konu varsa satırlara ayırın. Örneğin aşağıda yer alan kurgusal notun satır kimliğini önce `inventory` ile alın. Her aday satır için bir denetim şarttır. “Açık” sözcüğü yanlış eşleşebilir. Aday satır sayısı ile görev sayısı farklı olabilir. Envanter, seçilmemiş notların tamlığına ilişkin bir garanti vermez.
 
 ~~~json
 {
   "batch":"ÖNİZLEME_KİMLİĞİ",
+  "at":"ÖNİZLEMENİN_AT_DEĞERİ",
   "notes":{"k1":"- [ ] Sera vanasının teslimini doğrula."},
   "candidates":[{"topic":"Vana teslimi","kind":"open","reason":"İzleme kaydı bulunamadı.","action":"Teslimi sor.","confidence":"medium","source_ids":["k1"]}],
   "audit":[{"id":"SATIR_KİMLİĞİ","disposition":"missing","source_ids":["k1"],"topic":"Vana teslimi"}]
 }
 ~~~
 
-Kullanılabilen türler ve denetim durumları SKILL.md'de. Not anahtarı en çok 160, ayıklanmış metin en çok 4000 karakter. Aktif 0.3 araştırmasından ayrıca kullanıcıca seçilmiş en çok 100 kısa kartı isteğe bağlı `research` listesiyle verin. Her kart yalnız `target`, `reason`, `action` içerir. Tam veri tabanı veya kart dökümü vermeyin. `possible_overlap` araştırma içi ve araştırma ile haftalık arasında olası eşleşmeleri sıfır tabanlı indislerle verir. Haftalık sıra proposals, open, uncertain. Ortak terimler çelişkiyi de gösterebilir. Otomatik birleştirme yapılmaz, araştırma yanıtları kendi kuyruğundan verilir.
+Kullanılabilen türler ve denetim durumları SKILL.md'de. Not anahtarı en çok 160, ayıklanmış metin en çok 4000 karakter. `at` değerini önizlemeden aynen alın: `review` ve `close` sohbeti yalnız o ana kadar okur. İnceleme aynı projede yapılırken yazılanlar, sizin kararınız da, partiyi değiştirmez ve sonraki incelemeye kalır. `at` yoksa her yeni mesaj partiyi değiştirir ve kapanış reddedilir. Aktif 0.3 araştırmasından ayrıca kullanıcıca seçilmiş en çok 100 kısa kartı isteğe bağlı `research` listesiyle verin. Her kart yalnız `target`, `reason`, `action` içerir. Tam veri tabanı veya kart dökümü vermeyin. `possible_overlap` araştırma içi ve araştırma ile haftalık arasında olası eşleşmeleri sıfır tabanlı indislerle verir. Haftalık sıra proposals, open, uncertain. Ortak terimler çelişkiyi de gösterebilir. Otomatik birleştirme yapılmaz, araştırma yanıtları kendi kuyruğundan verilir.
 
 `review` sonucunda hariç kalanları düzeltin veya çıkarın, yeniden inceleyin. Sonuçtaki `review_id` ve `decision_order` sırasını kullanın. Partideki mesaj, öneri ya da sağlanan not değiştiğinde eski onay kullanılamaz. Otomasyon kaydında notu sonradan özel olan ertelenmiş konu `Gizli konu` ile başlayan bir adla gelir, yanıtta aynı adı yazın. Notların gerçek dosyada güncelliğini uygulamadan önce ayrıca doğrulayın. Kaynak seçimi ve anlamsal doğruluk okuyucunun sorumluluğundadır.
 

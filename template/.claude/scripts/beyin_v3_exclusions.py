@@ -1,10 +1,16 @@
 """User-owned component exclusions for local install and update. No models."""
+import importlib.util
 import json
 import os
 from pathlib import Path
 import stat
-import tempfile
-import time
+from types import SimpleNamespace
+
+try:
+    from beyin_v3_files import names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    def names_file(_name):
+        return lambda read: read
 
 # Never add a name here without a rollback plan: the vault-local .beyin-exclusions.json is read by
 # every installed version (rollback, another device on the same vault), and released 3.12.0 and
@@ -54,6 +60,7 @@ def _regular_bytes(path):
         return stream.read()
 
 
+@names_file('.beyin-exclusions.json')
 def read_exclusions(vault):
     path = exclusions_path(vault)
     if not path.exists():
@@ -80,26 +87,21 @@ def read_exclusions(vault):
     return validate_exclusions(items)
 
 
-def _read_only(path):
-    """True when the Windows read-only attribute is set on path; False elsewhere."""
-    try:
-        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
-    except (OSError, AttributeError):
-        return False
-
-
-def _safe_replace(source, destination):
-    """os.replace, retried briefly only for a Windows sharing violation."""
-    attempts = 5 if os.name == 'nt' else 1
-    for attempt in range(attempts):
+def _files():
+    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
+    def load(name):
         try:
-            os.replace(source, destination)
-            return
-        except PermissionError as exc:
-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
-                    or _read_only(destination)):
-                raise
-            time.sleep(0.015 * (2 ** attempt))
+            return importlib.import_module(name)
+        except ImportError:
+            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    try:
+        return load('beyin_v3_files')
+    except FileNotFoundError:  # interrupted update, rollback
+        return SimpleNamespace(write_file=lambda path, data, **_: load('beyin_v3_update').atomic(path, data),
+                               remove_file=lambda path: Path(path).unlink(missing_ok=True))
 
 
 def save_exclusions(vault, items):
@@ -107,17 +109,5 @@ def save_exclusions(vault, items):
     valid = validate_exclusions(items)
     path.parent.mkdir(parents=True, exist_ok=True)
     content = (json.dumps({'excluded_components': valid}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    fd, temporary = tempfile.mkstemp(prefix='.beyin-exclusions-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        _safe_replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
+    _files().write_file(path, content, keep_edits=True)
     return valid

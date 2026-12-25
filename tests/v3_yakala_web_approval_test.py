@@ -181,7 +181,7 @@ class WebApprovalTest(unittest.TestCase):
             "socket.getaddrinfo = lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port))]\n"
             f'y.tools = lambda: {TOOLS!r}\n'
             'y._run = helper\ny._HelperNetwork = lambda: nullcontext()\ny._fetch_html = lambda *a, **kw: None\n'
-            f'y.via_stdlib = lambda url: {FALLBACK!r}\n', encoding='utf-8')
+            f'y.via_stdlib = lambda url, info=None: {FALLBACK!r}\n', encoding='utf-8')
         env['PYTHONPATH'] = os.pathsep.join((str(fixtures), str(self.vault / '.claude/scripts')))
         cli = self.vault / 'beyin.py'
         for name, reply in (('cli-denied', 'no\n'), ('cli-eof', '')):

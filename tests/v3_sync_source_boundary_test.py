@@ -367,8 +367,10 @@ class NestingBoundTest(unittest.TestCase):
                     module.read_project_scopes(self.vault)
             self.cli('sync')
             context = self.cli('context', 'Zirkon toplantisi', returncode=1)
-            outputs.append(context.stdout + context.stderr)
-        self.assertIn('invalid project scopes file', outputs[1])
+            error = json.loads(context.stderr)
+            self.assertIn('.beyin-projects.json geçerli JSON değil', error.pop('hint'))  # only the position differs
+            outputs.append((context.stdout, error))
+        self.assertIn('invalid project scopes file', outputs[1][1]['message'])
         self.assertEqual(outputs[0], outputs[1])
 
 
@@ -555,7 +557,8 @@ class QuarantinedPrivateIdTest(unittest.TestCase):
         victim = 'md-' + hashlib.sha256(self.PRIVATE.encode()).hexdigest()[:24]
         (self.vault / 'inbox-planted.md').write_bytes(f'---\nid: {victim}\n---\nzararsiz not\n'.encode())
         result = self.engine.sync()
-        self.assertIn({'id': victim, 'reason': 'duplicate source id; all copies quarantined'}, result['conflicts'])
+        self.assertEqual({w['source'] for w in result['warnings'] if w.get('kind') == 'duplicate_id' and w['id'] == victim},
+                         {self.PRIVATE, 'inbox-planted.md'})
         self.assertTrue({self.PRIVATE, 'inbox-planted.md'} <= self.engine.unreadable_sources)
         self.assertNotIn(self.SECRET, self.receipt_summaries())
 
@@ -621,8 +624,9 @@ class RefusedPrivacyPathTest(unittest.TestCase):
 
 
 class OlderEngineBesideTest(unittest.TestCase):
-    """An interrupted update or a rollback can leave these modules beside an engine without the
-    names this boundary added; importing them must not fail, and the bounds still hold."""
+    """An interrupted update or a rollback can leave these modules beside an engine without
+    load_json; importing them must not fail, and a deep file still fails as malformed JSON.
+    The sync module needs newer names of the engine anyway, so it is not one of them."""
 
     def test_modules_import_and_keep_their_bounds_beside_an_engine_without_the_new_names(self):
         with tempfile.TemporaryDirectory(prefix='beyin-older-engine-') as tmp:
@@ -632,37 +636,25 @@ class OlderEngineBesideTest(unittest.TestCase):
             for path in source.glob('beyin_v3*.py'):
                 (scripts / path.name).write_bytes(path.read_bytes())
             engine = (scripts / 'beyin_v3.py').read_text(encoding='utf-8')
-            for name in ('def load_json(', 'def _check_record_depth(', 'MAX_REVISION = ', 'MAX_RECORD_DEPTH = '):
-                self.assertEqual(engine.count('\n' + name), 1, name)
-                engine = engine.replace('\n' + name, '\n_older_' + name.removeprefix('def '))
-            engine = engine.replace('\n_older_load_json(', '\ndef _older_load_json(')
-            engine = engine.replace('\n_older__check_record_depth(', '\ndef _older__check_record_depth(')
+            self.assertEqual(engine.count('\ndef load_json('), 1)
+            engine = engine.replace('\ndef load_json(', '\ndef _older_load_json(')
             (scripts / 'beyin_v3.py').write_text(engine, encoding='utf-8')
             probe = (
                 'import json, sys\n'
                 'sys.path.insert(0, sys.argv[1])\n'
                 'import beyin_v3\n'
-                'assert not hasattr(beyin_v3, "load_json") and not hasattr(beyin_v3, "MAX_REVISION")\n'
-                'import beyin_v3_sync, beyin_v3_projections, beyin_v3_workspaces, beyin_v3_projects\n'
+                'assert not hasattr(beyin_v3, "load_json")\n'
+                'import beyin_v3_projections, beyin_v3_workspaces, beyin_v3_projects\n'
                 'deep = "[" * 400000\n'
                 'for module in (beyin_v3_projections, beyin_v3_workspaces):\n'
                 '    try:\n'
                 '        module.load_json(deep)\n'
                 '    except json.JSONDecodeError:\n'
-                '        pass\n'
-                'value = []\n'
-                'for _ in range(70):\n'
-                '    value = [value]\n'
-                'try:\n'
-                '    beyin_v3_sync._check_record_depth({"facts": value}, "frontmatter")\n'
-                'except ValueError as exc:\n'
-                '    print(exc)\n'
-                'print(beyin_v3_sync.MAX_REVISION)\n')
+                '        print(module.__name__)\n')
             proc = subprocess.run([sys.executable, '-c', probe, str(scripts)], capture_output=True, text=True,
                                   env=inherited_env(), timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn('frontmatter nested too deeply (at most 64 levels)', proc.stdout)
-        self.assertIn(str(2 ** 53 - 1), proc.stdout)
+        self.assertEqual(proc.stdout.split(), ['beyin_v3_projections', 'beyin_v3_workspaces'])
 
 
 if __name__ == '__main__':

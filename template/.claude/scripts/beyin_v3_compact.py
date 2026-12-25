@@ -35,7 +35,13 @@ from urllib.parse import unquote
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
                                  directory, headings, item_line_fence, parked_sections, read_limits, thread_section,
                                  without_parked)
+from beyin_v3_note_metadata import NoteReplacementRefused
 from beyin_v3_notes import NoteConflict, vault_locked
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
 HEADING = re.compile(r'(#{1,6})[ \t]')
@@ -46,6 +52,9 @@ CHECKPOINT_CARD_START = re.compile(
     r'## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · [^\r\n]+ · ([a-zA-Z0-9_-]{1,8}) '
     r'<!-- beyin-checkpoint:([0-9a-f]{64}):[0-9a-f]{64} -->')
 CHECKPOINT_CARD_END = re.compile(r'<!-- /beyin-checkpoint:([0-9a-f]{64}) -->')
+# Below the heading of a card its session replaced; only a person's edit kept it. Its open work and its
+# decisions are the old ones, so they are not carried.
+REPLACED_CARD = '<!-- beyin-checkpoint-replaced -->'
 # Month names for dates written out as `12 Ekim 2026` or `12 October 2026`; `12.10.2026` is
 # the same day. A day range such as `4→5 Ekim 2026` or `26-27.09.2026` dates the entry by its last day.
 MONTHS = {name: number for number, names in enumerate((
@@ -64,7 +73,7 @@ ITEM = re.compile(r'(?:[-*+]|\d{1,3}[.)])[ \t]')
 LEADING = re.compile(r'(?:(?:[-*+>]|\d{1,3}[.)])[ \t]+)?[*_`\[(]*' + _DATE, re.IGNORECASE)
 # The same section names the context extractor already treats as history.
 HISTORY = {'Last-Session.md': re.compile(r'(?i)## (?:Previous|Önceki)'),
-           'Threads.md': re.compile(r'(?i)## (?:Closed|Kapan|Kapalı)')}
+           'Threads.md': re.compile(r'(?i)## (?:Closed|Kapan(?!ma\w|aca)|Kapalı)')}
 # Headings up to this level are containers, never entries: Last-Session cards sit under
 # its title; in Threads every ### heading is a thread whose newest update stays.
 CONTAINER = {'Last-Session.md': 1, 'Threads.md': 3}
@@ -624,14 +633,14 @@ def _checkpoint_ranges(lines, start):
     """Pair exact, unfenced writer delimiters, without crossing the next checkpoint."""
     ranges = {}
     pending = fence = None
-    in_item = item_line_fence()
+    in_item = item_line_fence(lines)
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
                 fence = None
             continue
-        if in_item(bare):
+        if in_item(index):
             continue
         fence = _open_fence(bare)
         if fence or 'beyin-checkpoint:' not in bare:
@@ -655,14 +664,14 @@ def _topic_fields(lines, start):
     The opening shows that field as the topic's current card, so it is not part of the dated update
     above it. Several fields of one kind belong to their updates; then none is singled out.
     """
-    found, topic, fence, boundary, in_item = {}, None, None, True, item_line_fence()
+    found, topic, fence, boundary, in_item = {}, None, None, True, item_line_fence(lines)
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
                 fence = None
             continue
-        inside = in_item(bare)
+        inside = in_item(index)
         fence = None if inside else _open_fence(bare)
         if inside or fence:
             boundary = False
@@ -686,7 +695,7 @@ def blocks(lines, name):
     fence = None
     in_history = in_parked = False
     boundary = True
-    in_item = item_line_fence()
+    in_item = item_line_fence(lines)
 
     def begin(kind, index, key=None, level=None):
         if found:
@@ -708,7 +717,7 @@ def blocks(lines, name):
             if _close_fence(bare, fence):
                 fence = None
             continue
-        inside = in_item(bare)
+        inside = in_item(index)
         fence = None if inside else _open_fence(bare)
         if inside or fence:
             boundary = False
@@ -758,6 +767,8 @@ def blocks(lines, name):
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
             begin('entry', index, key)
         boundary = not bare.strip()
+    if fence and name == 'Threads.md' and found[-1]['kind'] == 'entry':
+        found[-1]['field'] = True  # a block that never closes can hide current topics: the entry stays
     found[-1]['end'] = len(lines)
     return [block for block in found if block['end'] > block['start']]
 
@@ -765,8 +776,9 @@ def blocks(lines, name):
 def _card_session_protected(block, lines, active_keys, owner_keys):
     if owner_keys and block.get('checkpoint_owner') in owner_keys:
         return True
-    if not active_keys:
-        return False
+    below = block['start'] + 1
+    if not active_keys or below < block['end'] and lines[below].strip() == REPLACED_CARD:
+        return False  # a session in progress uses its live card, not the ones that card replaced
     key = block.get('checkpoint_session')
     if key is None:
         first_line = lines[block['start']].rstrip('\r\n')
@@ -794,8 +806,10 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
     return len(entries) if all(_card_session_protected(block, lines, active_keys, owner_keys) for block in entries) else 0
 
 
-def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None):
-    """Decide what moves. Returns None when nothing can move (the file needs a rewrite)."""
+def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None, now=None):
+    """Decide what moves. Returns None when nothing can move (the file needs a rewrite).
+
+    `now` is the run's moment: an update of a thread dated after that local day never moves."""
     # A leading BOM belongs to the live file, never to the first card. Let the
     # checkpoint owner and any headings in its body be parsed just as in a plain file.
     prefix = '\ufeff' if text.startswith('\ufeff') else ''
@@ -815,6 +829,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
     order, protected = {}, set()
     active_keys = {k.lower() for k in active_sessions} if active_sessions else set()
     owner_keys = {k.lower() for k in protected_owners} if protected_owners else set()
+    today = (now if now.tzinfo is None else now.astimezone()).date().isoformat() if now else None
     for positions in groups.values():
         keys = [parsed[p]['key'] for p in positions]
         rising = any(a < b for a, b in zip(keys, keys[1:]))
@@ -830,6 +845,9 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         # A topic's field stays anyway, so it takes the place of the newest update only when it is of a later day.
         protected.add(max(positions, key=lambda p: (parsed[p]['key'][0], not parsed[p].get('field'), order[p])))
         protected.update(p for p in positions if parsed[p].get('field'))
+        if today and name == 'Threads.md':
+            # A deadline or a planned step is not old history: the nearest one would leave first.
+            protected.update(p for p in positions if parsed[p]['key'][0] > today)
     histories = [p for p, block in enumerate(parsed) if block['kind'] == 'history']
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
                      if POINTER_LINE.match(lines[i])}
@@ -899,20 +917,23 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
 
     A dated card keeps its heading through deeper subsections; otherwise use the nearest
     level-2+ heading. With checkpoint_cards, a checkpoint card also keeps
-    its heading through a level-2 heading in its body, as blocks() moves it whole.
+    its heading through a level-2 heading in its body, as blocks() moves it whole,
+    and a REPLACED_CARD yields nothing.
     """
-    heading, fence, card_level, in_item = None, None, None, item_line_fence()
-    body = set()
+    heading, fence, card_level, in_item = None, None, None, item_line_fence(lines)
+    body, replaced = set(), set()
     if checkpoint_cards:
         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
             body.update(range(first + 1, last + 1))
+            if lines[first + 1].strip() == REPLACED_CARD:
+                replaced.update(range(first, last + 1))
     for index, line in enumerate(lines):
         bare = line.rstrip('\r\n')
         if fence:  # same fence rule as blocks()
             if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', bare):
                 fence = None
             continue
-        if in_item(bare):
+        if in_item(index):
             continue
         opened = FENCE.match(bare)
         if opened and not (opened[1][0] == '`' and '`' in bare[opened.end():]):
@@ -926,7 +947,7 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
             if not card_level or depth <= card_level:
                 heading = line.strip()
                 card_level = depth if stamp(heading, heading=True) else None
-        elif index in moved:
+        elif index in moved and index not in replaced:
             yield index, heading, bare
 
 
@@ -981,7 +1002,7 @@ def _following_open_list(lines, start, moved):
     the next sibling is still read, so no item is carried cut short and none after it is silently left
     behind. An open box under a checked parent joins that parent's text: a finished parent alone would
     not be carried. A boxed item with its own label (`- [ ] **Açık:** ...`) carries itself: it is stepped over."""
-    items, indent, nested, labelled, fence, in_item = [], None, False, False, None, item_line_fence()
+    items, indent, nested, labelled, fence, in_item = [], None, False, False, None, item_line_fence(lines)
     for index in range(start, len(lines)):
         if index not in moved:
             break
@@ -993,7 +1014,7 @@ def _following_open_list(lines, start, moved):
             continue
         if not body.strip():
             continue
-        if in_item(line):
+        if in_item(index):
             nested = True
             continue
         column = _column(line)
@@ -1346,11 +1367,15 @@ def _undo(path, previous, written):
 
     #193: a concurrent writer that already replaced the file is never reverted.
     """
+    def ours():
+        if path.read_bytes() != written.encode('utf-8'):
+            raise ValueError('changed')
+
     if path.exists() and path.read_bytes() == written.encode('utf-8'):
         if previous is None:
             try:
-                path.unlink(missing_ok=True)
-            except OSError:
+                remove_file(path, recheck=ours)
+            except (OSError, ValueError):
                 pass
         else:
             _write(path, previous.decode('utf-8'))
@@ -1599,7 +1624,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # Leave headroom only after crossing the configured limit.
         # Whole cards and protected sessions take precedence over the soft target.
         goal = limit * 7 // 10 if name == 'Last-Session.md' else limit
-        result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners)
+        result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners, now)
         report.update(archive=archive_relative)
         if result is None:
             deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners)
@@ -1691,7 +1716,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             # turn a retry into a new archive operation; changed payloads still differ.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
-            replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners)
+            replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners, now)
                          if committed is not None and _relink_variant(committed[0], result['archive'], relative)
                          else None)
             if replanned is not None and replanned['archive'] == result['archive']:
@@ -1821,7 +1846,19 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # bytes this move was planned from; otherwise keep that save and undo this run's
         # archive and ledger appends. A carried open item stays: it is still on its live
         # card, and a retry does not carry it twice.
-        if _current_bytes(path) != raw:
+        changed = _current_bytes(path) != raw
+        if not changed:
+            try:
+                _write(path, result['live'])
+            except NoteReplacementRefused:
+                changed = _current_bytes(path) != raw  # saved while the write waited
+                if not changed:
+                    raise
+            except PermissionError as exc:
+                # The archive copy stays: the next run finds it and does not append the text again.
+                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
+                continue
+        if changed:
             for ledger, before, after in ledger_written:
                 _undo(ledger, before, after)
             if added:
@@ -1829,12 +1866,6 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             for key in ('backup', 'decisions_added'):
                 report.pop(key, None)
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
-            continue
-        try:
-            _write(path, result['live'])
-        except PermissionError as exc:
-            # The archive copy stays: the next run finds it and does not append the text again.
-            files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
             continue
         files[name] = dict(report, status='compacted')
     statuses = {entry['status'] for entry in files.values()}

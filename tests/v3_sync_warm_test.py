@@ -43,7 +43,7 @@ class LegacySyncEngine(subject.SyncEngine):
 
     def _scan(self):
         records, warnings, conflicts = {}, [], []
-        duplicate, owners = set(), {}
+        copies = {}
         for directory, dirs, files in os.walk(self.root, followlinks=False):
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in EXCLUDED_DIRS and not (Path(directory) / d).is_symlink())
             for name in sorted(files):
@@ -68,20 +68,19 @@ class LegacySyncEngine(subject.SyncEngine):
                     record = self.store._validate(record)
                     if record['source_sha256'] != _hash(raw):
                         raise ValueError('source changed while scanning')
-                    if record['id'] in records:
-                        duplicate.add(record['id'])
+                    copies.setdefault(record['id'], []).append(relative)
                     records[record['id']] = record
-                    owners[relative] = record['id']
                 except (ValueError, OSError, UnicodeError) as exc:
                     warnings.append({'source': relative, 'reason': str(exc)})
                     if subject._PRIVACY_REFUSAL.match(str(exc)):
                         # The report's shape, not the scan: the engine types a refused privacy value.
                         warnings[-1]['kind'] = 'privacy_refused'
-        for id in sorted(duplicate):
-            records.pop(id, None)
-            conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
-        warnings.extend({'source': source, 'reason': 'duplicate source id'}
-                        for source, id in sorted(owners.items()) if id in duplicate)
+        for id, sources in sorted(copies.items()):
+            if len(sources) > 1:
+                # The report's shape, not the scan: a copied note is a warning for each copy, no conflict.
+                records.pop(id, None)
+                warnings += [{'source': source, 'kind': 'duplicate_id', 'id': id, 'sources': sources,
+                              'reason': subject.DUPLICATE_ID_REASON} for source in sources]
         return records, warnings, conflicts
 
     def sync(self):

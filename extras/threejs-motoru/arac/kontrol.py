@@ -17,7 +17,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import sys
 
@@ -182,9 +181,32 @@ def node_modules_klasorleri(proje):
 def paket_surumu(tanim):
     try:
         veri = json.loads(tanim.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return str(veri.get("version", "?")) if isinstance(veri, dict) else "?"
+
+
+def paket_sorunu(tanim):
+    """Var olup okunamayan package.json'ın nesi bozuk; dosya hiç yoksa boş metin."""
+    if not os.path.lexists(tanim):
+        return ""
+    if not os.path.exists(tanim):
+        return "olmayan bir dosyaya bağlantı"
+    if os.path.isdir(tanim):
+        return "bir dosya değil, klasör"
+    try:
+        json.loads(tanim.read_text(encoding="utf-8-sig"))
+    except PermissionError:
+        return "için okuma izni yok"
+    except UnicodeError:
+        return "UTF-8 değil"
+    except json.JSONDecodeError as hata:
+        return f"geçerli JSON değil (satır {hata.lineno})" if hata.doc.strip() else "boş"
+    except RecursionError:
+        return "geçerli JSON değil (çok derin iç içe)"
+    except OSError as hata:
+        return f"okunamadı ({type(hata).__name__})"
+    return ""
 
 
 def paket_bul(proje, ad):
@@ -205,11 +227,16 @@ def disaridaki_kopya(proje, ad):
 def paket_bak(rapor, proje, ad):
     yer, surum = paket_bul(proje, ad)
     if not yer:
-        ayrinti = f"{proje} altında node_modules/{ad} yok"
+        ayrinti, ipucu = f"{proje} altında node_modules/{ad} yok", PAKET_IPUCU
+        tanim = proje / "node_modules" / ad / "package.json"
+        sorun = paket_sorunu(tanim)
+        if sorun:
+            ayrinti = f"{tanim} {sorun}"
+            ipucu = f"node_modules/{ad} klasörünü taşıyıp paketi yeniden kur. {PAKET_IPUCU}"
         disarida = disaridaki_kopya(proje, ad)
         if disarida:
             ayrinti += f"; proje dışında bulunan kopya kullanılmaz: {disarida}"
-        rapor.append({"ad": ad, "durum": "yok", "zorunlu": True, "ayrinti": ayrinti, "ipucu": PAKET_IPUCU})
+        rapor.append({"ad": ad, "durum": "yok", "zorunlu": True, "ayrinti": ayrinti, "ipucu": ipucu})
         return
     durum, ipucu = "tamam", ""
     if ad == "three" and not surum.startswith(THREE_HEDEF):

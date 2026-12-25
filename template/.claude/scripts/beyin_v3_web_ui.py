@@ -365,6 +365,10 @@ APP_JS = r"""
       });
       alan.append(kart);
     });
+    if (veri.gizlenen) {
+      alan.append(el('p', { class: 'bos', text: veri.gizlenen + ' Markdown dosyası gösterilmiyor: özel ya da güvenilmeyen işaretli, ' +
+        'adı kasa sınıfı (fatura, şifre, müşteri gibi) bir klasörde, dışlanmış, okunamayan ya da 64 KiB üzerinde.' }));
+    }
   }
   $('envanter-baglantilar').addEventListener('click', async function () {
     try {
