@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import time
+import unicodedata
 
 from beyin_v3_hygiene import (
     fold,
@@ -907,7 +908,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 has_active_section = False
                 active_lines = []
                 for line in lines:
-                    sline = line.strip()
+                    sline = unicodedata.normalize('NFC', line.strip())
                     if re.match(r'(?i)^##\s+(?:active|aktif|acik|açık)', sline):
                         in_active = True
                         has_active_section = True
@@ -920,7 +921,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
 
                 if not has_active_section:
                     for line in lines:
-                        sline = line.strip()
+                        sline = unicodedata.normalize('NFC', line.strip())
                         if re.match(r'(?i)^##\s+(?:closed|kapan|kapal|onceki|önceki|arsiv|arşiv)', sline):
                             break
                         active_lines.append(line)
