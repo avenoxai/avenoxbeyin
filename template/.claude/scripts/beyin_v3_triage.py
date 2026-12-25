@@ -994,19 +994,34 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
     if unreadable:
         info.update(status='partial', unreadable_sources=sorted(unreadable))
 
-    # Presence check for active sessions across devices
+    # Presence check for active sessions across devices (aligned with beyin_v3_parallel)
     presence_dir = vault / '.presence'
     if presence_dir.is_dir() and not presence_dir.is_symlink():
+        import math
+        from beyin_v3_parallel import ACTIVE_SECONDS, _load_presence, _state_key
         active = 0
         now_ts = time.time() if now is None else now
+        current_state_key = _state_key(state) if state is not None else None
         try:
             for p_file in presence_dir.glob('*.json'):
                 if not _is_safe_file(p_file):
                     continue
+                pdata = _load_presence(p_file)
+                if pdata is not None:
+                    if p_file.name != pdata['session'] + '.json':
+                        continue
+                    if current_state_key is not None and pdata.get('state') == current_state_key:
+                        continue
+                    if -60 <= now_ts - pdata['last_at'] <= ACTIVE_SECONDS:
+                        active += 1
+                    continue
+                # Legacy synthetic presence files carrying an explicit numeric heartbeat only.
                 try:
-                    data = json.loads(p_file.read_text(encoding='utf-8'))
-                    heartbeat = data.get('heartbeat') or p_file.stat().st_mtime
-                    if now_ts - heartbeat < 2700:  # < 45 minutes
+                    raw = p_file.read_text(encoding='utf-8')
+                    data = json.loads(raw) if len(raw) <= 8192 else None
+                    heartbeat = data.get('heartbeat') if isinstance(data, dict) else None
+                    if (type(heartbeat) in (int, float) and math.isfinite(heartbeat)
+                            and -60 <= now_ts - heartbeat <= ACTIVE_SECONDS):
                         active += 1
                 except Exception:
                     pass
