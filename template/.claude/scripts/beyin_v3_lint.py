@@ -1003,6 +1003,21 @@ def _replace_if_unchanged(path, data, expected):
             os.unlink(temporary)
 
 
+def _moc_region(text, body):
+    """(start, end) of the only marker pair in a MOC, or None. A marker shown as an example, in code
+    or in the front matter, is the user's text and marks nothing."""
+    starts, ends = [], []
+    offsets = [len(text) - len(body)]
+    for line in body.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    for number, line in _lines_outside_code(body):
+        for marker, found in ((MOC_START_MARKER, starts), (MOC_END_MARKER, ends)):
+            found += [offsets[number - 1] + match.start() for match in re.finditer(re.escape(marker), line)]
+    if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
+        return None
+    return starts[0], ends[0] + len(MOC_END_MARKER)
+
+
 def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
     from types import SimpleNamespace
     from beyin_v3_notes import locked
@@ -1045,17 +1060,15 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             existing_text = original[len(bom):].decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError(f"{moc_rel} is not UTF-8 text; it was left unchanged") from None
-        start = existing_text.find(MOC_START_MARKER)
-        end = existing_text.find(MOC_END_MARKER)
-        if (existing_text.count(MOC_START_MARKER) != 1 or existing_text.count(MOC_END_MARKER) != 1
-                or end < start):
+        try:
+            moc_metadata, moc_body = parse(existing_text)
+        except ValueError:
+            raise ValueError(f"{moc_rel} frontmatter could not be read; it was left unchanged") from None
+        region = _moc_region(existing_text, moc_body)
+        if region is None:
             raise ValueError(f"{moc_rel} has no single {MOC_START_MARKER} ... {MOC_END_MARKER} pair; "
                              "only that generated block is ever rewritten. Add the pair where the index "
                              "should go, or choose another --file")
-        try:
-            moc_metadata, _ = parse(existing_text)
-        except ValueError:
-            raise ValueError(f"{moc_rel} frontmatter could not be read; it was left unchanged") from None
     moc_scope, moc_rank = _moc_reader(moc_metadata, moc_rel, scopes)
     # A title kept local never enters a MOC remote models may read. The advisor's own gate decides (front
     # matter, .beyin-remote.json, daily/). An unusable policy raises here, before anything is written.
@@ -1135,8 +1148,8 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
 
     if snapshot is not None:
         newline = "\r\n" if "\r\n" in existing_text else "\n"
-        new_text = (existing_text[:start] + generated_block.replace("\n", newline)
-                    + existing_text[end + len(MOC_END_MARKER):])
+        new_text = (existing_text[:region[0]] + generated_block.replace("\n", newline)
+                    + existing_text[region[1]:])
         if new_text == existing_text:
             action_status = "unchanged"
         else:

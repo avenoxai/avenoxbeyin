@@ -111,6 +111,31 @@ class KnowledgeLintTest(unittest.TestCase):
                     linter.generate_moc(self.vault)
                 self.assertEqual(target.read_bytes(), before)
 
+    def test_moc_markers_shown_as_an_example_are_not_the_block(self):
+        (self.vault / 'knowledge').mkdir()
+        (self.vault / 'knowledge/a.md').write_text('# A `kod', encoding='utf-8')
+        target = self.vault / 'knowledge/MOC.md'
+        start, end = linter.MOC_START_MARKER, linter.MOC_END_MARKER
+        inline = f'Dizin `{start}` ile `{end}` arasına yazılır.\n'
+        fence = f'```markdown\n{start}\nburası üretilir\n{end}\n```\n'
+        header = f'---\nnot: "{start} ile {end} arası"\n---\n'
+        for text in (inline, fence, header + '# Harita\n'):
+            with self.subTest(text=text, block=False):
+                target.write_bytes(text.encode('utf-8'))
+                with self.assertRaisesRegex(ValueError, 'pair'):
+                    linter.generate_moc(self.vault)
+                self.assertEqual(target.read_bytes(), text.encode('utf-8'))
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    before = (text + '\n').replace('\n', newline).encode('utf-8')
+                    after = (newline + inline + fence).replace('\r\n', '\n').replace('\n', newline).encode('utf-8')
+                    target.write_bytes(before + (start + newline + 'eski' + newline + end).encode('utf-8') + after)
+                    linter.generate_moc(self.vault)
+                    data = target.read_bytes()
+                    self.assertTrue(data.startswith(before) and data.endswith(after), data)
+                    self.assertIn(b'knowledge/a.md', data)
+                    self.assertEqual(linter.generate_moc(self.vault)['status'], 'unchanged')
+
     def test_moc_without_changes_does_not_touch_the_file(self):
         target = self._owned_moc()
         self.assertEqual(linter.generate_moc(self.vault)['status'], 'updated')
