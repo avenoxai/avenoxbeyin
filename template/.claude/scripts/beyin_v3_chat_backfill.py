@@ -151,7 +151,11 @@ def _folders(vault, projects_dir):
     """This vault's folders (cwd checked per transcript) or one explicitly chosen folder."""
     if projects_dir is not None:
         folder = Path(projects_dir).expanduser()
-        if folder.is_symlink() or not folder.is_dir():
+        try:
+            info = folder.lstat()
+        except OSError as exc:
+            raise ValueError('--projects-dir must be an existing Claude Code project folder, not a link') from exc
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0) or not stat.S_ISDIR(info.st_mode):
             raise ValueError('--projects-dir must be an existing Claude Code project folder, not a link')
         return [folder], True
     return project_dirs(vault, claude_projects_root()), False
