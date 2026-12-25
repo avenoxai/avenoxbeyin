@@ -274,6 +274,11 @@ yapılamaz.
 
 Mesajın gönderen dizinini vermeyen bir yerel istemci ek bağlam almaz. Desktop'ta çalışma alanı olarak kasanın seçilmesi veya oturumun kasada oluşturulmuş olması bu dizinin kanıtı sayılmaz.
 
+Hermes 1.0'daki `ctx.turn_client()` de bu kanıtı vermez. Hermes 1.0.0 ve 1.1.1 üzerinde denendi (#1178):
+yerel Desktop ile aynı sohbeti uzak bağlantıyla sürdüren Desktop eklentiye aynı değeri
+(`desktop`) gösterir. CLI ve TUI ise hiç değer göndermez. Kasada açılan oturumda Hermes kasanın
+`AGENTS.md` dosyasını kendisi okur; ajan hafızaya o yönergeyle ulaşabilir.
+
 Uyarlama kurulmadan önceki davranış Hermes `22063fc` üzerinde incelendi. Bu sürümde klasik CLI ve `chat -q` turlarını da gateway yürütür.
 `PluginContext.session_cwd()` hem açıkça seçilen dizini hem varsayılan dizini aynı biçimde
 bildirebilir. SSH ve konteyner yolları başka bir dosya sistemine ait olabilir.
