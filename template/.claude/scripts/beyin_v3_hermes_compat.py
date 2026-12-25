@@ -159,6 +159,9 @@ def operate(action, checkout):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("apply", "check", "remove"))
     parser.add_argument("--checkout", type=Path, required=True, help="Hermes Git checkout root")
