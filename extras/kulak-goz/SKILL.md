@@ -122,8 +122,8 @@ bu tür soru koyma.
   ölçüldü, 10 dakika bu ikisinin arasında seçilmiş bir varsayılandır.
 - Videoda kaynağın mutlak zamanını köşede görmek istersen `izle --saat`.
 - Ev tarzı varsa iki üç cümleyle bir dosyaya yaz ve `--tarz <dosya>` ver.
-- Çalışma kopyaları varsayılan olarak `~/kulak-goz-is/` altında durur. Vault içine koyma; `--is` ile
-  vault dışında bir klasör seç. İş bitince kullanıcıya bu klasörü silebileceğini söyle.
+- Çalışma kopyaları ve `kare` ile çıkarılan kareler varsayılan olarak `~/kulak-goz-is/` altında durur. Vault
+  içine koyma; `--is` ile vault dışında bir klasör seç. İş bitince kullanıcıya bu klasörü silebileceğini söyle.
 
 ## Gizlilik
 

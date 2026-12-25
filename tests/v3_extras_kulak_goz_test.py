@@ -16,6 +16,8 @@ import unittest
 from unittest.mock import patch
 import wave
 
+from v3_package_helpers import inherited_env
+
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "extras/kulak-goz"
 ISTEKLER = ("dinle-tekrar", "dinle-icerik", "izle-taslak", "izle-soguk", "referans-ses", "referans-goruntu")
@@ -736,6 +738,39 @@ class FfmpegTest(unittest.TestCase):
                 code = kg.main(["kare", str(tmp / "v.mp4"), "2", "--is", str(tmp / "kareler")])
         self.assertEqual(code, 1)
         self.assertIn("HATA: Eski kare silinemedi", err.getvalue())
+
+    def test_frames_go_to_the_work_folder_not_the_current_one(self):
+        # The skill runs the command from the vault root; full frames of an unpublished video must not land there.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            vault, home, video = tmp / "kasa", tmp / "ev", tmp / "taslak video.mp4"
+            vault.mkdir()
+            home.mkdir()
+            code, out = kg.calistir([kg.arac("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                                     "testsrc=s=160x120:r=5:d=4", "-c:v", "mpeg4", str(video)])
+            self.assertEqual(code, 0, out)
+
+            def run(*extra):
+                done = subprocess.run([sys.executable, str(PACK / "kulak_goz.py"), "kare", str(video), "0:02", "--json", *extra],
+                                      cwd=vault, capture_output=True, text=True, encoding="utf-8", timeout=120,
+                                      stdin=subprocess.DEVNULL,
+                                      env=inherited_env(HOME=str(home), USERPROFILE=str(home),
+                                                        PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return Path(json.loads(done.stdout)[0]["dosya"]).resolve()
+
+            frame = run()
+            self.assertEqual(list(vault.iterdir()), [])
+            self.assertTrue(frame.is_file())
+            self.assertEqual((frame.parent.name, frame.parents[2]), ("kareler", home / "kulak-goz-is"))
+            self.assertEqual(run("--is", str(tmp / "secilen")).parent, tmp / "secilen")
+            self.assertEqual(run("--is=~/secilen").parent, home / "secilen")  # the shell leaves this ~ as it is
+            self.assertEqual(list(vault.iterdir()), [])
+
+    def test_work_folder_name_for_a_file_name_that_is_not_utf8(self):
+        # Linux hands such a name over with surrogates; "kare" worked with it before it used the work folder.
+        folder = kg.varsayilan_is_klasoru("/kayit/ta\udce7lak.mp4")
+        self.assertRegex(folder.name, r"^ta-lak-[0-9a-f]{8}$")
 
     def test_ask_rejects_unsupported_or_large_files(self):
         with tempfile.TemporaryDirectory() as tmp:

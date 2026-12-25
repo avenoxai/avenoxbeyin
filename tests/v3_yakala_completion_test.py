@@ -123,6 +123,14 @@ class WindowsPolicyTest(unittest.TestCase):
         same = ('http://example.org/x', 'https://www.example.org/x/', 'https://example.org/x#section')
         self.assertEqual(len(set(map(y.canonical, same))), 1)
 
+    def test_webmail_and_telegram_name_the_open_item_in_the_fragment(self):
+        for page, first, second in (('https://mail.google.com/mail/u/0/', '#inbox/FMfcgzQXKWdJbXqLA', '#inbox/FMfcgzQXKWdJbXqLB'),
+                                    ('https://web.telegram.org/a/', '#-1001', '#-1002'),
+                                    ('https://web.telegram.org/k/', '#@bir', '#@iki')):
+            with self.subTest(page=page):
+                self.assertEqual(len({y.canonical(page + part) for part in ('', first, second)}), 3)
+                self.assertEqual(y.canonical(page + first), y.canonical(page.replace('https:', 'http:') + first))
+
     def test_ipv6_hosts_with_ports_stay_distinct(self):
         self.assertNotEqual(y.canonical('https://[2001:4860:4860::8888]:8443/x'),
                             y.canonical('https://[2001:4860:4860::8888:8443]/x'))

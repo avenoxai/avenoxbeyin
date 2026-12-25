@@ -31,7 +31,7 @@ Bu skill yerel Beyin kasası ile tarayıcı tabanlı web AI uygulamaları (Gemin
 
 ## Akış 2: Web AI -> Yerel Beyin ("web'den çek" / "gemini'den çek")
 1. Bulut `Gelen/` klasöründeki yeni dosyaları geçici klasöre indir (Google Docs ise Markdown olarak dışa aktar) ve yerel `📥 000-Inbox/Yakala/` altındaki `[BEYIN-NOTU]` kartlarını kontrol et.
-2. `python3 -I -B <skill-klasörü>/web_kopru.py ayristir --dir <geçici-gelen> --vault <kasa> --json` ile standart `[BEYIN-NOTU]` bloklarını ayrıştır.
+2. `python3 -I -B <skill-klasörü>/web_kopru.py ayristir --dir <geçici-gelen> --vault <kasa> --json` ile standart `[BEYIN-NOTU]` bloklarını ayrıştır. `skipped_files` boş değilse atlanan dosyaları nedeniyle kullanıcıya bildir: `unreadable_block:<sayı>` okunamayan blok demektir, o dosyayı `Islendi/` klasörüne taşıma.
 3. Çıkan notları (ve hedef kasa yollarını) kullanıcıya gösterip onay al; doğrulanmamış veya ham dış içerikleri `note-create` ile yazarken `trust: untrusted` etiketini koru.
 4. Kullanıcının doğrulayıp onayladığı notları `beyin.py note-create` / `note-edit` ile kasaya işle, `knowledge/index.md` gerekiyorsa güncelle, işlenen bulut dosyalarını silmeden `Islendi/` klasörüne taşı.
 5. `beyin.py receipt` ile makbuz bırak ve kullanıcı isterse Akış 1'i çalıştırıp `BEYIN-OZET.md` dosyasını tazele.

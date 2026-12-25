@@ -367,6 +367,54 @@ class WebPrivacyTest(WebFixture):
             self.assertGreaterEqual(links['kirik'], 1)
 
 
+    def test_inventory_lists_skills_whose_header_only_the_client_can_read(self):
+        from beyin_v3_web_inventory import inventory, preview
+        listed = {'katlanan': 'description: >\n  Birinci satır.\n\n  İkinci: satır.',
+                  'harfi-harfine': 'description: |-\n  Birinci satır.\n  # başlık',
+                  'devam-satiri': 'description: Uzun açıklama\n  devam ediyor\nvisibility: internal',
+                  'ipucu': 'description: x\nargument-hint: [pr] [öncelik]',
+                  'kancali': 'description: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: ./x.sh'}
+        withheld = {'gizli-blok': 'description: >\n  Metin.\nvisibility: private',
+                    'ozel-bayrak': 'description: |\n  Metin.\nPrivate: true',
+                    'guvensiz': 'trust: untrusted\ndescription: Metin\n  devam',
+                    'ic-gizli': 'description:\n  visibility: private',
+                    'ic-guvensiz': 'description: >\n  Metin.\n  untrusted: true',
+                    'girintili-cizgi': 'description: |\n  Metin\n  ---\nvisibility: private',
+                    'bilinmeyen': 'description: >\n  Metin.\nnot: >\n  gizli', 'kapanmamis': None, 'fatura-takip': 'description: x'}
+        for name, header in {**listed, **withheld}.items():
+            closing = '' if header is None else '\n---'
+            self.write(f'.claude/skills/{name}/SKILL.md', f'---\nname: {name}\n{header or "description: >"}{closing}\n# Gövde {name}\n')
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        vault = self.vault.resolve()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            result = inventory(vault, self.state)
+            texts = {name: preview(vault, self.state, str(vault / '.claude/skills' / name / 'SKILL.md'))
+                     for name in (*listed, *withheld)}
+        names = {row['ad'] for row in result['kategoriler']['Skill’ler'] if row['grup'] == 'Kasa'}
+        self.assertEqual(names, set(listed))
+        self.assertEqual(result['gizlenen'], len(withheld))  # a number, never a name
+        self.assertNotIn('gizli-blok', json.dumps(result))
+        self.assertEqual(texts, {**{name: f'# Gövde {name}\n' for name in listed}, **dict.fromkeys(withheld)})
+
+    def test_inventory_withholds_a_kasa_class_folder_not_a_file_name_and_counts_a_file_once(self):
+        from beyin_v3_web_inventory import inventory
+        listed = {'Alt ajanlar': 'agents/fatura-takip.md', 'Komutlar': 'commands/sifre-yenile.md', 'Kurallar': 'rules/musteri.md'}
+        for path in listed.values():
+            self.write('.claude/' + path, '# Gövde\n')
+        self.write('.claude/skills/fatura-takip/SKILL.md', '# Gövde\n')
+        self.write('🔮 850-Companion/Kurallar.md', '---\nvisibility: private\n---\nGizli\n')  # memory layer and rule
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            result = inventory(self.vault.resolve(), self.state)
+        names = {category: [row['ad'] for row in result['kategoriler'][category]] for category in (*listed, 'Skill’ler')}
+        self.assertEqual(names, {**{category: [Path(path).name] for category, path in listed.items()}, 'Skill’ler': []})
+        self.assertEqual(result['gizlenen'], 2)
+        # The page and the guide say the same: the folder's name counts.
+        self.assertIn('adı kasa sınıfı (fatura, şifre, müşteri gibi) bir klasörde', ui.APP_JS)
+        self.assertIn('`.claude/agents/fatura-takip.md` listelenir', (ROOT / 'docs/v3/WEB.md').read_text(encoding='utf-8'))
+
     def test_private_untrusted_and_kasa_class_content_is_never_served(self):
         cookie, csrf = self.login()
         self.assertIn('notes/gizli.md', self.ids)  # the private rows really are in the index
@@ -629,6 +677,28 @@ class WebWriteTest(WebFixture):
                                       {'id': 'el-turkce', 'revizyon': 1, 'durum': 'active'})
         self.assertEqual(response.status, 200, body)
         self.assertEqual(json.loads(body)['gorev']['durum'], 'active')
+
+    def test_a_task_file_without_id_or_revision_says_why_its_status_cannot_change_here(self):
+        for name, fields in (('hicbiri', ''), ('yalniz-id', 'id: el-id\n'), ('yalniz-revision', 'revision: 1\n')):
+            self.write(f'tasks/{name}.md', f'---\n{fields}kind: task\ntitle: {name}\nstatus: active\n---\nKira.\n')
+        self.core.run('sync')
+        cookie, csrf = self.login()
+        headers = self.write_headers(cookie, csrf)
+        tasks = {g['kaynak']: g for g in self.get_json('/api/gorevler', cookie)[1]['gorevler']}
+        for name in ('hicbiri', 'yalniz-id', 'yalniz-revision'):
+            with self.subTest(name=name):
+                source = f'tasks/{name}.md'
+                before = (self.vault / source).read_bytes()
+                response, body = self.request('POST', '/api/gorev/durum', headers, {
+                    'id': tasks[source]['id'], 'revizyon': tasks[source]['revizyon'], 'durum': 'done'})
+                message = json.loads(body)['mesaj']
+                self.assertEqual(response.status, 409, body)
+                self.assertIn(source + ' dosyasında id ya da revision alanı yok', message)
+                self.assertIn('status satırını', message)
+                self.assertEqual((self.vault / source).read_bytes(), before)
+        # A real conflict keeps the core's own message.
+        response, body = self.request('POST', '/api/gorev/durum', headers, {'id': 'acik-gorev', 'revizyon': 7, 'durum': 'done'})
+        self.assertEqual((response.status, json.loads(body)['mesaj']), (409, 'revision conflict'))
 
     def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
         # Started from a Claude Code Bash tool, the server inherits that session's id (#212).
@@ -1420,6 +1490,15 @@ class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_board_and_cockpit_show_every_task_the_server_sends(self):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=NODE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_the_page_says_what_it_withholds_and_why(self):
+        script = Path(__file__).with_name('v3_web_withheld_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=NODE_TIMEOUT,

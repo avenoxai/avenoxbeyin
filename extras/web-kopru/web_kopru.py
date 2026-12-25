@@ -42,6 +42,15 @@ NOTE_FIELDS = (
     "ilgili_not",
 )
 
+# Web AI alan adını kalın (`**tarih:**`, `**tarih**:`) ya da Türkçe yazımıyla (`özet:`, `sonraki adım:`) da verebilir.
+FIELD_NAMES = "|".join(NOTE_FIELDS).translate(
+    str.maketrans({"i": "[iı]", "o": "[oö]", "s": "[sş]", "u": "[uü]", "_": "[_ ]"})
+)
+FIELD_LABEL = rf"(?P<kalin>\*\*)?(?P<alan>{FIELD_NAMES})\s*(?(kalin)(?::\s*\*\*|\*\*\s*:)|:)"
+
+# Fields whose Turkish spelling differs: their plain form shows that a block is written as in the template.
+TEMPLATE_SPELLED = {"tur", "baslik", "ozet", "sonraki_adim", "ilgili_not"}
+
 MAX_NOTE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
@@ -809,16 +818,30 @@ def _unescape_docs_block(text: str) -> str:
     return re.sub(r"\\([\[\]_\#\+\-\(\)\*\.\!])", r"\1", text)
 
 
+def _field_key(label: re.Match[str]) -> tuple[str, bool]:
+    """The template's name for a matched label, and whether the label is written as in the template."""
+    written = label["alan"].replace("İ", "i").lower().replace("ı", "i")
+    key = written.translate(str.maketrans("öşü ", "osu_"))
+    return key, key == written and not label["kalin"]
+
+
+def _own_labels(found: list[re.Match[str]], given: set[str]) -> list[re.Match[str]]:
+    """The labels in the block's own spelling: with a template-spelled field in it, only that spelling counts."""
+    given = given | {key for key, exact in map(_field_key, found) if exact}
+    return [m for m in found if _field_key(m)[1] or not (given & TEMPLATE_SPELLED or _field_key(m)[0] in given)]
+
+
 def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
-    marker_re = re.compile(r"^([-*][ \t]+)?(?:" + "|".join(NOTE_FIELDS) + r")[ \t]*:", re.IGNORECASE | re.MULTILINE)
+    marker_re = re.compile(r"([-*][ \t]+)?" + FIELD_LABEL, re.IGNORECASE)
     # A Markdown export may write bullets as `*`. They mark fields only in a block that opens with one and has
     # more of them than `-` fields; elsewhere `* Proje: ...` is a list item.
-    markers = [marker[:1] for marker in marker_re.findall(block)]
+    labels = [m for m in map(marker_re.match, block.splitlines()) if m]
+    markers = [(m[1] or "")[:1] for m in _own_labels(labels, set())]
     bullet = "*" if markers[:1] == ["*"] and markers.count("*") > markers.count("-") else "-"
     line_field_re = re.compile(
-        rf"^(?:{re.escape(bullet)}[ \t]+)?(" + "|".join(NOTE_FIELDS) + r")[ \t]*:[ \t]*(.*)$", re.IGNORECASE
+        rf"^(?P<madde>{re.escape(bullet)}[ \t]+)?{FIELD_LABEL}[ \t]*(?P<deger>.*)$", re.IGNORECASE
     )
-    inline_field_re = re.compile(r"\s(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    inline_field_re = re.compile(r"\s" + FIELD_LABEL, re.IGNORECASE)
     parsed: dict[str, object] = {}
     current_key: str | None = None
     seen_keys: set[str] = set()
@@ -826,15 +849,32 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
-    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith(bullet)}
+    # The template's own spelling is always a field label. A bold or Turkish one can also be the user's text
+    # ("Sonraki adım: Ali ölçüm alacak"), so below it counts only where the block itself is written that way.
+    bare = next((not m["madde"] for _, m in lines if m), False)
+    given = {key for key, exact in (_field_key(m) for _, m in lines if m and not (bare and m["madde"])) if exact}
+    plain_keys = {key for key, exact, madde in ((*_field_key(m), m["madde"]) for _, m in lines if m)
+                  if not madde and (exact or (bare and key not in given))}
+    own_spelling = False  # the last label that shows the block's spelling was bold or Turkish
+
+    def is_text(key: str) -> bool:
+        """A bold or Turkish label that is not a field here; in a template-spelled block one may still stand in the
+        header, in the template's order, but not once a list has begun."""
+        if key in given or (bare and m["madde"]):
+            return True
+        if own_spelling or current_key is None:
+            return False
+        return bool(seen_keys & {"ozet", "kararlar"}) or NOTE_FIELDS.index(key) < NOTE_FIELDS.index(current_key)
 
     for raw_line, m in lines:
-        key = m.group(1).lower() if m else ""
+        key, exact = _field_key(m) if m else ("", True)
+        if not exact and is_text(key):
+            m = None
         # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
         # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
         # Where every field carries a bullet, only a field before the lists that was already given is an item.
         list_item = (
-            m and current_key in ("ozet", "kararlar") and m.group(0).startswith(bullet)
+            m and current_key in ("ozet", "kararlar") and m["madde"]
             and (key in plain_keys or (key in ("tarih", "proje", "tur", "baslik") and (plain_keys or key in seen_keys)))
         )
         if m and not list_item:
@@ -842,8 +882,10 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
                 return None, "duplicate_field"
             seen_keys.add(key)
             current_key = key
-            val = m.group(2).strip()
-            if len(inline_field_re.findall(val)) >= 2:
+            if not exact or key in TEMPLATE_SPELLED:
+                own_spelling = not exact
+            val = m["deger"].strip()
+            if len(_own_labels(list(inline_field_re.finditer(val)), given)) >= 2:
                 collapsed_line = True
             if key in ("ozet", "kararlar"):
                 parsed[key] = [re.sub(r"^[\-\*][ \t]+", "", val)] if val else []
@@ -878,11 +920,11 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
 
 def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
     """Google Docs'un tek satıra sıkıştırdığı [BEYIN-NOTU] çıktısı için sıkı uyumluluk yolu."""
-    field_re = re.compile(r"(?:^|\s)(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    field_re = re.compile(r"(?:^|\s)" + FIELD_LABEL, re.IGNORECASE)
     matches: list[tuple[str, int, int]] = []
     seen: set[str] = set()
-    for m in field_re.finditer(block):
-        key = m.group(1).lower()
+    for m in _own_labels(list(field_re.finditer(block)), set()):
+        key = _field_key(m)[0]
         if key in seen:
             return None  # yinelenen alan reddedilir
         seen.add(key)
@@ -910,11 +952,12 @@ def parse_beyin_notu_blocks(
     source_name: str,
     secrets_mod: ModuleType | None = None,
     state_dir: Path | None = None,
-) -> tuple[list[dict[str, object]], int]:
+) -> tuple[list[dict[str, object]], int, int]:
+    """Notes, masked secrets, and the number of blocks that could not be read."""
     norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
     notes: list[dict[str, object]] = []
-    redacted_total = 0
+    redacted_total = unread = 0
 
     for match in block_re.finditer(norm):
         raw_block = match.group(1).strip()
@@ -925,17 +968,18 @@ def parse_beyin_notu_blocks(
             redacted_total += c
 
         parsed, status = _parse_multiline_block(block)
-        if status == "duplicate_field":
-            continue
-        if parsed is None:
+        if parsed is None and status != "duplicate_field":
             parsed = _parse_singleline_docs_block(block)
         if parsed is None:
+            unread += 1
             continue
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
         notes.append(parsed)
 
-    return notes, redacted_total
+    # Yarıda kesilen yanıtın bloğu kapanmaz; o da okunamamış sayılır. Cümle içinde geçen etiket sayılmaz.
+    unread += len(re.findall(r"^[ \t]*\\?\[BEYIN-NOTU\\?\]", block_re.sub("", norm), re.MULTILINE | re.IGNORECASE))
+    return notes, redacted_total, unread
 
 
 def cmd_ayristir(args: argparse.Namespace) -> int:
@@ -996,11 +1040,13 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
                 continue
             total_bytes += len(raw_bytes)
             text = raw_bytes.decode("utf-8-sig", errors="replace")
-            parsed, red_c = parse_beyin_notu_blocks(
+            parsed, red_c, unread = parse_beyin_notu_blocks(
                 text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir
             )
             redacted_total += red_c
             all_notes.extend(parsed)
+            if unread:
+                skipped_files.append({"file": p.name, "reason": f"unreadable_block:{unread}"})
     except (ValueError, OSError) as exc:
         print(json.dumps({"status": "error", "error": f"secret_filter_error: {type(exc).__name__}"}, ensure_ascii=False))
         return 1
@@ -1017,6 +1063,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme)")
+        for item in skipped_files:
+            print(f"ATLANDI: {item['file']} ({item['reason']})")
     return 0
 
 
