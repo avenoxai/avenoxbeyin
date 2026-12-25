@@ -760,6 +760,7 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         # Sync refuses these headers, so no other door shows the note either.
         for front in ('visibility: gizli', 'visibility: özel', 'tags: [ev, #gizli]', 'tags: [ev, #private] # not',
                       'tags: [private] # bkz [[Aile]]', 'tags: [aile, gizli] # [taslak]', 'tags: [ev, #gizli] # [x]',
+                      'tags: ["[iş]#acil", private] # not', "tags: ['a] # b', gizli]",
                       '{"ayar": {"remote_allowed": false}}', '{"ayar": {"visibility": "private"}}'):
             with self.subTest(front=front):
                 path = self.write('notes/r.md', f'---\n{front}\n---\nZirkon body\n')
