@@ -1565,12 +1565,23 @@ def agy_gorseli(brain, conversation, wall):
     if not re.fullmatch(r'[0-9A-Za-z-]{8,64}', conversation or ''):  # JSON'dan gelen değer klasör adı olur
         return None
     folder = brain / conversation
-    if folder.is_symlink():  # sembolik bağ izlenmez: görsel yalnız agy'nin kendi klasöründen alınır
+    try:
+        folder_st = folder.lstat()
+    except OSError:
         return None
-    files = [p for p in folder.glob('*')
-             if p.suffix.lower() in ('.png', '.jpg', '.jpeg') and not p.is_symlink() and p.is_file()
-             and p.stat().st_mtime >= wall - 2]
-    return max(files, key=lambda p: p.stat().st_mtime) if files else None
+    if stat.S_ISLNK(folder_st.st_mode) or getattr(folder_st, 'st_reparse_tag', 0) or not stat.S_ISDIR(folder_st.st_mode):
+        return None  # sembolik bağ ve NTFS junction izlenmez: görsel yalnız agy'nin kendi klasöründen alınır
+    files = []
+    for p in folder.glob('*'):
+        if p.suffix.lower() not in ('.png', '.jpg', '.jpeg'):
+            continue
+        try:
+            st = p.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and not getattr(st, 'st_reparse_tag', 0) and st.st_mtime >= wall - 2:
+            files.append((st.st_mtime, p))
+    return max(files, key=lambda item: item[0])[1] if files else None
 
 
 def reddedilenler(result):
