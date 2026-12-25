@@ -845,7 +845,9 @@ def karar(komut, dokum, cwd=None):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    for akis in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(sys.stdin, 'reconfigure'):
+        sys.stdin.reconfigure(encoding='utf-8-sig', errors='replace')
+    for akis in (sys.stdout, sys.stderr):
         if hasattr(akis, 'reconfigure'):
             akis.reconfigure(encoding='utf-8', errors='replace')
     if len(argv) == 2 and argv[0] == '--dene':
