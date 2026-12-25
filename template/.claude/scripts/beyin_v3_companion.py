@@ -2123,7 +2123,8 @@ def item_code_lines(lines):
                 text = lines[last].strip()
                 if text.startswith(fence) and not text.strip(fence[0]):
                     ends.append(last)
-                elif re.match(r' {0,3}#{1,6} ', lines[last]) or RULE.match(text) or FENCE.match(lines[last]):
+                elif (re.match(r' {0,3}#{2,6} ' if ends else r' {0,3}#{1,6} ', lines[last]) or FENCE.match(lines[last])
+                      or (_ITEM_CODE.match(lines[last]) if ends else RULE.match(text))):
                     break
             if len(ends) % 2:
                 inside.update(range(index, ends[0] + 1))
