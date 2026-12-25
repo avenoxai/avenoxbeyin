@@ -2008,8 +2008,6 @@ def _main(argv=None):
                 payload['stop_hook_active'] = True  # a Stop that ends work a Stop hook asked for
             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
         event = payload.get('hook_event_name')
-        if args.harness == 'claude' and event == 'PreCompact':
-            quiet = ''  # Claude Code copies this output into the summary prompt
         # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
         prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
         if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
