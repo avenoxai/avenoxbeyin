@@ -188,7 +188,7 @@ Güncelleme notlarına dokunmaz. Yönetilen bir dosyayı elle değiştirdiysen e
 
 ## Kaldırma
 
-Notların yerinde kalır. Kasanın klasör adını ya da yerini değiştirdiysen önce eski haline getir: kurucu ve Yakala, kurulumu eski yoluyla tanır.
+Notların yerinde kalır. Kasanın klasör adını ya da yerini değiştirdiysen önce eski haline getir. Yoksa Yakala kısayolu yerinde kalır, kurucu da kurulumu bulamayabilir.
 
 1. Kapı ya da Yakala kurduysan **vault klasöründe** önce onları kaldır:
 
