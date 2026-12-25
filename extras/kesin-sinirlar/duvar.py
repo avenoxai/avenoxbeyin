@@ -12,6 +12,7 @@ Güvenlik sınırı değildir. Dosya yazmaz, ağ ve model çağrısı yapmaz.
     python3 duvar.py durum --kurallar <Kurallar.md>
 """
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,123 @@ PS_METIN = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
 # Codex yaması: içerik '+', '-' ya da boşlukla başlar, başlık satırıyla karışmaz. Silme kod yazmak değildir;
 # taşınan dosyanın eski yolu da silinir, o yüzden yalnız 'Move to' yolu sayılır.
 YAMA_YOLU = re.compile(r'^\*\*\* (?:Add File|Update File|Move to):(?!.*\n\*\*\* Move to:)(.+)$', re.MULTILINE)
+DOTNET_YAZ = re.compile(
+    r'\[\s*(?:system\s*\.\s*)?io\s*\.\s*file\s*\]\s*::\s*'
+    r'(?:writeall(?:text|lines|bytes)|appendall(?:text|lines)|create(?:text)?)\s*\(\s*'
+    r'([\'"])([^\'"]+)\1',
+    re.IGNORECASE,
+)
+DOTNET_KOPYALA = re.compile(
+    r'\[\s*(?:system\s*\.\s*)?io\s*\.\s*file\s*\]\s*::\s*'
+    r'(?:copy|move)\s*\(\s*[\'"][^\'"]+[\'"]\s*,\s*'
+    r'([\'"])([^\'"]+)\1',
+    re.IGNORECASE,
+)
+NODE_YAZ = re.compile(
+    r'\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream)\s*\(\s*'
+    r'([\'"])([^\'"]+)\1',
+)
+NODE_KOPYALA = re.compile(
+    r'\b(?:copyFileSync|copyFile|renameSync|rename)\s*\(\s*'
+    r'[\'"][^\'"]+[\'"]\s*,\s*([\'"])([^\'"]+)\1',
+)
+PY_YAZ_ACMA = re.compile(
+    r'\bopen\s*\(\s*([\'"])([^\'"]+)\1\s*,\s*(?:mode\s*=\s*)?([\'"])([^\'"]*[wax+][^\'"]*)\3',
+)
+PY_PATH_YAZ = re.compile(
+    r'\bPath\s*\(\s*([\'"])([^\'"]+)\1\s*\)\s*\.\s*(?:write_text|write_bytes)\s*\(',
+)
+PS_NEW_ITEM_WHATIF_FALSE = re.compile(r'^-whatif:(?:\$false|0)$', re.IGNORECASE)
+
+
+def _py_hedefler(kod):
+    """python -c kodunda yazılan dosya yolları (AST; sözdizimi hatasında regex yedek)."""
+    hedefler = []
+    try:
+        agac = ast.parse(kod)
+    except SyntaxError:
+        hedefler += [m.group(2) for m in PY_YAZ_ACMA.finditer(kod)]
+        hedefler += [m.group(2) for m in PY_PATH_YAZ.finditer(kod)]
+        return hedefler
+
+    def _sabit_yol(dugum):
+        if isinstance(dugum, ast.Constant) and isinstance(dugum.value, str):
+            return dugum.value
+        if isinstance(dugum, ast.BinOp) and isinstance(dugum.op, ast.Div):
+            sol, sag = _sabit_yol(dugum.left), _sabit_yol(dugum.right)
+            if sol is not None and sag is not None:
+                return os.path.join(sol, sag)
+        if isinstance(dugum, ast.Call):
+            fn = dugum.func
+            ad = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ''
+            if ad == 'Path' and dugum.args:
+                return _sabit_yol(dugum.args[0])
+        return None
+
+    def _yazma_modu(call):
+        mod = None
+        if len(call.args) >= 2 and isinstance(call.args[1], ast.Constant) and isinstance(call.args[1].value, str):
+            mod = call.args[1].value
+        for kw in call.keywords:
+            if kw.arg == 'mode' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                mod = kw.value.value
+        return bool(mod and any(h in mod for h in 'wax+'))
+
+    for dugum in ast.walk(agac):
+        if not isinstance(dugum, ast.Call):
+            continue
+        fn = dugum.func
+        if isinstance(fn, ast.Name) and fn.id == 'open' and dugum.args and _yazma_modu(dugum):
+            yol = _sabit_yol(dugum.args[0])
+            if yol:
+                hedefler.append(yol)
+        elif isinstance(fn, ast.Attribute):
+            if fn.attr in ('write_text', 'write_bytes'):
+                yol = _sabit_yol(fn.value)
+                if yol:
+                    hedefler.append(yol)
+            elif fn.attr == 'open' and _yazma_modu(dugum):
+                yol = _sabit_yol(fn.value)
+                if yol:
+                    hedefler.append(yol)
+            elif fn.attr in ('replace', 'rename', 'copy', 'copy2', 'copyfile') and len(dugum.args) >= 2:
+                yol = _sabit_yol(dugum.args[1])
+                if yol:
+                    hedefler.append(yol)
+    return hedefler
+
+
+def _calisma_zamani_hedefleri(ad, argumanlar):
+    """python -c, node -e/bun -e/deno eval ve New-Item için yazılan dosya yolları."""
+    if ad in ('new-item', 'ni'):
+        kucuk = [a.lower() for a in argumanlar]
+        if '-whatif' in kucuk and not any(PS_NEW_ITEM_WHATIF_FALSE.match(a) for a in kucuk):
+            return []
+        i, hedef = 0, None
+        while i < len(argumanlar):
+            if kucuk[i] in PS_YOL:
+                hedef = ''.join(argumanlar[i + 1:i + 2])
+                break
+            if kucuk[i].startswith(('-path:', '-literalpath:')):
+                hedef = argumanlar[i].split(':', 1)[1]
+                break
+            if kucuk[i].startswith('-'):
+                i += 1 if kucuk[i] in PS_ANAHTAR or kucuk[i].startswith('-whatif') else 2
+                continue
+            if hedef is None:
+                hedef = argumanlar[i]
+            i += 1
+        return [hedef] if hedef else []
+    if re.fullmatch(r'python[\d.]*|py', ad):
+        for i, a in enumerate(argumanlar[:-1]):
+            if a == '-c':
+                return _py_hedefler(argumanlar[i + 1])
+    if ad in ('node', 'bun', 'deno'):
+        for i, a in enumerate(argumanlar[:-1]):
+            if a in ('-e', '--eval', '-p', '--print') or (ad == 'deno' and a == 'eval'):
+                kod = argumanlar[i + 1]
+                return [m.group(2) for m in NODE_YAZ.finditer(kod)] + [m.group(2) for m in NODE_KOPYALA.finditer(kod)]
+    return []
 
 
 def isaretler(metin):
@@ -295,6 +413,11 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
     elif '\n' in komut:  # tek satırda heredoc olmaz; uzun satırda aramak iç komutla birlikte kancanın süresini aşar
         # Kabuğa verilmeyen heredoc gövdesi komut değil metindir.
         komut = HEREDOC.sub(lambda m: m.group(0) if kabuga_gider(m) else m.group('bas') + m.group('kalan'), komut)
+    if 'no-code-in-vault' in acik and powershell:
+        for eslesme in (*DOTNET_YAZ.finditer(komut), *DOTNET_KOPYALA.finditer(komut)):
+            hedef = eslesme.group(2)
+            if kasada_kod(coz(hedef, cwd), kasa, serbest):
+                return 'no-code-in-vault', hedef
     yigin, onceki, itilen = [], None, None  # itilen: pushd yığını, (klasör, altındaki yığın)
     for olay in parcala(komut, powershell):
         if olay[0] == '(':
@@ -343,7 +466,7 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                         if neden:
                             return neden
                         break
-            hedefler = yazma_hedefleri(ad, argumanlar)
+            hedefler = yazma_hedefleri(ad, argumanlar) + _calisma_zamani_hedefleri(ad, argumanlar)
         if 'no-code-in-vault' in acik:
             for hedef in hedefler:
                 if kasada_kod(coz(hedef, cwd), kasa, serbest):
