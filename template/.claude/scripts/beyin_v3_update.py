@@ -1310,6 +1310,14 @@ def rollback(vault, state):
         if found is not None:
             journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
+        launcher = '.claude/scripts/beyin_v3_user_launcher.py'
+        if (not from_pending and (vault / launcher).is_file()
+                and any(item['name'] == launcher and item['new'] is None for item in operations)):
+            # As in uninstall: the user's `beyin` command goes with the runtime it starts, and a command
+            # changed since stops the rollback before any vault file is touched.
+            spec = importlib.util.spec_from_file_location('beyin_rollback_launcher', vault / launcher)
+            module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+            module.uninstall_bound(vault)
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         _apply(vault, state, journal)
