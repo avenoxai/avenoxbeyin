@@ -94,6 +94,8 @@ def _sync_lock(state):
     """Non-blocking machine-local lock for bounded `--sync-once` runs."""
     lock_path = Path(state) / SYNC_LOCK_FILE
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if lock_path.is_symlink():
+        raise DevicesError('devices sync lock must not be a symlink')
     with lock_path.open('a+b') as handle:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
