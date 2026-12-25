@@ -123,16 +123,14 @@ def excerpt(engine, record, query, shown=''):
     snippet the passage is centred on the query, as `context --list` centres its rows.
     """
     text = str(record.get('text') or '')
-    words = str(shown or '').strip()
-    words = words[3:] if words.startswith('...') else words
-    words = words[:-3] if words.endswith('...') else words
-    words = words.split()
+    row = str(shown or '').strip()
+    words = row.removeprefix('...').removesuffix('...').split()
     if words:
-        # The engine cuts at whitespace when it can. Prefer those edges so an earlier
-        # "Çınaraltı" does not stand in for a row ending in "Çınar". A long unbroken
-        # token can still force a mid-word cut.
-        pattern = r'\s+'.join(re.escape(word) for word in words)
-        found = re.search(r'(?<!\S)' + pattern + r'(?!\S)', text) or re.search(pattern, text)
+        # Only an uncut edge locates the row at the start or end of the source.
+        # A clipped edge can fall inside a word, even if the fragment occurs whole elsewhere.
+        left = '' if row.startswith('...') else r'\A\s*'
+        right = '' if row.endswith('...') else r'\s*\Z'
+        found = re.search(left + r'\s+'.join(re.escape(word) for word in words) + right, text)
         if found:
             return _around(text, found.start(), found.end())
     passage, _cut = engine._list_snippet(text, query=query, max_chars=EXCERPT_CHARS)

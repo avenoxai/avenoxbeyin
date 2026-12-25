@@ -173,6 +173,14 @@ class SearchTest(IndexedVault):
         self.assertLessEqual(len(passage), hatirla.EXCERPT_CHARS)
         self.assertIn('Soyadı kayıt masasında', passage)
 
+    def test_a_clipped_word_is_not_relocated_to_a_later_whole_word(self):
+        body = 'karar-' + 'x' * 300 + ' ara metin ' * 130 + 'x' * 144
+        note(self.vault / 'notes/uzun.md', {'id': 'uzun', 'kind': 'note', 'visibility': 'internal'}, body)
+        self.sync()
+        result = next(r for r in self.found('karar') if r['id'] == 'uzun')
+        self.assertEqual(result['ozet'], '...' + 'x' * 144 + '...')
+        self.assertIn('karar-', result['alinti'])
+
     def test_a_row_cut_inside_an_unbroken_word_still_locates_the_passage(self):
         text = 'Başlangıç ' * 120 + 'karar ' + 'x' * 300
         passage = hatirla.excerpt(hatirla._engine(), {'text': text}, 'karrar', '...karar xxxxx...')
