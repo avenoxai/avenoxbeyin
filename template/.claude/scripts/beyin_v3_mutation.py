@@ -762,6 +762,10 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     conflict_count += 1
                 else:
                     desired = _updated_note(sync_engine, raw, payload)
+                    # note_edit reads the note as text, where the name of a fact and its value can stand
+                    # apart (`facts: {"parola": ["..."]}`); as fields they are read together.
+                    if sync_engine._protect_metadata(parse(desired)[0])[1]:
+                        raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
                     try:
                         res = sync_engine.note_edit({'source': source, 'expected_sha256': expected,
                             'edits': [{'old': raw, 'new': desired}]})

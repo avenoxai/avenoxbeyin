@@ -201,6 +201,24 @@ class MutationQueueTest(unittest.TestCase):
         self.assertNotIn(token, path.read_text(encoding='utf-8'))
         self.assertIn('Yeni [REDACTED]', path.read_text(encoding='utf-8'))
 
+    def test_update_leaves_a_note_with_a_secret_among_its_facts_alone(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {'secret_filter': True})
+        words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split()
+        path = self.vault / 'notes/ag.md'
+        path.parent.mkdir()
+        for facts, outcome in (({'parola': ['Zq7X01dw9Kt2Lm4']}, 'failed'), ({'ev': {'şifre': ['a', 'Zq7X01dw9Kt2Lm4']}}, 'failed'),
+                               ({f'kelime{n}': word for n, word in enumerate(words, 1)}, 'failed'),
+                               ({'parola': ['[REDACTED]'], 'renk': 'mavi'}, 'applied')):
+            with self.subTest(facts=facts):
+                path.write_text('---\nfacts: ' + json.dumps(facts, ensure_ascii=False) + '\n---\nEski.\n', encoding='utf-8')
+                before = path.read_bytes()
+                item = mutation.enqueue_mutation(self.state, 'note_update', 'notes/ag.md', {'text': 'Yeni.', 'expected_hash': _hash(before)})
+                result = mutation.replay_mutations(self.vault, self.state, self.sync)
+                self.assertEqual(result[outcome], 1, result)
+                self.assertEqual(path.read_bytes() == before, outcome == 'failed')
+                self.assertNotIn('Zq7X', json.dumps(result))
+
     def test_update_and_conflict_redact_secrets_and_keep_distinct_copies(self):
         from beyin_v3_preferences import save
         save(self.vault, {'secret_filter': True})
