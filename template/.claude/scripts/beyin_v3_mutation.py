@@ -505,13 +505,13 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
     current = parse(raw.decode('utf-8'))[0] if raw is not None else None
     recorded = mutation.get('target_privacy')
     recorded = recorded if isinstance(recorded, dict) else None
-    requested = payload.get('metadata') or {}
+    # Only what the queue brings is masked: a field the person wrote stays theirs in the copy too.
+    requested, _ = engine._protect_metadata(payload.get('metadata') or {})
     metadata = dict(current or {})
     metadata.update(requested)
     # The text keeps the privacy of the note it was queued for, even if that note moved away.
     metadata = _keep_privacy(metadata, [item for item in (current, recorded, requested) if item is not None],
                              unknown=current is None and recorded is None)
-    metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
     # The queue file is local state, not trusted input: check the copy history before any file I/O.
     history = mutation.get('conflict_paths')

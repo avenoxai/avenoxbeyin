@@ -1097,6 +1097,19 @@ class MutationQueueTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preserve and repair'):
             mutation.enqueue_mutation(self.state, 'note_create', 'notes/x.md', {'text': 'x'}, mutation_id='client-x001')
 
+    def test_a_conflict_copy_keeps_the_field_the_person_wrote(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {'secret_filter': True})
+        path = self.vault / 'notes/b.md'
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes('---\nsifre: Zq7Xw9Kt2Lm4\n---\nmetin\n'.encode('utf-8'))
+        mutation.enqueue_mutation(self.state, 'note_update', 'notes/b.md', {
+            'text': 'yeni', 'expected_hash': '0' * 64, 'metadata': {'parola': 'Yb5Rn8Vc3Qd6'}})
+        record = mutation.replay_mutations(self.vault, self.state, self.sync)['mutations'][0]
+        copy = (self.vault / record['conflict_path']).read_text(encoding='utf-8')
+        self.assertIn('Zq7Xw9Kt2Lm4', copy)
+        self.assertNotIn('Yb5Rn8Vc3Qd6', copy)
+
     def test_retried_note_update_conflict_reuses_its_copy_and_lists_every_copy(self):
         path = self.vault / 'notes/b.md'
         self.sync.note_edit({'source': 'notes/b.md', 'expected_sha256': None, 'content': 'one\n'})
