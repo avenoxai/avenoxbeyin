@@ -21,6 +21,7 @@ import re
 import secrets
 import socket
 import socketserver
+import stat
 import sys
 import tempfile
 import threading
@@ -165,22 +166,59 @@ def _without_bytecode():
         sys.dont_write_bytecode = previous
 
 
+_REPARSE_ATTR = 0x400  # Windows FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _is_reparse(info):
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, 'st_reparse_tag', 0))
+            or bool(getattr(info, 'st_file_attributes', 0) & _REPARSE_ATTR))
+
+
+def _has_link_in_chain(root, target):
+    """Return True if any path component strictly below root up to target is a symlink/junction."""
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in rel.parts:
+        current = current / part
+        try:
+            if _is_reparse(current.lstat()):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _is_safe_script_file(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and not _is_reparse(info) and info.st_nlink == 1
+
+
 def load_cli(vault=None):
     """Varsa beyin CLI modülünü bulur; bulunamazsa panel CLI olmadan da çalışır."""
     candidates = []
     if vault is not None:
-        candidates.append(Path(vault) / '.claude' / 'scripts' / 'beyin_v3_cli.py')
+        vault_root = Path(vault).absolute()
+        candidates.append((vault_root, vault_root / '.claude' / 'scripts' / 'beyin_v3_cli.py'))
     # Yalnız panelin kendi deposu (extras/kullanim-paneli -> depo kökü); üst klasörler taranmaz.
-    candidates.append(HERE.parent.parent / 'scripts' / 'beyin_v3.py')
-    for path in candidates:
-        if path.is_file():
-            with _without_bytecode():
-                spec = importlib.util.spec_from_file_location('beyin_panel_cli', path)
-                if spec is None or spec.loader is None:
-                    continue
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                return module
+    repo_root = HERE.parent.parent
+    candidates.append((repo_root, repo_root / 'scripts' / 'beyin_v3.py'))
+    for root, path in candidates:
+        if _has_link_in_chain(root, path) or not _is_safe_script_file(path):
+            continue
+        with _without_bytecode():
+            spec = importlib.util.spec_from_file_location('beyin_panel_cli', path)
+            if spec is None or spec.loader is None:
+                continue
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
     return None
 
 
