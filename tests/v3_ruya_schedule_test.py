@@ -138,10 +138,12 @@ class Schedule(unittest.TestCase):
         allow = re.search(r"`(Set-ExecutionPolicy -Scope Process [^`]+)`", readme)
         self.assertIsNotNone(allow, "README names no way past a disabled script policy")
         (self.root/"schedule.ps1").write_text("'ran'\n", encoding="ascii")
+        # Started from PowerShell 7, as on GitHub's runners, 5.1 would look for its modules in the folders of 7.
+        env = {key: value for key, value in inherited_env().items() if key.upper() != "PSMODULEPATH"}
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Restricted",
              "-Command", allow[1] + "; .\\schedule.ps1"],
-            env=inherited_env(), cwd=self.root, capture_output=True, timeout=30)
+            env=env, cwd=self.root, capture_output=True, timeout=30)
         self.assertEqual(result.stdout.decode("utf8", "replace").strip(), "ran",
                          result.stderr.decode("utf8", "replace"))
 

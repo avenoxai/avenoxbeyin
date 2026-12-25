@@ -733,7 +733,9 @@ class HookInstallerTest(unittest.TestCase):
         self.assertIn('Learnings were reported', self.lifecycle('Stop', 'stays-due', 'claude').get('reason', ''))
 
     def test_claudes_own_memory_after_the_receipt_is_no_new_work(self):
-        for path, own in (('/home/u/.claude/projects/-home-u-is/memory/MEMORY.md', True), ('/home/u/is/memory/a.md', False)):
+        home = os.path.abspath('/home/u')  # with a drive on Windows, where /home/u alone is no absolute path
+        for path, own in ((os.path.join(home, '.claude', 'projects', '-home-u-is', 'memory', 'MEMORY.md'), True),
+                          (os.path.join(home, 'is', 'memory', 'a.md'), False)):
             with self.subTest(path=path):
                 payload = {'tool_name': 'Write', 'tool_input': {'file_path': path}}
                 self.assertEqual(self.hook._edits_only_session_notes(self.vault, payload), own)
