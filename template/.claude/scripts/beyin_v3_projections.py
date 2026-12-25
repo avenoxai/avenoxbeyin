@@ -954,7 +954,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     case. Without since there is no lower bound and 'from' is None; without until the range ends
     with today's local day. 'from' and 'through' stay dates: the local day of each bound.
     """
-    if not 1 <= days <= 366 or not 1 <= limit <= 100:
+    if not 1 <= days <= 366 or limit is not None and not 1 <= limit <= 100:  # None: a caller that counts them all
         raise ValueError('recap days must be 1..366 and limit must be 1..100')
     ranged = since is not None or until is not None
     if ranged:
@@ -1059,7 +1059,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
         window = {'from': start.isoformat(), 'through': today.isoformat(), 'timezone': 'UTC'}
     result = {
         'status': 'ok', **window, 'audience': 'internal', 'total': len(matches), 'shown': len(items),
-        'truncated': len(matches) > limit, 'undated_omitted': undated,
+        'truncated': len(matches) > len(items), 'undated_omitted': undated,
         'items': items,
         'meaning': 'Agent-authored outcomes, not independently verified facts.',
     }

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import sys
 from textwrap import dedent
@@ -939,3 +940,96 @@ def format_human(result: dict) -> str:
 
     sections = ['\n'.join(done_lines), '\n'.join(pending_lines), '\n'.join(attention_lines)]
     return '\n\n'.join(sections)
+
+
+def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> dict:
+    """The last seven local days for `beyin.py hafta`.
+
+    Shown and cited are two separate counts: neither says that a note helped, and a note that was
+    shown first and cited later need not have been the reason."""
+    from collections import Counter
+    from datetime import timedelta
+    from beyin_v3 import _list_title
+    from beyin_v3_journey import _companion_dirs, _is_companion_structural, _verifiable_date
+    from beyin_v3_learning import receipt_learning
+    from beyin_v3_projections import recent_receipts
+    from beyin_v3_usage import shown_since
+
+    start = today - timedelta(days=6)
+    found = recent_receipts(db, limit=None, vault=vault, since=start, until=today, source_allowed=allowed)
+    receipts = [item for item in found['items'] if not item.get('summary_withheld')]
+    refs = {ref for item in receipts for ref in item['refs']}
+
+    def decided(record):
+        """The day of a decision note of this week; a decision without a date of its own is left out."""
+        days = (_verifiable_date(record.get(key)) for key in ('date', 'tarih', 'created', 'created_at'))
+        day = next(filter(None, days), None) if record.get('kind') == 'decision' else None
+        return day if day and start <= day <= today else None
+
+    records, retired, companions = store._records(), store._superseded_ids(), _companion_dirs(vault, state, None)
+    records = [record for record in records if record['id'] not in retired and (record['source'] in refs or decided(record))
+               and not record.get('generated') and not _is_companion_structural(record['source'], companions)]
+    notes = {record['source']: record for record in store._eligible(records=records)[0] if allowed(record['source'], reference=True)}
+    cited = Counter(ref for item in receipts for ref in set(item['refs']) if ref in notes)
+    try:
+        shown = len(shown_since(state, start))
+    except (sqlite3.Error, OSError, ValueError, OverflowError):
+        shown = None  # locked or damaged: doctor names it, the week does not guess
+    open_tasks, overdue, incomplete = _collect_tasks(store, db, today, allowed)
+
+    def title(record):
+        return plain_text(_list_title(record))
+
+    return {
+        'status': 'ok', 'from': start.isoformat(), 'through': today.isoformat(),
+        'receipts': len(receipts), 'receipts_withheld': len(found['items']) - len(receipts),
+        'receipts_citing_a_note': sum(any(ref in notes for ref in item['refs']) for item in receipts),
+        'most_cited': [{'title': title(notes[ref]), 'source': ref, 'receipts': count}
+                       for ref, count in sorted(cited.items(), key=lambda item: (-item[1], item[0]))[:3] if count > 1],
+        'notes_shown': shown,
+        'learned': list(dict.fromkeys(plain_text(lesson) for item in receipts for lesson in receipt_learning(item['summary'])[1])),
+        'decisions': [title(record) for record in sorted(filter(decided, notes.values()), key=decided, reverse=True)],
+        'open_tasks': len(open_tasks) + len(overdue), 'overdue_tasks': len(overdue),
+        'next_task': next(iter(overdue + open_tasks), None), 'tasks_incomplete': incomplete,
+        'meaning': 'Agent-authored outcomes. A shown or cited note is not evidence that it helped.',
+    }
+
+
+def format_week(week: dict) -> str:
+    def day(iso):
+        return '.'.join(reversed(iso.split('-')))
+
+    def short(text):
+        return text if len(text) <= 120 else text[:119].rstrip() + '…'
+
+    def block(heading, rows):
+        more = [f'- ve {len(rows) - 3} tane daha'] if len(rows) > 3 else []
+        return '\n'.join([heading, *('- ' + short(row) for row in rows[:3]), *more]) if rows else None
+
+    count, citing = week['receipts'], week['receipts_citing_a_note']
+    work = [f"Son 7 gün ({day(week['from'])} ile {day(week['through'])} arası)"]
+    if count:
+        work.append(f'Ajanlar {count} iş kaydı bıraktı. ' + (
+            'Hiçbirinde notların kaynak gösterilmedi.' if not citing else
+            f"{'Hepsinde' if citing == count else f'{citing} tanesinde'} notların kaynak gösterildi."))
+    else:
+        work.append('Bu hafta görünür iş kaydı yok. Ajanın bitirdiği işi kaydettiğinde burada görürsün.')
+    if week['receipts_withheld']:
+        work.append(f"Gizli ya da artık bulunmayan bir kaynağa dayanan {week['receipts_withheld']} kayıt sayılmadı.")
+    if week['notes_shown']:
+        work.append(f"Beyin bu cihazda ajanlara {week['notes_shown']} farklı not gösterdi.")
+    if citing:
+        work.append('Kaynak gösterilen not, o işte düzenlenen not da olabilir.')
+    if citing or week['notes_shown']:
+        work.append('Bu sayılar bir notun işe yaradığını göstermez.')
+    cited = block('En çok kaynak gösterilen notlar:',
+                  [f"{short(note['title'])} ({note['receipts']} iş kaydı)" for note in week['most_cited']])
+    tasks = None
+    if week['open_tasks']:
+        task = week['next_task']
+        due = f" (son tarih: {day(task['due_date'])})" if task.get('due_date') else ''
+        late = f", {week['overdue_tasks']} tanesi gecikti" if week['overdue_tasks'] else ''
+        tasks = f"Şu an {week['open_tasks']} açık görev var{late}. Sıradaki: \"{short(task['title'])}\"{due}."
+    partial = 'Bazı notlar okunamadı, sayılar eksik olabilir.' if week.get('partial') or week['tasks_incomplete'] else None
+    return '\n\n'.join(filter(None, ('\n'.join(work), cited, block('Öğrenilenler:', week['learned']),
+                                     block('Bu haftanın kararları:', week['decisions']), tasks, partial)))

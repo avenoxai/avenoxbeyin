@@ -1915,6 +1915,9 @@ def human_result(result, command, installed_version=None):
         lines.append('Acikken gunde en fazla bir kez GitHub surum bilgisi okunur; notlar gonderilmez.')
         lines.append('Yerel kontroller model cagirmaz. Zamanlayici kurulmaz.')
         return '\n'.join(lines)
+    if command == 'hafta':
+        from beyin_v3_recap import format_week
+        return format_week(result)
     if command == 'recap':
         if isinstance(result.get('daily_summary'), dict):
             from beyin_v3_recap import format_human
@@ -3187,6 +3190,7 @@ _EVERYDAY = (
     ('sync', 'sync', 'Notları yeniden oku'),
     ('context', 'context "aradığım konu"', 'Notlarda ara'),
     ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+    ('hafta', 'hafta', 'Son yedi günü özetle'),
     ('web', 'web ac', 'Notları tarayıcıda göster'),
     ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
     ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
@@ -3208,7 +3212,7 @@ _ALL_FLAGS = ('--tum', '--tüm')
 # The installed CLI's commands (kept equal to its parser by a test). A name outside this list is asked
 # of the real parser before it is called unknown: after an interrupted update the two can differ.
 _CLI_COMMANDS = frozenset((
-    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal',
+    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal', 'hafta',
     'history', 'homepage-create', 'hook', 'hook-reconcile', 'ingest', 'ingest-server', 'init', 'jev', 'jev-answer', 'jev-audit',
     'jev-memory', 'jev-review', 'journey', 'learn', 'lint', 'moc', 'mutation-queue', 'note-create', 'note-edit', 'note-read',
     'observation', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
@@ -3216,7 +3220,7 @@ _CLI_COMMANDS = frozenset((
     'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
 # Words people try first, for the suggestion only.
 _MEANT = {'ara': 'context', 'arama': 'context', 'search': 'context', 'bul': 'context', 'esitle': 'sync', 'senkron': 'sync',
-          'doktor': 'doctor', 'status': 'doctor', 'guncelle': 'update', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
+          'doktor': 'doctor', 'status': 'doctor', 'guncelle': 'update', 'upgrade': 'update', 'ozet': 'recap', 'haftalik': 'hafta', 'ayar': 'preferences',
           'ayarlar': 'preferences', 'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
           'remove': 'kaldir', 'sil': 'kaldir', 'bagla': 'bagla', 'ayir': 'ayir', 'durum': 'durum'}
 

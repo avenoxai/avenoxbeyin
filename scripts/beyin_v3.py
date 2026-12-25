@@ -2666,6 +2666,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
     hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale, and replace "
                                "a state pin and Windows commands that belong to another operating system")
+    sub.add_parser("hafta", help="Son yedi günün iş kayıtlarını, öğrenilenleri ve açık görevleri göster")
     recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
     recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7); "
                                                 "not allowed with --since/--until")
@@ -3213,14 +3214,14 @@ def main(argv=None, return_result=False, outside_check=True):
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
         sync = None
-        if args.command in ("recap", "history", "journey", "sync", "recover-views", "receipt", "task-update", "note-create",
+        if args.command in ("recap", "hafta", "history", "journey", "sync", "recover-views", "receipt", "task-update", "note-create",
                             "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer",
                             "jev-memory", "checkpoint", "observation"):  # these open the index before the rest does below
             refuse_unscanned_copy(state, vault)
         if args.command in ("recap", "history", "journey"):
             # A busy index must never bypass the source refresh, even for read-only reports.
             sync = load_sync()(vault, state, busy_timeout=0 if args.no_wait else None)
-        elif ((args.command in ("sync", "recover-views", "receipt", "task-update", "note-create", "note-edit",
+        elif ((args.command in ("sync", "hafta", "recover-views", "receipt", "task-update", "note-create", "note-edit",
                                 "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory")
                and not read_only_context) or (args.command == "observation" and args.action in ("approve", "reject"))):
             try:
@@ -4525,6 +4526,13 @@ def main(argv=None, return_result=False, outside_check=True):
                     result["passages"] = warm(store)
                 except Exception as exc:  # derived data: the sync above has already succeeded
                     result["passages"] = {"status": "error", "error": type(exc).__name__}
+        elif args.command == "hafta":
+            from datetime import date
+            from beyin_v3_recap import collect_week, source_filter
+            refreshed = sync.sync(index_only=True)
+            with store._connect() as db:
+                result = collect_week(vault, state, store, db, source_filter(vault, state), date.today())
+            result["partial"] = refreshed.get("status") != "succeeded"
         elif args.command == "recap":
             human = args.human and not args.json
             is_daily_human = human and args.since is None and args.until is None
