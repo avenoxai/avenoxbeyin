@@ -2835,6 +2835,8 @@ class SyncEngine:
         encoded = content.encode('utf-8')
         if kind == 'task':  # Both task-create and task-update use this path.
             _check_source_size(len(encoded))
+            # Refuse Markdown that sync cannot parse before journaling or replacing a readable task.
+            parse(content)
         with staged_note(path, encoded) as publish:
             actual = _hash(path.read_bytes()) if path.exists() else None
             if actual != old_hash:
