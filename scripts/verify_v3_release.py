@@ -17,7 +17,7 @@ from beyin_v3_update import validate_package
 
 
 def verified(package):
-    package = Path(package).resolve()
+    package = Path(package).expanduser().resolve()
     checksum = package.with_name(package.name + '.sha256').read_text(encoding='ascii').split()
     if len(checksum) != 2 or checksum[1] != package.name or checksum[0] != hashlib.sha256(package.read_bytes()).hexdigest():
         raise ValueError('candidate/baseline outer checksum mismatch')
@@ -25,7 +25,7 @@ def verified(package):
 
 
 def verify(candidate, baseline):
-    candidate, baseline = Path(candidate).resolve(), Path(baseline).resolve()
+    candidate, baseline = Path(candidate).expanduser().resolve(), Path(baseline).expanduser().resolve()
     new, old = verified(candidate), verified(baseline)
     with tempfile.TemporaryDirectory(prefix='beyin-release-proof-') as tmp:
         root = Path(tmp); env = isolated_env(root / 'home')
