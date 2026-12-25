@@ -294,6 +294,15 @@ def vault_gone(path):
     return False
 
 
+def same_vault(path, vault):
+    """The recorded path is this folder: spelled the same, in another letter case or Unicode form on a
+    volume that does not tell them apart, or through a link left at the old name."""
+    try:
+        return path == str(vault) or os.path.samefile(path, vault)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def bound_vault():
     """The vault path the user command opens; None without one or with settings that cannot be read."""
     _, config = directories()
@@ -309,7 +318,7 @@ def bound_vault():
 def uninstall_bound(vault, moved_from=None):
     """moved_from: the path this vault had when it was installed, once nothing is there any more."""
     bound = bound_vault()
-    if bound == str(vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
+    if same_vault(bound, vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
         manage(vault, ['uninstall'])
 
 
@@ -345,7 +354,7 @@ def manage_locked(vault, opt, directory, config, report):
         raise ValueError('Mevcut kullanıcı ayarı okunamadı, korundu: ' + str(config))
     # A vault that is gone from its recorded path cannot be opened by the command any more, so the
     # settings are free for the vault the user stands in: the same one renamed, or another one.
-    moved = exists and data.get('vault') != str(vault)
+    moved = exists and not same_vault(data.get('vault'), vault)
     if moved and not vault_gone(data.get('vault')):
         raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(data.get('vault')) + ' (' + str(config) + ')')
     if opt.action == 'status':
