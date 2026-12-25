@@ -608,7 +608,7 @@ def withhold_private_rows(sync, records):
     shown = {record.get('source') for record in records} - hidden
 
     def held(row):
-        return isinstance(row, dict) and any(row.get(key) not in shown for key in ('source', 'original', 'homepage') if key in row)
+        return isinstance(row, dict) and any(row.get(key) not in shown for key in ('source', 'original') if key in row)
 
     for key in ('supersedes_issues', 'sync_copy_candidates'):
         rows = sync.get(key)
@@ -622,8 +622,10 @@ def withhold_private_rows(sync, records):
     homepages = sync.get('workspace_homepages')
     for key in ('conflicts', 'warnings') if isinstance(homepages, dict) else ():
         # The row stays, because doctor's status counts it, without the page, the field and its values.
+        # A page and its sources share one visibility, so a source that moved away is named with its page.
         if isinstance(homepages.get(key), list):
-            homepages[key] = [{'reason': row.get('reason')} if held(row) else row for row in homepages[key]]
+            homepages[key] = [{'reason': row.get('reason'), 'private': True} if isinstance(row, dict) and 'homepage' in row and (
+                row['homepage'] not in shown or row.get('source') in hidden) else row for row in homepages[key]]
 
 
 def review_health(store, today=None, source_verified=False):

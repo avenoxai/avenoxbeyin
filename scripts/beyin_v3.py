@@ -3391,16 +3391,27 @@ def main(argv=None, return_result=False, outside_check=True):
                         if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
-            if isinstance(last_sync, dict):
-                # Its other lists follow the same rule. Without a readable index nobody can say which
-                # note is private, so they stay out; the next sync finds them again.
-                try:
-                    from beyin_v3_projections import withhold_private_rows
-                    with store._connect() as db:
-                        withhold_private_rows(last_sync, [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')])
-                except Exception:
-                    for key in ('supersedes_issues', 'sync_copy_candidates', 'workspace_homepages'):
-                        last_sync.pop(key, None)
+            if not isinstance(last_sync, dict):
+                last_sync = {}
+            # The other lists of that result follow the same rule. Without a readable index nobody can
+            # say which note is private, so they stay out; the next sync finds them again.
+            homepages = None  # what the last refresh of the workspace homepages left open, whichever sync ran it
+            try:
+                from beyin_v3_homepages import remembered_open
+                from beyin_v3_projections import withhold_private_rows
+                with store._connect() as db:
+                    records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')]
+                    homepages = remembered_open(db)
+                if homepages is None:  # an older release stored it only in the hook's own result
+                    homepages = last_sync.get('workspace_homepages')
+                withhold_private_rows(last_sync, records)
+                withhold_private_rows({'workspace_homepages': homepages}, records)
+            except Exception:
+                homepages = None
+                for key in ('supersedes_issues', 'sync_copy_candidates', 'workspace_homepages'):
+                    last_sync.pop(key, None)
+            if isinstance(homepages, dict) and (homepages.get('conflicts') or homepages.get('warnings')):
+                result['workspace_homepages'] = homepages
             try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
                 local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8'))
                 result['hermes_local_context'] = ({'enabled': local_context['enabled']}
@@ -3725,12 +3736,6 @@ def main(argv=None, return_result=False, outside_check=True):
                 raw_count = db_sync.get('count')
                 sync_warning_count = max(raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else 0, len(raw_sync_warnings))
                 effective_sync_status = db_sync.get('status')
-                # sync() refreshes workspace homepages after the row is committed; a refresh that
-                # degraded the hook's sync stays reported until the hook syncs again, as in 3.18.0.
-                homepages = hook_sync.get('workspace_homepages') if hook_sync is not None else None
-                if (isinstance(homepages, dict) and (homepages.get('conflicts') or homepages.get('warnings'))
-                        and effective_sync_status not in ('conflict', 'degraded')):
-                    effective_sync_status = 'degraded'
             elif hook_sync is not None:
                 raw_sync_warnings = [w for w in (hook_sync.get('warnings') or []) if is_actionable_sync_warning(w)]
                 sync_warning_count = len(raw_sync_warnings)
@@ -3751,6 +3756,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 view_conflicts = (view_sync.get('conflicts') or []) + (view_sync.get('warnings') or [])
             result['receipt_view_conflicts'] = [c for c in view_conflicts if is_receipt_view_conflict(c)]
             if result['receipt_view_conflicts'] and effective_sync_status not in ('conflict', 'degraded', 'error'):
+                effective_sync_status = 'degraded'
+            # sync() refreshes the workspace homepages after its own row is committed.
+            if result.get('workspace_homepages') and effective_sync_status not in ('conflict', 'degraded', 'error'):
                 effective_sync_status = 'degraded'
             result['sync_status'] = effective_sync_status
             result['sync_warnings'] = {

@@ -133,8 +133,8 @@ class DoctorPrivateNamesTest(unittest.TestCase):
                          (['notes/kopya 2.md'], 1))
         self.assertEqual(sorted(row.get('source', '') for row in sync['warnings']), ['', 'notes/kopya 2.md'])
         self.assertEqual(sync['workspace_homepages'], {
-            'updated': 0, 'warnings': [{'reason': 'x'}],
-            'conflicts': [{'reason': 'choose_value'}, dict(conflict, homepage='notes/kopya.md', source='notes/yerine.md')]})
+            'updated': 0, 'warnings': [{'reason': 'x', 'private': True}],
+            'conflicts': [{'reason': 'choose_value', 'private': True}, dict(conflict, homepage='notes/kopya.md', source='notes/yerine.md')]})
         self.assertEqual((report['knowledge_freshness']['days_ago'], report['knowledge_freshness']['latest_source']), (3, None))
 
     def test_a_vault_without_private_notes_keeps_the_report_it_had(self):

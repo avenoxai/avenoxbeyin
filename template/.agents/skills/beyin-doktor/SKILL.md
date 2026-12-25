@@ -39,6 +39,8 @@ Kaynak değişikliği indekslenmemişse `python3 beyin.py sync`; yönetilen skil
 
 `doctor` listeleri özel notların adını yazmaz; `due_private_count` ve `legacy_done_private_count` gibi `_private_count` alanları yalnız sayılarını verir. Kullanıcıya sayıyı söyle, hangi not olduğunu kasada arama; kullanıcı `review_at` alanını Obsidian'da aratarak kendisi bulabilir.
 
+`workspace_homepages`, son eşitlemenin çalışma alanı ana sayfasından esas nota işleyemediği değerleri gösterir; `sync` çalıştırmak bunu tek başına düzeltmez. Kullanıcıya sayfayı, bilgiyi ve iki değeri söyle, `choose_value` için hangisinin doğru olduğunu sor. `private: true` olan satır özel bir sayfadır; adını ve değerlerini arama.
+
 `inbox` bölümü yalnız kullanıcı `--inbox-report on` dediyse doludur: gelen kutusu klasörlerinde bekleyen not sayısı ve en eski notun yaşı. `attention` olan klasör için kullanıcıya kaç notun ne kadar süredir beklediğini söyle ve işlemeyi öner; notları kendiliğinden taşıma, sınıflandırma veya silme. Liste boşsa ya da gelen kutusu başka adla duruyorsa kullanıcıya `--inbox-folder` ile klasör adını vermesini öner; adı tahmin etme.
 
 Kullanıcıya üç şey söyle: çalışan kısım, doğrulanmamış/bozuk kısım, varsa tek sonraki düzeltme. Ham JSON yerine kısa ve somut bir sonuç ver. Kullanıcının mevcut onayı güvenli düzeltmeyi kapsıyorsa gereksiz tekrar onay isteme.

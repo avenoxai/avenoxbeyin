@@ -1730,6 +1730,11 @@ class SyncEngine:
                 # RecursionError: a stored value nested deeper than this stack can decode.
                 reason = 'homepage data nested too deeply' if isinstance(exc, RecursionError) else str(exc)
                 outcome = {'updated': 0, 'conflicts': [], 'warnings': [{'reason': reason}]}
+            try:
+                from beyin_v3_homepages import remember_open
+                remember_open(self.store, outcome)
+            except (ImportError, ValueError, sqlite3.Error):
+                pass  # only doctor reads it; the result below still says it
             if outcome['updated'] or outcome['conflicts'] or outcome['warnings']:
                 result['workspace_homepages'] = outcome
                 if outcome['conflicts'] or outcome['warnings']:

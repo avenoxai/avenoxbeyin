@@ -404,6 +404,59 @@ def supersedes_lines(issues, count, private=0):
     return lines
 
 
+# beyin_v3_homepages reasons in plain Turkish; a text this release does not know stays as it is.
+_HOMEPAGE_REASONS = (
+    ('an empty fact cannot be filled', 'boş bir bilgi sayfadan doldurulamaz; değeri esas nota yazın'),
+    ('keep the selected fact scalar type', 'yeni değer eskisiyle aynı türde olmalı (sayı yerine sayı, true yerine false gibi); '
+     'türü değiştirmek için değeri esas nota yazın'),
+    ('homepage-create did not select this field', 'bu alan bu sayfada düzenlemeye açılmamış; değeri esas nota yazın ve '
+     'sayfadaki değişikliği geri alın'),
+    ('selected source identity or scope changed', 'esas notun kimliği, projesi, görünürlüğü ya da durumu değişmiş'),
+    ('selected source must be a separate indexed', 'esas not indekste yok; taşınmış, silinmiş ya da okunamıyor olabilir'),
+    ('homepage or selected note disappeared', 'sayfa ya da esas not eşitleme sırasında kayboldu'),
+    ('select an existing facts.', 'bu bilgi esas notta artık yok'),
+    ('homepage fields require single-line', 'değer tek satırlık metin, sayı ya da true/false olmalı'),
+    ('ambiguous or malformed homepage field', 'sayfadaki gizli alan işaretleri bozulmuş'),
+    ('duplicate homepage field binding', 'aynı bilgi sayfada iki kez bağlı'),
+)
+
+
+def homepage_lines(report, py_cmd):
+    """What the last sync could not take from a workspace homepage: the page, the field and both values."""
+    if not isinstance(report, dict):
+        return []
+    rows = [row for key in ('conflicts', 'warnings') for row in report.get(key) or [] if isinstance(row, dict)]
+    named = [row for row in rows if not row.get('private')]
+
+    def shown(value):
+        text = 'boş' if value is None else '"' + plain_text(value if isinstance(value, str) else json.dumps(value)) + '"'
+        return text[:76] + '..."' if len(text) > 80 else text
+
+    lines = []
+    for row in named[:5]:
+        line = ('Ana sayfa ' + plain_text(row['homepage']) if row.get('homepage') else 'Ana sayfalar')
+        if row.get('field'):
+            line += ', ' + shown(str(row['field']).removeprefix('facts.'))
+        note = ' (esas not: ' + plain_text(row['source']) + ')' if row.get('source') else ''
+        if row.get('reason') == 'choose_value':
+            line += (': sayfada ' + shown(row.get('homepage_value')) + ', esas notta ' + shown(row.get('source_value')) + ' yazıyor' +
+                     note + '. Doğru olanı ötekine de yazın')
+        elif row.get('reason') == 'read_only_field':
+            line += (': bu sayfada salt okunur; yazılan ' + shown(row.get('homepage_value')) + ' esas nota işlenmedi, orada ' +
+                     shown(row.get('source_value')) + ' var' + note + '. Sayfadaki değişikliği geri alın, değeri esas notta değiştirin')
+        else:
+            reason = str(row.get('reason') or '')
+            line += ': ' + next((text for start, text in _HOMEPAGE_REASONS if reason.startswith(start)), plain_text(reason)) + note
+        lines.append(line + '.')
+    if len(named) > 5:
+        lines.append('+' + str(len(named) - 5) + ' ana sayfa satırı daha; ayrıntı için --json.')
+    if len(named) < len(rows):
+        lines.append('Özel bir ana sayfadaki değer esas notla eşitlenemedi; sayfayı ve değeri görmek için: ' + py_cmd + ' beyin.py sync')
+    if named:
+        lines.append('Düzelttikten sonra çalıştırın: ' + py_cmd + ' beyin.py sync')
+    return lines
+
+
 def lint_lines(result):
     """Lint counts and the first findings; a withheld target is only counted, never named."""
     lines = [f"Baglanti denetimi: {result['scanned_files_count']} not ve {result['total_links_count']} baglanti tarandi; "
@@ -1711,7 +1764,11 @@ def human_result(result, command, installed_version=None):
         if result.get('quarantined_hook_events'):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
-        if doctor_sync_status(result) in ('conflict', 'degraded', 'error'):
+        homepages = result.get('workspace_homepages') or {}
+        lines += homepage_lines(homepages, py_cmd)
+        # Another sync settles no value on a page; it can when the refresh itself failed (a row without a page).
+        told = homepages and all(row.get('homepage') or row.get('private') for key in ('conflicts', 'warnings') for row in homepages.get(key) or [])
+        if doctor_sync_status(result) in (('conflict', 'error') if told else ('conflict', 'degraded', 'error')):
             lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:
@@ -2403,6 +2460,7 @@ def human_result(result, command, installed_version=None):
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
+                                homepage_lines(result.get('workspace_homepages'), 'py -3' if sys.platform == 'win32' else 'python3') +
                                 (passage_cache_lines(result['passages']) if command == 'sync' and
                                  isinstance(result.get('passages'), dict) else []))
     if command == 'skill-sync' and status == 'off' and result.get('note'):
