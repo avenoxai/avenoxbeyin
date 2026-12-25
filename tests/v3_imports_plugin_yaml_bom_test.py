@@ -50,6 +50,12 @@ class ImportsPluginYamlBomTest(unittest.TestCase):
             self.assertNotIn("hook_definition", codes)
             self.assertNotIn("mcp_definition", codes)
 
+    def test_a_quoted_hook_key_is_reported(self):
+        for row in (b'"hooks":\n', b"'provides_hooks': [x]\n", b'hooks :\n'):
+            with self.subTest(row=row):
+                self.assertEqual(imports._definition(Path('plugin.yaml'), b'name: x\n' + row), 'hook_definition')
+        self.assertIsNone(imports._definition(Path('plugin.yaml'), b'name: x\ndescription: "hooks: none"\n'))
+
 
 if __name__ == "__main__":
     unittest.main()
