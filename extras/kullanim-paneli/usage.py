@@ -70,14 +70,14 @@ def projects_root(projects_dir=None):
 
 
 def db_path(state):
-    return Path(state) / DB_NAME
+    return Path(state).expanduser() / DB_NAME
 
 
 def prepare_state(state, owned=False):
     """State klasörünü ve eksik üst klasörlerini yalnız bu kullanıcıya açık (0700) oluşturur.
     Kullanıcının verdiği, zaten var olan bir klasörün iznine dokunmaz; owned yalnız panelin kendi
     varsayılan klasörü içindir ve eski sürümlerin açık bıraktığı izni de daraltır."""
-    state_dir = Path(state)
+    state_dir = Path(state).expanduser()
     missing = []
     current = state_dir
     while not current.exists() and current.parent != current:
