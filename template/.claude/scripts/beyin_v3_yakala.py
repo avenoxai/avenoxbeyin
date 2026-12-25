@@ -13983,7 +13983,7 @@ def _agent_music_allowed_url(url, platform):
 def _agent_music_connect(url, deadline, tls=True):
     """Reuse the bridge's public-address policy; only numeric validated IPs reach connect()."""
     import ssl
-    parsed, addresses = _agent_music_addresses(url, deadline)
+    parsed, addresses = _agent_public_addresses_until(url, deadline)
     for family, address, port in addresses:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -14016,34 +14016,6 @@ def _agent_music_shutdown(channel):
         channel.shutdown(socket.SHUT_RDWR)
     except OSError:
         pass
-
-
-def _agent_music_addresses(url, deadline):
-    """A stalled OS resolver cannot stall the tool. At most four lingering DNS threads/process.
-
-    Python cannot cancel getaddrinfo portably. A daemon thread may finish later, but it has no
-    connect side effect; its slot stays occupied until that resolver returns. New calls fail
-    closed when slots are exhausted rather than growing an unbounded executor/thread queue.
-    """
-    if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
-        raise TimeoutError('Muzik DNS sure/eszamanlilik siniri doldu.')
-    ready, result = threading.Event(), []
-
-    def resolve():
-        try:
-            result.append((True, _agent_public_addresses(url)))
-        except (OSError, ValueError) as exc:
-            result.append((False, exc))
-        finally:
-            _AGENT_MUSIC_DNS_SLOTS.release()
-            ready.set()
-
-    threading.Thread(target=resolve, daemon=True).start()
-    if not ready.wait(max(0, deadline - time.monotonic())):
-        raise TimeoutError('Muzik DNS sure siniri doldu.')
-    if result[0][0]:
-        return result[0][1]
-    raise result[0][1]
 
 
 def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content_type=None):
