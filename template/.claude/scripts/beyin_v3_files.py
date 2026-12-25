@@ -41,11 +41,15 @@ def _patiently(operation, *paths, waits=WAITS, recheck=None):
     WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
     before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
     """
-    for wait in (*waits, None):
+    for attempt, wait in enumerate((*waits, None)):
+        looking = attempt > 0 and recheck is not None
         try:
+            if looking:
+                recheck()
+                looking = False
             return operation(*paths)
-        except PermissionError as exc:
-            if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32, 33):
+        except PermissionError as exc:  # while looking: the file cannot even be read yet
+            if os.name != 'nt' or not looking and getattr(exc, 'winerror', None) not in (5, 32, 33):
                 raise
             read_only = _read_only(paths[-1])
             if read_only or wait is None:
@@ -54,8 +58,6 @@ def _patiently(operation, *paths, waits=WAITS, recheck=None):
                                 'bir düzenleyici); biraz sonra yeniden deneyin')
                 raise
         time.sleep(wait)
-        if recheck is not None:
-            recheck()
 
 
 def replace_file(source, destination, waits=WAITS, recheck=None):

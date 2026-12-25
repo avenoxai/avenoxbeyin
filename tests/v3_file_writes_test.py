@@ -226,6 +226,27 @@ class WriteFileTest(Folder):
 
 
 class RenameAndRemoveTest(Folder):
+    def test_a_look_at_a_file_that_cannot_be_read_yet_is_part_of_the_wait(self):
+        path, looks = self.folder / 'a.md', []
+        path.write_bytes(b'old')
+
+        def look(_):
+            looks.append(1)
+            if len(looks) == 2:
+                raise PermissionError(errno.EACCES, 'synthetic: open() gives no WinError')
+        with held(1) as (_, waits):
+            files.write_file(path, b'new', before_replace=look)
+        self.assertEqual((path.read_bytes(), len(looks), len(waits)), (b'new', 3, 2))
+
+    def test_repairing_the_hooks_keeps_the_mode_without_the_new_module(self):
+        path = self.folder / 'beyin.sh'
+        path.write_bytes(b'old')
+        path.chmod(0o755)
+        mode = path.stat().st_mode
+        with loaded('scripts/beyin_v3.py') as module, patch.dict(sys.modules, beyin_v3_files=None):
+            module._files().write_file(path, b'new')
+        self.assertEqual((path.read_bytes(), path.stat().st_mode), (b'new', mode))
+
     def test_each_waits_for_a_held_file(self):
         first, second = self.folder / 'a.md', self.folder / 'b.md'
         first.write_bytes(b'x')
