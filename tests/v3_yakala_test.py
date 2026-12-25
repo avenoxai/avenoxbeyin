@@ -2420,6 +2420,14 @@ class YakalaInstalledTest(unittest.TestCase):
             with self.subTest(accept.__name__):
                 accept(suggested[0])
 
+    def test_help_does_not_list_internal_commands(self):
+        out = io.StringIO()
+        with patch.object(sys, 'stdout', out), self.assertRaises(SystemExit):
+            yakala.main(['--help'], self.vault, self.state)
+        self.assertNotIn('SUPPRESS', out.getvalue())
+        self.assertRegex(out.getvalue(), r'(?m)^    kisayol +\S')
+        self.assertNotRegex(out.getvalue(), r'(?m)^    (dinle|_ajan-worker|_ajan-mcp)\b')
+
     def test_session_notice_is_opt_in(self):
         self.entry('ekle', 'https://ornek.com/yazi')
         self.assertNotIn('Yakalanan', self.session_start())

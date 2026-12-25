@@ -15898,7 +15898,7 @@ def main(argv=None, vault=None, state=None):
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
     window.add_argument('--instance', help=argparse.SUPPRESS)
-    listen = command_parser('dinle', help=argparse.SUPPRESS)
+    listen = command_parser('dinle')  # internal: no help text, so --help does not list it
     listen.add_argument('--keycode', type=int, default=11)
     listen.add_argument('--mods', type=int, default=0x1000 | 0x800)
     listen.add_argument('--tus')
@@ -15956,7 +15956,7 @@ def main(argv=None, vault=None, state=None):
     release = command_parser('ajan-serbest', help='Incelenmis hata/onay kartini normal islemeye birak')
     release.add_argument('id')
     for hidden in ('_ajan-worker', '_ajan-mcp'):
-        worker = command_parser(hidden, help=argparse.SUPPRESS)
+        worker = command_parser(hidden)
         worker.add_argument('--state', type=Path, required=True)
         worker.add_argument('--job')
     keys = command_parser('kisayol', help='Kisayolu goster ya da degistir, ornek: kisayol ctrl+alt+k')
