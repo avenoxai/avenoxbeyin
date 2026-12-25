@@ -905,19 +905,19 @@ BUILTIN_PATTERNS = (
     # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
     # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
     # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
-    _pattern(r"-----BEGIN" + _SPACE + r"+(?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+    _pattern(r"-----BEGIN" + _SPACE + r"(?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
                r"(?:(?!-----(?:BEGIN|END)" + _SPACE + r"+)[\s\S])*"
-               r"-----END" + _SPACE + r"+(?P=keytype)-----"),
+               r"-----END" + _SPACE + r"(?P=keytype)-----"),
     # Match PEM body lines locally, independent of whether the trailer is present.
     # A second header or a prose line cannot pull the scan into the next block.
     # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
-    _pattern(r"-----BEGIN" + _SPACE + r"+" + _PRIVATE_KEY_LABEL + r"-----"
+    _pattern(r"-----BEGIN" + _SPACE + _PRIVATE_KEY_LABEL + r"-----"
                r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
                r"|MessageID):[^\r\n]*){0,8}"
                r"(?:" + _SPACE + r"*\r?\n(?=" + _SPACE + r"*\r?\n))?"
                r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*[A-Za-z0-9+/]{4,}={0,2}(?=" + _SPACE + r"*(?:\r?\n|\Z)))*"
                r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*=[A-Za-z0-9+/]{4}(?=" + _SPACE + r"*(?:\r?\n|\Z)))?"
-               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*-----END" + _SPACE + r"+" + _PRIVATE_KEY_LABEL + r"-----)?"),
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*-----END" + _SPACE + _PRIVATE_KEY_LABEL + r"-----)?"),
     _pattern(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop

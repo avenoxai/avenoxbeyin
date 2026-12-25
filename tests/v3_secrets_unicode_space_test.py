@@ -77,6 +77,13 @@ class SecretsUnicodeSpaceTest(unittest.TestCase):
                     self.assertEqual(redact(text, self.state), (text, 0))
                     self.assertIsNone(secret_field({'text': text}, self.state, ''))
 
+    def test_many_blanks_after_a_key_header_stay_fast(self):
+        import time
+        text = '-----BEGIN' + ' ' * 40000 + 'x'
+        started = time.perf_counter()
+        self.assertEqual(redact(text, self.state), (text, 0))
+        self.assertLess(time.perf_counter() - started, 10)  # it took minutes
+
 
 if __name__ == '__main__':
     unittest.main()
