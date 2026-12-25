@@ -117,5 +117,12 @@ def status():
                          runs=[dict(x) for x in c.execute('SELECT id,day,status,started,ended FROM runs')])))
 if __name__=='__main__':
     import sys
+    for _stream in (sys.stdout, sys.stderr):
+        if _stream is not None and hasattr(_stream, 'reconfigure'):
+            _stream.reconfigure(encoding='utf-8', errors='replace')
     if not settings.SETTINGS: raise SystemExit("Configure the trial first")
-    {'init':init,'start':start,'stop':stop,'status':status}[sys.argv[1]]()
+    _commands = {'init':init,'start':start,'stop':stop,'status':status}
+    if len(sys.argv) != 2 or sys.argv[1] not in _commands:
+        print("usage: trial.py {init,start,stop,status}", file=sys.stderr)
+        raise SystemExit(2)
+    _commands[sys.argv[1]]()
