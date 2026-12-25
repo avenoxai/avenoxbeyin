@@ -304,6 +304,25 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertIn('2020-01-15', sec_attention)
         self.assertNotIn('Kapalı eski görev', text)
 
+    def test_a_due_date_that_is_no_iso_date_is_named_instead_of_ignored(self):
+        """`due_at: 24.12.2020` never became due and the page said nothing needed attention."""
+        _, vault, _, env = self._make_vault()
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        for name, field in (('Kira öde', 'due_at: 24.12.2020'), ('Dişçiyi ara', 'due: 24 Aralık 2020'),
+                            ('Balkonu boya', 'due_at: yakında'), ('Rafı tak', 'due_at:'),
+                            ('Şablon', 'due_at: "{{date:YYYY-MM-DD}}"'), ('Pasaport', 'due_at: 2999-01-31')):
+            (vault / 'tasks' / (name + '.md')).write_text(
+                f'---\nkind: task\ntitle: {name}\nstatus: active\n{field}\n---\nGövde.\n', encoding='utf-8')
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        text = done.stdout.decode('utf-8')
+        self._assert_no_jargon(text)
+        attention = _section_text(text, 'Sizden beklenen')
+        self.assertIn('"Kira öde" görevinin son tarihi okunamıyor (24.12.2020)', attention)
+        self.assertIn('"Dişçiyi ara" görevinin son tarihi okunamıyor (24 Aralık 2020)', attention)
+        self.assertEqual(attention.count('okunamıyor'), 2, attention)
+        self.assertNotIn('bir sorun görünmüyor', attention)
+
     def test_empty_vault_shows_all_three_headings_with_calm_turkish_sentences(self):
         _, vault, _, env = self._make_vault()
         done = self._run_entry(vault, ['recap', '--human'], env)
