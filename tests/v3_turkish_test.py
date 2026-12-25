@@ -392,6 +392,15 @@ class TurkishLocativeKiTest(VaultTestCase):
             with self.subTest(word=word):
                 self.assertFalse(_tokens(word) & _tokens(root))
 
+    def test_a_case_ending_after_ki_reaches_the_same_root(self):
+        # "çekmecedeki" lost its ending and "çekmecedekini" did not, so the two met no more.
+        from beyin_v3 import _tokens
+        for word in ('çekmecedeki', 'mutfaktaki', 'telefondaki', 'buzdolabındaki'):
+            for ending in ('ni', 'ne', 'nin', 'nde', 'nden', 'ler', 'leri'):
+                with self.subTest(word=word + ending):
+                    self.assertEqual(_tokens(word + ending), _tokens(word))
+        self.assertFalse(_tokens('sendekini') & _tokens('send'))
+
     def test_a_root_in_on_survives_the_locative(self):
         for passages in (True, False):
             self.store.STRICT_PASSAGES = passages
@@ -404,6 +413,38 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
 
     def context(self, query):
         return [record['id'] for record in self.store.context_for('claude', query, strict=True)['records']]
+
+    def test_the_genitive_of_a_four_letter_root_finds_the_note(self):
+        # "kiranın" stems to "kiran": the automatic context found nothing beside a note that says "kira".
+        self.ingest('kira', 'Ofis kira bedeli aylık 18.500 lira.', 'knowledge/ofis.md')
+        self.ingest('vade', 'Vergi vade tarihi ayın sonu.', 'knowledge/vergi.md')
+        for question, note in (('kiranın bedeli ne', 'kira'), ('KİRANIN BEDELİ', 'kira'), ('vadenin tarihi', 'vade')):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [note])
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime.query_term_coverage('kiranın bedeli', [{'text': 'Ofis kira bedeli'}])[1], [])
+        # balonun is also balo+nun: where the vault says balon at least as often, balo stays out.
+        self.ingest('balo', 'Mezuniyet balo salonu tutuldu.', 'knowledge/okul.md')
+        self.ingest('balon', 'Sıcak hava balon turu iptal.', 'knowledge/gezi.md')
+        self.assertEqual(self.context('balonun turu'), ['balon'])
+        self.assertEqual(self.context('balonun salonu'), [])
+
+    def test_a_root_that_itself_ends_in_n_does_not_find_the_shorter_word(self):
+        notes = {'paket': 'Altı aylık paket fiyatı 900 lira.', 'gezi': 'Roma gezisinin özeti burada.',
+                 'kapi': 'Kapı bakımı asla ertelenmez.', 'kira': 'Ofis kira bedeli aylık 18.500 lira.'}
+        for id, text in notes.items():
+            self.ingest(id, text, f'knowledge/{id}.md')
+        for question in ('altının fiyatı ne', 'ALTININ FİYATI', 'romanın özeti', 'aslanın bakımı'):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [])
+        # The spelled word decides: köyünün is not koyunun, yaşının is not Yasin'in.
+        self.ingest('koy', 'Şirince köyü nüfusu 600 kişi.', 'knowledge/koy.md')
+        self.ingest('yas', 'Elif yaşı kaydı yenilendi.', 'knowledge/yas.md')
+        for question, note in (('kiranın bedeli ne', 'kira'), ('köyünün nüfusu kaç', 'koy'), ('yaşının kaydı', 'yas')):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [note])
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime.query_term_coverage('altının fiyatı', [{'text': notes['paket']}])[1], ['altinin'])
 
     def test_a_case_ending_after_the_possessive_finds_the_newer_note_too(self):
         # "sitesini" stems to "sites": only the old plan, which repeats that very form, was delivered.

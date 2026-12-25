@@ -237,6 +237,20 @@ class InstallLegacyExemptionTest(unittest.TestCase):
             with self.subTest(root=root):
                 self.assertIn(current, hashes[root + '/skills/beyin-doktor/SKILL.md'])
 
+    def test_the_way_to_v3_that_the_windows_documents_name_works(self):
+        for name in ('SETUP-WINDOWS.md', 'scripts/skill.beyin-doktor.windows.md', 'docs/WINDOWS-PORT.md'):
+            with self.subTest(document=name):
+                self.assertIn('py -3 scripts/install_v3.py --vault "VAULT_YOLU"', (ROOT / name).read_text(encoding='utf-8'))
+        doctor = (ROOT / 'scripts/skill.beyin-doktor.windows.md').read_bytes()
+        paths = [self.seed(root + '/skills/beyin-doktor/SKILL.md', doctor) for root in ROOTS]
+        note = self.seed('daily/2026-01-02.md', b'# Gun\n')
+        for flags in (('--plan',), ()):
+            result = self.cli(*flags)
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        for path in paths:
+            self.assertEqual(path.read_bytes(), (ROOT / 'template/.agents/skills/beyin-doktor/SKILL.md').read_bytes())
+        self.assertEqual(note.read_bytes(), b'# Gun\n')
+
     def test_unknown_skill_content_is_still_an_unmanaged_conflict(self):
         for root in ROOTS:
             for name in SKILLS:

@@ -696,6 +696,28 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertIn('restore that file from a backup', message)
                 self.assertEqual((tree(vault), tree(state)), before)
 
+    def test_a_rollback_after_a_repair_keeps_the_repaired_files(self):
+        # The vault was only installed, never updated. Rollback took a repaired beyin.py away again when
+        # the install record held no usable copy of it.
+        for copy in ('usable', None, base64.b64encode(b'another text').decode()):
+            with self.subTest(copy=copy):
+                vault, state = self.fresh()
+                self.installed(vault, state)
+                whole, path = tree(vault), state / 'v3-install.json'
+                names = ['beyin.py', '.claude/scripts/beyin_v3.py']
+                if copy != 'usable':
+                    record = json.loads(path.read_text(encoding='utf-8'))
+                    for name in names:
+                        record['files'][name]['installed_content'] = copy
+                    path.write_text(json.dumps(record), encoding='utf-8')
+                self.lose(vault, *names)
+                self.assertEqual(self.installed(vault, state)['restored_deleted'], sorted(names))
+                result = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'rollback'], env=self.env,
+                                        capture_output=True, text=True, encoding='utf-8', cwd=str(vault), timeout=300)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                after = tree(vault)
+                self.assertEqual([name for name in whole if after.get(name) != whole[name]], [])
+
     def test_the_record_of_another_vault_is_not_a_list_of_deleted_files(self):
         vault, state, _ = self.shared()
         other, _ = self.fresh()

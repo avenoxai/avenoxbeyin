@@ -138,6 +138,7 @@ V2_STOCK_DOCTOR_HASHES = (
     "1b818b6ad9e3103c8d69eeda1613bd290d4fb82021325d6653deccef3595c2a1",  # 2026-09-03
     "78682ba527ea0c43d91674fffc47b895881edf62ba47e38ab16e77c98f05178b",  # POSIX health.json + python3-missing fix
     "187d22395e621b15b9aa797413d098c1e2ca855ed56a1f36d3d1718513237539",  # Windows health.json + agy + python3-missing fix
+    "26aa6e9a473004dfaba981e1827deec7b99e92335423f9db9ccf1d90a51b85f7",  # Windows: an existing vault goes to V3
 )
 RETIRED_STUB = b"# BEYIN_V3_LEGACY_RETIRED: canonical source runtime owns new outcomes.\n"
 
@@ -1514,6 +1515,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
         journal_path = state / "update-journal.json"
         if not manifest_path.exists() and not journal_path.exists():
+            # A finished uninstall leaves no pin: with one, the record is in another folder or lost.
+            if (vault / ".beyin-runtime.json").exists():
+                pinned = _pinned_state(vault)
+                raise ValueError("Nothing was uninstalled: " + str(state) + " holds no install record of this vault. " +
+                                 ("Run this again with --state " + str(pinned) if pinned not in (None, state) else
+                                  "Pass the --state folder used at installation. If its v3-install.json was lost, run "
+                                  "the installer with this --vault and --state first, then uninstall"))
             return {"status": "uninstalled", "restored": 0}
         # Read the record, plan and apply under the updater lock: a concurrent install cannot change
         # the record in between, and a stopped uninstall is finished from its own journal.
@@ -1527,6 +1535,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             if not manifest_path.exists():
                 return {"status": "uninstalled", "restored": 0}
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            # A copied vault still names the original's state folder: the record there is the original's.
+            owners = recorded_vaults(manifest)
+            if owners and not any(_same_directory(owner, vault) for owner in owners) and not all(map(_gone, owners)):
+                raise ValueError("Nothing was uninstalled: the install record in " + str(state) + " belongs to another vault: " +
+                                 next(owner for owner in owners if not _gone(owner)) + ". If this folder is a copy of "
+                                 "that vault, delete the copy instead. If the vault was moved here, move or rename "
+                                 "what is left at that path, then run this again")
             previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
             restore, kept_user_text, currents = {}, [], {}
             aliases = skill_mirror_links(vault, manifest["files"])
@@ -1586,6 +1601,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                           for name, content in restore.items()]
             operations.append({"scope": "state", "name": "v3-install.json",
                                "old": encode(manifest_path.read_bytes()), "new": None})
+            # Last: a rerun without --state finds the stopped uninstall's journal through it.
+            operations.sort(key=lambda item: item["name"] == ".beyin-runtime.json")
             journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
                        "result": result, "skill_mirrors": sorted({link.relative_to(vault).as_posix()
                                                                 for link in aliases.values()}),
@@ -2090,6 +2107,8 @@ On an empty local context search, use a configured note-language hint to retry w
             if planned[name] is not None: restored.append(name)
         elif item and current is None and restore_deleted and name not in USER_REGION_FILES:
             restored.append(name)  # no usable copy in the record, but nothing in it was the user's either
+            # Backed up as the bytes put back here: as "absent", a later rollback would delete the file again.
+            if planned[name] is not None: seen[name] = deleted[path] = planned[name]
         elif item and not already and (current is None or current_hash != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
@@ -2119,6 +2138,12 @@ On an empty local context search, use a configured note-language hint to retry w
             steps.append("move text you added to a managed skill into "
                          ".agents/skills-local/<skill>.md so each listed file is back to its installed "
                          "content, then run the update again")
+        # An edited file stays the user's when its part is excluded, and then stands in the way of its return.
+        if any(name not in manifest["files"] and is_component_excluded(name, manifest.get("excluded_components") or [])
+               for name in planned if "Unmanaged file conflict " + name in conflicts):
+            steps.append("a file you had edited stayed when its part was excluded; to take that part back, move the "
+                         "file out of the vault, then run this again. Text you added to a skill belongs in "
+                         ".agents/skills-local/<skill>.md")
         if steps:
             message += ". Nothing was changed: " + "; ".join(steps)
         raise ValueError(message)
@@ -2767,7 +2792,8 @@ def main():
         kept = tuple(name.replace("\\", "/") for name in args.keep_customized_legacy)
         excluded = tuple(name.replace("\\", "/") for name in args.exclude_component)
         included = tuple(name.replace("\\", "/") for name in args.include_component)
-        selected_state = args.state or defaults.default_state(args.vault.resolve())
+        selected_state = (args.state or (_pinned_state(args.vault) if args.uninstall else None)
+                          or defaults.default_state(args.vault.resolve()))
         saved = None
         if (args.index_exclude_dir or args.index_exclude_root_dir) and not args.plan:
             # Written, durably, before install() creates or keeps a single hook: a hook is what

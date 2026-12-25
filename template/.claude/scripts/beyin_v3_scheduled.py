@@ -119,7 +119,8 @@ def issues(sync_result, doctor_result):
         found['sync_conflict'] = max(1, len(sync_result.get('conflicts') or []))
     elif sync_status == 'degraded':
         found['sync_degraded'] = max(1, len(sync_result.get('warnings') or []))
-    if (doctor_result.get('hook_paths') or {}).get('status') == 'stale' or doctor_result.get('hook-error.json'):
+    if ((doctor_result.get('hook_paths') or {}).get('status') == 'stale' or doctor_result.get('hook-error.json')
+            or doctor_result.get('hook_registrations_missing')):
         found['hook'] = 1
     count = len(doctor_result.get('skill_conflicts') or []) + len(doctor_result.get('instruction_conflicts') or [])
     if count:

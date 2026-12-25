@@ -95,6 +95,8 @@ Yönetilen dosyada araya giren kullanıcı değişikliği varsa işlem bunu ezme
 
 Yarım kalan bir güncellemenin veya geri almanın hedef dosyalarından biri sonradan değiştiyse (elle düzenleme, başka cihazdan gelen senkron) `recover` o dosyayı ezmez ve conflict ile durur. Bu durumda `rollback` yarım kalan işlemi iptal eder: geri alınabilen dosyaları önceki haline döndürür, sonradan değişen dosyalara dokunmaz ve adlarını `kept_conflicts` altında listeler. Yarım kalan işlemin kaydı silinmez, state klasöründe `update-journal.abandoned-<zaman>.json` olarak saklanır. Yarım kalan bir güncellemeyi `rollback` ile iptal etmek, önceki başarılı güncellemenin yedeğini silmez. Kesilen bir yazmanın vault'ta bıraktığı `.beyin-update-*` geçici kopyalarını `recover`, `rollback` ve sonraki `update` temizler.
 
+Güncelleme `.codex/config.toml` dosyasını değiştirmediyse `rollback` ona dokunmaz; güncellemeden sonra eklediğin ayarlar (örneğin bir MCP sunucusu) kalır.
+
 Yalnız satır sonu farkı değişiklik sayılmaz: `core.autocrlf` ya da bir editör yönetilen dosyayı CRLF'e çevirmişse güncelleme, kaldırma ve rollback durmaz, dosya yeniden yazılırken stok LF biçimine döner. Conflict mesajı sebebi söyler: `content differs` gerçek bir düzenleme, `deleted` silinmiş dosya demektir.
 
 Yönetilen dosyalar silindiyse (gizli dosyalar olmadan kopyalanmış bir kasa, elle silinmiş bir `.claude` klasörü, eksik `.beyin-runtime.json`) resmi paketi aç ve kurucuyu aynı kasa ve aynı state ile çalıştır: `python3 scripts/install_v3.py --vault "<vault>"` (state'i kurulumda kendin seçtiysen `--state "<state>"` ekle). Kurucu eksik dosyaları yeniden yazar, adlarını `restored_deleted` altında listeler, notlara ve değiştirdiğin dosyalara dokunmaz. `AGENTS.md`, `CLAUDE.md` ve istemci ayar dosyaları kurulum kaydındaki son halleriyle döner: son kurulum ya da güncelleme anındaki kendi satırların gelir, ondan sonra eklediklerin gelmez; kayıtta kullanılabilir bir kopya yoksa kurucu dosyanın adını söyleyip durur. Yalnız `.claude/settings.json` dosyasını sildiysen o silinmiş kalır, içindeki izinler geri gelmez. `.beyin-exclusions.json` da silindiyse kapattığın bileşenler kapalı kalır, liste kayıttan yeniden yazılır. Bütün gizli dosyalar gittiyse kapattığın istemci kancaları (`hooks/claude`, `hooks/codex`) da kayıttan okunur, kapalı kalır ve `.beyin-parts.json` onlarla yeniden yazılır. `.beyin-preferences.json` ile öbür parça kararlarının kopyası kayıtta yoktur: tercihler varsayılana döner, kurucu bunu `settings_notice` alanında söyler; sır süzgecini (`beyin.py preferences --secret-filter on`), bağlam kipini ve kapattığın öbür parçaları yeniden ayarla. `beyin.py update` silinmiş dosyayı kendiliğinden geri koymaz, adını söyleyip durur.
@@ -368,7 +370,7 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.34.0.zip" --version 3.34.0
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.35.0.zip" --version 3.35.0
 ```
 
 Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. `--version` verilmezse sürüm depo kökündeki `VERSION` dosyasından okunur. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç dosya tabanlı skill'i (`beyin`, `beyin-doktor`, `beyin-guncelle`) içerir; `beyin-kontrol` ve `veri-cek` ise kurucu (`scripts/install_v3.py`) içine gömülüdür. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.

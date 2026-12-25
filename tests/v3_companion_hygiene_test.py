@@ -1079,6 +1079,16 @@ class CompactionPlanTest(unittest.TestCase):
                         '9.1.2141', '1.2.2026.5', '12.10 2026', '12.Ekim.2026', '12 10 2026', '25.12'):
             self.assertIsNone(compact_module.stamp('## ' + undated + ': x', heading=True), undated)
 
+    def test_a_dotted_plan_for_a_coming_day_archives_no_card(self):
+        # As the newest entry it pushed the card of today into the archive.
+        text = ('# Son oturum\n\n## 15.01.2099 sunum planı\nPLAN\n\n## 2026-12-20 10:00 · ev\nBUGÜN ' + FILLER * 3 + '\n\n'
+                '## 2026-12-10 10:00 · ev\nESKİ ' + FILLER * 3 + '\n')
+        result = self.plan(text, 'Last-Session.md', 200)
+        self.assertIn('PLAN', result['live'])
+        self.assertIn('BUGÜN', result['live'])
+        self.assertNotIn('ESKİ', result['live'])
+        self.assertIsNone(compact_module.stamp('- 15.01.2099 vadeli fatura'))
+
     def test_thread_fields_with_dates_code_fences_and_crlf_stay(self):
         text = ('# Threads\r\n## Active Threads\r\n### Thread: A\r\n**Status:** waiting, 2026-10-01\r\n'
                 'Next action: 2026-09-30 tarihine kadar karar.\r\n- 2026-09-24 A_YENİ\r\n- 2026-09-10 A_ESKİ ' + FILLER * 3 + '\r\n'

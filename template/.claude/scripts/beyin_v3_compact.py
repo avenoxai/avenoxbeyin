@@ -323,8 +323,8 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     """(path, text) of the monthly archives a lookup may read, nearest month first.
 
     Compaction holds the shared note-writer lock, so with `now` this is the current
-    month (the file the run appends to; pass its text as `current` when already read)
-    plus at most BACKUP_LOOKBACK_MONTHS earlier months within BACKUP_LOOKBACK_BYTES,
+    month (the file the run appends to; pass its text as `current` when already read),
+    the next one (see below) and at most BACKUP_LOOKBACK_MONTHS earlier months within BACKUP_LOOKBACK_BYTES,
     the bound #460 set. Anything outside is a cache miss: the run writes one more
     copy and never loses text. now=None reads every month; only the offline,
     read-only recovery tool uses that.
@@ -336,7 +336,8 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     else:
         month_number = now.year * 12 + now.month - 1
         paths = []
-        for offset in range(BACKUP_LOOKBACK_MONTHS + 1):
+        # The archive is named by the local month, `now` may be UTC: at a month's edge that is one month ahead.
+        for offset in (0, -1, *range(1, BACKUP_LOOKBACK_MONTHS + 1)):
             year, month = divmod(month_number - offset, 12)
             paths.append(archives / f'{stem}-{year:04d}-{month + 1:02d}.md')
     remaining, found = BACKUP_LOOKBACK_BYTES, []
@@ -467,13 +468,15 @@ def stamp(line, heading=False):
     The date (ISO, or written out as in MONTHS) must be among the first 48 characters and,
     outside headings, before any colon: `**Status:** active, 2026-10-01` is a field,
     `2026-09-24 14:05: ...` and `12 Ekim 2026: ...` are entries. A dotted date also opens the
-    line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update.
+    line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update. One of a
+    coming day dates a plan, as in companion.stamp (a day ahead may be another time zone's today).
     """
     text = unicodedata.normalize('NFC', line.strip())
     date = iso = None
     for date in DATE.finditer(text, 0, 48):
         iso = _iso(date)
-        if '.' not in date[0] or iso and (heading or LEADING.match(text)):
+        if '.' not in date[0] or iso and (heading or LEADING.match(text)) and (
+                iso <= (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')):
             break
         iso = None  # "Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı": the later date is the entry's
     if not iso:
@@ -1507,6 +1510,8 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
 def _compact_files(vault, target, configured, dry_run=False, now=None, state=None,
                    protected_owners=None, overrides=None):
     now = now or datetime.now(timezone.utc)
+    # The archive month and the open-item window follow the local day, like the card headings and daily/v3 (#149).
+    now = now.astimezone() if now.tzinfo else now
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     archive_folder = archive_directory(target)

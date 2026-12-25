@@ -226,5 +226,20 @@ class LauncherBlockBehaviorTest(unittest.TestCase):
         self.assertIn("BASLATICI: macOS .app", self._run(setup_launcher_block(), missing).stdout)
 
 
+@unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "POSIX runbook")
+class PlaceVaultBlockTest(unittest.TestCase):
+    def test_phase_2_links_one_skill_store_without_a_broken_link(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="v2-place-vault-") as tmp:
+            vault = Path(tmp).resolve() / "Örnek Beyin"
+            block = _block_after((ROOT / "SETUP.md").read_text(encoding="utf-8"), "## PHASE 2: Place the vault")
+            result = subprocess.run(["bash", "-e", "-c", block.replace("{{VAULT_PATH}}", str(vault))], cwd=ROOT,
+                                    env=inherited_env(HOME=tmp, PYTHONDONTWRITEBYTECODE="1"), capture_output=True,
+                                    text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([str(path) for path in vault.rglob("*") if path.is_symlink() and not path.exists()], [])
+            self.assertTrue((vault / ".agents/skills").is_symlink())
+            self.assertTrue((vault / ".agents/skills/beyin-doktor/SKILL.md").is_file())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

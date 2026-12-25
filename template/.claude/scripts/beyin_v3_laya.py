@@ -286,6 +286,9 @@ def call(url, body, key, timeout, *, requests, model, sent, guard=None, send=Non
             raise ValueError('deadline_exceeded')
         if guard is not None and not guard():
             raise ValueError('configuration_changed')
+        remaining = deadline - time.monotonic()  # the guard reads files, that takes time too
+        if remaining <= 0:
+            raise ValueError('deadline_exceeded')
         sent.append(outer)
         answers[outer], used = _answer(send(url, sub, key, remaining), model)
         input_tokens += used

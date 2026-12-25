@@ -159,7 +159,8 @@ class RulesScopingTest(unittest.TestCase):
 
     def test_a_tag_copied_with_its_backticks_still_scopes_the_rule(self):
         # The rules template shows `[kapsam: <proje>]` in backticks; 3.34.0 read a copy of it.
-        for rule in ('- `[kapsam: alpha]` KURAL', '1. `` [scope: alpha] `` KURAL', '* `[kapsam: alpha]`: KURAL'):
+        for rule in ('- `[kapsam: alpha]` KURAL', '1. `` [scope: alpha] `` KURAL', '* `[kapsam: alpha]`: KURAL',
+                     '- **`[kapsam: alpha]`** KURAL', '- [ ] `[kapsam: alpha]` KURAL', '- <!-- beyin:pin --> **`[kapsam: alpha]` KURAL**'):
             with self.subTest(rule):
                 self.assertEqual(companion.rule_scopes(rule), {'alpha'})
                 self.assertNotIn('KURAL', companion.filter_scoped_rules(rule + '\n', 'beta'))
@@ -171,6 +172,8 @@ class RulesScopingTest(unittest.TestCase):
         self.assertEqual(companion.rule_scopes('- Etikette kapsam: `proje` yaz'), set())
         self.assertEqual(companion.rule_scopes('- `not` [kapsam: alpha] `scope: beta` kuralı'), {'alpha'})
         self.assertEqual(companion.rule_scopes('- Kapanmayan ` işareti [kapsam: alpha]'), {'alpha'})
+        self.assertEqual(companion.rule_scopes('- Kural \\`[kapsam: alpha]\\`'), {'alpha'})  # escaped: not code
+        self.assertEqual(companion.rule_scopes('- Yol `C:\\` ve `[kapsam: alpha]`'), set())
 
     def test_path_traversal_project_is_safely_ignored(self):
         self.seed('# Kurallar\n- Global kural\n')

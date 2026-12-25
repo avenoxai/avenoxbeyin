@@ -281,6 +281,16 @@ class WebPrivacyTest(WebFixture):
         query = urlencode({'yol': str(source)})
         self.assertEqual(self.get_json('/api/envanter/onizle?' + query, cookie), (200, {'metin': None}))
 
+    def test_inventory_preview_says_when_the_text_is_cut(self):
+        from beyin_v3_web_inventory import preview
+        for length, cut in ((2000, False), (2001, True)):
+            with self.subTest(length=length):
+                text = ('satır \n' * length)[:length - 1] + 'x'
+                self.write('.agents/skills/uzun/SKILL.md', text)
+                source = self.vault.resolve() / '.agents/skills/uzun/SKILL.md'
+                shown = preview(self.vault.resolve(), self.state, str(source))
+                self.assertEqual(shown, text[:2000] + '\n\n[Kısaltıldı]' if cut else text)
+
     def test_inventory_lists_vault_scoped_mcp_servers_from_claude_json(self):
         """Claude Code keys ~/.claude.json projects by a forward-slash path on Windows too
         (D:/notes/vault). The lookup used str(vault), so a Windows vault lost its MCP servers."""
@@ -815,6 +825,28 @@ class WebAssetTest(unittest.TestCase):
     def test_csrf_value_is_escaped_into_the_page(self):
         self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
 
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_receipt_row_does_not_call_a_missing_source_private(self):
+        row = re.search(r'  function makbuzSatiri.*?\n  }\n', ui.APP_JS, re.S).group(0)
+        script = ("""
+            const zaman = v => v;
+            const el = (tag, props, ...kids) => ({ text: (props || {}).text || '', kids: kids.filter(Boolean),
+              append(k) { this.kids.push(k); } });
+            const all = n => [n.text, ...n.kids.flatMap(all)].filter(Boolean);
+        """ + row + """
+            const cases = [{ missing: 1, private: 0 }, { private: 2, missing: 0 }, { private: 1, missing: 1 }, {}];
+            console.log(JSON.stringify(cases.map(g => all(makbuzSatiri({ ozet_gizli: true, kaynaklar: [], gizlenen: g })))));
+        """)
+        completed = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        private = 'Özet gizli bir kaynağa bağlı; gösterilmiyor.'
+        self.assertEqual(json.loads(completed.stdout), [
+            ['1 kaynak dosyası bulunamıyor', 'Özet artık bulunamayan bir kaynağa bağlı; gösterilmiyor.'],
+            ['2 gizli kaynak gösterilmiyor', private],
+            ['1 gizli kaynak gösterilmiyor', '1 kaynak dosyası bulunamıyor', private],
+            [private],
+        ])
+
     def test_turkish_interface_text(self):
         page = ui.index_page('x', False)
         for text in ('Görevler', 'Hafıza', 'Eşitle', 'Sunucuyu kapat', 'Başlık', 'Açıklama', 'Sıkıştır', 'Önizleme'):
@@ -835,6 +867,19 @@ class WebAssetTest(unittest.TestCase):
         self.assertIn('form.form { display: grid;', ui.APP_CSS)
         self.assertIn("$('yeni-gorev').hidden = SALT_OKUNUR;", ui.APP_JS)
         self.assertIn('[hidden] { display: none !important; }', ui.APP_CSS)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_a_date_without_a_time_is_shown_as_that_day(self):
+        function = re.search(r'  function zaman\(value\).*?\n  }\n', ui.APP_JS, re.S).group(0)
+        values = ['2026-12-24', '2026-12-24T12:30:00+00:00', 'bir ara', '']
+        for zone, clock in (('Europe/Istanbul', '15:30'), ('America/New_York', '07:30')):
+            with self.subTest(zone=zone):
+                # Set inside the script: Windows shells do not all pass TZ through to Node.
+                script = (f'process.env.TZ = {zone!r};\n' + function
+                          + f'console.log(JSON.stringify({json.dumps(values)}.map(zaman)));')
+                completed = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=60)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(json.loads(completed.stdout), ['24 Ara 2026', f'24 Ara 2026 {clock}', 'bir ara', ''])
 
 
 class WebLifecycleTest(unittest.TestCase):

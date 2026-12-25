@@ -36,8 +36,7 @@ def goal_setting(state, setting=None):
     path = Path(state) / 'session-goal.enabled'
     if setting == 'on':
         try:
-            with path.open('xb'):
-                pass
+            path.touch(mode=0o600, exist_ok=False)
         except FileExistsError:
             pass
     if setting == 'off':
@@ -232,8 +231,13 @@ def _closed_fence(body):
     return f"{body}\n{fence}" if fence else body
 
 
-def _card_span(content, owner):
-    """(start, end, revision) of the live card this session wrote, or None."""
+# A card's opening heading or closing line. A hand-written card has only a date.
+_CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->|\d{4}-\d{2}-\d{2}[^\r\n]*)"
+                          r"|<!-- /beyin-checkpoint:([a-f0-9]{64}) -->)\r?$", re.MULTILINE)
+
+
+def _card_span(content, owner, session):
+    """(start, end, revision) of the live card this session wrote whole, or None."""
     # Only match at verified line starts, including the first heading after a BOM.
     pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
@@ -243,6 +247,15 @@ def _card_span(content, owner):
     ending = re.search(rf"^{re.escape(f'<!-- /beyin-checkpoint:{owner} -->')}\r?\n?", content[opening.end():], re.MULTILINE)
     if not ending:
         raise ValueError("checkpoint card end marker missing")
+    # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
+    # the other card's text, so it is left as it is and the new card goes on top.
+    inside = content[opening.end():opening.end() + ending.start()]
+    # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
+    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
+    if label and opening.group(1) == _step_key(session, "card", label[1], inside.replace("\r\n", "\n").strip("\n")):
+        return opening.start(), opening.end() + ending.end(), opening.group(1)
+    if _CARD_MARKER.search(inside):
+        return None
     return opening.start(), opening.end() + ending.end(), opening.group(1)
 
 
@@ -269,7 +282,7 @@ def _prepare_card(content, card, session, now):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
-    if span := _card_span(content, owner):
+    if span := _card_span(content, owner, session):
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
         return content[:span[0]] + card_text + content[span[1]:], owner, marker, end, "replace"
@@ -318,7 +331,7 @@ def _update_card(sync, source, card, session, now, seen):
     previous = note_read(sync, source)
     content = previous["content"] or ""
     updated, owner, marker, end, mode = _prepare_card(content, card, session, now)
-    span = _card_span(content, owner)
+    span = _card_span(content, owner, session)
     seen.append(span and content[span[0]:span[1]])
     if mode == "replayed":
         # A retry after an interrupted or needs_rewrite run finds its card live. While no newer
@@ -569,6 +582,29 @@ def _known_fields(value, known, where, state):
                          f"(known: {', '.join(known)}); nothing was written")
 
 
+_STEP_NEEDS = {
+    "card": 'card needs "label" or "body"',
+    "threads": 'every threads item needs "heading" and "next_step", or "old" and "new"',
+    "learn": 'every learn item needs "candidate"',
+}
+
+
+def _empty_step(name, data):
+    """True when a step's data holds nothing its writer would save, as after a misspelled field:
+    an empty card would replace the session's own card, and empty items are skipped in silence.
+    Data of another type is left to the step, which reports it."""
+    def given(item, *fields):
+        return all(value.strip() if isinstance(value, str) else value for value in map(item.get, fields))
+
+    if name == "card":  # include_goal adds to a card; alone it would leave an empty one when no goal is set
+        return isinstance(data, dict) and not any(given(data, field) for field in ("label", "title", "body"))
+    if name not in _STEP_NEEDS or not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        return False
+    if name == "learn":
+        return not any(given(item, "candidate") for item in data)
+    return not any((item.get("old") and item.get("new")) or given(item, "heading", "next_step") for item in data)
+
+
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
     """Execute a unified session checkpoint handoff.
 
@@ -617,6 +653,11 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     steps = {}
     evidence = None
+    empty = [name for name in _STEP_NEEDS if request.get(name) and _empty_step(name, request[name])]
+    for name in empty:
+        steps[name] = {"status": "needs_attention", "message": _STEP_NEEDS[name] + "; nothing was written"}
+    request = {name: value for name, value in request.items() if name not in empty}
+    requested = any(request.get(name) for name in (*_STEP_NEEDS, "receipt", "chat_trace"))
 
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
@@ -820,6 +861,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     statuses = [value["status"] if isinstance(value, dict) else value for value in steps.values()]
     has_error = any(status in failures for status in statuses)
     has_success = any(status not in failures and status != "skipped_within_limit" for status in statuses)
+    if not requested:  # compaction alone keeps nothing of this session
+        has_error, has_success = True, steps.get("compact") == "compacted"
     status = ("partial" if has_success else "failed") if has_error else "succeeded"
 
     response = {
@@ -827,6 +870,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         "steps": steps,
         "session": session or "cli"
     }
+    if not requested:
+        response["message"] = "Nothing of this session was saved: give a card, threads, learn, receipt or chat_trace."
     if previous_card_archived:
         response["previous_card_archived"] = True
     if review is not None:

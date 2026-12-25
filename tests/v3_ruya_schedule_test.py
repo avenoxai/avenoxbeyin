@@ -25,6 +25,7 @@ function Get-ScheduledTask($TaskName) {
     if ($Existing -eq 'elsewhere' -and $TaskName -eq 'Beyin-Ruya-Weekly') { $argsText = $argsText.Replace($HOME, 'C:\elsewhere') }
     if ($Existing -eq 'foreign') { $argsText += ' extra' }
     if ($Existing -eq 'changedcase') { $argsText = $argsText.Replace('-B', '-b') }
+    if ($Existing -eq 'respelled') { $argsText = $argsText.Replace($HOME, $HOME.ToUpperInvariant()) }
     $action = @{Arguments=$argsText; Execute=$Exe; WorkingDirectory=$HOME}
     [pscustomobject]@{TaskName=$TaskName; State='Disabled'; Actions=@($action)}
 }
@@ -152,6 +153,10 @@ class Schedule(unittest.TestCase):
         self.cfg.update(weekly=False)
         self.save()
         self.assertNotIn("enable ", self.schedule("own", "-Enable", "-Apply"))
+
+    def test_folder_typed_in_another_letter_case_is_the_same_installation(self):
+        self.assertIn("disable Beyin-Ruya-Weekly", self.schedule("respelled", "-Disable", "-Apply"))
+        self.assertIn("enable Beyin-Ruya-Weekly", self.schedule("respelled", "-Enable", "-Apply"))
 
 
 if __name__ == "__main__":

@@ -591,6 +591,13 @@ class ConfigAndCacheTest(Vault):
                        lambda tokens: ' '.join(cut.get(t, t) for t in tokens.split()))
         self.assertEqual(self.sources('GÖREV-42'), ['knowledge/gorev.md'])
 
+    def test_cache_from_before_the_ki_rule_is_rebuilt(self):
+        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
+                 ' çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 D-68')
+        self.ingest('kutu', 'Kutudakini Selin aldı.', 'knowledge/kutu.md')
+        self.old_index(passage._passage_tokens(probe), lambda tokens: tokens.replace('kutu', 'kutudak'))
+        self.assertEqual(self.sources('kutudaki Selin'), ['knowledge/kutu.md'])
+
     def test_changed_record_is_reindexed(self):
         self.ingest('a', 'Zirkon kovası için karar.', 'knowledge/a.md')
         self.assertEqual(self.sources('kobalt deposu'), [])

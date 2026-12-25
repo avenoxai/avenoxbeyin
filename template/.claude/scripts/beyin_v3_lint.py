@@ -118,6 +118,43 @@ def _lines_outside_code(text, *, blank_inline_code=True):
         yield line_idx, line
 
 
+def _blank_comments(lines):
+    """Lines outside fences with each Obsidian %% comment %% replaced by a space.
+
+    Only a %% at the start of its line opens a comment over several lines. Once it is unclear which %% belong
+    together (one stands alone inside a line, as in "50%%"), later comments count only within one line.
+    """
+    lines, opened, several = list(lines), None, True
+    for i, line in enumerate(lines):
+        if "%%" not in line:
+            continue
+        marks = [found.start() for found in re.finditer("%%", _blank_inline_code(line))]
+        parts, kept = [], 0
+        if opened is not None and marks:
+            if len(marks) % 2:
+                lines[opened:i] = [" "] + [""] * (i - opened - 1)
+                parts, kept = [" "], marks.pop(0) + 2
+            else:
+                several = False
+            opened = None
+        if len(marks) % 2:
+            if several and len(marks) == 1 and re.fullmatch(" {0,3}", line[:marks[0]]):
+                opened = i
+            else:
+                several = False
+        for start, stop in zip(marks[::2], marks[1::2]):
+            parts += [line[kept:start], " "]
+            kept = stop + 2
+        lines[i] = "".join(parts) + line[kept:]
+    return lines
+
+
+def _lines_outside_comments(text):
+    """Code-free (line number, line) pairs with Obsidian %% comments blanked: a link there is no link."""
+    numbered = list(_lines_outside_code(text))
+    return zip([number for number, _ in numbered], _blank_comments(line for _, line in numbered))
+
+
 def _headings(text):
     headings = set()
     for _, line in _lines_outside_code(text, blank_inline_code=False):
@@ -175,7 +212,7 @@ def extract_wikilinks(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_comments(text):
         for match in WIKILINK_PATTERN.finditer(line):
             raw_inside = match.group(1).strip()
             is_embed = match.group(0).startswith("!")
@@ -229,7 +266,7 @@ def extract_markdown_links(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_comments(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()

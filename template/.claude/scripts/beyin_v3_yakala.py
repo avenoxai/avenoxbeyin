@@ -2397,6 +2397,8 @@ def _fetch_html(url, complete=False, budget=None):
                     return None
                 part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
                 if not part:
+                    if getattr(response, 'length', None):
+                        return None  # closed before the announced Content-Length: a cut page
                     break
                 parts.append(part)
                 size += len(part)
@@ -2581,6 +2583,9 @@ def _completeness_check(html, markdown):
 
 
 _ROW, _CELL = '\x1e', '\x1f'  # marks an HTML reader leaves at a table row and between its cells
+_EDGE = '\x03'  # the start or end of a block: a line break only where two words would touch
+_BLOCKS = frozenset(('address', 'article', 'blockquote', 'dd', 'details', 'div', 'dl', 'dt', 'figcaption', 'figure', 'h1',
+                     'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'main', 'ol', 'p', 'pre', 'section', 'summary', 'ul'))
 
 
 def _table_text(parts):
@@ -2593,6 +2598,20 @@ def _table_text(parts):
     return '\n'.join(lines)
 
 
+# Spaces and tabs inside <pre> stand aside while the page's runs of blanks are folded.
+_KEEP = str.maketrans(' \t', '\x01\x02')
+_KEPT = str.maketrans('\x01\x02', ' \t')
+
+
+def _code_kept(fetch):
+    """Give the blanks of <pre> back once the fetched page's text is folded."""
+    def read(url):
+        text = fetch(url)
+        return text and text.translate(_KEPT)
+    return read
+
+
+@_code_kept
 def via_stdlib(url):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text."""
     from html.parser import HTMLParser
@@ -2605,14 +2624,19 @@ def via_stdlib(url):
             super().__init__()
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
             self.row_open = False
+            self.pre = 0
 
         def handle_starttag(self, tag, attrs):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip:
                 self.depth += 1
             if tag == 'svg':
                 self.svg += 1
             if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
+            if tag == 'pre':
+                self.pre += 1
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
             if tag == 'tr':
@@ -2624,6 +2648,8 @@ def via_stdlib(url):
                 self.row_open = True
 
         def handle_endtag(self, tag):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip and self.depth:
                 self.depth -= 1
             if tag == 'table':
@@ -2632,13 +2658,15 @@ def via_stdlib(url):
                 self.svg -= 1
             if tag == 'title':
                 self.in_title = False
+            if tag == 'pre' and self.pre:
+                self.pre -= 1
 
         def handle_data(self, data):
             if self.in_title:
                 if self.title or not data.isspace():  # a blank <title> names nothing
                     self.title += data
             elif not self.depth:
-                self.parts.append(data)
+                self.parts.append(data.translate(_KEEP) if self.pre else data)
 
     html = _fetch_html(url, budget=FETCH_BUDGET)
     if html is None:
@@ -2647,9 +2675,18 @@ def via_stdlib(url):
     if re.search(r'<input\b[^>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I):
         parser.skip = Text.skip - {'form'}  # ASP.NET Web Forms wraps the whole page in one <form>
     parser.feed(html)
+    # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
+    # of its own (code, paragraphs) keeps them apart as elsewhere.
+    def gap(row):
+        cells = [cell.strip('\x03 \t\r\n') for cell in row.split(_CELL)]
+        return ' ' if len(cells) > 1 and not any('\n' in cell for cell in cells) else '\n'
+
+    read = _ROW.join(re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', gap(row), row)
+                     for row in ''.join(parser.parts).split(_ROW))
+    parser.parts = [read.replace(_EDGE, '')]
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     title = ' '.join(parser.title.split())  # a heading is one line
-    return (('# ' + title + '\n\n') if title else '') + text if len(text) > 200 else None
+    return (('# ' + title + '\n\n') if title else '') + text if len(re.sub(r'[\s\x01\x02]+', ' ', text)) > 200 else None
 
 
 def _section(body, name):
@@ -8038,7 +8075,7 @@ def parse_hotkey(spec):
     """'cmd+"' / 'ctrl+alt+b' / '⌘⇧K' -> (sorted modifiers, key). The key is the last part."""
     text = str(spec or '').strip()
     if not text:
-        raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+b ya da cmd+"')
+        raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+k')
     for symbol in '⌘⌃⌥⇧':
         text = text.replace(symbol, MAC_SYMBOL_REVERSE[symbol] + '+')
     parts = text.split('+')
@@ -8053,7 +8090,7 @@ def parse_hotkey(spec):
         if name not in mods:
             mods.append(name)
     if not key:
-        raise ValueError('Kisayolda tus eksik; ornek: cmd+"')
+        raise ValueError('Kisayolda tus eksik; ornek: ctrl+alt+k')
     if len(key) > 1:
         key = key.lower()
         if key not in MAC_NAMED:
@@ -10388,7 +10425,16 @@ def uninstall(vault, state):
     if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
-    return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
+    result = {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
+    left = []
+    if (_agent_root(state) / 'credentials' / 'audd.json').is_file():
+        left.append('AudD anahtari bu bilgisayarda duruyor; silmek icin: beyin.py yakala ajan-muzik kapali')
+    copies = state / 'hatirla' / 'kopyalar.jsonl'
+    if copies.is_file():
+        left.append('Hatirla kopya kaydi duruyor (kopyalanan metin icinde yok); istersen bu dosyayi sil: ' + str(copies))
+    if left:
+        result['kalan'] = left
+    return result
 
 
 def status(vault, state):
@@ -15846,7 +15892,7 @@ def human(result, command):
     if command == 'kisayol' and result.get('status') == 'kisayol':
         if not result.get('kurulu'):
             return 'Yakala kurulu degil. Kurmak icin: beyin.py yakala kur'
-        return 'Kisayol: ' + str(result.get('kisayol') or 'yok') + '\nDegistirmek icin: beyin.py yakala kisayol \'cmd+"\''
+        return 'Kisayol: ' + str(result.get('kisayol') or 'yok') + '\nDegistirmek icin: beyin.py yakala kisayol ctrl+alt+k'
     if command in ('kur', 'kisayol'):
         lines = ['Kisayol degisti.' if command == 'kisayol' else 'Yakala kuruldu.']
         if result.get('kisayol'):
@@ -15882,7 +15928,7 @@ def human(result, command):
     if command == 'hatirla':
         return result.get('neden') or 'Hatirla kapandi.'
     if command == 'kaldir':
-        return 'Yakala kaldirildi. Yakalanan notlar yerinde duruyor.'
+        return '\n'.join(['Yakala kaldirildi. Yakalanan notlar yerinde duruyor.'] + result.get('kalan', []))
     if command == 'durum':
         return ('Ajan: ' + str(result.get('ajan', 'kapali')) + '\nKurulu: ' + ('evet' if result['kurulu'] else 'hayir') +
                 ('' if result['dinleyici_calisiyor'] is None else '\nKisayol dinleyicisi: ' +
@@ -15953,7 +15999,7 @@ def main(argv=None, vault=None, state=None):
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
     window.add_argument('--instance', help=argparse.SUPPRESS)
-    listen = command_parser('dinle', help=argparse.SUPPRESS)
+    listen = command_parser('dinle')  # internal: no help text, so --help does not list it
     listen.add_argument('--keycode', type=int, default=11)
     listen.add_argument('--mods', type=int, default=0x1000 | 0x800)
     listen.add_argument('--tus')
@@ -15969,7 +16015,7 @@ def main(argv=None, vault=None, state=None):
     show.add_argument('--durum', choices=STATUSES)
     setup = command_parser('kur', help='Kisayolu, Web Clipper sablonunu, skill\'i ve oturum bildirimini kur')
     setup.add_argument('--kisayol-yok', action='store_true', help='Yalniz sablon, skill ve bildirim; kisayol kurulmaz')
-    setup.add_argument('--tus', help='Kisayol, ornek: ctrl+alt+b (varsayilan) ya da cmd+"')
+    setup.add_argument('--tus', help='Kisayol, ornek: ctrl+alt+b (varsayilan) ya da ctrl+alt+k')
     setup.add_argument('--klasor', help='Kartlarin yazilacagi klasor, vault icinde (ornek: 000-Inbox/Yakala)')
     setup.add_argument('--ajan', choices=('claude', 'codex', 'kapali', 'otomatik'), help='Ctrl+Enter ajanini sec (varsayilan kapali)')
     setup.add_argument('--ajan-gorunum', choices=AGENT_VIEWS,
@@ -16011,10 +16057,10 @@ def main(argv=None, vault=None, state=None):
     release = command_parser('ajan-serbest', help='Incelenmis hata/onay kartini normal islemeye birak')
     release.add_argument('id')
     for hidden in ('_ajan-worker', '_ajan-mcp'):
-        worker = command_parser(hidden, help=argparse.SUPPRESS)
+        worker = command_parser(hidden)
         worker.add_argument('--state', type=Path, required=True)
         worker.add_argument('--job')
-    keys = command_parser('kisayol', help='Kisayolu goster ya da degistir, ornek: kisayol \'cmd+"\'')
+    keys = command_parser('kisayol', help='Kisayolu goster ya da degistir, ornek: kisayol ctrl+alt+k')
     keys.add_argument('tus', nargs='?')
     command_parser('kaldir', help='Kisayolu ve bildirimi kaldir; notlara dokunmaz')
     command_parser('durum', help='Kurulum ve arac durumu')

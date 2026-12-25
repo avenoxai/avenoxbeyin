@@ -228,6 +228,24 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(parse(recipe.read_text(encoding='utf-8'))[0]['facts']['porsiyon'], 6)
         self.assert_replay()
 
+    def test_a_readonly_cell_put_back_to_the_changed_source_value_is_repaired(self):
+        from beyin_v3_homepages import _cell
+        text = self.home.read_text(encoding='utf-8')
+        binding = json.loads(CELL.search(text)[1])
+        binding['editable'] = False
+        self.home.write_text(text.replace(CELL.search(text)[0], _cell(binding, '15 Kasım')), encoding='utf-8')
+        self.source_edit('gorusme', '20 Kasım')
+        conflict = self.cli('sync')['workspace_homepages']['conflicts'][0]
+        self.assertEqual((conflict['reason'], conflict['source_value']), ('read_only_field', '20 Kasım'))
+        # The documented repair: the cell gets the current source value.
+        self.home_edit('-->15 Kasım<!--', '-->20 Kasım<!--')
+        source = (self.vault/'notes/aksam.md').read_bytes()
+        self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
+        self.assertEqual(source, (self.vault/'notes/aksam.md').read_bytes())
+        self.source_edit('gorusme', '25 Kasım')  # the cell follows its source again
+        self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
+        self.assertIn('-->25 Kasım<!--', self.home.read_text(encoding='utf-8'))
+
     def test_a_mistyped_number_waits_alone_and_a_decimal_is_a_number(self):
         recipe = self.vault/'notes/tarif.md'
         recipe.write_text(render(dict(id='tarif', kind='note', project='tarifler',
@@ -260,11 +278,35 @@ class HomepageTest(unittest.TestCase):
                 shown = typed
                 self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
                 self.assertEqual(repr(self.values('tarif')['porsiyon']), repr(stored))  # 6, not 6.0
+        # A price that got a decimal is still a price: 18.501 is no eighteen and a half.
+        self.home_edit('-->6<!--', '-->18500.5<!--')
+        self.cli('sync')
+        self.home_edit('-->18500.5<!--', '-->18.501<!--')
+        self.assertEqual([conflict['reason'] for conflict in self.cli('sync')['workspace_homepages']['conflicts']], ['invalid_value'])
+        self.assertEqual(self.values('tarif')['porsiyon'], 18500.5)
+        self.home_edit('-->18.501<!--', '-->18501<!--')
         self.home_edit('-->2<!--', '-->2,5<!--')
         result = self.cli('sync')['workspace_homepages']
         self.assertEqual([conflict['reason'] for conflict in result['conflicts']], ['read_only_field'])
         self.assertEqual(self.values('tarif')['kisi'], 2)
         self.assert_replay()
+
+    def test_a_negative_number_does_not_hold_back_the_page(self):
+        note = self.vault/'notes/hava.md'
+        note.write_text(render(dict(id='hava', kind='note', project='hava',
+            facts=dict(derece=-3, oran=-2.5e-07, ek='a--b -->', yer='Kars')), 'Hava.\n'), encoding='utf-8')
+        self.cli('sync')
+        request = Path(self.tmp.name)/'weather-homepage-create.json'
+        request.write_text(json.dumps(dict(source='notes/Hava sayfasi.md', expected_sha256=None, title='Hava', project='hava',
+            selections=[dict(source='notes/hava.md', fields=[dict(field='facts.' + name, label=name, editable=True)
+                                                             for name in ('derece', 'oran', 'ek', 'yer')])])), encoding='utf-8')
+        self.cli('homepage-create', '--file', str(request))
+        self.home = self.vault/'notes/Hava sayfasi.md'
+        self.home_edit('-->Kars<!--', '-->Van<!--')
+        self.home_edit('-->-3<!--', '-->-4<!--')
+        result = self.cli('sync')['workspace_homepages']
+        self.assertEqual((result['warnings'], result['conflicts']), ([], []))
+        self.assertEqual(self.values('hava'), dict(derece=-4, oran=-2.5e-07, ek='a--b -->', yer='Van'))
 
     def test_empty_optional_fields_on_the_homepage_are_read_as_unset(self):
         metadata, body = parse(self.home.read_text(encoding='utf-8'))

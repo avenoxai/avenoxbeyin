@@ -127,7 +127,10 @@ APP_JS = r"""
   function zaman(value) {
     if (!value) { return ''; }
     const date = new Date(value);
-    return isNaN(date) ? String(value) : date.toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
+    if (isNaN(date)) { return String(value); }
+    // A value without a time is a calendar day. Date reads it as UTC midnight: show that day, no clock.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) { return date.toLocaleDateString('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' }); }
+    return date.toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
   }
   function bildir(text, hata) {
     const item = el('div', { class: hata ? 'hata' : '', role: hata ? 'alert' : 'status', text: text });
@@ -304,7 +307,10 @@ APP_JS = r"""
     (m.kaynaklar || []).slice(0, 6).forEach(function (k) { bilgi.append(el('span', { text: k })); });
     const gizli = m.gizlenen || {};
     if (gizli.private) { bilgi.append(el('span', { text: gizli.private + ' gizli kaynak gösterilmiyor' })); }
-    return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet gizli bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
+    // A renamed or deleted source is withheld too; do not call it private.
+    if (gizli.missing) { bilgi.append(el('span', { text: gizli.missing + ' kaynak dosyası bulunamıyor' })); }
+    const neden = gizli.missing && !gizli.private ? 'artık bulunamayan' : 'gizli';
+    return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet ' + neden + ' bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
   }
   async function makbuzlar() {
     const liste = bosalt($('makbuz-listesi'));

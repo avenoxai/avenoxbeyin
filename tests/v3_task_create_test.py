@@ -101,6 +101,24 @@ class TaskCreateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'must be strings: title'):  # the refusal names the field
             self.engine.update_task(self.metadata['id'], 2, {'title': 2026, 'next_action': None})
 
+    def test_task_update_keeps_the_bom_and_line_endings_of_the_task_file(self):
+        header = '---\nid: atlas-task\nkind: task\nrevision: 1\nstatus: active\nowner: ben\n---\n'
+        body = 'Birinci satır\n\n| a | b |\n---\nson satır, satır sonu yok'
+        path = self.vault / 'tasks/atlas.md'
+        path.parent.mkdir()
+        for bom, newline in (('\ufeff', '\r\n'), ('', '\r\n'), ('\ufeff', '\n'), ('', '\n')):
+            with self.subTest(bom=bool(bom), newline=newline):
+                path.write_bytes((bom + (header + body).replace('\n', newline)).encode('utf-8'))
+                self.engine.sync()
+                revision = next(r for r in self.engine.store._records() if r['id'] == 'atlas-task')['revision']
+                self.engine.update_task('atlas-task', revision, {'status': 'waiting'})
+                text = path.read_bytes().decode('utf-8')
+                self.assertEqual(text.startswith('\ufeff'), bool(bom))
+                self.assertEqual(text.count('\ufeff'), len(bom))
+                self.assertEqual(text.count('\r\n'), text.count('\n') if newline == '\r\n' else 0)
+                self.assertTrue(text.endswith('---' + newline + body.replace('\n', newline)))
+                self.assertEqual(parse(text)[0]['status'], 'waiting')
+
     def test_task_update_allows_unrelated_changes_to_legacy_invalid_fields(self):
         path = self.vault / 'tasks/legacy.md'
         path.parent.mkdir()

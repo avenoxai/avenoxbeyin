@@ -204,7 +204,11 @@ find "{{VAULT_PATH}}/.claude/hooks" -maxdepth 1 -type f -name "*.sh" -exec bash 
   && echo "KANCA SOZDIZIMI: tamam"
 mkdir -p "{{VAULT_PATH}}/.agents" "{{VAULT_PATH}}/.codex"
 ln -s "CLAUDE.md" "{{VAULT_PATH}}/AGENTS.md"
-ln -s "../.claude/skills" "{{VAULT_PATH}}/.agents/skills"
+# The template also carries V3 skills there; V2 links one store instead. A skill of the user's own stops rmdir.
+for skill in ./template/.agents/skills/*/; do
+  rm -r "{{VAULT_PATH}}/.agents/skills/$(basename "$skill")"
+done
+rmdir "{{VAULT_PATH}}/.agents/skills" && ln -s "../.claude/skills" "{{VAULT_PATH}}/.agents/skills"
 ln -s "../.claude/hooks" "{{VAULT_PATH}}/.codex/hooks"
 python3 "{{VAULT_PATH}}/.claude/scripts/render_codex_hooks.py" \
   --vault "{{VAULT_PATH}}" --platform posix

@@ -736,7 +736,8 @@ def _passages(record):
 # and the later active verb, devir and hyphenated name rules left the 3.12 probe alone.
 # No earlier probe word has the Azerbaijani ə, so its folding needs məktəb. An identifier with a
 # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
-_PROBE = ("Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
+# The rules for -ki and what follows it need kutudakini.
+_PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
           " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
@@ -1092,7 +1093,9 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
               for term, stem in sorted((compounds or {}).items()) if term in terms]
     # The second stem of sitesini, for a passage that has neither the word nor another spelling of it.
     cased = [([" " + other + " " for other in (term, root_of.get(term), (compounds or {}).get(term)) if other],
-              second, " " + second + " ", test) for term, (second, test) in sorted((cases or {}).items()) if term in terms]
+              second, " " + second + " ", test) for term, (second, test) in sorted((cases or {}).items())
+             if term in terms and (term != second + "n"  # a genitive (_GENITIVE_ON_FOUR)
+                                   or index.source_df.get(second, 0) > index.source_df.get(term, 0))]
     dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
     name_terms = terms - link_terms if link_terms else terms
     details = _detail_terms(name_terms)
