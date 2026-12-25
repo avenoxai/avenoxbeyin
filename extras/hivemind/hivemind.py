@@ -220,8 +220,9 @@ GIZLI = (
     ("özel anahtar bloğu", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
     ("adres içinde parola", re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@")),
     ("anahtar ya da parola ataması", re.compile(
-        r"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d|parola|şifre|sifre)\w*[\"']?\s*[:=]\s*[\"']?"
-        r"(?=\S*\d)\S{8,}")),
+        # Etiket Markdown ile de yazılır: **Şifre:** V, - `token`: V. Tabloda (| parola | V |) harfsiz sayı ve tarih geçer.
+        r"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d|parola|şifre|sifre)\w*[\"'`*_~]{0,6}\s*"
+        r"(?:[:=]\s*(?:[\"'`*_~]{1,6}\s*)?(?=\S*\d)\S{8,}|\|\s*(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,})")),
     ("kart numarası biçimi", re.compile(r"(?<!\d)(?:\d{4}([ .-])\d{4}\1\d{4}\1\d{2,4}|\d{4}[ .-]\d{6}[ .-]\d{5})(?!\d)")),
     ("IBAN biçimi", re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}")),
     ("uzun sayı dizisi", re.compile(r"(?<!\d)\d{11,}(?!\d)")),

@@ -1473,6 +1473,18 @@ class HivemindPackTest(unittest.TestCase):
         # Ordinary prose, versions, dates and a date range pass.
         self.draft(self.a, "plan", "Sürüm 3.20.0, 1.264 saniye, 2026-12-03 2026-12-04 arası. Token: kullanıcıdan alınır.")
 
+    def test_a_secret_written_in_markdown_is_refused(self):
+        for text in ("**Şifre:** Ankara1923x", "- **Wi-Fi şifresi:** `Ankara1923x`", "**Parola**: Ankara1923x", "- `token`: abcd1234efgh",
+                     "__API_KEY__ = abcd1234efgh", "***parola*** : **Ankara1923x**", "| parola | Ankara1923x |",
+                     "| **Modem şifresi** | `Ankara1923x` |"):
+            result = self.draft(self.a, "plan", "ilk satır\n" + text, ok=False)
+            self.assertNotEqual(result.returncode, 0, text)
+            self.assertIn("2. satırda anahtar ya da parola ataması var", result.stderr, text)
+            self.assertNotIn("nkara1923", result.stderr + result.stdout, text)
+        # Bold labels and tables without a value in them pass.
+        self.draft(self.a, "plan", "**Token:** bu hafta 3 kez yenilendi\n**Şifre**: kasada, 1Password içinde\n| token | 1.250.000 |\n"
+                                   "| parola | açıklama |\n| şifre | 2026-12-03 |\n| token | kısa1 |")
+
     def test_bad_topic_empty_and_oversized_messages_are_refused(self):
         for topic in ("../x", "Plan", "a b", "-a", "plañ"):
             self.assertNotEqual(self.draft(self.a, topic, "metin", ok=False).returncode, 0, topic)
