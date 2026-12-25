@@ -1379,7 +1379,7 @@ def log_event(vault, row):
         path=Path(vault)/'jev-calls.jsonl'
         if path.is_symlink(): return
         if path.exists() and path.stat().st_size>LOG_LIMIT:
-            lines=path.read_text(encoding='utf-8').splitlines()
+            lines=path.read_text(encoding='utf-8-sig',errors='replace').splitlines()
             path.write_text('\n'.join(lines[len(lines)//2:])+'\n',encoding='utf-8')
         with path.open('a+b') as handle:
             append_log_line(handle, dict(row,at=round(time.time(),3)))
@@ -1389,8 +1389,8 @@ def log_event(vault, row):
 
 def _recent(vault, seconds=86400):
     summary=dict(calls=0,cache_hits=0,degraded=0,network_requests=0,median_latency_ms=None,p95_latency_ms=None)
-    try: lines=(Path(vault)/'jev-calls.jsonl').read_text(encoding='utf-8').splitlines()
-    except (OSError,UnicodeDecodeError): return summary
+    try: lines=(Path(vault)/'jev-calls.jsonl').read_text(encoding='utf-8-sig',errors='replace').splitlines()
+    except OSError: return summary
     latencies=[]
     for line in lines:
         try: row=json.loads(line)

@@ -447,6 +447,30 @@ class CallLogTest(JevToggleTestCase):
         for line in lines:
             self.assertIsInstance(json.loads(line), dict)
 
+    def test_oversized_log_with_invalid_utf8_rotates_without_raising(self):
+        self.state.mkdir(parents=True)
+        path = self.state / 'jev-calls.jsonl'
+        row = (json.dumps(dict(purpose='retrieval', mode='on', at=round(time.time(), 3))) + '\n').encode('utf-8')
+        corrupt = b'\xff\xfe\n'
+        path.write_bytes(b'\xef\xbb\xbf' + corrupt + row * (client.LOG_LIMIT // len(row) + 50))
+        before = path.stat().st_size
+        self.assertGreater(before, client.LOG_LIMIT)
+        client.log_event(self.state, dict(purpose='retrieval', mode='on'))
+        self.assertLess(path.stat().st_size, before)
+        self.assertGreater(client._recent(self.state)['calls'], 0)
+
+    def test_recent_reads_log_with_bom_and_invalid_utf8_byte(self):
+        self.state.mkdir(parents=True)
+        path = self.state / 'jev-calls.jsonl'
+        now = round(time.time(), 3)
+        row1 = (json.dumps(dict(purpose='retrieval', mode='on', at=now, network_requests=1, latency_ms=100.0)) + '\n').encode('utf-8')
+        row2 = (json.dumps(dict(purpose='auto_context', mode='on', at=now, cache_hit=True)) + '\n').encode('utf-8')
+        path.write_bytes(b'\xef\xbb\xbf' + row1 + b'\xffbad-line\n' + row2)
+        summary = client._recent(self.state)
+        self.assertEqual(summary['calls'], 2)
+        self.assertEqual(summary['network_requests'], 1)
+        self.assertEqual(summary['cache_hits'], 1)
+
 
 class StatusReportTest(JevToggleTestCase):
     def test_key_presence_is_reported_but_never_the_value(self):
