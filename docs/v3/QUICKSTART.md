@@ -42,7 +42,7 @@ python3 beyin.py receipt --event-id toplanti-2026-11-21 --summary "Toplantı not
 - `--event-id`, `--summary` (ya da UTF-8 `--summary-file DOSYA`) ve en az bir `--ref` gerekir. `--ref` var olan bir vault dosyası olmalı, tekrarlanabilir. Kasa dışı iş için `--ref` yerine `--evidence none --reason "kısa neden"` yaz.
 - Aynı kaydı aynı `event_id` ile yeniden göndermek zararsızdır. Aynı kimlikle farklı içerik `event id collision` hatası verir.
 - `--link https://...` pull request veya yayımlanmış sayfa ekler. Yalnız http(s) kabul edilir, adres okunmaz, `--ref` yerine geçmez. Kimlik bilgisi veya sır taşıyan bağlantı reddedilir.
-- `--session` isteğe bağlıdır. Ham oturum kimliği dosyaya yazılmaz, 24 karakterlik anahtarı saklanır; boş değer reddedilir.
+- `--session` isteğe bağlıdır. Verdiğin kimlik en çok 64 karakterse ve yalnız ASCII harf, rakam, `_`, `-` içeriyorsa receipt dosyasına olduğu gibi yazılır; değilse 24 karakterlik anahtarı saklanır. Boş değer reddedilir.
 - `--harness` verilmezse `codex` sayılır; ortamdaki tek istemci kimliği `CLAUDE_CODE_SESSION_ID` ise ve oturum vermediysen `claude`.
 - `--summary` içindeki `\n` satır sonuna çevrilmez.
 - JSON ile: `receipt --file receipt.json` (`event_id`, `summary`, `refs`, isteğe bağlı `links`, `session`, `harness`). `--file` diğer kayıt seçenekleriyle birleştirilemez; komut satırındaki `--harness` JSON'dakini geçer.
