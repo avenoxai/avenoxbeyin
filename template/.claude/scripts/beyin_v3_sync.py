@@ -1762,10 +1762,11 @@ class SyncEngine:
                     relative_directory = Path(directory).relative_to(self.root)
                     prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
-                    # Never read; a name that is not UTF-8 is shown printable, as below.
+                    # Never indexed; a name that is not UTF-8 is shown printable, as below.
                     warnings.append({'source': _printable_source(relative_directory, name),
                                      'reason': 'file sync conflict copy; compare it with the original, '
-                                               'keep the right side and delete the other'})
+                                               'keep the right side and delete the other',
+                                     **({'hidden': True} if self._name_hidden(Path(directory), name) else {})})
                     continue
                 if not _utf8_name(name):
                     warnings.append({'source': _printable_source(relative_directory, name),
@@ -1778,7 +1779,8 @@ class SyncEngine:
                     if candidate['same_content'] is not False or not untitled(original[:-3]):
                         self.copy_candidates.append(candidate)
                         warnings.append({'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
-                                                                       'keep the right side and delete the other'})
+                                                                       'keep the right side and delete the other',
+                                         **({'hidden': True} if self._name_hidden(Path(directory), name, original) else {})})
                 try:
                     # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
                     path, resolved = self._scan_path(relative)
@@ -1824,8 +1826,10 @@ class SyncEngine:
                     try:
                         _json(record).encode('utf-8')
                     except UnicodeEncodeError:
-                        raise ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
-                                         'write the intended character instead') from None
+                        refusal = ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
+                                             'write the intended character instead')
+                        refusal.header_says_private = effective_visibility(record) not in ('public', 'internal')
+                        raise refusal from None
                     warnings.extend(self._frontmatter_warning(relative, reason) for reason in privacy_warnings)
                     undated = unread_due_date(record)
                     if undated:
@@ -1863,6 +1867,19 @@ class SyncEngine:
                                  **({'source_count': len(sources)} if len(sources) > 10 else {}),
                                  'reason': DUPLICATE_ID_REASON, **({'hidden': True} if id in hidden else {})})
         return records, warnings, conflicts
+
+    def _name_hidden(self, directory, *names):
+        """Whether a copy, or the note it was made of, is private: its name then stays out of the agents'
+        warnings. A file that cannot be read may be."""
+        try:
+            for name in names:
+                path, _ = self._scan_path((directory / name).relative_to(self.root).as_posix())
+                _check_source_size(path.stat().st_size)
+                if header_hides(path.read_text(encoding='utf-8', errors='replace')):
+                    return True
+        except (OSError, ValueError):
+            return True
+        return False
 
     def _copy_candidate(self, directory, name, original):
         """A numbered file beside its possible original, for the report; reads both only here."""
