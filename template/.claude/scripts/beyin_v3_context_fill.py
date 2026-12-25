@@ -16,7 +16,7 @@ from beyin_v3_learning import _ledger_lock
 try:
     from beyin_v3_files import remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
 CONTEXT_FILL_FILE = "context-fill.json"
@@ -434,7 +434,7 @@ def reset_session_state(state_dir, session_id):
         path = _session_state_path(state_dir, session_digest)
         if path.is_file():
             with _ledger_lock(path.parent, timeout=0.25, lock_name="writer.lock"):
-                remove_file(path)
+                remove_file(path, waits=())  # a short hook; the next count replaces the file
     except (OSError, ValueError):
         pass
 

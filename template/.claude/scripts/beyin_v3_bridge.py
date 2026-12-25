@@ -44,10 +44,14 @@ import time
 sys.dont_write_bytecode = True
 
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # Edit observation for the Stop receipt reminder (#500). It is not an --event choice: the
@@ -1700,13 +1704,13 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
         # Preserve foreign or linked files. Scoped removal requires proof from the settings
         # before removing the adapter even when its managed marker is present.
         if settings_managed and not settings_path.is_symlink():
-            remove_file(settings_path)
+            remove_file(settings_path, recheck=lambda: _check_snapshot(settings_path, snapshot))
             removed_count += 1
             snapshot = (snapshot[0], None)
         if plugin_managed and not target.is_symlink() and (state is None or removed_count):
             _check_snapshot(settings_path, snapshot)
             _check_snapshot(target, plugin_snapshot)
-            remove_file(target)
+            remove_file(target, recheck=lambda: _check_snapshot(target, plugin_snapshot))
             removed_count += 1
         return {
             'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': removed_count,

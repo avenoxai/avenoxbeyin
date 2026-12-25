@@ -22,7 +22,7 @@ import uuid
 try:
     from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
     def write_file(path, data, **_):
@@ -314,24 +314,26 @@ def _write(path, value):
     try:
         if path.is_symlink():
             return False
-        write_file(path, json.dumps(value).encode('utf-8'))
+        write_file(path, json.dumps(value).encode('utf-8'), waits=())
         return True
     except OSError:
         return False
 
 
 def end(state, harness, session_id, vault=None):
-    """SessionEnd removes this session's own marker, so /clear leaves no ghost session."""
+    """SessionEnd removes this session's own marker, so /clear leaves no ghost session.
+
+    One attempt each: the client ends that hook after 3 seconds, and an old marker is pruned anyway."""
     try:
         name = _marker_name(harness, session_id)
         folder = _folder(state) if name else None
         if folder is not None:
-            remove_file(folder / name)
+            remove_file(folder / name, waits=())
         if vault is not None and session_id:
             pfolder = _presence_folder(vault)
             if pfolder is not None:
                 session_key = receipt_session(session_id)
-                remove_file(pfolder / f"{session_key}.json")
+                remove_file(pfolder / f"{session_key}.json", waits=())
     except OSError:
         pass
 
