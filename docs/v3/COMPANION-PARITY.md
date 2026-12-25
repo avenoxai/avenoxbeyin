@@ -138,7 +138,8 @@ global `Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık
 bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşluklu ad köşeli parantez ister),
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
-ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
+ya da başlığa kadar sürer. Ters tırnak ya da kod bloğu içindeki etiket örnek sayılır, kuralı bir projeye
+bağlamaz. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
 sayar. Hook etkin projeyi kanca girdisindeki `project` alanından, yoksa çalışma klasöründen
 (`cwd`), o da yoksa sorgudan bulur. Etkin proje bulunduğunda başka projelerin etiketli maddelerini
 eler; o zaman önce `.beyin-projects.json` içindeki eşleşen klasörlere, ardından

@@ -1545,13 +1545,13 @@ def scope_key(value):
 
 
 def rule_scopes(rule_text):
-    """Set of lower-cased scope names for a rule, or empty set for global."""
+    """Set of lower-cased scope names for a rule, or empty set for global. A tag in code is an example."""
     scopes = set()
-    for match in SCOPE_TAG.finditer(rule_text):
+    for match in SCOPE_TAG.finditer(_masked_code(rule_text)):
         raw = match.group(1) or match.group(2)
         if raw:
             for item in raw.split(','):
-                cleaned = scope_key(item)
+                cleaned = scope_key(item.replace(INLINE, ''))
                 if cleaned and cleaned not in ('global', 'genel', 'all', 'herkes'):
                     scopes.add(cleaned)
     return scopes
@@ -1568,16 +1568,17 @@ def filter_scoped_rules(text, active_project=None):
     lines = text.split('\n')
     filtered_lines = []
     current_rule = []
-    current_scopes = set()
     is_rule = False
 
     def flush():
-        nonlocal current_rule, current_scopes, is_rule
+        nonlocal current_rule, is_rule
         if current_rule:
-            if not current_scopes or active in current_scopes:
+            # Masked as one item, so a fence is seen whole; a tag still ends with its line.
+            masked = _masked_code('\n'.join(current_rule)).split('\n')
+            scopes = set().union(*map(rule_scopes, masked))
+            if not scopes or active in scopes:
                 filtered_lines.extend(current_rule)
             current_rule = []
-            current_scopes = set()
             is_rule = False
 
     for line in lines:
@@ -1585,14 +1586,12 @@ def filter_scoped_rules(text, active_project=None):
             flush()
             is_rule = True
             current_rule.append(line)
-            current_scopes.update(rule_scopes(line))
         elif is_rule:
             if line.strip() == '' or line.startswith('#'):
                 flush()
                 filtered_lines.append(line)
             else:
                 current_rule.append(line)
-                current_scopes.update(rule_scopes(line))
         else:
             filtered_lines.append(line)
     flush()
