@@ -1,6 +1,7 @@
 """Vault-local OpenCode plugin around the single installed lifecycle adapter."""
 import json
 import os
+import re
 import sys
 
 WRITE_TOOLS = ('edit', 'write', 'patch', 'apply_patch', 'multiedit')
@@ -45,7 +46,7 @@ function runHook(state, payload) {
     try {
       const child = execFile(PYTHON, [HOOK, "--vault", VAULT, "--state", state, "--harness", "opencode"],
         { timeout: __TIMEOUT__, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-          env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+          env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1", PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
         (error, stdout) => {
           try {
             const answer = error ? null : JSON.parse(String(stdout || "{}"))
@@ -264,7 +265,14 @@ def plan_plugin(vault, state):
     """Return plugin bytes; vault comes from the file location and state from .beyin-runtime.json."""
     if any(char in sys.executable for char in '\r\n\x00'):
         raise ValueError('Unsupported interpreter path')
-    source = (PLUGIN.replace('__PYTHON__', json.dumps(sys.executable))
-              .replace('__TIMEOUT__', '20000' if os.name == 'nt' else '6000')
-              .replace('__WRITE_TOOLS__', json.dumps(list(WRITE_TOOLS))))
+    replacements = {
+        '__PYTHON__': json.dumps(sys.executable),
+        '__TIMEOUT__': '20000' if os.name == 'nt' else '6000',
+        '__WRITE_TOOLS__': json.dumps(list(WRITE_TOOLS)),
+    }
+    source = re.sub(
+        r'__PYTHON__|__TIMEOUT__|__WRITE_TOOLS__',
+        lambda match: replacements[match.group(0)],
+        PLUGIN,
+    )
     return {'.opencode/plugins/beyin-v3.js': source.encode('utf-8')}

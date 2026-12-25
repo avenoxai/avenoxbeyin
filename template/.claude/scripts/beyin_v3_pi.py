@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 PLUGIN = r'''// Beyin V3 Pi extension; installer-owned, removed by rollback and uninstall.
@@ -142,7 +143,7 @@ export default function (pi) {
       try {
         const child = execFile(PYTHON, args,
           { timeout: TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-            env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+            env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1", PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
           (error, stdout) => {
             try { done(error ? {} : JSON.parse(String(stdout || "{}")) || {}) }
             catch { done({}) }
@@ -227,7 +228,14 @@ def plan_plugin(vault, state):
     """Pin vault/interpreter, but read machine-local state from the installed locator."""
     if any(char in sys.executable for char in '\r\n\x00'):
         raise ValueError('Unsupported interpreter path')
-    source = (PLUGIN.replace('__PYTHON__', json.dumps(sys.executable))
-              .replace('__VAULT__', json.dumps(str(Path(vault).resolve())))
-              .replace('__TIMEOUT__', '20000' if os.name == 'nt' else '6000'))
+    replacements = {
+        '__PYTHON__': json.dumps(sys.executable),
+        '__VAULT__': json.dumps(str(Path(vault).resolve())),
+        '__TIMEOUT__': '20000' if os.name == 'nt' else '6000',
+    }
+    source = re.sub(
+        r'__PYTHON__|__VAULT__|__TIMEOUT__',
+        lambda match: replacements[match.group(0)],
+        PLUGIN,
+    )
     return {'.pi/extensions/beyin-v3.ts': source.encode('utf-8')}

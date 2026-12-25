@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 # OMP 18 built-in tools that change files (tools/builtin-names.ts); edit covers every edit mode.
@@ -95,7 +96,7 @@ function send(state, event, payload) {
     try {
       const child = execFile(PYTHON, [HOOK, "--vault", VAULT, "--state", state, "--harness", "omp"],
         { timeout: TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-          env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+          env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1", PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
         (error, stdout) => {
           try {
             const text = error ? "" : JSON.parse(String(stdout || "{}"))?.hookSpecificOutput?.additionalContext
@@ -214,8 +215,15 @@ def plan_plugin(vault, state):
         raise ValueError('Unsupported vault path')
     if state is not None and any(char in str(state) for char in '\r\n\x00'):
         raise ValueError('Unsupported state path')
-    source = (PLUGIN.replace('__PYTHON__', json.dumps(sys.executable))
-              .replace('__VAULT__', json.dumps(resolved_vault))
-              .replace('__TIMEOUT__', '20000' if os.name == 'nt' else '6000')
-              .replace('__WRITE_TOOLS__', json.dumps(list(WRITE_TOOLS))))
+    replacements = {
+        '__PYTHON__': json.dumps(sys.executable),
+        '__VAULT__': json.dumps(resolved_vault),
+        '__TIMEOUT__': '20000' if os.name == 'nt' else '6000',
+        '__WRITE_TOOLS__': json.dumps(list(WRITE_TOOLS)),
+    }
+    source = re.sub(
+        r'__PYTHON__|__VAULT__|__TIMEOUT__|__WRITE_TOOLS__',
+        lambda match: replacements[match.group(0)],
+        PLUGIN,
+    )
     return {'.omp/hooks/pre/beyin-v3.ts': source.encode('utf-8')}
