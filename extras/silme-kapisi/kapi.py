@@ -33,8 +33,8 @@ ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
-IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
-KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
+IPUCU = re.compile(r'\b(?:rm|shred|srm|wipe|scrub|unlink|truncate|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
+KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred|srm|wipe|scrub|unlink|truncate)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
 SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
@@ -520,6 +520,57 @@ def shred(args, d, giris):
     raise Durdu('kalıcı silme')
 
 
+def unlink(args, d, giris):
+    """Tek dosya silen unlink; /tmp ve bu komutta yaratılan dosyalar serbesttir."""
+    son = next((i for i, s in enumerate(args) if s.yazi == '--'), len(args))
+    if any(s.yazi in ('--help', '--version') for s in args[:son]):
+        return
+    hedefler = [s.yazi for s in args[:son] if not s.yazi.startswith('-') or s.yazi == '-'] + [s.yazi for s in args[son + 1:]]
+    if not hedefler or not all(silinebilir(h, d) for h in hedefler):
+        raise Durdu('unlink (/tmp dışı)')
+
+
+def truncate(args, d, giris):
+    """truncate -s 0 / --size=0 ve küçültme; /tmp ve yalnızca büyütme (+N) serbesttir."""
+    i, boyut, referans, hedefler = 0, None, False, []
+    while i < len(args):
+        a = args[i].yazi
+        if a == '--':
+            hedefler.extend(s.yazi for s in args[i + 1:])
+            break
+        if a in ('--help', '--version'):
+            return
+        if a in ('-s', '--size'):
+            boyut = args[i + 1].yazi if i + 1 < len(args) else ''
+            i += 2
+            continue
+        if a.startswith('--size='):
+            boyut = a.split('=', 1)[1]
+            i += 1
+            continue
+        if re.match(r'^-[a-zA-Z]*s.+', a):
+            boyut = a.split('s', 1)[1]
+            i += 1
+            continue
+        if a in ('-r', '--reference'):
+            referans = True
+            i += 2
+            continue
+        if a.startswith('--reference=') or re.match(r'^-[a-zA-Z]*r.+', a):
+            referans = True
+            i += 1
+            continue
+        if a.startswith('-') and a != '-':
+            i += 1
+            continue
+        hedefler.append(a)
+        i += 1
+    if not referans and boyut is not None and boyut.startswith('+'):
+        return
+    if not hedefler or not all(silinebilir(h, d) for h in hedefler):
+        raise Durdu('truncate (dosya sıfırlama/kısaltma)')
+
+
 def find(args, d, giris):
     i, kokler = 0, []
     while i < len(args) and re.fullmatch(r'-[EHLPXdsx]+|-O\d*|-D|-f|--', args[i].yazi):  # find -O3 klasör, find -D tree klasör; -E, -f macOS'ta
@@ -707,7 +758,8 @@ def cp(args, d, giris):
 
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'unlink': unlink, 'truncate': truncate, 'shred': shred, 'srm': shred, 'wipe': shred, 'scrub': shred,
+            'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
