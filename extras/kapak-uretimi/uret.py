@@ -312,10 +312,37 @@ def donusturucu():
     return None, None
 
 
+def _reparse_veya_bag(path):
+    """Yol bir sembolik bağ ya da NTFS junction/reparse point ise True."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    is_junc = getattr(os.path, 'isjunction', None)
+    if callable(is_junc) and is_junc(path):
+        return True
+    reparse = getattr(st, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    tag = getattr(st, 'st_reparse_tag', 0)
+    return stat.S_ISLNK(st.st_mode) or bool(reparse) or tag in (0xA0000003, 0xA000000C)
+
+
+def _icinde_mi(yol, kok):
+    try:
+        gercek_yol = os.path.normcase(os.path.realpath(yol))
+        gercek_kok = os.path.normcase(os.path.realpath(kok))
+    except (OSError, ValueError):
+        return False
+    return gercek_yol == gercek_kok or gercek_yol.startswith(gercek_kok.rstrip(os.sep) + os.sep)
+
+
 def _kos(command, timeout=120):
+    cwd = None
+    if command and os.path.dirname(str(command[0])):
+        command = [os.path.abspath(str(command[0])), *command[1:]]
+        cwd = os.path.dirname(command[0]) or None
     try:
         result = subprocess.run(command, capture_output=True, encoding='utf-8', errors='replace',
-                                timeout=timeout, check=False)
+                                timeout=timeout, check=False, cwd=cwd, env=cocuk_ortami())
     except (OSError, subprocess.SubprocessError) as exc:
         return False, type(exc).__name__
     return result.returncode == 0, (result.stderr or result.stdout or '').strip()[-300:]
@@ -1981,6 +2008,10 @@ def cmd_teslim(args):
             failed += 1
             continue
         src = folder / f'{rid}.png'
+        if _reparse_veya_bag(src) or not _icinde_mi(src, folder):
+            print(f'  {rid}: HATA kaynak dosya bağlantı ya da klasör dışında ({src.name})')
+            failed += 1
+            continue
         if not src.is_file():
             print(f'  {rid}: HATA dosya yok ({src.name})')
             failed += 1
@@ -1997,7 +2028,13 @@ def cmd_teslim(args):
                   'Esnetmem; ortadan kırpmak istiyorsan --kirp ekle')
             failed += 1
             continue
-        dst = folder / 'teslim' / f'{rid}.jpg'
+        teslim_dir = folder / 'teslim'
+        dst = teslim_dir / f'{rid}.jpg'
+        if (os.path.lexists(teslim_dir) and (_reparse_veya_bag(teslim_dir) or not _icinde_mi(teslim_dir, folder))) or (
+                os.path.lexists(dst) and (_reparse_veya_bag(dst) or not _icinde_mi(dst, folder))):
+            print(f'  {rid}: HATA teslim yolu bağlantı ya da klasör dışında ({teslim_dir.name}/{dst.name})')
+            failed += 1
+            continue
         ok, why = jpg_yap(src, dst, width, height, info['alfa'], kirp=args.kirp, zemin=args.zemin,
                           sinir=YUKLEME_SINIRI)
         if not ok:
