@@ -1,0 +1,49 @@
+Sorun: sorudaki "bütçesi ... bütçesini" çiftinde notta olan sözcük bulunamadı diye yazılıyor, 97.000 karakterlik yapıştırma 0,03 yerine 0,8 saniye sürüyor.
+Düzeltme: ikinci kök yalnız notta geçiyorsa ve ilk kök bulunmadıysa sınanıyor, aynı sözcüğün iki biçimi yine tek terim.
+Denenmedi: bütün takım, Windows ve macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 7913cc9b..93902b2f 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -1964,8 +1964,10 @@ def query_term_coverage(query, records):
+         cases = {}  # a core without the passage search tries no second stem
+     else:
+         delivered = '\n'.join(texts)
+-        cases = {stem: second for stem, (second, test) in
+-                 second_stems(prose, _question_roots(prose).keys(), frozenset()).items() if test(delivered)}
++        wanted = {stem for stem, (second, _) in _question_roots(prose).items() if stem not in covered and second in covered}
++        cases = {stem: second for stem, (second, test) in second_stems(prose, wanted, frozenset()).items()
++                 if test(delivered)} if wanted else {}
++    same = {stem: second for stem, (second, _) in _case_roots(prose).items()}  # sitesi and sitesini are one term
+     spans = list(_compound_spans(text))
+     terms, unmatched, seen, at = [], [], set(), 0
+     for match in re.finditer(r'[a-z0-9]+', text):
+@@ -1990,8 +1992,8 @@ def query_term_coverage(query, records):
+             root = None if stem in _WHOLE_WORDS else _short_root(stem)
+             if root in _PRONOUN_ROOTS or root in STOPWORDS:
+                 root = None
+-            keys = own = {stem, root, cases.get(stem)} - {None}
+-            found = not keys.isdisjoint(covered)
++            keys = own = {stem, root, same.get(stem)} - {None}
++            found = not covered.isdisjoint((stem, root, cases.get(stem)))
+         if not own.isdisjoint(seen):
+             continue
+         seen.update(keys)
+diff --git a/tests/v3_turkish_test.py b/tests/v3_turkish_test.py
+index e87d2a22..954829d5 100644
+--- a/tests/v3_turkish_test.py
++++ b/tests/v3_turkish_test.py
+@@ -518,6 +518,12 @@ class TurkishRootInSTest(VaultTestCase):
+     def test_coverage_counts_the_word_as_found(self):
+         runtime = evaluator.load_runtime()
+         self.assertEqual(runtime.query_term_coverage('depo adresi', [{'text': 'Depo adres: Rıhtım'}])[1], [])
++        # Two forms of one word in a question: both are found, or the word is missing once.
++        for query, text, missing in (('Elif bütçesi ne, bütçesini kim onayladı', 'Elif bütçesi 3 bin.', ['onayladi']),
++                                     ('depo adresi neydi, adresini yaz', 'Depo adresi: Rıhtım', ['yaz']),
++                                     ('Elif bütçesi ne, bütçesini yaz', 'Elif geldi.', ['butcesi', 'yaz'])):
++            with self.subTest(query):
++                self.assertEqual(runtime.query_term_coverage(query, [{'text': text}])[1], missing)
+         # A stem alone holds other words too: kuru beside kuruş, elma beside elmas.
+         for query, text, missing in (('depo kuruş hesabı', 'Depo kuru temizleme hesabı', ['kurus']),
+                                      ('elmas yüzük', 'Elma ve yüzük masada', ['elmas'])):
