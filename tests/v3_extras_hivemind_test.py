@@ -1627,6 +1627,51 @@ class HivemindPackTest(unittest.TestCase):
         self.assertIn("bir kovan değil", result.stderr)
         self.assertEqual(self.git(other, "rev-parse", "refs/heads/main").stdout, before)
 
+    def refuse(self, hive, *args):
+        result = self.hive(hive, *args, ok=False, stdin="merhaba")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("gizli-metin", result.stderr)
+        return result.stderr
+
+    def test_a_broken_local_file_is_named_with_its_reason(self):
+        deep = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
+        cases = ((b"", "boş"), (b'{"a": 1,\n"gizli-metin', "geçerli JSON değil (satır 2)"),
+                 ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"), (deep, "geçerli JSON değil, çok derin iç içe"),
+                 (None, "bir dosya değil, klasör"))
+        self.key(self.a, self.b)
+        self.send(self.b, "plan", "şifreli mesaj")
+        for name in ("hivemind-zincir.json", "hivemind-anahtar.json"):
+            path = self.a / name
+            for data, reason in cases:
+                with self.subTest(name=name, reason=reason):
+                    path.unlink(missing_ok=True)
+                    path.mkdir() if data is None else path.write_bytes(data)
+                    self.assertIn(f"{path} ({reason}", self.refuse(self.a, "oku"))
+                    if data is None:
+                        path.rmdir()
+
+    def test_a_folder_in_place_of_the_read_record_is_named(self):
+        self.send(self.a, "plan", "merhaba")
+        path = self.b / "hivemind-okundu.json"
+        path.unlink(missing_ok=True)
+        path.mkdir()
+        self.assertIn(f"{path} bir dosya değil, klasör", self.refuse(self.b, "oku"))
+        path.rmdir()
+        path.write_text('{"a":' * 100_000 + "1" + "}" * 100_000, encoding="utf-8")  # damaged, so tolerated as before
+        self.assertIn("merhaba", self.hive(self.b, "oku").stdout)
+
+    def test_a_message_file_that_cannot_be_opened_is_named(self):
+        module = load("hivemind_unreadable", SCRIPT)
+        path = self.base / "mesaj.txt"
+        path.write_text("gizli-metin", encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch.object(module, "open", mock.Mock(side_effect=PermissionError(13, "x")), create=True), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            module.dosya_bas(path, 100, "mesaj dosyası")
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn(f"mesaj dosyası okunamadı: {path} (okuma izni yok). Dosyanın iznini düzelt", err.getvalue())
+
     def test_state_stays_out_of_the_remote(self):
         self.send(self.a, "plan", "durum")
         self.hive(self.b, "oku")
