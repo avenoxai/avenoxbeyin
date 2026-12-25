@@ -91,13 +91,16 @@ def parcala(komut, powershell=False):
     kacis = '`' if powershell else '\\'
     blok = powershell and powershell != 'cmd'  # cmd'de süslü parantez sözcüğün parçasıdır: HEAD@{1}
     olaylar, sozcukler, sozcuk, tirnak, yaz = [], [], None, None, False
+    oku = False  # sıradaki sözcük < ya da <<< ile okunur, komutun sözcüğü değildir
     dis, desen = [], 0  # açık parantezlerin kapanışı ve dıştaki komutun durumu; açık case sayısı
     i, n = 0, len(komut)
 
     def bitir_sozcuk():
-        nonlocal sozcuk, yaz
+        nonlocal sozcuk, yaz, oku
         if sozcuk is not None:
-            if yaz:
+            if oku:
+                oku = False
+            elif yaz:
                 olaylar.append(('yaz', sozcuk))
                 yaz = False
             else:
@@ -105,9 +108,9 @@ def parcala(komut, powershell=False):
         sozcuk = None
 
     def bitir_komut():
-        nonlocal sozcukler, yaz, desen
+        nonlocal sozcukler, yaz, oku, desen
         bitir_sozcuk()
-        yaz = False
+        yaz = oku = False
         if sozcukler:
             olaylar.append(('komut', sozcukler))
             ilk = soy(sozcukler)[:1]
@@ -115,9 +118,9 @@ def parcala(komut, powershell=False):
         sozcukler = []
 
     def disa_don():
-        nonlocal sozcukler, sozcuk, yaz, desen
+        nonlocal sozcukler, sozcuk, yaz, oku, desen
         olaylar.append((')',))
-        _, sozcukler, sozcuk, yaz, desen = dis.pop()
+        _, sozcukler, sozcuk, yaz, oku, desen = dis.pop()
 
     while i < n:
         h = komut[i]
@@ -152,6 +155,13 @@ def parcala(komut, powershell=False):
                     i += 1
             else:
                 yaz = True
+        elif h == '<' and not powershell and i + 1 < n and komut[i + 1] not in '(&>':  # < dosya ya da <<< metin argüman değildir
+            if sozcuk is not None and sozcuk.isdigit():
+                sozcuk = None
+            bitir_sozcuk()
+            while i + 1 < n and komut[i + 1] == '<':
+                i += 1
+            oku = True
         elif h == '&' and i + 1 < n and komut[i + 1] == '>':  # &> dosya
             bitir_sozcuk()
         elif h == '(' or (h == '`' and not powershell and not (dis and dis[-1][0] == h)):
@@ -162,8 +172,8 @@ def parcala(komut, powershell=False):
             else:
                 bitir_komut()
             olaylar.append(('(',))
-            dis.append((')' if h == '(' else h, sozcukler, sozcuk, yaz, desen))
-            sozcukler, sozcuk, yaz, desen = [], None, False, 0
+            dis.append((')' if h == '(' else h, sozcukler, sozcuk, yaz, oku, desen))
+            sozcukler, sozcuk, yaz, oku, desen = [], None, False, False, 0
         elif h == ')' or (h == '`' and not powershell):
             bitir_komut()
             if dis and dis[-1][0] == h and not (desen and h == ')'):  # case içindeki 'desen)' bir şey kapatmaz
@@ -281,7 +291,9 @@ def yazma_hedefleri(ad, argumanlar):
             if a == '--':
                 hedefler.extend(argumanlar[i + 1:])
                 break
-            if a == '--in-place' or a.startswith('--in-place=') or re.match(r'-[a-zA-Z]*i', a):
+            if re.match(r'-[ef].|--(?:expression|file)=', a):  # -e's/a/b/' gibi bitişik ifade
+                ifadeler += 1
+            elif a == '--in-place' or a.startswith('--in-place=') or re.match(r'-[a-zA-Z]*i', a):
                 yerinde = True
             elif a in ('-e', '-f', '--expression', '--file'):
                 ifadeler += 1
