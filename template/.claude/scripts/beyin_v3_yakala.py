@@ -2408,8 +2408,7 @@ def _fetch_html(url, complete=False, budget=None):
                     return None  # never compare headings from a truncated response
                 raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
             named = response.headers.get_content_charset()
-            # The server names it: `utf8mb4` is no codec and would lose the whole page.
-            return raw.decode(_web_charset(named) if named else _meta_charset(raw), 'replace')
+            return raw.decode(_page_charset(named, raw), 'replace')
 
     def run():
         try:
@@ -2625,8 +2624,11 @@ def via_stdlib(url):
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
             self.row_open = False
             self.pre = 0
+            self.password = False  # a real box, not one in a comment or a script
 
         def handle_starttag(self, tag, attrs):
+            if tag == 'input' and (dict(attrs).get('type') or '').strip().lower() == 'password':
+                self.password = True
             if tag in _BLOCKS:
                 self.parts.append(_EDGE)
             if tag in self.skip:
@@ -2672,9 +2674,16 @@ def via_stdlib(url):
     if html is None:
         return None
     parser = Text()
-    if re.search(r'<input\b[^>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I):
-        parser.skip = Text.skip - {'form'}  # ASP.NET Web Forms wraps the whole page in one <form>
+    web_forms = re.search(r'<input\b[^<>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I)
+    if web_forms:
+        # ASP.NET Web Forms wraps the whole page in one <form>.
+        # An unclosed list or box would swallow the rest of the article, so only closed ones are skipped.
+        low = html.lower()
+        parser.skip = (Text.skip - {'form'}) | {tag for tag in ('select', 'textarea')
+                                                if low.count('<' + tag) == low.count('</' + tag)}
     parser.feed(html)
+    if web_forms and parser.password:
+        return None  # a login page is no article; the user is told to open it in the browser
     # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
     # of its own (code, paragraphs) keeps them apart as elsewhere.
     def gap(row):
@@ -13660,6 +13669,17 @@ def _web_charset(name):
     return 'utf-8'
 
 
+def _page_charset(named, raw):
+    """The codec of an HTML body. A header name that is no codec at all (`utf8mb4`, `none`) says as
+    little as a missing one, so the page itself is asked."""
+    import codecs
+    try:
+        codecs.lookup(named or '')
+    except (LookupError, ValueError):
+        return _meta_charset(raw)
+    return _web_charset(named)
+
+
 def _meta_charset(raw):
     """The codec of an HTML body whose response header names none: utf-8 when the bytes are valid
     utf-8, else the one its <meta> declares near the top, as older Turkish sites do (windows-1254).
@@ -13687,10 +13707,11 @@ def _agent_fetch_source(url):
     if mime and not (mime.startswith('text/') or mime in ('application/xhtml+xml', 'application/json', 'application/xml')):
         raise ValueError('This source is not text; use download for a media file.')
     charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
-    if charset:
-        codec = _web_charset(charset.group(1))
+    named = charset.group(1) if charset else None
+    if mime in ('', 'text/html', 'application/xhtml+xml'):
+        codec = _page_charset(named, fetched['body'])
     else:
-        codec = _meta_charset(fetched['body']) if mime in ('', 'text/html', 'application/xhtml+xml') else 'utf-8'
+        codec = _web_charset(named)
     text = fetched['body'].decode(codec, 'replace')
     if '\0' in text:
         raise ValueError('The source body is not plain text.')
