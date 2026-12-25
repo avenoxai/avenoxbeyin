@@ -1434,6 +1434,15 @@ def _stem(word):
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
                 continue
             if gate in ("verb", "aorist"):
+                # A negative jussive (-masin/-mesin) cannot take a case vowel (-i/-a/-e).
+                # When one was already peeled, this is a -ma/-me verbal noun with 3sg
+                # possessive + buffer-n + case (yapilandirmasini, sozlesmesini): peel
+                # back to the -ma/-me form so it joins the noun stem instead of becoming
+                # a past-tense verb stem (yapilandird, sozlest).
+                if gate == "verb" and ((suffix == "masin" and last in ("i", "a"))
+                                       or (suffix == "mesin" and last in ("i", "e"))):
+                    word, last = stem + suffix[:2], suffix + last
+                    break
                 # The past tense stem: t after a voiceless consonant, d otherwise. A d before
                 # a vowel suffix is a softened t (kaydediyor, kaydetti).
                 if stem[-1] == "d" and suffix[0] in _VOWELS:

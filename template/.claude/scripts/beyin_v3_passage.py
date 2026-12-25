@@ -894,8 +894,10 @@ def _forget_old_cache(state_dir):
 
 
 # Python's Unicode tables decide where a word ends too: a newer Python splits some words in another way.
-_FORMAT = json.dumps([index_store.VERSION, sys.byteorder, CACHE_VERSION, _PARAMS, unicodedata.unidata_version],
-                     separators=(",", ":"))
+# Case-marked -ma/-me verbal nouns before the negative jussive rule need sözleşmesini in the format key.
+_VERBAL_NOUN_PROBE = hashlib.sha256(" ".join(sorted(_passage_tokens("sözleşmesini"))).encode()).hexdigest()[:16]
+_FORMAT = json.dumps([index_store.VERSION, sys.byteorder, CACHE_VERSION, _PARAMS, unicodedata.unidata_version,
+                      _VERBAL_NOUN_PROBE], separators=(",", ":"))
 
 
 class Index:
