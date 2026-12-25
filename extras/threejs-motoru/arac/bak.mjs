@@ -112,10 +112,15 @@ const MIME = {
 let sunucuPortu = 0;
 const sunucu = http.createServer((istek, yanit) => {
   const bitir = (kod, govde) => { yanit.writeHead(kod); yanit.end(govde); };
-  const host = String(istek.headers.host || '').trim().toLowerCase();
-  if (host !== `127.0.0.1:${sunucuPortu}` && host !== `localhost:${sunucuPortu}`) return bitir(403);
+  const hostBasliklari = [];
+  for (let i = 0; i + 1 < istek.rawHeaders.length; i += 2) {
+    if (String(istek.rawHeaders[i]).toLowerCase() === 'host') hostBasliklari.push(String(istek.rawHeaders[i + 1]).trim().toLowerCase());
+  }
+  if (hostBasliklari.length !== 1 || (hostBasliklari[0] !== `127.0.0.1:${sunucuPortu}` && hostBasliklari[0] !== `localhost:${sunucuPortu}`)) return bitir(403);
+  if (istek.method !== 'GET' && istek.method !== 'HEAD') return bitir(405);
   let p;
-  try { p = decodeURIComponent(istek.url.split('?')[0]); } catch { return bitir(400); }
+  try { p = decodeURIComponent(String(istek.url || '').split('?')[0]); } catch { return bitir(400); }
+  if (!p.startsWith('/') || p.includes('\0')) return bitir(400);
   if (p === '/favicon.ico') return bitir(204);
   if (p.endsWith('/')) p += 'index.html';
   if (p.split(/[\\/]/).some((parca) => parca.startsWith('.'))) return bitir(404, '404');
@@ -123,10 +128,15 @@ const sunucu = http.createServer((istek, yanit) => {
   if (!icinde(dosya, KOK)) return bitir(403);
   fs.realpath(dosya, (hataYol, gercek) => {
     if (hataYol || !icinde(gercek, KOK_GERCEK)) return bitir(404, '404');
-    fs.readFile(gercek, (hata, veri) => {
-      if (hata) return bitir(404, '404');
-      yanit.writeHead(200, { 'Content-Type': MIME[path.extname(dosya).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      yanit.end(veri);
+    const gercekGoreli = path.relative(KOK_GERCEK, gercek);
+    if (gercekGoreli.split(/[\\/]/).some((parca) => parca.startsWith('.'))) return bitir(404, '404');
+    fs.stat(gercek, (hataStat, st) => {
+      if (hataStat || !st.isFile()) return bitir(404, '404');
+      fs.readFile(gercek, (hata, veri) => {
+        if (hata) return bitir(404, '404');
+        yanit.writeHead(200, { 'Content-Type': MIME[path.extname(gercek).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+        yanit.end(istek.method === 'HEAD' ? undefined : veri);
+      });
     });
   });
 });
