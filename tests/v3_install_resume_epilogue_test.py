@@ -104,6 +104,27 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual(self.stored(), ['skills/beyin-guncelle'])
         self.assertEqual(self.skill_files('beyin-guncelle'), [])
 
+    def test_a_note_edited_after_the_stop_is_answered_with_the_way_out(self):
+        # The first install proves that no source changed while it ran. Its journal keeps that plan, so
+        # after an edit neither a rerun nor recover can ever finish it; only rollback clears the way.
+        note = self.vault / 'Günlük.md'
+        note.write_text('# bugün\n', encoding='utf-8')
+        self.interrupted()
+        note.write_text('# bugün\nöğle notu\n', encoding='utf-8')
+        entry = [sys.executable, str(self.vault / 'beyin.py'), '--json']
+        for command in ([sys.executable, *self.command()], [*entry, 'recover']):
+            stopped = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True,
+                                     encoding='utf-8', timeout=600)
+            self.assertEqual(stopped.returncode, 1, stopped.stdout)
+            message = json.loads(stopped.stderr)['message']
+            self.assertIn('source or legacy state changed during migration', message)
+            self.assertIn('beyin.py rollback', message)
+        undone = subprocess.run([*entry, 'rollback'], cwd=ROOT, env=self.env, capture_output=True, text=True,
+                                encoding='utf-8', timeout=600)
+        self.assertEqual(undone.returncode, 0, undone.stderr)
+        self.assertEqual(self.run_installer()['status'], 'installed')
+        self.assertEqual(note.read_text(encoding='utf-8'), '# bugün\nöğle notu\n')
+
     def test_a_rerun_of_an_interrupted_include_drops_the_exclusion(self):
         self.run_installer('--exclude-component', 'skills/beyin-guncelle')
         self.assertEqual(self.stored(), ['skills/beyin-guncelle'])
