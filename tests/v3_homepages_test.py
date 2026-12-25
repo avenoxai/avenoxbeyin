@@ -375,6 +375,19 @@ class HomepageTest(unittest.TestCase):
         self.assertTrue(gunduz_raw.decode('utf-8').endswith('---\r\nÖzgün davet.\r\n'))
         self.assert_replay()
 
+    def test_selections_accept_utf8_bom(self):
+        from types import SimpleNamespace
+        import beyin_v3_homepages as homepages
+        sel = self.state / homepages.SELECTIONS
+        sel.parent.mkdir(parents=True, exist_ok=True)
+        payload = {'version': 1, 'pages': {'Home.md': [
+            {'source': 'notes/aksam.md', 'record_id': 'aksam', 'field': 'gorusme', 'editable': True}]}}
+        sel.write_bytes(('\ufeff' + json.dumps(payload)).encode('utf-8'))
+        self.assertEqual(
+            homepages._selections(SimpleNamespace(state=self.state)),
+            {'Home.md': {('notes/aksam.md', 'aksam', 'gorusme'): True}},
+        )
+
 
 class InstalledHomepageTest(HomepageTest):
     installed = True

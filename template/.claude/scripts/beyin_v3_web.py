@@ -157,13 +157,18 @@ def _title(record):
     return Path(str(record.get('source') or '')).stem[:200]
 
 
+_TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
+
+
 def _snippet(text, query, width=240):
-    text = ' '.join(str(text or '').split())
-    words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
+    text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
+    folded = text.translate(_TURKISH_FOLD)
+    words = [word for word in re.findall(r'\w+', unicodedata.normalize('NFC', query)) if len(word) >= 2]
     match = None
     for word in sorted(words, key=len, reverse=True):
-        # re.IGNORECASE folds ı/i/I/İ without changing the text's length (str.lower() would).
-        match = re.search(re.escape(word), text, re.IGNORECASE)
+        # _TURKISH_FOLD is strictly 1-to-1, so match offsets stay aligned with text; re.IGNORECASE
+        # then handles ASCII case without str.lower() expanding dotted capitals like 'İ'.
+        match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
         if match:
             break
     start = max(0, match.start() - width // 3) if match else 0
@@ -216,8 +221,8 @@ class Core:
 
     def version(self):
         try:
-            return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()[:40] or None
-        except OSError:
+            return (self.vault / '.beyin-version').read_text(encoding='utf-8-sig').strip()[:40] or None
+        except (OSError, UnicodeDecodeError):
             return None
 
     def runtime_changed(self):
@@ -852,7 +857,7 @@ def _running_path(state):
 
 def read_running(state):
     try:
-        data = json.loads(_running_path(state).read_text(encoding='utf-8'))
+        data = json.loads(_running_path(state).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return None
     if (not isinstance(data, dict) or type(data.get('port')) is not int or not isinstance(data.get('token'), str)

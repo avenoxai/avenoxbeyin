@@ -698,6 +698,13 @@ class BackfillTest(unittest.TestCase):
                 self.backfill.skip(self.vault, self.state, self.s1)
             self.assertEqual(ledger.read_text(encoding='utf-8'), raw)
 
+    def test_ledger_with_utf8_bom_is_read(self):
+        self.enable()
+        ledger = self.state / self.backfill.LEDGER
+        ledger.write_bytes(b'\xef\xbb\xbf' + json.dumps({'schema': 1, 'sessions': {self.s1: 'skipped'}}).encode('utf-8'))
+        self.assertEqual(self.backfill._read_ledger(self.state), {self.s1: 'skipped'})
+        self.assertEqual(self.plan()['counts'].get('skipped'), 1)
+
     def test_trace_day_must_be_a_past_date(self):
         self.enable()
         session = hashlib.sha256(b'synthetic').hexdigest()[:24]

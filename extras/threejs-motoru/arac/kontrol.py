@@ -181,7 +181,7 @@ def node_modules_klasorleri(proje):
 
 def paket_surumu(tanim):
     try:
-        veri = json.loads(tanim.read_text(encoding="utf-8"))
+        veri = json.loads(tanim.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return str(veri.get("version", "?")) if isinstance(veri, dict) else "?"

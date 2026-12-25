@@ -295,7 +295,8 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             temporary = handle.name
             os.chmod(temporary, 0o600)
             json.dump(value, handle)
-        os.replace(temporary, path)
+        from beyin_v3_sync import _safe_replace
+        _safe_replace(temporary, path)
     except (OSError, ValueError):
         # Prefer a miss to the earlier topic. If another turn has already
         # replaced the file, its successful write is not ours to invalidate.

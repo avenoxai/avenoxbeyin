@@ -104,7 +104,7 @@ def load_session_state(state_dir, session_digest):
     if not path.exists() or path.is_symlink():
         return dict(tokens=0, last_reminded_at=0, reminders_sent=0)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             return dict(tokens=0, last_reminded_at=0, reminders_sent=0)
         result = {key: value for key, value in data.items()

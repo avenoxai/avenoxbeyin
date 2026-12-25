@@ -751,10 +751,11 @@ def audit_memory(
                         elif f:
                             findings.append(f)
 
-    # Sort findings: status contradictions first, then highest overlap. Pairs come out of set
+    # Sort findings: status contradictions first, then highest overlap. A short note inside
+    # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
     # order, which changes between runs, so equal findings go by path: the limit keeps the same ones.
     type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
-    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'],
+    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'], -item['jaccard'],
                                     item['older_note'], item['newer_note']))
     findings_total = len(findings)
     findings = findings[:limit]

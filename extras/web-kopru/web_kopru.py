@@ -324,7 +324,7 @@ def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state:
     if pin_err and pin_err != PIN_UNRESOLVED:
         return None, pin_err
     if explicit_state:
-        st_dir = Path(explicit_state)
+        st_dir = Path(os.path.expanduser(explicit_state))
         if _is_link_or_junction(st_dir):
             return None, "state_dir_symlink"
         if not st_dir.is_dir():
@@ -667,7 +667,7 @@ def _collect_open_tasks(
 
 
 def cmd_ozet(args: argparse.Namespace) -> int:
-    vault = Path(args.vault)
+    vault = Path(os.path.expanduser(args.vault))
     if _is_link_or_junction(vault) or not vault.is_dir():
         print(json.dumps({"status": "error", "error": "invalid_vault"}, ensure_ascii=False))
         return 1
@@ -688,7 +688,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
         print(json.dumps({"status": "error", "error": f"remote_policy_invalid: {exc}"}, ensure_ascii=False))
         return 1
 
-    config_path = Path(args.config) if args.config else None
+    config_path = Path(os.path.expanduser(args.config)) if args.config else None
     config, cfg_err = _load_config(config_path)
     if cfg_err is not None:
         print(json.dumps({"status": "error", "error": cfg_err}, ensure_ascii=False))
@@ -794,14 +794,14 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             print(json.dumps({"status": "error", "error": "out_required"}, ensure_ascii=False))
             return 1
         try:
-            _atomic_write_private(Path(args.out), content)
+            _atomic_write_private(Path(os.path.expanduser(args.out)), content)
         except (ValueError, OSError) as exc:
             print(json.dumps({"status": "error", "error": f"write_failed:{exc}"}, ensure_ascii=False))
             return 1
 
     result = {
         "status": "dry_run" if args.dry_run else "written",
-        "out": str(Path(args.out).resolve()) if args.out and not args.dry_run else None,
+        "out": str(Path(os.path.expanduser(args.out)).resolve()) if args.out and not args.dry_run else None,
         "chars": len(content),
         "included_count": len(included),
         "included": included,
@@ -959,7 +959,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
     skipped_files: list[dict[str, str]] = []
 
     if args.file:
-        p = Path(args.file)
+        p = Path(os.path.expanduser(args.file))
         if _is_link_or_junction(p):
             print(json.dumps({"status": "error", "error": "file_symlink"}, ensure_ascii=False))
             return 1
@@ -968,7 +968,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             return 1
         targets.append(p)
     elif args.dir:
-        d = Path(args.dir)
+        d = Path(os.path.expanduser(args.dir))
         if _is_link_or_junction(d) or not d.is_dir():
             print(json.dumps({"status": "error", "error": "invalid_dir"}, ensure_ascii=False))
             return 1
@@ -983,7 +983,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             elif child.suffix.lower() in (".md", ".txt"):
                 targets.append(child)
 
-    vault_hint = Path(args.vault) if getattr(args, "vault", None) else Path.cwd()
+    vault_hint = Path(os.path.expanduser(args.vault)) if getattr(args, "vault", None) else Path.cwd()
     core, core_err = _load_core_modules(vault_hint)
     if core_err or core is None:
         print(json.dumps({"status": "error", "error": core_err or "core_modules_not_found"}, ensure_ascii=False))
@@ -1042,7 +1042,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
 
 
 def cmd_kontrol(args: argparse.Namespace) -> int:
-    vault = Path(args.vault)
+    vault = Path(os.path.expanduser(args.vault))
     vault_ok = (not _is_link_or_junction(vault)) and vault.is_dir()
     core, core_err = _load_core_modules(vault) if vault_ok else (None, "invalid_vault")
     companion, comp_err = _find_companion_dir(vault) if vault_ok else (None, "invalid_vault")
@@ -1057,7 +1057,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
         except ValueError as exc:
             policy_status = f"invalid: {exc}"
 
-    config_path = Path(args.config) if args.config else None
+    config_path = Path(os.path.expanduser(args.config)) if args.config else None
     cfg_status = "not_specified"
     cfg_ok = True
     if config_path is not None:

@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import unicodedata
 
 from beyin_v3 import _untrusted, effective_visibility, sensitive_fold, sensitive_source
 
@@ -294,9 +295,10 @@ def record_feedback(state, target, verdict, *, session):
         targets = None if _gap_stat(state, session) else _turn(db, session)
         if not targets:
             raise ValueError("Bu oturumda geri bildirim verilebilecek bir not kaydı yok; --session değerini doğrulayın.")
-        normalized = target.replace("\\", "/")
+        normalized = unicodedata.normalize("NFC", target.replace("\\", "/"))
         matches = [(note_id, source) for note_id, source in targets.items()
-                   if note_id == target or source.replace("\\", "/") == normalized]
+                   if note_id == target
+                   or unicodedata.normalize("NFC", source.replace("\\", "/")) == normalized]
         if len(matches) != 1:
             raise ValueError("Geri bildirim hedefi bu oturumda sunulan tek bir notla eşleşmeli.")
         note_id, source = matches[0]

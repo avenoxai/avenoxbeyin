@@ -186,7 +186,7 @@ def _heading_anchors(text):
         match = HEADING_PATTERN.fullmatch(line)
         if not match:
             continue
-        heading = match.group(1).strip().rstrip('#').strip().lower()
+        heading = unicodedata.normalize('NFC', match.group(1).strip().rstrip('#').strip()).lower()
         slug = ''.join(c for c in heading if c in ' -_' or
                        unicodedata.category(c)[0] in 'LNM').replace(' ', '-')
         if not slug:
@@ -659,7 +659,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
             return False
         if entry[2] is None:
             entry[2], entry[0] = _heading_anchors(entry[0]), None
-        return heading.lower() in entry[2]
+        return unicodedata.normalize('NFC', heading).lower() in entry[2]
 
     for rel_path in all_files:
         full_path = vault_root / rel_path

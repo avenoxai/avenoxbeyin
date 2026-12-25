@@ -958,6 +958,26 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('hooks', outputs[0])
         self.assertEqual(outputs[0], outputs[1])
 
+    def test_explicit_state_expands_tilde_for_print_config_and_uninstall(self):
+        tilde_state = self.home / 'bridge-state'
+        tilde_state.mkdir()
+        command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                   '--state', '~/bridge-state', '--harness', 'claude', '--project-root', str(self.project),
+                   '--print-config']
+        result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
+                                env=self.env, cwd=self.project, timeout=HANG_GUARD)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('hooks', json.loads(result.stdout))
+        bridge.install_bridge(self.vault, tilde_state, 'claude', [self.project], home=self.home)
+        self.assertEqual(bridge.bridge_owner('claude', tilde_state, home=self.home)['state'], 'mine')
+        un = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                             '--state', '~/bridge-state', '--harness', 'claude', '--uninstall'],
+                            capture_output=True, text=True, encoding='utf-8',
+                            env=self.env, cwd=self.project, timeout=HANG_GUARD)
+        self.assertEqual(un.returncode, 0, un.stderr)
+        self.assertGreater(json.loads(un.stdout)['removed_count'], 0)
+        self.assertEqual(bridge.bridge_owner('claude', tilde_state, home=self.home)['state'], 'absent')
+
     def test_uninstall_without_explicit_state_reads_a_bom_runtime_pin(self):
         self.state.mkdir()
         pin = self.vault / '.beyin-runtime.json'

@@ -399,5 +399,12 @@ class ReleasesTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
         self.assertEqual(snapshot(self.root), before)
 
+    def test_installed_version_accepts_utf8_bom(self):
+        stamp = self.vault / '.beyin-version'
+        stamp.write_bytes('\ufeff3.0.2\r\n'.encode('utf-8'))
+        self.assertEqual(releases.installed_version(self.vault), '3.0.2')
+        self.seed_cache(now=time.time(), v='3.1.0')
+        self.assertEqual(releases.status(self.vault, self.state)['status'], 'available')
+
 
 if __name__ == '__main__': unittest.main()

@@ -435,7 +435,7 @@ def iz_oku(ruya, proje):
     if not _duz_dosya(yol):
         raise Hata(f"{yol} düz bir dosya değil; dokunulmadı.")
     try:
-        deger = json.loads(yol.read_text(encoding="utf-8"))
+        deger = json.loads(yol.read_text(encoding="utf-8-sig"))
     except ValueError:
         deger = None
     if (not isinstance(deger, dict) or deger.get("schema") != 1 or deger.get("proje") != proje
@@ -522,7 +522,7 @@ def kosu_klasoru(ozet_yolu):
     if hasattr(os, "getuid") and isaret_yolu.lstat().st_uid != os.getuid():
         raise Hata(f"Koşu klasörü başka bir kullanıcıya ait, dokunulmadı: {klasor}")
     try:
-        isaret = json.loads(isaret_yolu.read_text(encoding="utf-8"))
+        isaret = json.loads(isaret_yolu.read_text(encoding="utf-8-sig"))
     except ValueError:
         raise Hata(f"İşaret dosyası okunamadı, dokunulmadı: {isaret_yolu}")
     if not isinstance(isaret, dict) or isaret.get("klasor_kimlik") != kimlik(klasor):

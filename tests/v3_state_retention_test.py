@@ -643,6 +643,21 @@ class StateRetentionTest(unittest.TestCase):
             'compact_suggested': True, 'database_bytes': 219 * 1048576, 'free_bytes': 185 * 1048576}}, 'doctor', '3.12.0')
         self.assertIn('beyin.py state-compact', doctor)
 
+    def test_compact_dry_run_matches_write_log_jump_guard(self):
+        import beyin_v3_writelog as writelog
+        with writelog.connect_log(self.store, write=True) as log:
+            log.execute('CREATE TABLE IF NOT EXISTS write_log '
+                        '(session TEXT, harness TEXT, at REAL, kind TEXT, source TEXT, '
+                        'before_sha256 TEXT, after_sha256 TEXT)')
+            # Older than LOG_JUMP_SECONDS before a fresh row: prune_write_log keeps it.
+            log.execute("INSERT INTO write_log VALUES ('s1','claude',?,'cli','a','','b')",
+                        (T0 - (retention.LOG_JUMP_SECONDS + 40 * 86400),))
+            log.execute("INSERT INTO write_log VALUES ('s2','claude',?,'cli','c','','d')", (T0 - 10,))
+        plan = retention.compact(self.store, dry_run=True, now=T0)
+        real = retention.compact(self.store, dry_run=False, now=T0)
+        self.assertEqual(plan['write_log_prunable'], real['write_log_removed'])
+        self.assertEqual(plan['write_log_prunable'], 0)
+
 
 class WorkerMaintenanceTest(unittest.TestCase):
     def setUp(self):

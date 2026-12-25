@@ -177,6 +177,8 @@ def main():
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + '\n'
     if args.output:
         args.output.write_text(rendered, encoding='utf-8')
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     print(rendered, end='')
     return 0 if report['passed'] else 1
 

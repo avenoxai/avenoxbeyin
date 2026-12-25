@@ -1,0 +1,33 @@
+Problem: with #2265 a rule that is switched off again ("**/Journal.md merge=union -merge") counts as present, so the advice to add it disappears.
+Fix: the last merge attribute for the pattern decides, as in Git.
+Untested: broader patterns that override it later ("*.md merge=ours"); those were not seen before either.
+--- a/template/.claude/scripts/beyin_v3_devices.py
++++ b/template/.claude/scripts/beyin_v3_devices.py
+@@ -385,8 +385,10 @@
+         else:
+             pattern, _, values = line.partition(' ')
+         attributes = values.split(' ')
+-        if pattern in union_patterns and 'merge=union' in attributes:
+-            union_rules.add(union_patterns[pattern])
++        # In Git the last merge attribute counts, and `binary` also switches merging off.
++        merge = [item for item in attributes if item.lstrip('-!').partition('=')[0] in ('merge', 'binary')]
++        if pattern in union_patterns and merge:
++            (union_rules.add if merge[-1] == 'merge=union' else union_rules.discard)(union_patterns[pattern])
+         if pattern == 'receipts/**':
+             receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
+         elif pattern == archive_pattern:
+--- a/tests/v3_devices_gitattributes_rules_test.py
++++ b/tests/v3_devices_gitattributes_rules_test.py
+@@ -64,6 +64,12 @@
+             ],
+         )
+ 
++    def test_a_merge_attribute_switched_off_again_is_missing(self):
++        for later in (" -merge\n", " binary\n", "\n**/Journal.md merge=ours\n"):
++            with self.subTest(later=later):
++                summary = self._summary("**/Journal.md merge=union" + later)
++                self.assertIn("**/Journal.md merge=union", summary["missing_union_rules"])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

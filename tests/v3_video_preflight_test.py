@@ -101,6 +101,19 @@ class PreflightTest(unittest.TestCase):
             self.assertEqual(report[0]["status"], "ok")
             self.assertEqual(os.listdir(vault), [])
 
+    def test_vault_tilde_expands_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            vault = Path(home) / "kasa"
+            vault.mkdir()
+            with patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+                code, output = self.run_main(["--vault", "~/kasa", "--json"])
+            payload = json.loads(output)
+            kasa = next(item for item in payload["checks"] if item["name"] == "kasa yazma")
+            self.assertEqual(code, 0, payload)
+            self.assertEqual(kasa["status"], "ok")
+            self.assertEqual(Path(kasa["detail"]).resolve(), vault.resolve())
+            self.assertEqual(os.listdir(vault), [])
+
     def test_hyperframes_probe_passes_offline_and_no_install_to_npx(self):
         commands = []
 

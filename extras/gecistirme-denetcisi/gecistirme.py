@@ -99,13 +99,16 @@ def stop(olay, durum, mod):
 
 
 def main():
+    for akis in (sys.stdout, sys.stderr):
+        if hasattr(akis, 'reconfigure'):
+            akis.reconfigure(encoding='utf-8', errors='replace')
     # Kancanın kendi arızası turu durdurmaz. SystemExit: argparse'ın 2 kodunu Claude Code "durdur" sayar.
     try:
         ayr = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
         ayr.add_argument('--durum', type=Path, required=True, help='olay kaydının klasörü')
         ayr.add_argument('--mod', choices=('rapor', 'engelle'), default='rapor')
         args = ayr.parse_args()
-        durum = args.durum.absolute()
+        durum = args.durum.expanduser().absolute()
         os.chdir(Path(__file__).resolve().parent)  # `claude` proje klasöründe aranmasın, orada çalışmasın
         stop(json.loads(sys.stdin.buffer.read()), durum, args.mod)
     except (Exception, SystemExit) as hata:

@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import time
 import tempfile
+import unicodedata
 import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
@@ -2183,8 +2184,8 @@ def _vault_path_missing(vault, relative):
 
 
 def _fold_tr(text):
-    return (text.replace('\u0130', 'i').replace('I', 'i').lower().replace('\u0307', '')
-            .translate(str.maketrans('ıüşğöç', 'iusgoc')))
+    return (unicodedata.normalize('NFC', text).replace('\u0130', 'i').replace('I', 'i').lower()
+            .replace('\u0307', '').translate(str.maketrans('ıüşğöç', 'iusgoc')))
 
 
 # Only the V2 wording that hands knowledge/ to the compiler. Bare "compiler",

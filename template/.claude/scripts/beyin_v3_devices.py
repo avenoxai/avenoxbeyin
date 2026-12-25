@@ -170,7 +170,7 @@ def _local_sync_failure():
 def _read_last_sync(state):
     path = Path(state) / LAST_SYNC_FILE
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except (FileNotFoundError, OSError, ValueError):
         return None
     if not isinstance(data, dict) or 'status' not in data:
@@ -371,22 +371,26 @@ def _gitattributes_summary(vault):
     receipts_no_text = archive_no_text = archive_union_conflict = False
     archive_pattern = '**/Arşiv/*.md'
     quoted_archive = '"' + archive_pattern + '"'
+    union_patterns = {rule.split(' ', 1)[0]: rule for rule in _UNION_RULES}
     union_rules = set()
     for line in text.split('\n'):
         # Git ends a line at LF and treats CR, tabs and spaces as token separators.
         line = re.sub(r'[ \t\r]+', ' ', line).strip(' ')
-        if line in _UNION_RULES:
-            union_rules.add(line)
+        if not line or line.startswith('#'):
+            continue
         if line.startswith(quoted_archive):
             pattern, values = archive_pattern, line[len(quoted_archive):]
+        elif line.startswith('"') and '" ' in line[1:]:
+            closing = line.find('"', 1)
+            pattern, values = line[1:closing], line[closing + 2:]
         else:
             pattern, _, values = line.partition(' ')
-        if pattern not in ('receipts/**', archive_pattern):
-            continue
         attributes = values.split(' ')
+        if pattern in union_patterns and 'merge=union' in attributes:
+            union_rules.add(union_patterns[pattern])
         if pattern == 'receipts/**':
             receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
-        else:
+        elif pattern == archive_pattern:
             archive_no_text = archive_no_text or '-text' in attributes
             archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
     missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
@@ -413,7 +417,8 @@ def _in_progress_conflict(vault):
     done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
     if done.returncode == 0 and done.stdout.strip():
         git_dir = Path(done.stdout.strip())
-        if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply', 'MERGE_HEAD')):
+        if any((git_dir / marker).exists() for marker in (
+                'rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')):
             return True
     return bool(_unmerged_files(vault))
 
@@ -516,8 +521,11 @@ def _upstream_step(command):
 def sync_location(path):
     """Which file sync service, if any, owns this path. Pure path inspection: no file is read."""
     text = Path(path).as_posix() + '/'
+    fold = os.name == 'nt' or sys.platform == 'darwin'
+    haystack = text.casefold() if fold else text
     for marker, service, phone in _SERVICES:
-        if marker in text:
+        needle = marker.casefold() if fold else marker
+        if needle in haystack:
             return {'service': service, 'obsidian_ios_folder': phone}
     return {'service': None, 'obsidian_ios_folder': False}
 
@@ -526,7 +534,7 @@ def _obsidian(vault):
     folder = Path(vault) / '.obsidian'
     result = {'vault': folder.is_dir(), 'sync_plugin': False, 'syncthing': (Path(vault) / '.stfolder').exists()}
     try:
-        plugins = json.loads((folder / 'core-plugins.json').read_text(encoding='utf-8'))
+        plugins = json.loads((folder / 'core-plugins.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return result
     # Older Obsidian wrote a list of enabled ids, newer versions a {id: bool} object.
@@ -578,6 +586,8 @@ def _eligibility(found):
     else:
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
+        elif not comp.get('branch'):
+            computers_needs.append('checkout a branch before setting an upstream (HEAD is detached)')
         elif not comp.get('upstream'):
             computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
     return {
@@ -651,7 +661,9 @@ def _plan_computers(vault, location, manual, warnings):
     else:
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
-        if not comp['upstream']:
+        if not comp['branch']:
+            manual.append('HEAD is detached; checkout a branch before setting an upstream (e.g. git checkout main).')
+        elif not comp['upstream']:
             manual.append('Track your remote branch: ' + _upstream_step(comp['upstream_command']))
     attrs = comp['gitattributes']
     scope = _archive_union_scope()

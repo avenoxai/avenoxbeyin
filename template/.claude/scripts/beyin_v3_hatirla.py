@@ -294,7 +294,8 @@ def _fsync_directory(folder):
 
 def _durable_replace(source, destination, kernel32=None):
     """os.replace, written through to disk on Windows (MOVEFILE_WRITE_THROUGH): the folder flush
-    POSIX gets from _fsync_directory has no handle-based equivalent there."""
+    POSIX gets from _fsync_directory has no handle-based equivalent there. Retries briefly on
+    Windows sharing violations (WinError 5/32/33), unless the destination is read-only."""
     if os.name != 'nt' and kernel32 is None:
         os.replace(source, destination)
         return
@@ -304,13 +305,19 @@ def _durable_replace(source, destination, kernel32=None):
         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
         kernel32.MoveFileExW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
         kernel32.MoveFileExW.restype = wintypes.BOOL
-    if not kernel32.MoveFileExW(str(source), str(destination), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
-        raise ctypes.WinError(ctypes.get_last_error())
+    from beyin_v3_sync import _read_only
+    for attempt in range(5):
+        if kernel32.MoveFileExW(str(source), str(destination), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
+            return
+        error = ctypes.get_last_error()
+        if attempt == 4 or error not in (5, 32, 33) or _read_only(destination):
+            raise ctypes.WinError(error)
+        time.sleep(0.015 * (2 ** attempt))
 
 
 def _read_lines(path):
     """JSONL lines split on '\\n' alone: U+2028 and friends inside a JSON string are not line ends."""
-    return [line for line in path.read_bytes().decode('utf-8').split('\n') if line.strip()]
+    return [line for line in path.read_bytes().decode('utf-8-sig').split('\n') if line.strip()]
 
 
 def _change_log(state, change):

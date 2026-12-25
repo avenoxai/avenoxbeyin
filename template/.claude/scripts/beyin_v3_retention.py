@@ -300,7 +300,7 @@ def prunable_write_log(db, now):
     """Expired write_log rows plus expired receipt contexts, as `state-compact --dry-run` reports them."""
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     cutoff = now - EVENT_RETENTION_DAYS * 86400
-    rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (cutoff,)).fetchone()[0] if 'write_log' in tables else 0
+    rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (window_start(db, 'write_log', 'at', now),)).fetchone()[0] if 'write_log' in tables else 0
     if 'receipt_write_context' in tables:
         rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
     return rows

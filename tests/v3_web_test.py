@@ -402,6 +402,28 @@ class WebPrivacyTest(WebFixture):
         self.assertEqual(response.status, 404)
         self.assertIn('status": "active"', (self.vault / 'tasks/gizli-gorev.md').read_text(encoding='utf-8'))
 
+    def test_search_snippet_centers_on_turkish_folded_matches(self):
+        cookie, _ = self.login()
+        intro = 'Giris paragrafi genel bilgi icerir. ' * 15
+        self.write('notes/isik.md', f'---\nid: tr-isik\ntitle: Sensor\n---\n{intro}Işık sensörü ayarı burada yazılıdır.\n')
+        self.write('notes/sehir.md', f'---\nid: tr-sehir\ntitle: Sube\n---\n{intro}Şehir merkezi şubesi açılış saati 09:00.\n')
+        self.write('notes/ozet.md', f'---\nid: tr-ozet\ntitle: Rapor\n---\n{intro}Öğle özeti ve güncelleme planı burada.\n')
+        self.write('notes/istanbul.md', f'---\nid: tr-istanbul\ntitle: Ofis\n---\n' + ('İstanbul ' * 40) + 'Kızıltoprak şubesi.\n')
+        self.core.run('sync')
+        for query, expected_id, expected_text in (
+            ('ISIK', 'tr-isik', 'Işık sensörü'),
+            ('isik', 'tr-isik', 'Işık sensörü'),
+            ('sehir', 'tr-sehir', 'Şehir merkezi'),
+            ('ozet', 'tr-ozet', 'Öğle özeti'),
+            ('guncelleme', 'tr-ozet', 'güncelleme planı'),
+            ('kiziltoprak', 'tr-istanbul', 'Kızıltoprak şubesi'),
+        ):
+            status, found = self.get_json('/api/ara?q=' + query, cookie)
+            self.assertEqual(status, 200, query)
+            hit = next((item for item in found['sonuclar'] if item['id'] == expected_id), None)
+            self.assertIsNotNone(hit, query)
+            self.assertIn(expected_text, hit['ozet'], query)
+
     def test_record_detail_rechecks_supersession_after_search_result_was_displayed(self):
         cookie, _ = self.login()
         self.write('notes/old.md', '---\nid: old\ntitle: Zirkon old rule\n---\nZirkon obsolete instruction.\n')

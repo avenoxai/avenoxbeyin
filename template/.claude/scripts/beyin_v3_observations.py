@@ -255,7 +255,8 @@ def _moved_to_private(path):
             fresh.write(path.read_bytes())
             fresh.flush()
             os.fsync(fresh.fileno())
-        os.replace(temporary, path)
+        from beyin_v3_sync import _safe_replace
+        _safe_replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

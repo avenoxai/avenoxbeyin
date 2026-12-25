@@ -308,7 +308,7 @@ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) 
     with _ledger_lock(file_path.parent):
         if deduplicate:
             try:
-                with file_path.open(encoding="utf-8") as ledger:
+                with file_path.open(encoding="utf-8-sig") as ledger:
                     for previous in ledger:
                         try:
                             existing = json.loads(previous)
@@ -668,14 +668,14 @@ class _StartupBudgetExceeded(Exception):
 @contextmanager
 def _ledger_lines(ledger, max_bytes):
     if max_bytes is None:
-        with open(ledger, "r", encoding="utf-8") as handle:
+        with open(ledger, "r", encoding="utf-8-sig") as handle:
             yield handle
         return
     with open(ledger, "rb") as handle:
         data = handle.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise _StartupBudgetExceeded
-    with io.StringIO(data.decode("utf-8"), newline=None) as handle:
+    with io.StringIO(data.decode("utf-8-sig"), newline=None) as handle:
         yield handle
 
 
@@ -859,7 +859,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
     source_keys = {_source_key(source) for source in sources} if sources is not None else None
     try:
         with _ledger_lock(ledger.parent):
-            with open(ledger, "r", encoding="utf-8", newline="") as f:
+            with open(ledger, "r", encoding="utf-8-sig", newline="") as f:
                 selected = _resolution_rows(f, target_session, source_keys, scope, state=state, vault=vault,
                                             automatic=not strict and source_keys is not None and scope is None)
                 if not selected and not strict:

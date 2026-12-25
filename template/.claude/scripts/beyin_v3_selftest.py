@@ -104,6 +104,18 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
             return {"status": "error", "message": "invalid question source"}
     questions = data.get("questions", [])
     controls = data.get("controls", [])
+    control_list = []
+    if isinstance(controls, list):
+        if not all(isinstance(item, str) and item.strip() for item in controls):
+            return {"status": "error", "message": "invalid control query"}
+        control_list = controls
+    elif isinstance(controls, dict):
+        for group_items in controls.values():
+            if not isinstance(group_items, list) or not all(isinstance(item, str) and item.strip() for item in group_items):
+                return {"status": "error", "message": "invalid controls"}
+            control_list.extend(group_items)
+    else:
+        return {"status": "error", "message": "invalid controls"}
 
     try:
         store = runtime.MemoryStore(state, vault, read_only=True)
@@ -163,14 +175,6 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     ctrl_total = 0
     ctrl_passed = 0
     ctrl_missed = []
-
-    control_list = []
-    if isinstance(controls, list):
-        control_list = controls
-    elif isinstance(controls, dict):
-        for group_items in controls.values():
-            if isinstance(group_items, list):
-                control_list.extend(group_items)
 
     for ctrl_query in control_list:
         ctrl_total += 1

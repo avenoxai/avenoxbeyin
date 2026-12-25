@@ -19,7 +19,7 @@ FLAGS = ("astra", "research", "continuous", "weekly", "monthly", "center",
 
 
 def install(vault, apply):
-    vault = vault.resolve(strict=True)
+    vault = vault.expanduser().resolve(strict=True)
     targets = [vault/root/"skills/ruya" for root in (".agents", ".claude", ".kiro")]
     target = targets[0]
     if sys.version_info < (3,11):
@@ -151,7 +151,19 @@ def check(vault, cfg, *, encode=False):
     print("Etkin izinler:", [k for k in FLAGS if cfg[k]])
 
 
+def _komut_cikisi():
+    """Terminal kodlamasını koru; yönlendirilen çıktı ve hata iletileri UTF-8 olsun."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        if stream.isatty():
+            stream.reconfigure(errors="backslashreplace")
+        else:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main():
+    _komut_cikisi()
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["install","prepare","check","start"])
     parser.add_argument("--vault", type=Path)

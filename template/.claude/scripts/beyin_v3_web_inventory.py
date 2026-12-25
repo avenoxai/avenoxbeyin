@@ -67,7 +67,8 @@ def configuration(root, path):
 
 
 def client_root():
-    return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').absolute()
+    configured = os.environ.get('CLAUDE_CONFIG_DIR')
+    return Path(configured).expanduser().absolute() if configured else (Path.home() / '.claude').absolute()
 
 
 def nested_entries(root, folder):

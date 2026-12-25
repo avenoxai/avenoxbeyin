@@ -166,7 +166,7 @@ def fetch_metadata(etag=None):
 
 def installed_version(vault):
     path = Path(vault) / '.beyin-version'
-    current = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
+    current = path.read_text(encoding='utf-8-sig').strip() if path.exists() else '0.0.0'
     version(current)
     return current
 

@@ -3419,7 +3419,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
             try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
-                local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8'))
+                local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8-sig'))
                 result['hermes_local_context'] = ({'enabled': local_context['enabled']}
                                                   if isinstance(local_context, dict)
                                                   and isinstance(local_context.get('enabled'), bool) else None)

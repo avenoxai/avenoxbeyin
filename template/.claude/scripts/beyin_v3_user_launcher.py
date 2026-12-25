@@ -37,14 +37,16 @@ def register_windows_path(registry, directory, data, config, remove=False):
         except FileNotFoundError:
             value, kind, existed = '', registry.REG_EXPAND_SZ, False
         parts = value.split(';') if value else []
+        target = ntpath.normcase(str(directory))
         if remove:
-            if str(directory) not in parts:
+            remaining = [part for part in parts if ntpath.normcase(ntpath.expandvars(part)) != target]
+            if len(remaining) == len(parts):
                 return
-            parts.remove(str(directory))
+            parts = remaining
             if not parts and not data.get('had_registry_path', True):
                 registry.DeleteValue(key, 'Path')
                 return
-        elif any(ntpath.normcase(ntpath.expandvars(part)) == ntpath.normcase(str(directory)) for part in parts):
+        elif any(ntpath.normcase(ntpath.expandvars(part)) == target for part in parts):
             return
         else:
             parts.append(str(directory))
@@ -123,7 +125,7 @@ def runnable(path):
 def native(client, suffixes=None):
     # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
     for item in os.get_exec_path():
-        folder = Path(item)
+        folder = Path(item.strip().strip('"'))
         if not folder.is_absolute() or folder == Path.cwd():
             continue
         for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
@@ -286,7 +288,7 @@ def uninstall_bound(vault):
     _, config = directories()
     if config.is_file() and not config.is_symlink():
         try:
-            data = json.loads(config.read_text(encoding='utf-8'))
+            data = json.loads(config.read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):
             return
         if isinstance(data, dict) and data.get('vault') == str(vault):
@@ -313,7 +315,7 @@ def manage_locked(vault, opt, directory, config, report):
     if config.is_symlink():
         raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
     exists = config.is_file()
-    data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
+    data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
     if exists and (not isinstance(data, dict) or data.get('vault') != str(vault)):
         raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(config))
     if opt.action == 'status':
@@ -381,7 +383,7 @@ def entry(vault, argv):
         if argv[:1] == ['launcher']:
             return manage(vault, argv[1:])
         _, config = directories()
-        data = json.loads(config.read_text(encoding='utf-8'))
+        data = json.loads(config.read_text(encoding='utf-8-sig'))
         if data['vault'] != str(vault):
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:

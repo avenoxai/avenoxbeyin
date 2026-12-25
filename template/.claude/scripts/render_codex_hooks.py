@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 import tempfile
 from typing import Any
 
@@ -148,6 +149,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     destination = write(args.vault, args.platform)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(destination)
     return 0
 

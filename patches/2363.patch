@@ -1,0 +1,45 @@
+Problem: #2363 writes the Windows sharing-violation retry loop once more; beyin_v3_sync._retry_sharing already has it with the same waits and the same read-only rule.
+Fix: _durable_replace hands its MoveFileExW call to _retry_sharing.
+Untested: a real locked file on real Windows (only the simulated one).
+--- a/template/.claude/scripts/beyin_v3_hatirla.py
++++ b/template/.claude/scripts/beyin_v3_hatirla.py
+@@ -305,14 +305,12 @@
+         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+         kernel32.MoveFileExW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+         kernel32.MoveFileExW.restype = wintypes.BOOL
+-    from beyin_v3_sync import _read_only
+-    for attempt in range(5):
+-        if kernel32.MoveFileExW(str(source), str(destination), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
+-            return
+-        error = ctypes.get_last_error()
+-        if attempt == 4 or error not in (5, 32, 33) or _read_only(destination):
+-            raise ctypes.WinError(error)
+-        time.sleep(0.015 * (2 ** attempt))
++    from beyin_v3_sync import _retry_sharing
++
++    def move(source, destination):
++        if not kernel32.MoveFileExW(str(source), str(destination), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
++            raise ctypes.WinError(ctypes.get_last_error())
++    _retry_sharing(move, source, destination)
+ 
+ 
+ def _read_lines(path):
+--- a/tests/v3_hatirla_replace_retry_test.py
++++ b/tests/v3_hatirla_replace_retry_test.py
+@@ -56,6 +56,16 @@
+             self.assertEqual(kernel32.calls, 3)
+             self.assertEqual(dst.read_text(encoding="utf-8"), "new\n")
+ 
++    def test_the_retry_is_the_shared_one(self):
++        kernel32 = _FakeKernel32(failures=0, error_code=0)
++        with tempfile.TemporaryDirectory() as tmp:
++            src, dst = Path(tmp) / "tmp.jsonl", Path(tmp) / "kopyalar.jsonl"
++            src.write_text("new\n", encoding="utf-8")
++            with mock.patch.object(beyin_v3_sync, "_retry_sharing", wraps=beyin_v3_sync._retry_sharing) as shared:
++                beyin_v3_hatirla._durable_replace(src, dst, kernel32=kernel32)
++            shared.assert_called_once()
++            self.assertEqual(dst.read_text(encoding="utf-8"), "new\n")
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

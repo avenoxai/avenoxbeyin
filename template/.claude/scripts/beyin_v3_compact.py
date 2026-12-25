@@ -1222,7 +1222,7 @@ def _carry_open_items(target, vault, found, archive_relative):
     # Only the topic in the section the opening shows: one moved to the closed section stays closed.
     end_active = len(content) if closed is None else closed
     own = [start for start in starts if (active or 0) <= start < end_active
-           and content[start:].split('\n', 1)[0].rstrip('\r \t') == OPEN_HEADING]
+           and unicodedata.normalize('NFC', content[start:].split('\n', 1)[0].rstrip('\r \t')) == OPEN_HEADING]
     if own:
         # Append to the topic's own lines, before the next heading of its level or higher.
         start = own[0]
@@ -1236,7 +1236,7 @@ def _carry_open_items(target, vault, found, archive_relative):
         block = OPEN_HEADING + newline + lines
         if active is not None:
             title, lf, section = content[active:closed].partition('\n')
-            if section.strip() == 'Henüz açık bir konu kaydedilmedi.':
+            if unicodedata.normalize('NFC', section.strip()) == 'Henüz açık bir konu kaydedilmedi.':
                 # The starter sentence goes only as the section's whole body.
                 content = content[:active] + title + lf + content[active + len(title + lf + section):]
                 closed = None if closed is None else active + len(title + lf)
@@ -1367,8 +1367,11 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
             '---', '{"kind": "note", "visibility": "internal", "remote_allowed": false, "title": "Kararlar"}', '---', '# Kararlar', '',
             '`beyin.py companion-compact` arşive taşıdığı kartlardaki karar satırlarını buraya, kartın başlığı '
             've arşiv yoluyla kelimesi kelimesine ekler. Dosya yalnız eklenerek büyür; elle düzenleyebilirsin.', ''])
-    elif not existing.endswith('\n'):
-        existing += newline
+    else:
+        # Preserve an existing ledger's own line endings across Windows/macOS/Linux machines.
+        newline = '\r\n' if '\r\n' in existing else '\n'
+        if not existing.endswith('\n'):
+            existing += newline
     added, groups = [], []
     for heading, line, key in fresh:
         if not groups or groups[-1][0] != heading:

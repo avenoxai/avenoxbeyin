@@ -2,6 +2,7 @@
 
 from datetime import date
 import re
+import unicodedata
 
 
 # Files a supported client loads by name as trusted project instructions (casefolded basenames):
@@ -50,7 +51,7 @@ _STAMPED_COPY = re.compile(
 
 def stamped_copy(name):
     """True when a file-sync service named this file as the other side of a clash."""
-    match = _STAMPED_COPY.fullmatch(name)
+    match = _STAMPED_COPY.fullmatch(unicodedata.normalize('NFC', name))
     if match is None:
         return False
     dropbox_date = match['dropbox_date']
