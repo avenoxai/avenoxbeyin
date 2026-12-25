@@ -367,12 +367,11 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
     return (metadata, body, text) if include_content else metadata
 
 
-def build_vault_index(vault_root, target_folder=None):
+def build_vault_index(vault_root):
     """Build fast lookup table of markdown files in the vault."""
     from beyin_v3_sync import _hash
     vault_root = Path(vault_root)
-    start_dir = (vault_root / target_folder) if target_folder else vault_root
-    if not start_dir.exists():
+    if not vault_root.exists():
         return {"by_rel": {}, "by_basename": {}, "attachments": {}}
 
     files_by_rel = {}
@@ -381,7 +380,7 @@ def build_vault_index(vault_root, target_folder=None):
     records = []
     withheld_paths = []
 
-    for root, dirs, files in os.walk(start_dir):
+    for root, dirs, files in os.walk(vault_root):
         # Prune excluded dirs
         dirs[:] = [
             d for d in dirs
@@ -765,33 +764,6 @@ def lint_vault(vault_root, folder=None, *, state=None):
         result["truncated"] = truncated
         result["report_limit"] = LINT_REPORT_LIMIT
     return result
-
-
-def extract_note_title(full_path):
-    """Extract human-readable title from markdown note (frontmatter title, first # Heading, or stem)."""
-    from beyin_v3_sync import parse
-    path = Path(full_path)
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except Exception:
-        return path.stem
-
-    try:
-        metadata, body = parse(content)
-    except (ValueError, RecursionError):
-        metadata, body = {}, content
-        lines = content.splitlines()
-        if lines and lines[0].strip() == "---":
-            for idx, line in enumerate(lines[1:], 1):
-                stripped = line.strip()
-                if stripped == "---":
-                    body = "\n".join(lines[idx + 1:])
-                    break
-                if stripped.startswith("title:"):
-                    val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
-                    if val:
-                        return val
-    return _note_title(path.stem, metadata, body, content)
 
 
 def _note_title(stem, metadata, body, content):
