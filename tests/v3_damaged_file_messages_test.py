@@ -140,6 +140,15 @@ class ExplainTest(unittest.TestCase):
                 error.beyin_file = str(name)
                 with self.subTest(code=code, name=name.name):
                     self.assertEqual(files.explain(error), {})
+        error = OSError(errno.ENOSPC, 'No space left on device', str(self.path))
+        for raw in (b'', b'\xff', b'{'):  # what the file holds did not stop the write
+            with self.subTest(raw=raw):
+                self.path.write_bytes(raw)
+                self.assertEqual(files.explain(error), {})
+        error = PermissionError(13, 'in use', str(self.path))
+        error.winerror = 32  # held for reading as well: no permission is missing
+        with patch('builtins.open', side_effect=PermissionError(13, 'Permission denied')):
+            self.assertEqual(files.explain(error), {})
 
     def test_a_large_record_is_still_read(self):
         path = self.path.with_name('v3-install.json')

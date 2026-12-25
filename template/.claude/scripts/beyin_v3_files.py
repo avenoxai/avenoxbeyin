@@ -176,6 +176,7 @@ SUFFIXES = ('.json', '.jsonl', '.enabled', '.sqlite3', '.toml', '.yaml', '.md', 
 LIMIT = 4 << 20  # bytes a settings file may have; the RECORDS below hold copies of whole files
 RECORDS = ('v3-install.json', 'last-update.json', 'update-journal.json')
 
+CONTENT = ('boş', 'UTF-8', 'beklenenden', 'geçerli JSON', 'git ')  # what _inspect finds in a file it could read
 NO_ACCESS = 'okunamadı: okuma izni yok'
 INPUT = 'Girdiyi düzeltip komutu yeniden çalıştırın.'
 RETRY = 'Dosyayı düzeltin ya da yedeğinden geri yükleyin, sonra komutu yeniden çalıştırın.'
@@ -335,8 +336,9 @@ def explain(exc, state=None):
         given = getattr(exc, 'beyin_input', False)
         if not os.path.lexists(path) and isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
             return {}  # a new file in a folder that Beyin may not write to
-        if problem is None and isinstance(exc, OSError) and exc.errno is not None:
-            return {}  # a full disk or a read-only place: nothing is wrong with the file
+        if isinstance(exc, OSError) and exc.errno is not None and (
+                problem is None or problem.startswith(CONTENT) or getattr(exc, 'winerror', None) in (5, 32, 33)):
+            return {}  # a full disk, a read-only place or another program: not what the file holds
         if os.path.islink(path) and os.path.exists(path) and re.search('symlink|regular|config_invalid', str(exc)):
             problem = 'bir bağlantı; burada dosyanın kendisi olmalı'  # a live link that the reader refuses
         step = INPUT if given else STEPS.get(
