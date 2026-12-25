@@ -536,7 +536,8 @@ class PanelServerAndCliTest(unittest.TestCase):
         return result.returncode, json.loads(result.stdout)
 
     def test_broken_store_and_log_are_named_with_a_next_step(self):
-        store, log = usage.db_path(self.state), self.state / 'jev-calls.jsonl'
+        state = self.state.resolve()  # the panel names the real folder, a temporary one may lie behind a link
+        store, log = usage.db_path(state), state / 'jev-calls.jsonl'
         store.write_bytes(b'GIZLI-METIN' * 200)
         code, out = self.ozet()
         self.assertEqual((code, out['durum']), (1, 'hata'))
@@ -554,7 +555,7 @@ class PanelServerAndCliTest(unittest.TestCase):
         self.assertTrue(out['mesaj'].startswith(f'{log} UTF-8 değil.'), out)
 
     def test_a_dangling_store_link_is_not_called_a_permission_problem(self):
-        store = usage.db_path(self.state)
+        store = usage.db_path(self.state.resolve())
         try:
             store.symlink_to(self.state / 'yok' / 'usage.sqlite3')
         except OSError:

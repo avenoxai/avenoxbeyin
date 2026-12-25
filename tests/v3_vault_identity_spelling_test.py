@@ -226,9 +226,9 @@ class VaultSpellingTest(unittest.TestCase):
         for command in (['recover'], ['update', '--package', package]):
             refused = run(moved, *command)
             self.assertEqual(refused.returncode, 1, refused.stdout)
-            message = json.loads(refused.stderr)['message']
-            self.assertIn(str(self.real), message)
-            self.assertIn('move it back, run beyin.py recover', message)
+            hint = json.loads(refused.stderr)['hint']
+            self.assertIn(str(self.real), hint)
+            self.assertIn('beyin.py recover', hint)
         if link is not None:
             link.unlink()
         os.rename(moved, self.real)
