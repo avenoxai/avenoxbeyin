@@ -131,13 +131,24 @@ def _fresh_read(step, *args):
     """Run a card or Threads step again when another session saved the note after this step read it.
 
     The step rebuilds its edit from a new read and recognizes its own finished write, so the caller
-    has nothing to resolve: a checkpoint request carries no hash or anchor to correct."""
+    has nothing to resolve: a checkpoint request carries no hash or anchor to correct. Only a change
+    elsewhere in the note is passed over like that: see _unchanged_since."""
+    seen = []
     for _ in range(3):
         try:
-            return step(*args)
+            return step(*args, seen)
         except NoteConflict as exc:
             conflict = exc
     raise conflict
+
+
+def _unchanged_since(seen, name):
+    """Refuse to write when the part this step changes is not as its first read showed it (seen[0]).
+
+    Someone edited the same card or topic in between. Redoing the step over it would drop that edit."""
+    if seen[-1] != seen[0]:
+        raise NoteConflict(f"{name} was edited while this checkpoint was being saved. The edit is kept and this "
+                           "step was not written; read it, take the edit into account and send the step again")
 
 
 def _confirm_replayed_note(sync, source, previous):
@@ -221,6 +232,20 @@ def _closed_fence(body):
     return f"{body}\n{fence}" if fence else body
 
 
+def _card_span(content, owner):
+    """(start, end, revision) of the live card this session wrote, or None."""
+    # Only match at verified line starts, including the first heading after a BOM.
+    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
+                         re.MULTILINE)
+    opening = next((match for start in _line_headings(content, 2) if (match := pattern.match(content, start))), None)
+    if not opening:
+        return None
+    ending = re.search(rf"^{re.escape(f'<!-- /beyin-checkpoint:{owner} -->')}\r?\n?", content[opening.end():], re.MULTILINE)
+    if not ending:
+        raise ValueError("checkpoint card end marker missing")
+    return opening.start(), opening.end() + ending.end(), opening.group(1)
+
+
 def _prepare_card(content, card, session, now):
     label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
     if label.splitlines() != [label]:
@@ -244,20 +269,12 @@ def _prepare_card(content, card, session, now):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
-    # Only match at verified line starts, including the first heading after a BOM.
-    starts = _line_headings(content, 2)
-    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
-                         re.MULTILINE)
-    opening = next((match for start in starts if (match := pattern.match(content, start))), None)
-    if opening:
-        ending = re.search(rf"^{re.escape(end)}\r?\n?", content[opening.end():], re.MULTILINE)
-        if not ending:
-            raise ValueError("checkpoint card end marker missing")
-        if opening.group(1) == revision:
+    if span := _card_span(content, owner):
+        if span[2] == revision:
             return None, owner, marker, end, "replayed"
-        updated = content[:opening.start()] + card_text + content[opening.end() + ending.end():]
-        return updated, owner, marker, end, "replace"
+        return content[:span[0]] + card_text + content[span[1]:], owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
+    starts = _line_headings(content, 2)
     start = starts[0] if starts else len(content)
     preamble = content[:start]
     if preamble not in ("", "\ufeff") and not preamble.endswith(newline * 2):
@@ -297,10 +314,12 @@ def _can_report_previous_card(content):
             and metadata.get("remote_allowed", True) is True and _trusted_record(metadata))
 
 
-def _update_card(sync, source, card, session, now):
+def _update_card(sync, source, card, session, now, seen):
     previous = note_read(sync, source)
     content = previous["content"] or ""
     updated, owner, marker, end, mode = _prepare_card(content, card, session, now)
+    span = _card_span(content, owner)
+    seen.append(span and content[span[0]:span[1]])
     if mode == "replayed":
         # A retry after an interrupted or needs_rewrite run finds its card live. While no newer
         # card sits above it, it is still the handoff this call wrote: protect it again so the
@@ -319,6 +338,7 @@ def _update_card(sync, source, card, session, now):
             # about this owner's prior card, without exposing the private archive.
             previous_card_archived = bool(
                 session and _has_archived_card_owner(moves, owner, end) and _can_report_previous_card(content))
+    _unchanged_since(seen, "This session's card in Last-Session")
     status = _update_note(sync, source, previous, updated)
     return status, owner if status == "written" else None, status == "written" and previous_card_archived
 
@@ -489,12 +509,33 @@ def _prepare_threads(content, threads, session):
     return content, replayed
 
 
-def _update_threads(sync, source, threads, session):
+def _changed_topics(content, threads):
+    """For each requested step, the text of the topic it changes; None while there is no such topic."""
+    newline = "\r\n" if "\r\n" in content else "\n"
+    # The keys another session's step leaves below the title are not an edit of the text there.
+    content = re.sub(r"(?m)^<!-- beyin-checkpoint-thread:[a-f0-9]{64} -->\r?\n", "", content)
+    starts = sorted(pos for level in (1, 2, 3) for pos in _line_headings(content, level))
+    topics = []
+    for item in threads:
+        old, heading = item.get("old"), (item.get("heading") or "").strip()
+        if old and item.get("new"):
+            at = content.find(old.replace("\r\n", "\n").replace("\r", "\n").replace("\n", newline))
+        else:
+            at = next((pos for pos in starts if heading and
+                       content[pos:].split("\n", 1)[0].rstrip("\r \t") == f"### {heading}"), -1)
+        topics.append(None if at < 0 else content[max((pos for pos in starts if pos <= at), default=0):
+                                                  min((pos for pos in starts if pos > at), default=None)].rstrip())
+    return topics
+
+
+def _update_threads(sync, source, threads, session, seen):
     previous = note_read(sync, source)
     content = previous["content"] or ""
+    seen.append(_changed_topics(content, threads))
     updated, replayed = _prepare_threads(content, threads, session)
     if updated is None:
         return _confirm_replayed_note(sync, source, previous) if replayed else "unchanged"
+    _unchanged_since(seen, "The topic in Threads that this step changes")
     return _update_note(sync, source, previous, updated)
 
 

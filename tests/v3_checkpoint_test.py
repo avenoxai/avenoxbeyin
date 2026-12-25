@@ -581,6 +581,71 @@ class CheckpointTest(unittest.TestCase):
             text = (self.comp / name).read_text(encoding='utf-8')
             self.assertEqual((text.count(mine), text.count('### Diğer oturum')), (1, 1))
 
+    def edited_in_between(self, request, name, old, new, session='a' * 24):
+        """Run the checkpoint while someone replaces old with new after its first read of the note."""
+        import beyin_v3_checkpoint as checkpoint
+        apply, path, edited = checkpoint.note_apply, self.comp / name, []
+
+        def edit_first(sync, note_request):
+            if not edited:
+                text = path.read_bytes().decode('utf-8')
+                self.assertEqual(text.count(old), 1)
+                path.write_bytes(text.replace(old, new).encode('utf-8'))
+                edited.append(path.read_bytes())
+            return apply(sync, note_request)
+
+        with patch.object(checkpoint, 'note_apply', edit_first):
+            steps = run_checkpoint(self.sync, self.vault, self.state, request, 'claude', session)['steps']
+        return steps, path.read_bytes() == edited[0], path.read_text(encoding='utf-8')
+
+    def test_an_edit_inside_the_own_card_is_a_conflict_and_stays(self):
+        def card(body):
+            return {'card': {'label': 'kapanış', 'body': body}}
+
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                path = self.comp / 'Last-Session.md'
+                path.write_bytes('# Last-Session\n\n## 2026-11-01 10:00 · eski · 12345678\nEski kart.\n'.replace('\n', newline).encode('utf-8'))
+                run_checkpoint(self.sync, self.vault, self.state, card('v1'), 'claude', 'a' * 24)
+                steps, untouched, text = self.edited_in_between(
+                    card('v2'), 'Last-Session.md', f'v1{newline}', f'v1{newline}Hukuk onayı gelmeden gönderme.{newline}')
+                self.assertEqual(steps['card']['status'], 'error')
+                self.assertIn('edited while', steps['card']['message'])
+                self.assertTrue(untouched)
+                # The next checkpoint has read the edit; one outside the card still costs nothing.
+                steps, _, text = self.edited_in_between(card('v2, onay bekleniyor'), 'Last-Session.md', 'Eski kart.', 'Eski kart, düzeltildi.')
+                self.assertEqual(steps['card'], 'written')
+                self.assertIn('v2, onay bekleniyor', text)
+                self.assertIn('Eski kart, düzeltildi.', text)
+
+    def test_a_card_the_same_session_saved_in_between_is_replaced_only_by_the_same_text(self):
+        from beyin_v3_checkpoint import _prepare_card
+        request = {'card': {'label': 'kapanış', 'body': 'v2'}}
+        for body, expected in (('v2', 'unchanged'), ('v3', 'error')):
+            with self.subTest(body=body):
+                path = self.comp / 'Last-Session.md'
+                path.write_text('# Last-Session\n\nSON\n', encoding='utf-8')
+                other = _prepare_card('', {'label': 'kapanış', 'body': body}, 'a' * 24, datetime(2026, 11, 2, 9))[0]
+                steps, untouched, _ = self.edited_in_between(request, 'Last-Session.md', 'SON\n', other)
+                status = steps['card'] if isinstance(steps['card'], str) else steps['card']['status']
+                self.assertEqual((status, untouched), (expected, True))
+
+    def test_an_edit_of_the_topic_a_step_changes_is_a_conflict_and_stays(self):
+        path = self.comp / 'Threads.md'
+        step, swap = {'heading': 'Fatura', 'next_step': 'gönder'}, {'old': '- KDV', 'new': '- KDV ödendi'}
+        for name, item, old, new, status in (
+                ('a line in the topic', step, '- KDV\n', '- KDV\n- onay bekle\n', 'error'),
+                ('the topic is gone', step, '### Fatura\n- KDV\n', 'Fatura işi bitti.\n', 'error'),
+                ('the line to replace', swap, '- KDV\n', '- KDV (iptal)\n', 'error'),
+                ('another topic', step, '- su\n', '- su, akşam\n', 'written'),
+                ('another topic, a replacement', swap, '- su\n', '- su, akşam\n', 'written')):
+            with self.subTest(name):
+                path.write_text('# Threads\n\n### Fatura\n- KDV\n\n### Sera\n- su\n', encoding='utf-8')
+                steps, untouched, text = self.edited_in_between({'threads': [item]}, 'Threads.md', old, new)
+                self.assertEqual(steps['threads'] if status == 'written' else steps['threads']['status'], status)
+                self.assertEqual(untouched, status == 'error')
+                self.assertIn(new, text)
+
     def test_retry_after_interrupted_candidate_does_not_duplicate_writes(self):
         request = {
             "threads": [{"heading": "Aktif İşler", "next_step": "Şifreyi yenile"}],
