@@ -173,6 +173,14 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertIn('hidden.md', result['orphans'])
         self.assertNotIn('seen.md', result['orphans'])
 
+    def test_two_stray_percent_signs_hide_no_link_between_them(self):
+        (self.vault / 'seen.md').write_text('# Seen', encoding='utf-8')
+        (self.vault / 'a.md').write_text(
+            'Kur 50%% [[x]]\n[[gone]] [[seen]]\nFaiz 20%% [[y]]\n%% [[hidden]] %%\n[[z]]\n', encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual([link['target'] for link in result['broken_links']], ['x', 'gone', 'y', 'z'])
+        self.assertNotIn('seen.md', result['orphans'])
+
     def test_atx_heading_links_accept_up_to_three_leading_spaces(self):
         (self.vault / 'b.md').write_text(' ## One\n\n   ## Two Words\n\n    ## Code\n   ##Broken\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#One]] [Two](b.md#two-words) [[b#Code]] [[b#Broken]]', encoding='utf-8')

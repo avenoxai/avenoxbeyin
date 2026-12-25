@@ -118,17 +118,41 @@ def _lines_outside_code(text, *, blank_inline_code=True):
         yield line_idx, line
 
 
-def _lines_outside_comments(text):
-    """Code-free lines with Obsidian %% comments blanked: a link there is no link. An unpaired %% is text."""
-    lines = list(_lines_outside_code(text))
-    marks = [(i, found.start()) for i, (_, line) in enumerate(lines) for found in re.finditer("%%", line)]
-    for (first, start), (last, stop) in zip(marks[::2], marks[1::2]):
-        for i in range(first, last + 1):
-            number, line = lines[i]
-            left = start if i == first else 0
-            right = stop + 2 if i == last else len(line)
-            lines[i] = number, line[:left] + " " * (right - left) + line[right:]
+def _blank_comments(lines):
+    """Lines outside fences with each Obsidian %% comment %% replaced by a space.
+
+    Only a %% at the start of its line opens a comment over several lines. Once it is unclear which %% belong
+    together (one stands alone inside a line, as in "50%%"), later comments count only within one line.
+    """
+    lines, opened, several = list(lines), None, True
+    for i, line in enumerate(lines):
+        if "%%" not in line:
+            continue
+        marks = [found.start() for found in re.finditer("%%", _blank_inline_code(line))]
+        parts, kept = [], 0
+        if opened is not None and marks:
+            if len(marks) % 2:
+                lines[opened:i] = [" "] + [""] * (i - opened - 1)
+                parts, kept = [" "], marks.pop(0) + 2
+            else:
+                several = False
+            opened = None
+        if len(marks) % 2:
+            if several and len(marks) == 1 and re.fullmatch(" {0,3}", line[:marks[0]]):
+                opened = i
+            else:
+                several = False
+        for start, stop in zip(marks[::2], marks[1::2]):
+            parts += [line[kept:start], " "]
+            kept = stop + 2
+        lines[i] = "".join(parts) + line[kept:]
     return lines
+
+
+def _lines_outside_comments(text):
+    """Code-free (line number, line) pairs with Obsidian %% comments blanked: a link there is no link."""
+    numbered = list(_lines_outside_code(text))
+    return zip([number for number, _ in numbered], _blank_comments(line for _, line in numbered))
 
 
 def _headings(text):
