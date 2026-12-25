@@ -1136,12 +1136,20 @@ def kos_agac(command, timeout, cwd=None, yalniz_stdout=False):
     if cwd is None and os.path.dirname(command[0]):
         command = [os.path.abspath(command[0]), *command[1:]]
         cwd = os.path.dirname(command[0])
-    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL if yalniz_stdout else subprocess.STDOUT, cwd=cwd,
-                            env=cocuk_ortami(), **_ayri_grup())
+    # Popen ile kayıt arasında gelen durdurma işleyiciden yükselirse çocuk kimsenin bilmediği bir süreç olarak
+    # kalır: kayda kadar ertele, işareti aşağıda yükselt. Yalnız ana iş parçacığında, koşu döngüsü dışında çalışır.
+    DURDURMA['ertele'] = True
     try:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL if yalniz_stdout else subprocess.STDOUT, cwd=cwd,
+                                env=cocuk_ortami(), **_ayri_grup())
         with CANLI_KILIT:  # durdurma isteği (SIGTERM, Ctrl-C) bu süreci de durdursun
             CANLI.add(proc)
+    finally:
+        DURDURMA['ertele'] = False
+    try:
+        if DURDURMA['sinyal'] is not None:
+            raise Sonlandirildi(DURDURMA['sinyal'])
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         surec_oldur(proc)
