@@ -329,8 +329,8 @@ def _scan_front_values(path, keys):
                         metadata, _ = parse(''.join(lines) if line.startswith('---') else note_text(path.read_bytes()[:limit]))
                     except (TypeError, ValueError, RecursionError):
                         return None
-                    return {key: fold(str(metadata[key])).strip() for key in keys
-                            if key in metadata and metadata[key] is not None}
+                    return {key: None if metadata[key] is None else fold(str(metadata[key])).strip()
+                            for key in keys if key in metadata and (metadata[key] is not None or key == 'visibility')}
     return None
 
 
@@ -349,13 +349,10 @@ def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), r
         values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'))
         if values is None:
             return False
-        # Missing visibility keeps the internal default. Anything else must be public or internal:
-        # secret, restricted, private, and a list such as ["private"] are invalid to sync and stay out.
-        visibility = values.get('visibility')
-        if visibility not in (None, 'public', 'internal'):
-            return False
-        from beyin_v3 import _untrusted
-        if _untrusted(values):
+        from beyin_v3 import _untrusted, effective_visibility
+        # Missing visibility keeps the internal default. Explicit null, empty, private, restricted,
+        # and non-string values such as ["private"] are invalid to sync and stay out.
+        if effective_visibility(values) not in ('public', 'internal') or _untrusted(values):
             return False
         return True
     except OSError as exc:

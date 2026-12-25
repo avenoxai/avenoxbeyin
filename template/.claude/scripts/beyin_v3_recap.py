@@ -304,11 +304,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         except Exception:
             return [], True
         if isinstance(meta, dict):
-            vis = str(meta.get('visibility') or '').strip().lower()
-            if vis and vis not in ('public', 'internal'):
-                return [], False
-            from beyin_v3 import _untrusted
-            if _untrusted(meta):
+            from beyin_v3 import _untrusted, effective_visibility
+            if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
                 return [], False
     except (OSError, ValueError, UnicodeError):
         return [], True
