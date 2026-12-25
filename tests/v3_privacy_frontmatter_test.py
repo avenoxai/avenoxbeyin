@@ -419,7 +419,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         entry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(entry)
         human = entry.human_result(doctor, 'doctor', '3.19.0')
-        self.assertNotEqual(human.splitlines()[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
+        self.assertNotIn('Her şey yolunda', human)
         self.assertIn('Gizlilik yazımı uyarısı: 2 notun gizlilik alanı standart dışı yazılmış', human)
         for leaked in ('Saglik Raporu', 'Banka Sifresi', 'CANARY'):
             self.assertNotIn(leaked, human)

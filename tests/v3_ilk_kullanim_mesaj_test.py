@@ -365,6 +365,38 @@ class DoctorMessageTest(InstalledCase):
         self.assertTrue(lines[1].startswith('İlk adım: bu klasörü Claude Code ya da Codex ile açıp'), lines[1])
         self.assertIs(self.data('doctor')['first_sync_done'], True)
 
+    def session(self):
+        """One acknowledged client event, as the hook leaves it."""
+        done = self.state / 'hook-done'
+        done.mkdir(exist_ok=True)
+        (done / ('a' * 64 + '.json')).write_text(json.dumps({'harness': 'claude', 'event': 'SessionStart', 'at': 1}), encoding='utf-8')
+
+    def test_a_vault_that_had_a_session_is_simply_fine(self):
+        self.beyin('sync')
+        self.session()
+        lines = self.beyin('doctor', '--human').splitlines()
+        self.assertEqual(lines[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
+        self.assertNotIn('İlk adım', '\n'.join(lines))
+
+    def test_a_damaged_index_is_not_read_as_a_vault_nobody_opened(self):
+        self.beyin('sync')
+        self.session()
+        (self.state / 'memory.sqlite3').write_bytes(b'not a database ' * 400)
+        report = self.data('doctor')
+        self.assertEqual((report['acknowledged_events'], report['first_sync_done']), (0, None))
+        human = self.beyin('doctor', '--human')
+        self.assertTrue(human.startswith('Bakmanız gereken '), human)
+        self.assertNotIn('İlk adım', human)
+        self.assertNotIn('henüz okunmadı', human)
+        self.assertIn('memory.sqlite3', human)
+
+    def test_a_folder_that_cannot_be_written_promises_no_search_before_the_first_sync(self):
+        for first_sync, promised in ((True, True), (False, False), (None, False)):
+            with self.subTest(first_sync_done=first_sync):
+                first = entry.doctor_opening_lines({'state_writable': False, 'first_sync_done': first_sync}, 0, PY)[0]
+                self.assertEqual('son okunan notlarla' in first, promised)
+                self.assertIn('sync ve kayıt burada çalışmaz', first)
+
     def test_a_note_only_an_edit_can_fix_is_not_sent_back_to_sync(self):
         self.note('Notlar/acik.md', '---\nbaslik: x\n')
         self.beyin('sync')

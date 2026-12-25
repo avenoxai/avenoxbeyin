@@ -925,14 +925,16 @@ def doctor_attention_count(result):
 
 def doctor_opening_lines(result, attention_count, py_cmd):
     """The verdict and the next step, first: what this client cannot do, what was never read or opened."""
-    # needs_attention hides never_seen; an event still in the queue is a session that was seen.
+    # needs_attention hides never_seen; an event still in the queue is a session that was seen. A None
+    # first_sync_done is an index that could not be read: its event count of 0 means unknown.
+    read = result.get('first_sync_done', True)
     unopened = result.get('status') == 'never_seen' or (
-        result.get('status') == 'needs_attention' and result.get('acknowledged_events') == 0 and not result.get('pending_events'))
-    unread = 'Notlarınız henüz okunmadı. Okumak için: ' + py_cmd + ' beyin.py sync' if result.get('first_sync_done') is False else ''
+        result.get('status') == 'needs_attention' and read is not None and result.get('acknowledged_events') == 0 and not result.get('pending_events'))
+    unread = 'Notlarınız henüz okunmadı. Okumak için: ' + py_cmd + ' beyin.py sync' if read is False else ''
     found = f'Bakmanız gereken {attention_count} şey var.' if attention_count else ''
     if result.get('state_writable') is False:
-        lines = ["Bu ortamda Beyin'in kayıt klasörüne yazılamıyor (sandbox ya da izin). sync ve kayıt burada çalışmaz; arama "
-                 'son okunan notlarla yapılır. Bu komutu normal bir terminalde yeniden çalıştırın.', found, unread]
+        lines = ["Bu ortamda Beyin'in kayıt klasörüne yazılamıyor (sandbox ya da izin). sync ve kayıt burada çalışmaz" +
+                 ('; arama son okunan notlarla yapılır' if read else '') + '. Bu komutu normal bir terminalde yeniden çalıştırın.', found, unread]
     elif attention_count or unread:
         lines = [found, unread]
     else:
