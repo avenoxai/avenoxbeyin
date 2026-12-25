@@ -178,6 +178,10 @@ def report(rows, arms):
 
 
 def main():
+    # Windows pipes default to the local code page (e.g. cp1252), which cannot encode Turkish letters.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--model', required=True, help='exact model name, so two runs can be compared')
     parser.add_argument('--out', required=True, type=Path, help='folder for raw output and results.json')
@@ -190,9 +194,11 @@ def main():
     parser.add_argument('--jobs', type=int, default=3, help='runs at the same time')
     parser.add_argument('--repo', type=Path, default=ROOT, help='trusted checkout to install Beyin from')
     args = parser.parse_args()
+    args.exam = args.exam.expanduser()
+    args.out = args.out.expanduser()
+    args.repo = args.repo.expanduser().resolve()
     if os.environ.get('CI'):
         raise SystemExit('This exam calls a real model. Run it by hand, not in CI.')
-    args.repo = args.repo.resolve()
     exam = json.loads(args.exam.read_text(encoding='utf-8'))
     questions = [question for question in exam['questions'] if args.half in (None, question.get('half'))]
     if not questions:
