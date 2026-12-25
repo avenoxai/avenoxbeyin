@@ -243,7 +243,15 @@ def _prepare_card(content, card, session, now):
             raise ValueError("checkpoint card end marker missing")
         if opening.group(1) == revision:
             return None, owner, marker, end, "replayed"
-        updated = content[:opening.start()] + card_text + content[opening.end() + ending.end():]
+        close = opening.end() + ending.start()
+        written = opening.group().rstrip("\r").rpartition(" <!-- ")[0]
+        live = content[opening.end():close].replace("\r\n", "\n").strip("\n")
+        # The marker names the text this session wrote. Anything else in the card came from somebody
+        # else (a line the person added): that card stays below the new one, without the markers.
+        kept = ""
+        if opening.group(1) != _step_key(session, "card", written.partition(" · ")[2].rpartition(" · ")[0], live):
+            kept = newline + written + content[opening.end():close]
+        updated = content[:opening.start()] + card_text + kept + content[close + len(ending.group()):]
         return updated, owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     start = starts[0] if starts else len(content)
