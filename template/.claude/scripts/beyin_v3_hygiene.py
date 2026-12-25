@@ -146,6 +146,18 @@ def _name_words(name):
     return re.findall(r'[^\W\d_]+', fold(name))
 
 
+def _is_reparse(path):
+    """True for symlinks and Windows NTFS junctions / reparse points."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, 'st_reparse_tag', 0))
+            or bool(getattr(info, 'st_file_attributes', 0)
+                    & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)))
+
+
 def _nfc(name):
     return unicodedata.normalize('NFC', str(name))
 
@@ -495,7 +507,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     Symlinks are refused: a vault link has no body of its own to cap.
     """
     path = Path(path)
-    if path.is_symlink() or path.suffix.lower() != '.md':
+    if _is_reparse(path) or path.suffix.lower() != '.md':
         return None
     relative = _vault_relative(vault, path)
     from beyin_v3_companion import enabled
@@ -535,12 +547,13 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             continue
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CAP_EXCLUDED_DIRS
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
-                      and not (top and sensitive_excluded(name)) and not skipped(name, top=top)]
+                      and not (top and sensitive_excluded(name)) and not skipped(name, top=top)
+                      and not _is_reparse(Path(directory) / name)]
         for name in files:
             if SKILL_OR_INDEX.search(name) or not name.lower().endswith('.md') or name.startswith('.'):
                 continue
             path = Path(directory) / name
-            if path.is_symlink():
+            if _is_reparse(path):
                 continue
             relative = path.relative_to(vault).as_posix()
             if (skip_handoffs and name.casefold() in HANDOFF_NAMES) or _excluded(relative, companions):
@@ -624,7 +637,7 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
     questions = []
     try:
         roots = sorted(entry.name for entry in vault.iterdir()
-                       if entry.is_dir() and not entry.is_symlink() and not _skip_top_folder(entry.name, companions))
+                       if entry.is_dir() and not _is_reparse(entry) and not _skip_top_folder(entry.name, companions))
     except OSError:
         return []
     for name in roots:
@@ -725,7 +738,7 @@ def promotion(vault, state, days=30, limit=8):
     cold = []
     try:
         for entry in sorted(vault.iterdir()):
-            if not entry.is_dir() or entry.is_symlink() or _skip_top_folder(entry.name, companions):
+            if not entry.is_dir() or _is_reparse(entry) or _skip_top_folder(entry.name, companions):
                 continue
             if entry.name in touched:
                 continue
@@ -769,7 +782,7 @@ def boundary(vault):
               'nested_repositories': [], 'backup_artifacts': [], 'walk_truncated': False}
     top = sorted(vault.iterdir(), key=lambda entry: entry.name)
     kasa = [entry.name for entry in top
-            if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith('.')
+            if entry.is_dir() and not _is_reparse(entry) and not entry.name.startswith('.')
             and sensitive_excluded(entry.name)]
     if kasa:
         report['sensitive_excluded'] = kasa
@@ -806,7 +819,7 @@ def boundary(vault):
         # Never descend into hidden folders or code trees: they are the finding, and a
         # node_modules walk would cost the doctor its latency on exactly the vault it warns about.
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CODE_DIRS
-                      and relative_dir.count('/') < 6]
+                      and not _is_reparse(Path(directory) / name) and relative_dir.count('/') < 6]
     if code:
         report['code_dirs'] = sorted(code)
         report['findings'].append('code_inside_vault: ' + ', '.join(report['code_dirs'][:5]) +
@@ -818,7 +831,7 @@ def boundary(vault):
     names = {entry.name for entry in top}
     leftovers = []
     for entry in top:
-        if not entry.is_file() or entry.is_symlink():
+        if not entry.is_file() or _is_reparse(entry):
             continue
         # A sync conflict copy ("Plan 2.md") counts only beside its original ("Plan.md");
         # a note that merely ends in a number is not a leftover.
@@ -852,13 +865,14 @@ def closed_tasks(vault, days=30, limit=20, now=None):
     cutoff = now - days * 86400
     closed = []
     folder = vault / 'tasks'
-    if not folder.is_dir() or folder.is_symlink():
+    if not folder.is_dir() or _is_reparse(folder):
         return {'closed_count': 0, 'closed': [], 'truncated': False, 'days': days}
     for directory, folders, files in os.walk(folder):
-        folders[:] = sorted(name for name in folders if not name.startswith('.'))
+        folders[:] = sorted(name for name in folders
+                            if not name.startswith('.') and not _is_reparse(Path(directory) / name))
         for name in sorted(files):
             path = Path(directory) / name
-            if not name.lower().endswith('.md') or name.startswith('.') or path.is_symlink():
+            if not name.lower().endswith('.md') or name.startswith('.') or _is_reparse(path):
                 continue
             try:
                 modified = path.stat().st_mtime
@@ -936,7 +950,7 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
     found = set()
     for entry in entries:
         name = entry.name
-        if (not entry.is_dir() or entry.is_symlink() or name.startswith('.') or _nfc(name) in companions or
+        if (not entry.is_dir() or _is_reparse(entry) or name.startswith('.') or _nfc(name) in companions or
                 sensitive_excluded(name) or not _inbox_folder(name, configured)):
             continue
         found.add(fold(name))
@@ -948,10 +962,10 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
 
         for directory, subfolders, files in os.walk(entry, onerror=unreadable):
             subfolders[:] = sorted(sub for sub in subfolders
-                                   if not sub.startswith('.') and not (Path(directory) / sub).is_symlink())
+                                   if not sub.startswith('.') and not _is_reparse(Path(directory) / sub))
             for file in sorted(files):
                 path = Path(directory) / file
-                if not file.lower().endswith('.md') or file.startswith('.') or path.is_symlink():
+                if not file.lower().endswith('.md') or file.startswith('.') or _is_reparse(path):
                     continue
                 if count >= INBOX_FILE_LIMIT:
                     partial = True
