@@ -1203,6 +1203,10 @@ def sabirla(islem):
             time.sleep(0.2)
 
 
+def yerine_koy(gecici, hedef):
+    sabirla(lambda: os.replace(gecici, hedef))
+
+
 def json_yaz(hedef, veri):
     """Dosyayı tek adımda değiştirir; yarım yazılmış dosya hiçbir an görünmez."""
     no, gecici = tempfile.mkstemp(prefix=hedef.name + ".", dir=str(hedef.parent))
@@ -1211,7 +1215,7 @@ def json_yaz(hedef, veri):
             json.dump(veri, cikti, ensure_ascii=False, indent=1, sort_keys=True)
             cikti.flush()
             os.fsync(cikti.fileno())
-        sabirla(lambda: os.replace(gecici, hedef))
+        yerine_koy(gecici, hedef)
     except BaseException:
         try:
             os.unlink(gecici)
@@ -2773,7 +2777,7 @@ def komut_servis(a):
         dosya.parent.mkdir(parents=True, exist_ok=True)
         gecici = dosya.with_name(dosya.name + ".yeni")
         gecici.write_bytes(plistlib.dumps(tanim))
-        os.replace(gecici, dosya)
+        yerine_koy(gecici, dosya)
         for _deneme in range(5):  # az önce durdurulan eski kopya kapanana kadar launchd reddedebilir
             kod, neden = launchctl("bootstrap", alan, str(dosya))
             if not kod:
@@ -2883,7 +2887,7 @@ def komut_guncelle(a):
                     cikti.write(yeni[ad])
                 os.chmod(hazir[ad], 0o644)
             for ad in sorted(degisen, key=lambda ad: ad == "hivemind.py"):  # betik en son
-                os.replace(hazir[ad], paket / ad)
+                yerine_koy(hazir[ad], paket / ad)
                 del hazir[ad]
                 yerlesen.append(ad)
         except OSError as hata:
@@ -2899,7 +2903,7 @@ def komut_guncelle(a):
                             with os.fdopen(no, "wb") as cikti:
                                 cikti.write((yedek / ad).read_bytes())
                             os.chmod(gecici_ad, 0o644)
-                            os.replace(gecici_ad, paket / ad)
+                            yerine_koy(gecici_ad, paket / ad)
                         except OSError:
                             sil(gecici_ad)
                             raise

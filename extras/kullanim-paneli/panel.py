@@ -21,6 +21,7 @@ import re
 import secrets
 import socket
 import socketserver
+import stat
 import sys
 import tempfile
 import threading
@@ -594,6 +595,43 @@ def read_running(state):
     return data
 
 
+# beyin_v3_files.py ile aynı kalır (tests/v3_file_writes_test.py denetler): bu dosya tek başına da çalışır.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230).
+    """
+    for wait in (*waits, None):
+        try:
+            return operation(*paths)
+        except PermissionError as exc:
+            if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
 def write_running(state, server):
     path = _running_path(state)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -604,7 +642,7 @@ def write_running(state, server):
         with os.fdopen(handle, 'w', encoding='utf-8') as stream:
             json.dump(data, stream)
         os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
+        _patiently(os.replace, temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -615,7 +653,7 @@ def clear_running(state, token=None):
     if token is not None and (current is None or not hmac.compare_digest(current['token'].encode(), token.encode())):
         return
     try:
-        _running_path(state).unlink()
+        _patiently(os.unlink, _running_path(state))
     except OSError:
         pass
 
@@ -637,7 +675,7 @@ def _launch_page(url):
 def clear_launch_files(state):
     for path in (Path(state) / 'kullanim-paneli').glob(LAUNCH_FILES):
         try:
-            path.unlink()
+            _patiently(os.unlink, path)
         except OSError:
             pass
 
