@@ -527,6 +527,17 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(cli('sync')['status'], 'succeeded')
         self.assertTrue((self.state / 'hook-error.json').is_file())
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX modes')
+    def test_explicit_cli_sync_keeps_the_hook_state_owner_only(self):
+        # The hook's own run sets a private umask; the queue is taken here under the person's.
+        self.seed()
+        self.invoke(dict(self.payload, hook_event_name='Stop'), 'claude')
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'sync'], capture_output=True, text=True, umask=0o022,
+                              encoding='utf-8', cwd=self.vault, env=self.env, timeout=HANG_GUARD)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.state / 'hook-health.json').stat().st_mode & 0o777, 0o600)
+
     def test_opt_in_stop_notice_only_accompanies_a_missing_receipt(self):
         from beyin_v3_preferences import receipt_notice
         self.seed()

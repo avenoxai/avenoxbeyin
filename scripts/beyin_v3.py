@@ -4058,10 +4058,13 @@ def main(argv=None, return_result=False, outside_check=True):
             # Doctor sends queued hook events here; with auto sync off no worker takes the leftovers.
             if next((state / 'hook-queue').glob('*.json'), None) is not None:
                 from beyin_v3_hook import drain_queue, record_error
+                previous_umask = os.umask(0o077)  # as in the hook's own run: its state files are owner-only
                 try:
                     drain_queue(vault, state)
                 except Exception as exc:  # the sync above has already succeeded; doctor shows this
                     record_error(state, exc)
+                finally:
+                    os.umask(previous_umask)
             if getattr(args, "passages", False):
                 # Only on request: on a large vault this reads every source again. Plain sync stays as fast as before.
                 _ensure_scripts_path()
