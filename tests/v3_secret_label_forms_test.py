@@ -52,7 +52,8 @@ QUALIFIED_TEXT = (
     'API key (model): GPT-4o-mini', 'Token (model): GPT-5.5-Codex', 'API key (prod): sk-...9f3a',
     'Token (bağlam): 128K-200K', 'Token (fiyat): $15.00/milyon', 'API key (değişken): OPENAI_API_KEY_2',
     "Şifre (son değişim): 2026-Q4'te", 'Private key (konum): ${HOME}/.ssh/id_rsa2',
-    'Şifre (kod): AES-256', 'API key (sürüm): v2.10.3',
+    'Signing key (alg): HS256/RS256', 'Private key (format): PKCS8/PEM', 'Token (toplam): 1.5M-2M/gün',
+    'API key (prod): ****-9f3a', 'Şifre (kod): AES-256', 'API key (sürüm): v2.10.3',
     # Code: a call, a type and an index.
     'def create_token(user_id):\n    x509_cert = load(path)', 'def token(self): return2value',
     'apiKey :: ByteString32', 'Enter the token::\n\n    curl8080 --help', 'password[0] = form.password2',
@@ -173,13 +174,15 @@ class SecretLabelFormsTest(unittest.TestCase):
                             ('Şifre (yeni): {v}', 'mavi-kedi-2024'), ('Şifre (wifi): {v}', 'kedi.2024.masa'),
                             ('Token (yedek): {v}', '4821-3907-1122'), ('Şifre (panel): {v}', '/Kx7mQ2v/Lp9'),
                             ('API key (prod): {v}', 'wJalrXUt/K7MDENG/bPxRfiCY'),
+                            ('API key (prod): {v}', 'AB_12CD34EF56'), ('API key (lisans): {v}', 'XKD-4921-QPL-118'),
+                            ('Şifre (yeni): {v}', '14:30tKx7mQ2vLp9'), ('**Şifre:** {v}', 'Kx7mQ2v"'),
                             ('Token (panel): **Şifre:** {v}', V), ('API key 2: **password:** {v}', V),
                             ('Şifre (panel): `password`: {v}', V), ('token:: **Şifre:** {v}', V)):
             with self.subTest(form=form, value=value):
                 self.assertEqual(redact(form.format(v=value), self.state), (form.format(v=MASK), 1))
         self.check_linear(('', 'password ('), ('', 'password (a) '), ('', 'password (a): '), ('', 'password:: '),
                           ('', '**password** [a'), ('password', ' '), ('password (', 'a'), ('password (a)', ' '),
-                          ('password (a):', '\n'), ('password (a)', '*'), ('password (a)', '\\'), ('password::', ' '))
+                          ('password (a):', '\n'), ('Token (a): a', '"'), ('Token (a): a', '\\"'), ('user/pass: a, Gx', '"'), ('**şifre:** a', '\\"'), ('password (a)', '*'), ('password (a)', '\\'), ('password::', ' '))
 
     def test_the_note_writer_masks_a_qualified_label(self):
         save(self.vault, {'secret_filter': True})
@@ -217,6 +220,8 @@ class SecretLabelFormsTest(unittest.TestCase):
                         self.assertEqual(secret_field({'summary': text}, self.state, ''), 'summary')
                         with self.assertRaisesRegex(ValueError, 'advisor_sensitive_input'):
                             _safe(store, ['soru', [{'id': 'c', 'statement': text}]])
+        for text in (r'\recovery_phrase=', r'C:\nas\recoveryPhrase: ', r'not\nrecovery_phrase='):
+            self.assertNotIn(V, redact(text + V, self.state)[0])
         self.assertEqual(secret_field({'şifre': MASK + '\n' + V}, self.state, ''), 'şifre')  # one value of two lines
         self.assertEqual(redact('token: 12.500.000\\nrootToken=' + V, self.state), ('token: 12.500.000\\n' + MASK, 1))
         # The short lines of a note stay text in its JSON form too.
@@ -256,7 +261,7 @@ class SecretLabelFormsTest(unittest.TestCase):
 
     def test_the_password_of_wp_config_and_of_a_database_user_is_masked(self):
         self.check(STATEMENTS, STATEMENT_TEXT)
-        for value in ("Kx7\\'mQ2vLp9", "Kx7''mQ2vLp9", 'Kx7;m)Q2,"vL'):
+        for value in ('monkey-banana-tree', 'passat-golf-polo', "Kx7\\'mQ2vLp9", "Kx7''mQ2vLp9", 'Kx7;m)Q2,"vL'):
             with self.subTest(value=value):
                 self.assertEqual(redact("define( 'DB_PASSWORD', '" + value + "' );", self.state),
                                  ("define( 'DB_PASSWORD', '" + MASK + "' );", 1))

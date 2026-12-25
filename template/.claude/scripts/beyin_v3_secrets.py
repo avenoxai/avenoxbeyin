@@ -62,7 +62,7 @@ _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysq
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
 # tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
 # such as MYSECRET. The n of an escaped line break is no prefix: "\\nToken" is the bare name.
-_SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
+_SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])(?!ecovery)))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
                 r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
@@ -468,7 +468,11 @@ def _own_line(value):
 def _without_json_end(line):
     """A value without the end of the JSON string around it (`AES-256"}`), so that the last line of a
     text is read there as it is in the note. A value that opens with a quote keeps its own."""
-    return line if line.lstrip('\\')[:1] in ('"', "'") else re.sub(r'\\*"[}\])"\\]*\Z', '', line)
+    if line.lstrip('\\')[:1] in ('"', "'"):
+        return line
+    size = len(line.rstrip('}])"\\'))
+    quote = line.find('"', size)
+    return line if quote < 0 else line[:quote].rstrip('\\')
 
 
 def _is_masked(value):
@@ -1326,7 +1330,7 @@ def _is_template(text):
     return _is_placeholder(text) or _FLAG_TEMPLATE.fullmatch(text) is not None
 
 
-def _is_marked_text(value):
+def _is_marked_text(value, qualified=False):
     """True when what follows a label with Markdown marks is not a credential.
 
     Notes describe a field in this form more often than they fill it ("**API key:** Settings
@@ -1340,7 +1344,9 @@ def _is_marked_text(value):
         return _is_masked(value) or sum(map(str.isalnum, value.replace('[REDACTED]', ''))) < 8
     # Jev scans the JSON form too: the next line follows a word behind an escaped line break,
     # and the end of the string adds a quote and closing brackets.
-    line = _without_json_end(_own_line(value))
+    line = _own_line(value)
+    if qualified:  # a plain label keeps the stricter reading: `**şifre:** Kx7mQ2v"` may end in a quote
+        line = _without_json_end(line)
     if len(line) < 8 and len(line) < len(value):
         return True
     text = line.strip(' .,;:!?()[]}*_~"\'\x60\\')
@@ -1352,7 +1358,8 @@ def _is_marked_text(value):
 
 _DATE = r"[0-9]{1,4}([-./])[0-9]{1,2}\1[0-9]{1,4}"
 _DIGIT_TEXT = re.compile(
-    r"(?i)(?:1password|[0-9]{1,2}:[0-9]{2}|20[0-9]{2}-Q[1-4]|" + _DATE + r"(?:[-\u2013/]" + _DATE.replace(r"\1", r"\2") + r")?)(?:['\u2019t].{0,20})?")
+    r"(?i)(?:1password|(?:[0-9]{1,2}:[0-9]{2}|20[0-9]{2}-Q[1-4])(?=['\u2019]|\Z)|" + _DATE
+    + r"(?:[-\u2013/]" + _DATE.replace(r"\1", r"\2") + r")?)(?:['\u2019t].{0,20})?")
 # Where a login or a key is kept, or the address it is for: a wikilink or a Markdown link, a path
 # from a root, a file by its ending, an IP address, a host with a common ending.
 _POINTER = re.compile(
@@ -1366,12 +1373,15 @@ _POINTER_WORD = re.compile(r"(?:[a-z\u00c0-\u024f]+|[A-Z\u00c0-\u024f][a-z\u00c0
 # "200.000-1.000.000", "~12500000/ay", "128K-200K", "$15.00/milyon"), the name of a model, a type or an
 # algorithm ("gpt-6.2-sol", "AES-256-GCM"), a variable, and a key that is already cut short ("sk-...9f3a").
 _GROUPED = r"[0-9]{1,3}(?:[.,][0-9]{3})+(?![0-9])"
+_SHORT_COUNT = r"[0-9]{1,4}(?:[.,][0-9]{1,2})?[KkMm]"
 _COUNTS = re.compile(r"[~\u2248%]?(?:" + _GROUPED + r"|[0-9]+(?=/))(?:/[0-9]+(?![.,0-9])|[-\u2013/]" + _GROUPED
                      + r")*(?:/[a-zçğıöşü]{1,10})?(?:['\u2019][a-zçğıöşü]{1,20})?"
-                     r"|[0-9]{1,4}[KkMm](?:[-\u2013/][0-9]{1,4}[KkMm])*|[$\u20ac\u20ba][0-9]+(?:[.,][0-9]+)*(?:/[a-zçğıöşü0-9]{1,10})?")
-_KEY_NAME_OR_PART = re.compile(r"[A-Z]+(?:_[A-Z0-9]+)+|[\w-]{0,8}(?:\.{3}|\u2026|\*{3,})[\w-]{0,6}")
+                     r"|" + _SHORT_COUNT + r"(?:[-\u2013/]" + _SHORT_COUNT + r")*(?:/[a-zçğıöşü]{1,10})?"
+                     r"|[$\u20ac\u20ba][0-9]+(?:[.,][0-9]+)*(?:/[a-zçğıöşü0-9]{1,10})?")
+_KEY_NAME_OR_PART = re.compile(r"[A-Z]+(?:_[A-Z]+[0-9]{0,2}|_[0-9]{1,2})+|[\w-]{0,8}(?:\.{3}|\u2026|\*{3,})[\w-]{0,6}")
 _KEY_LABEL = re.compile(r"(?i)(?:token|key|anahtar)[^ _-]*\Z")
-_MODEL_WORD = re.compile(r"[a-z]+[0-9]{0,2}|[A-Z]{1,2}[a-z]+[0-9]{0,2}|[A-Z]{2,3}[0-9]{0,4}|n8n|[0-9]{1,4}[A-Za-z]{0,2}|20[0-9]{6}")
+_ALGORITHM = r"(?:AES|RSA|ECDSA|SHA|HMAC|PKCS|HS|RS|ES|PS|GCM|CBC|CTR|PEM|DER|JWT|JWE|GPT|GLM|API|SSH|TLS)[0-9]{0,4}"
+_MODEL_WORD = re.compile(r"[a-z]+[0-9]{0,2}|[A-Z]{1,2}[a-z]+[0-9]{0,2}|n8n|" + _ALGORITHM + "|[0-9]{1,4}[A-Za-z]{0,2}|20[0-9]{6}")
 
 
 def _is_pointer(text):
@@ -1401,8 +1411,9 @@ def _is_described(name, value):
         return True
     pieces = re.split(r"[-_./:]", text)
     return _KEY_LABEL.search(name) is not None and (
-        _KEY_NAME_OR_PART.fullmatch(text) is not None
-        or len(pieces) > 1 and any(map(str.isalpha, pieces)) and all(map(_MODEL_WORD.fullmatch, pieces)))
+        _KEY_NAME_OR_PART.fullmatch(text) is not None or _KEY_NAME_OR_PART.fullmatch(line) is not None
+        or len(pieces) > 1 and any(piece.isalpha() or re.fullmatch(_ALGORITHM, piece) for piece in pieces)
+        and all(map(_MODEL_WORD.fullmatch, pieces)))
 
 
 _FIELD_FOLLOWS = re.compile(r"""\\{0,8}["']?""" + _SPACE + r"*[:=](?!=)")
@@ -1424,7 +1435,7 @@ def _is_login_text(match):
     label = _NEXT_LABEL.match(match.string, match.start('redact'))
     if label is not None and label.end() >= match.end('redact'):
         return True
-    if not any(map(str.isdigit, text)) and (_own_line(value).endswith(':')
+    if gap == ',' and not any(map(str.isdigit, text)) and (_own_line(value).endswith(':')
                                              or _FIELD_FOLLOWS.match(match.string, match.end('redact'))):
         return True
     if not _is_described('', value):
@@ -1469,7 +1480,7 @@ def _match_span(pattern, text, match):
         value = text[start:stop]
         if _is_user_name(match, value):
             return None
-        if (_is_marked_text(value) or _is_token_count(match['name'], value)
+        if (_is_marked_text(value, match['qualified'] is not None) or _is_token_count(match['name'], value)
                 or match['qualified'] is not None and _is_described(match['name'], value)):
             return None
         return start, stop
@@ -1486,7 +1497,8 @@ def _match_span(pattern, text, match):
         # Words joined by _ or - that hold a label name the value ('csrf_token', 'your_password_here').
         value = match['redact']
         words = re.fullmatch(r"[a-zçğıöşü]+(?:[_-][a-zçğıöşü]+)+", value.lower()) and value in (value.lower(), value.upper())
-        named = words and re.search(r"pass|parola|şifre|sifre|token|secret|key|anahtar", value.lower())
+        named = words and re.search(r"(?<![^_-])(?:pass(?:word)?|(?:parola|şifre|sifre)[a-zçğıöşü]*|token|secret|key|anahtar)(?![^_-])",
+                                    value.lower())
         return None if named or _is_template(value) else match.span('redact')
     if pattern is _TABLE_ROW:
         start, stop = match.span('redact')
