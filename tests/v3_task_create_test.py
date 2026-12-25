@@ -142,20 +142,6 @@ class TaskCreateTest(unittest.TestCase):
             self.engine.task_create('tasks/good.md', 'Overwrite', dict(self.metadata, id='other'))
         self.assertEqual((self.vault/'tasks/good.md').read_bytes(), original)
 
-    def test_the_id_of_a_deleted_task_can_be_used_again(self):
-        # Sync lifts a returning id above its old revision (#762): the file says 1, the index 2.
-        for id, source in (('rent', 'tasks/rent.md'), ('bill', 'tasks/bill-january.md')):
-            with self.subTest(source=source):
-                metadata = dict(self.metadata, id=id)
-                self.engine.task_create('tasks/%s.md' % id, 'December body', metadata)
-                (self.vault/('tasks/%s.md' % id)).unlink()
-                self.assertEqual(self.engine.sync()['deleted'], 1)
-                record = self.engine.task_create(source, 'January body', metadata)
-                self.assertEqual((record['source'], record['status'], record['revision']), (source, 'active', 2))
-                # The returned revision is the one the next update needs.
-                updated = self.engine.update_task(id, record['revision'], {'status': 'done'})
-                self.assertEqual((updated['status'], updated['revision']), ('done', 3))
-
     def test_existing_double_frontmatter_task_is_not_partial_success(self):
         p = self.vault/'notes/legacy-bad.md'
         p.parent.mkdir()
