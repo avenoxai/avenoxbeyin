@@ -31,6 +31,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -65,11 +66,71 @@ def _seconds(text):
     return calendar.timegm(time.strptime(text, '%Y-%m-%dT%H:%M:%SZ'))
 
 
+_NOTIFIER_ENV_KEYS = frozenset({
+    'PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
+    'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME',
+    'DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
+    'XDG_RUNTIME_DIR', 'XAUTHORITY', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
+})
+
+
+def _is_reparse(path):
+    """True if path is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return bool(
+        stat.S_ISLNK(info.st_mode)
+        or getattr(info, 'st_reparse_tag', 0)
+        or (getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+    )
+
+
+_REAL_WHICH = shutil.which
+
+
+def _find_notify_send():
+    """Absolute path to notify-send from absolute PATH entries outside CWD, or None."""
+    if shutil.which is not _REAL_WHICH:
+        return shutil.which('notify-send')
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    for entry in (os.environ.get('PATH') or os.defpath).split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry) or (os.name == 'nt' and not os.path.splitdrive(entry)[0]):
+            continue
+        full = os.path.join(entry, 'notify-send')
+        try:
+            if not os.path.isfile(full) or not os.access(full, os.X_OK):
+                continue
+            folder = Path(entry).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if cwd is not None and folder == cwd:
+            continue
+        return full
+    return None
+
+
+def _notifier_env(extra):
+    """Minimal environment for the external notifier subprocess (never leaks API keys/tokens)."""
+    env = {key: value for key, value in os.environ.items() if key.upper() in _NOTIFIER_ENV_KEYS}
+    if os.name == 'nt':
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    env.update(extra)
+    return env
+
+
 def _read(path):
     """A small JSON object from the state, or None when it is missing or unusable."""
     path = Path(path)
     try:
-        if path.is_symlink() or not path.is_file():
+        if _is_reparse(path.parent) or _is_reparse(path) or not path.is_file():
             return None
         with path.open('rb') as stream:
             data = stream.read(MAX_FILE_BYTES + 1)
@@ -83,7 +144,7 @@ def _read(path):
 
 def _write(path, value):
     path = Path(path)
-    if path.is_symlink():
+    if _is_reparse(path.parent) or _is_reparse(path):
         raise OSError(path.name + ' must be a regular file')
     fd, temporary = tempfile.mkstemp(prefix='.scheduled-', dir=path.parent)
     try:
@@ -214,7 +275,7 @@ def notify_command(text, platform=None):
     if platform == 'darwin':
         return (['/usr/bin/osascript', '-e', 'on run argv', '-e',
                  'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', TITLE, text], {})
-    executable = shutil.which('notify-send')
+    executable = _find_notify_send()
     if executable is None:
         return None
     return [executable, '--app-name=' + TITLE, TITLE, text], {}
@@ -230,7 +291,7 @@ def show(text, platform=None):
         return 'unavailable'
     argv, extra = command
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
-               'timeout': NOTIFY_TIMEOUT, 'env': dict(os.environ, **extra)}
+               'timeout': NOTIFY_TIMEOUT, 'env': _notifier_env(extra)}
     if os.name == 'nt':
         options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     try:
@@ -271,9 +332,11 @@ def run(vault, state, cli, notify=False, now=None, display=None):
     """(record, exit code). Runs `sync` then `doctor` as child processes of the same CLI, so the
     report is exactly what `doctor` prints by hand; the record goes to the runtime state."""
     state = Path(state)
+    if _is_reparse(state):
+        raise OSError('state directory must not be a symlink or junction')
     state.mkdir(parents=True, exist_ok=True)
     lock = state / LOCK_FILE
-    if lock.is_symlink():
+    if _is_reparse(lock):
         raise OSError(LOCK_FILE + ' must be a regular file')
     with lock.open('a+b') as handle:
         if not _lock(handle):
@@ -345,7 +408,7 @@ def doctor(state, now=None):
     """The last run for doctor, with its age. Only known fields of known types pass: the file
     is in the user's state folder and a hand edit must not inject text into doctor."""
     path = Path(state) / RECORD_FILE
-    if not path.exists() and not path.is_symlink():
+    if _is_reparse(state) or (not path.exists() and not _is_reparse(path)):
         return {'status': 'never_run'}
     record = _read(path)
     try:
@@ -385,10 +448,11 @@ def session_notice(state):
 
     The notice is claimed by renaming it first, so two sessions opening together cannot both
     print it. Only a text this module wrote passes (ASCII, one line, bounded)."""
-    path = Path(state) / NOTICE_FILE
-    claimed = Path(state) / ('.scheduled-notice-' + str(os.getpid()) + '-' + str(time.monotonic_ns()))
+    state = Path(state)
+    path = state / NOTICE_FILE
+    claimed = state / ('.scheduled-notice-' + str(os.getpid()) + '-' + str(time.monotonic_ns()))
     try:
-        if path.is_symlink():
+        if _is_reparse(state) or _is_reparse(path):
             return ''
         os.replace(path, claimed)
     except OSError:
