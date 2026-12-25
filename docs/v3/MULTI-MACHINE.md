@@ -256,7 +256,7 @@ işlerin özetleri bütün makinelerde gizlenebilir.
 | --- | --- | --- |
 | `unresolved git conflict markers` | Dosya çözülene kadar bağlama girmez, `sync` `degraded` olur. Kod bloğunda alıntılanan üç işaret de sayılır. | Dosyayı düzelt, `git add`, `git rebase --continue` (birleştirmede `git commit`), sonra `sync`. Bitmeden yeni oturum açma. |
 | `file sync conflict copy` (`… conflicted copy …`, `(Case Conflict)`, `.sync-conflict-…`) | Kopya indekslenmez, asıl not indekslenir, durum `degraded` olur. | İkisini karşılaştır, doğru metni asıl notta bırak, kopyayı sil. |
-| `possible file sync copy` (`Not 2.md`, `Not (1).md`, yanında `Not.md`) | İkisi de indekslenir, durum değişmez. `sync_copy_candidates` içeriklerin aynı olup olmadığını gösterir. | Kopyaysa sil. Gerçek bir notsa uyarının kalkması için adını değiştir. |
+| `possible file sync copy` (`Not 2.md`, `Not (1).md`, OneDrive'da `Not-DESKTOP-4F7K2QX.md`, yanında `Not.md`) | İkisi de indekslenir, durum değişmez. `sync_copy_candidates` içeriklerin aynı olup olmadığını gösterir. | Kopyaysa sil. Gerçek bir notsa uyarının kalkması için adını değiştir. |
 | `duplicate source id` | Kopya notun `id` değerini de taşıyordur. İkisi de indeksten çıkar, kasanın geri kalanı çalışır, durum `degraded` olur. | Fazla kopyayı sil ya da ona kendi `id` değerini ver. |
 | `file sync copy of a receipt` | Kopya indekslenmez. | Asılla karşılaştır, kopyayı sil. |
 | `receipts/` içinde `CONFLICT (add/add)` | İki makine aynı `event_id` ile farklı özet yazmıştır. | Aşağıdaki adımlar. |
@@ -286,6 +286,9 @@ Syncthing gibi servislerde de `daily/v3/` ve `knowledge/v3/` eşitlenmemelidir. 
 
 2. Uyarının göründüğü makinede bir kez `python3 beyin.py sync --recover-views` çalıştır. Eski görünümler yanlarındaki
    `.archive/` klasörüne taşınır, yenileri üretilir.
+
+Servis tek bir klasörü dışarıda bırakamıyorsa (OneDrive gibi) bu sayfaları kapat: `python3 beyin.py preferences
+--daily-layout off`. Kayıtların kalır, aynı özeti `python3 beyin.py recap --human --days 7` gösterir.
 
 Dosya eşitleme servisi kurulum dosyalarını da taşır. Servis `.gitignore` listesindeki yolları dışlayamıyorsa Beyin'i
 yalnız bir makinede çalıştır.

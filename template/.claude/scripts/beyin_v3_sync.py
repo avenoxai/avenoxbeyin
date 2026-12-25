@@ -1164,8 +1164,10 @@ def _without_link_targets(summary):
 
 # iCloud ("Note 2.md") and Google Drive or Windows ("Note (1).md") number the copy instead. A
 # person names notes like that too ("Sezon 2.md"), so such a file is indexed as usual and only
-# listed, with its sibling and whether the two hold the same bytes.
-_NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\))\.md', re.IGNORECASE)
+# listed, with its sibling and whether the two hold the same bytes. OneDrive adds the name of the
+# computer ("Threads-DESKTOP-4F7K2QX.md"); only the names Windows gives by itself are known here.
+_NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\)'
+                          r'|-(?:DESKTOP|LAPTOP)-[0-9A-Z]{7,8}(?:-[1-9][0-9]?)?)\.md', re.IGNORECASE)
 
 
 def numbered_copy_of(name, siblings):
