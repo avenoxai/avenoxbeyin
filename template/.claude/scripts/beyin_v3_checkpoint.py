@@ -261,11 +261,13 @@ def _edited_card(card, session, owner, revisions, newline):
     Its mark holds the hash of the text the agent wrote. A card that no longer matches also holds a
     person's words, so it stays below its replacement under a mark of its own, which no session owns."""
     heading, _, body = card.partition("\n")
-    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!-- beyin-checkpoint:", heading)
+    label = re.match(r"## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · (.*) · \S+ <!-- beyin-checkpoint:", heading)
     live = _step_key(session, "card", label[1] if label else heading,
                      body.replace("\r\n", "\n").replace("\r", "\n").strip())
     if live in revisions:
         return ""
+    if fence := _left_open(card):  # a code block typed without its end would take the cards below as well
+        card += fence + newline
     kept = re.sub(rf"beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->\r?\n",
                   lambda _: f"beyin-checkpoint:{live}:{live} -->{newline}{REPLACED_CARD}{newline}", card, count=1)
     return newline + kept + f"<!-- /beyin-checkpoint:{live} -->" + newline

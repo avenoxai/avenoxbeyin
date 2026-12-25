@@ -746,8 +746,9 @@ def blocks(lines, name):
 def _card_session_protected(block, lines, active_keys, owner_keys):
     if owner_keys and block.get('checkpoint_owner') in owner_keys:
         return True
-    if not active_keys:
-        return False
+    below = block['start'] + 1
+    if not active_keys or below < block['end'] and lines[below].strip() == REPLACED_CARD:
+        return False  # a session in progress uses its live card, not the ones that card replaced
     key = block.get('checkpoint_session')
     if key is None:
         first_line = lines[block['start']].rstrip('\r\n')

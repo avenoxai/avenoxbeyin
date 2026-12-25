@@ -403,6 +403,35 @@ class CheckpointTest(unittest.TestCase):
                     self.assertEqual(live.count("Üçüncü gövde."), 1)
                     self.assertEqual(live.count(note), 1)
 
+    def test_a_word_typed_beside_the_time_of_the_card_survives(self):
+        path = self.comp / "Last-Session.md"
+        for body in ("İlk.", "İkinci."):
+            request = {"card": {"label": "Teklif", "body": body}, "now": "2026-11-22T10:00:00"}
+            run_checkpoint(self.sync, self.vault, self.state, request, session="typed-time")
+            if body == "İlk.":
+                path.write_text(path.read_text(encoding="utf-8").replace("10:00 · Teklif", "10:00(öğlen) · Teklif"),
+                                encoding="utf-8", newline="\n")
+        self.assertIn("10:00(öğlen) · Teklif", path.read_text(encoding="utf-8"))
+
+    def test_a_code_block_typed_open_into_the_card_does_not_take_the_cards_below(self):
+        from beyin_v3_compact import LINE, _checkpoint_ranges
+        path = self.comp / "Last-Session.md"
+        original = path.read_bytes()
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                path.write_bytes(original.replace(b"\n", newline.encode()))
+                request = {"card": {"label": "Teklif", "body": "Gövde."}, "now": "2026-11-22T10:00:00"}
+                run_checkpoint(self.sync, self.vault, self.state, request, session="open-fence")
+                path.write_bytes(path.read_bytes().replace("Gövde.".encode(), f"Gövde.{newline}```sh{newline}ls -la".encode()))
+                request["card"]["body"] = "Yeni gövde."
+                run_checkpoint(self.sync, self.vault, self.state, request, session="open-fence")
+                lines = LINE.findall(path.read_bytes().decode("utf-8"))
+                kept = ["".join(lines[a:b + 1]) for a, (b, _, _) in _checkpoint_ranges(lines, 0).items()]
+                self.assertEqual(len(kept), 2)
+                self.assertIn(f"```sh{newline}ls -la{newline}```{newline}<!--", kept[1])
+                self.assertNotIn("Eski kart gövdesi", kept[1])
+                self.assertTrue(all(line.endswith(newline) for line in lines))
+
     def test_level_two_headings_in_a_card_body_do_not_end_it_in_the_opening(self):
         from beyin_v3_companion import context, handoff_card, own_card_span
         session = "123456789012345678901234"
