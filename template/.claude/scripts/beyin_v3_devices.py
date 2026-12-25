@@ -417,6 +417,20 @@ def _in_progress_conflict(vault):
     return bool(_unmerged_files(vault))
 
 
+def _conflict_steps(vault):
+    """How to finish what is open. A merge (a plain `git pull`) has no rebase to continue."""
+    done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
+    git_dir = Path(done.stdout.strip())
+    if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply')):
+        return ['Run: git add <resolved-files> && git rebase --continue',
+                'Or run git rebase --abort to cancel the interrupted rebase.']
+    if (git_dir / 'MERGE_HEAD').exists():
+        return ['Run: git add <resolved-files> && git commit --no-edit',
+                'Or run git merge --abort to cancel the interrupted merge.']
+    # Unmerged paths without either, for example after `git stash pop`.
+    return ['Run: git add <resolved-files> && git commit (there is no rebase or merge to continue).']
+
+
 def _stash_warning(count):
     return (f'Git stash holds {count} pending entry(ies) (for example from an automatic pull stash). '
             'Check `git stash list` before syncing or compacting so local notes are not left behind.')
@@ -835,8 +849,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             'rebased': False,
             'recovery_steps': [
                 'Resolve the in-progress merge or rebase conflicts before running devices --sync-once.',
-                'Run: git add <resolved-files> && git rebase --continue',
-                'Or run git rebase --abort / git merge --abort to cancel the interrupted operation.',
+                *_conflict_steps(vault),
             ],
         }
         _write_last_sync(state, result)

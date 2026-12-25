@@ -490,6 +490,29 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(git(bare, "rev-parse", "main"), git(vault, "rev-parse", "HEAD"))
         self.assertEqual(git(bare, "branch", "--list", "workstation"), "")
 
+    def test_an_open_merge_is_finished_with_commit_not_rebase_continue(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        for vault, text in ((vault_a, "from A\n"), (vault_b, "from B\n")):
+            (vault / "shared.md").write_text(text, encoding="utf-8")
+            git(vault, "commit", "-qam", text.strip())
+        git(vault_a, "push", "-q")
+        git(vault_b, "fetch", "-q")
+        with self.assertRaisesRegex(AssertionError, "git merge"):
+            git(vault_b, "merge", "-q", "@{u}")
+
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertEqual(code, 2, err)
+        steps = " ".join(json.loads(out)["recovery_steps"])
+        self.assertNotIn("rebase --continue", steps)
+        self.assertIn("git commit --no-edit", steps)
+
+        (vault_b / "shared.md").write_text("from A and B\n", encoding="utf-8")
+        git(vault_b, "add", "shared.md")
+        git(vault_b, "commit", "-q", "--no-edit")
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertEqual(code, 0, err + out)
+
     def test_sync_once_refuses_dirty_worktree_without_mutating_files(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()
         devices.apply(vault_a, state_a, {"level": "computers"})
