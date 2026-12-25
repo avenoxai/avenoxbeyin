@@ -272,7 +272,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         excluded, root_excluded = _scan_exclusion_keys(vault, state)
         if not _scan_allowed(source, vault, excluded, onerror=read_errors.append, root_excluded=root_excluded):
             return [], bool(read_errors)
-        text = source.read_text(encoding='utf-8').lstrip('\ufeff')
+        text = unicodedata.normalize('NFC', source.read_text(encoding='utf-8').lstrip('\ufeff'))
         # Re-check full frontmatter so private/untrusted Threads.md never leaks.
         try:
             meta, _ = parse(text)
