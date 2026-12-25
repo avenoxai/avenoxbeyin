@@ -308,7 +308,7 @@ APP_JS = r"""
     const gizli = m.gizlenen || {};
     if (gizli.private) { bilgi.append(el('span', { text: gizli.private + ' gizli kaynak gösterilmiyor' })); }
     // A renamed or deleted source is withheld too; do not call it private.
-    if (gizli.missing) { bilgi.append(el('span', { text: gizli.missing + ' kaynak artık yok' })); }
+    if (gizli.missing) { bilgi.append(el('span', { text: gizli.missing + ' kaynak dosyası bulunamıyor' })); }
     const neden = gizli.missing && !gizli.private ? 'artık bulunamayan' : 'gizli';
     return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet ' + neden + ' bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
   }

@@ -841,9 +841,9 @@ class WebAssetTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         private = 'Özet gizli bir kaynağa bağlı; gösterilmiyor.'
         self.assertEqual(json.loads(completed.stdout), [
-            ['1 kaynak artık yok', 'Özet artık bulunamayan bir kaynağa bağlı; gösterilmiyor.'],
+            ['1 kaynak dosyası bulunamıyor', 'Özet artık bulunamayan bir kaynağa bağlı; gösterilmiyor.'],
             ['2 gizli kaynak gösterilmiyor', private],
-            ['1 gizli kaynak gösterilmiyor', '1 kaynak artık yok', private],
+            ['1 gizli kaynak gösterilmiyor', '1 kaynak dosyası bulunamıyor', private],
             [private],
         ])
 
