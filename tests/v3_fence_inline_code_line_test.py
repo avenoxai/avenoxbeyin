@@ -16,6 +16,7 @@ import beyin_v3_lint as lint
 import beyin_v3_notes as notes
 import beyin_v3_passage as passage
 import beyin_v3_references as references
+import beyin_v3_triage as triage
 from beyin_v3_checkpoint import run_checkpoint
 from beyin_v3_sync import SyncEngine
 
@@ -73,6 +74,15 @@ class InlineCodeLineTest(unittest.TestCase):
                 self.assertEqual(companion.rule_starts(text), [text.index('- kural')])
                 self.assertEqual(companion.thread_prose(text), text)
                 self.assertEqual(list(notes._rule_lines(text)), ['- kural'])
+
+    def test_a_block_on_the_line_of_a_list_item_hides_no_rule_and_no_open_topic(self):
+        for block in ('- ```sh\n  npm test\n  ```\n', '1. ~~~\n   npm test\n   ~~~\n', '- ```sh\nnpm test\n```\n'):
+            with self.subTest(block=block):
+                text = f'# Kurallar\n{block}- kural\n'
+                self.assertEqual(companion.rule_starts(text), [text.index(block), text.index('- kural')])
+                self.assertEqual(list(notes._rule_lines(text))[1:], ['- kural'])
+                lines = f'### Kurulum\n{block}### Fatura\n- KDV\n'.splitlines()
+                self.assertEqual(list(triage._unfenced_thread_lines(lines)), ['### Kurulum', '### Fatura', '- KDV'])
 
     def test_checkpoint_updates_the_existing_topic_after_the_line(self):
         with tempfile.TemporaryDirectory(prefix='v3-fence-inline-') as tmp:

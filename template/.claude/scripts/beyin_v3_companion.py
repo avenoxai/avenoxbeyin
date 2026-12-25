@@ -1650,13 +1650,15 @@ def rule_starts(text):
     """Offsets of the top-level list items, the same markers REASON knows. Lines inside a
     fenced code block (an example command, a sample list) are not rules."""
     starts, fence, offset = [], None, 0
-    for line in text.split('\n'):
+    lines = text.split('\n')
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
-        elif match:
+        elif not in_item(index) and match:
             fence = match[1]
         elif RULE.match(line):
             starts.append(offset)
