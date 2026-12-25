@@ -994,6 +994,31 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*named})
         self.assertEqual(shown['warning_count'], 7)
 
+    def test_only_sync_names_a_private_note_refused_for_another_reason(self):
+        held = {
+            'notes/Bosanma Davasi.md': '---\nvisibility: private\nproject: [a]\n---\nZirkon.\n'.encode(),
+            'notes/Tahlil Sonucu.md': '---\ntags: [gizli]\nstatus: [a]\n---\nZirkon.\n'.encode(),
+            'notes/Maas Pazarligi.md': '---\nvisibility: private\nbaşlık: şey\n---\nZirkon.\n'.encode('cp1254'),
+            'notes/Terapi Notu.md': '---\nGİZLİ: evet\n---\nZirkon.\n'.encode('cp1254'),
+            'notes/Vasiyet.md': '---\nvisibility: private\n---\nZirkon.\n'.encode('utf-16'),  # Notepad "Unicode"
+        }
+        named = {'notes/Gizli Bahce.md': '---\ntitle: Gizli Bahçe\nproject: [a]\n---\nZirkon.\n'.encode(),
+                 'notes/Eski Not.md': '---\nbaşlık: şey\n---\nZirkon gizli.\n'.encode('cp1254')}
+        for number, name in enumerate(held):
+            (self.vault / name).write_text(f'---\nid: eski{number}\n---\nHISTORY_CANARY\n', encoding='utf-8', newline='\n')
+        self.cli('sync')
+        for name, raw in {**named, **held}.items():
+            (self.vault / name).write_bytes(raw)
+        synced = json.loads(self.cli('sync').stdout)
+        self.assertLessEqual({*named, *held}, {w['source'] for w in synced['warnings']})
+        for args in (('context', 'Zirkon'), ('recap',), *(('history', f'eski{number}') for number in range(len(held)))):
+            with self.subTest(command=args):
+                proc = self.cli(*args)
+                self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
+                self.assertNotIn('HISTORY_CANARY', proc.stdout)
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*named})
+
     def test_a_copy_that_is_not_private_keeps_its_name(self):
         for name, front in (('Gezi', 'private: false'), ('Kitap', 'title: Gizli Bahçe')):
             for suffix in ('', ' 2', ' (Ali-PC conflicted copy 2026-11-04)'):
