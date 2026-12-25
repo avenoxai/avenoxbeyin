@@ -487,6 +487,17 @@ raise SystemExit(int(os.environ.get("BEYIN_TEST_EXIT", "0")))
         )
         self.assertIn("warn:summary-preamble-trimmed", health["warnings"])
 
+    def test_a_code_example_in_the_summary_is_not_an_extra_section(self) -> None:
+        example = VALID_SUMMARY.replace("- Öğrenilen.", "- Kurulum:\n```bash\n# önce\nnpm ci\n```")
+        self.assertEqual(FLUSH.normalize_summary(example), (example, False))
+        wrapped = f"```markdown\n{VALID_SUMMARY}\n```"
+        self.assertIsNotNone(FLUSH.normalize_summary(wrapped)[0])
+        started = time.perf_counter()
+        FLUSH.normalize_summary(VALID_SUMMARY + "\n```a" * 40000 + "\n# x")
+        self.assertLess(time.perf_counter() - started, 2.0)
+        for extra in ("## Ek\nmetin", "```bash\n## Ek\nkapanmadı"):
+            self.assertEqual(FLUSH.normalize_summary(f"{VALID_SUMMARY}\n{extra}"), (None, False))
+
     def test_schema_mismatch_retries_once_then_appends(self) -> None:
         transcript = self._write_transcript([("user", "kalıcı karar")])
         hook = self._write_hook("schema-retry-session", transcript)
