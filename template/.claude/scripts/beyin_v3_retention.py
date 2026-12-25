@@ -83,6 +83,7 @@ INCREMENTAL_VACUUM_PAGES = 1024
 COMPACT_HINT_BYTES = 64 * 1024 * 1024
 MARKS_KEY = 'event_retention_marks'
 CHECK_KEY = 'state_retention_last_check'
+HOLD_KEY = 'event_retention_hold'
 AUTO_VACUUM = {0: 'none', 1: 'full', 2: 'incremental'}
 
 # Temp names this runtime writes into the state root: beyin_v3_hook.atomic's
@@ -202,19 +203,34 @@ def _record_mark(db, now, due):
 
 
 def _due(db, now):
-    """(time of the last check or None, time up to which an age may count now).
+    """(time of the last check or None, time up to which an age may count now, when that wait began or None).
 
     After a gap since the last check the clock may have jumped ahead, which would age the whole window at once.
-    Only what was old at that check goes now; the next check counts the gap, unless the date has been corrected
-    by then. A clock that went back says nothing about any age yet: that check removes nothing for its age."""
+    Only what was old at that check goes now; the gap counts once the new date has held for a day, whatever
+    runs in between. A clock that went back says nothing about any age yet: for a day nothing goes for its age."""
     row = db.execute('SELECT value FROM metadata WHERE key=?', (CHECK_KEY,)).fetchone()
     try:
         last = float(row[0]) if row else None
     except (TypeError, ValueError):
         last = None
-    if last is None or 0 <= now - last <= CLOCK_JUMP_SECONDS:
-        return last, now
-    return last, last if last < now else min([now, *(mark[0] for mark in _marks(db)[0][:1])])
+    if last is None:
+        return last, now, None
+    if not 0 <= now - last <= CLOCK_JUMP_SECONDS:
+        return last, last if last < now else min([now, *(mark[0] for mark in _marks(db)[0][:1])]), now
+    row = db.execute('SELECT value FROM metadata WHERE key=?', (HOLD_KEY,)).fetchone()
+    try:
+        due, since = map(float, json.loads(row[0])) if row else (now, None)
+    except (TypeError, ValueError):
+        due, since = now, None
+    return (last, due, since) if since is not None and 0 <= now - since < CHECK_INTERVAL_SECONDS else (last, now, None)
+
+
+def _save_wait(db, due, since):
+    """Kept apart from the time of the last check, which every run moves on: a second run must not end the wait."""
+    if since is None:
+        db.execute('DELETE FROM metadata WHERE key=?', (HOLD_KEY,))
+    else:
+        db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (HOLD_KEY, json.dumps([due, since])))
 
 
 def _parameters(cutoff, limit=None):
@@ -649,9 +665,10 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
     try:
         with store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            last, due = _due(db, now)
+            last, due, since = _due(db, now)
             if last is not None and 0 <= now - last < CHECK_INTERVAL_SECONDS:
                 return dict(result, status='throttled')
+            _save_wait(db, due, since)
             if due == last:
                 result['status'] = 'waiting'
             result['events_removed'] = prune_events(db, now, batch, due)
@@ -705,7 +722,9 @@ def compact(store, dry_run=False, now=None):
             # One transaction per batch keeps hooks and the sync worker waiting briefly at most.
             with store._connect() as db:
                 db.execute('BEGIN IMMEDIATE')
-                due = _due(db, now)[1] if due is None else due
+                if due is None:
+                    _, due, since = _due(db, now)
+                    _save_wait(db, due, since)
                 batch = prune_events(db, now, COMPACT_BATCH, due)
                 if batch < COMPACT_BATCH:
                     db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))

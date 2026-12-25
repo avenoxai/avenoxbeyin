@@ -193,6 +193,28 @@ class StateRetentionTest(unittest.TestCase):
         self.assertGreater(retention.maintain(self.store, now=T0 + 30 * DAY)['events_removed'], 0)
         self.assertEqual(len(self.sequences('hot')), 1)
 
+    def test_state_compact_right_after_a_jump_waits_with_the_maintenance(self):
+        self.note('hot', revisions=6)
+        now = T0
+        retention.maintain(self.store, now=now)
+        kept = self.sequences('hot')
+        for days in (35, 365):
+            with self.subTest(days=days):
+                ahead = now + days * DAY
+                self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
+                for later in (10, 20, 3600, DAY - 60):
+                    self.assertEqual(retention.compact(self.store, dry_run=True, now=ahead + later)['events_prunable'], 0)
+                    self.assertEqual(retention.compact(self.store, now=ahead + later)['events_removed'], 0)
+                # The clock is right again: neither run takes the wrong date for the age of anything.
+                now += DAY
+                for run in (retention.maintain, retention.compact, retention.compact):
+                    self.assertEqual(run(self.store, now=now)['events_removed'], 0)
+                    now += 10
+                self.assertEqual(self.sequences('hot'), kept)
+        # A real break: the command alone also waits, and prunes once the date has held for a day.
+        back = now + 60 * DAY
+        self.assertEqual([retention.compact(self.store, now=back + later)['events_removed'] for later in (0, 10, DAY)], [0, 0, 5])
+
     def test_a_vault_opened_once_a_month_still_ages_out(self):
         for month in range(6):
             if month:
