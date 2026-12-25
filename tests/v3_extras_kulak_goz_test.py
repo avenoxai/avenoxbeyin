@@ -737,6 +737,13 @@ class FfmpegTest(unittest.TestCase):
             self.assertTrue(frame.is_file())
             self.assertEqual((frame.parent.name, frame.parents[2]), ("kareler", home / "kulak-goz-is"))
             self.assertEqual(run("--is", str(tmp / "secilen")).parent, tmp / "secilen")
+            self.assertEqual(run("--is=~/secilen").parent, home / "secilen")  # the shell leaves this ~ as it is
+            self.assertEqual(list(vault.iterdir()), [])
+
+    def test_work_folder_name_for_a_file_name_that_is_not_utf8(self):
+        # Linux hands such a name over with surrogates; "kare" worked with it before it used the work folder.
+        folder = kg.varsayilan_is_klasoru("/kayit/ta\udce7lak.mp4")
+        self.assertRegex(folder.name, r"^ta-lak-[0-9a-f]{8}$")
 
     def test_ask_rejects_unsupported_or_large_files(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -513,7 +513,8 @@ def dilim_plani(sure, dilim, ortusme):
 
 def varsayilan_is_klasoru(kaynak):
     kok = Path.home() / "kulak-goz-is"
-    kimlik = hashlib.sha256(str(Path(kaynak).resolve()).encode("utf-8")).hexdigest()[:8]
+    # surrogatepass: Linux'ta UTF-8 olmayan dosya adı da kimlik alabilsin.
+    kimlik = hashlib.sha256(str(Path(kaynak).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:8]
     ad = re.sub(r"[^\w.-]+", "-", Path(kaynak).stem)[:40] or "dosya"
     return kok / f"{ad}-{kimlik}"
 
@@ -1593,7 +1594,7 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
     bilgi = kaynak_bilgisi(video)
     if not bilgi["video"]:
         raise Hata("Bu dosyada görüntü yok; kare çıkarılamaz.")
-    hedef = Path(hedef)
+    hedef = Path(hedef).expanduser()  # `--is=~/x`: kabuk açmaz, bulunulan klasörde `~` klasörü doğardı
     hedef.mkdir(parents=True, exist_ok=True)
     cikanlar = []
     for an in anlar:
