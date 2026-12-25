@@ -155,6 +155,9 @@ def _same_identity(path, entry, current):
         return False
     if 'volume_uuid' in entry:
         return _darwin_volume_uuid(path, current) == entry['volume_uuid']
+    if os.name == 'nt':
+        # Python 3.11 reports the low 32 bits of the volume serial, 3.12 and later all 64.
+        return (current[0] ^ entry['fs_id'][0]) & 0xffffffff == 0
     return current == entry['fs_id']
 
 

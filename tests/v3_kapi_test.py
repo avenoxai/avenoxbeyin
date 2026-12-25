@@ -320,6 +320,20 @@ class ResolverTest(Base):
         with patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
             self.assertFalse(kapi._same_identity(self.app, entry, [device, inode + 1]))
 
+    def test_windows_volume_serial_width_of_another_python_keeps_the_link(self):
+        # Python 3.11 reports the low 32 bits of the NTFS serial as st_dev, 3.12 and later all 64.
+        short, full, inode = 0x9E8F1234, 0x5A1C77E09E8F1234, 281474976710700
+        for saved, now, same in ((short, full, True), (full, short, True), (full, full, True),
+                                 (short, full + 1, False)):
+            entry = {'fs_id': [saved, inode]}
+            with self.subTest(saved=saved, now=now), patch.object(kapi, 'os', wraps=os) as windows:
+                windows.name = 'nt'
+                self.assertIs(kapi._same_identity(self.app, entry, [now, inode]), same)
+                self.assertFalse(kapi._same_identity(self.app, entry, [now, inode + 1]))
+        with patch.object(kapi, 'os', wraps=os) as posix:
+            posix.name = 'posix'
+            self.assertFalse(kapi._same_identity(self.app, {'fs_id': [short, inode]}, [full, inode]))
+
     def test_a_moved_folder_is_not_linked_at_its_new_place(self):
         links = [self.entry(self.app, 'app')]
         moved = self.root / 'tasindi'
