@@ -16,7 +16,7 @@ Aşağıdaki `scripts/install_v3.py` komutlarını, indirip doğruladığın sü
 | `Reinstall conflict: managed file changed` | [Öbür makinenin dosyası geldiyse](#kurulum-dosyası-çakışması) |
 | `Oturum kaydı satır sonu`, `receipt_line_endings` | [Satır sonu](#satır-sonu-coreautocrlftrue-ve-receiptler) |
 | `.gitattributes` eksik ya da `merge=union` uyarısı | [Önerilen `.gitattributes`](#önerilen-gitattributes) |
-| `runtime belongs to another vault`, `State is bound to another vault path`, `Rebind refused` | [Kasayı taşımak](#vaultu-başka-klasöre-ya-da-hesaba-taşımak) |
+| `runtime belongs to another vault`, `State is bound to another vault path`, `Rebind refused` | Taşıdıysan [Kasayı taşımak](#vaultu-başka-klasöre-ya-da-hesaba-taşımak), taşımadıysan [Öbür makinenin dosyası](#kurulum-dosyası-çakışması) |
 | `Unmanaged file conflict`, `kurulum kaydı yok` | [Eski state yoksa](#eski-statee-artık-ulaşılamıyorsa) |
 | State yolu `mutlak bir yol değil` ya da başka bir kullanıcının klasörü | [Başka makinenin yolu](#başka-makinenin-state-yolu) |
 | `Kanca (hook) yolları başka bir kuruluma işaret ediyor`, `hook_paths: stale` | [Başka makinenin yolu](#başka-makinenin-state-yolu) |
@@ -37,7 +37,7 @@ Aşağıdaki `scripts/install_v3.py` komutlarını, indirip doğruladığın sü
 | Yol | Eşitle | Not |
 | --- | --- | --- |
 | Notlar, görevler, companion klasörü ve içindeki `Arşiv/` | evet | `companion-compact` eski metni arşive taşır; arşiv eşitlenmezse öbür makinede metin eksik kalır. |
-| `receipts/` (`*.view-provenance.json` dahil) | evet | Receipt yazıldıktan sonra değişmez. Öbür makine yenisini sonraki `sync` ile alır. JSON dosyalarını silme; hangi eski receipt'in dışarıda kalacağını söylerler. |
+| `receipts/` (yanındaki JSON dosyaları dahil) | evet | Receipt yazıldıktan sonra değişmez. Öbür makine yenisini sonraki `sync` ile alır. `*.view-provenance.json` ve `*.private-*.json` dosyalarını silme: özel nota dayanan özetleri gizli tutar, dışarıda kalacak receipt'leri belirtirler. |
 | `AGENTS.md`, `CLAUDE.md` | evet | Senin satırların da buradadır. Beyin bloğu makine yolu taşımaz. `<!-- beyin-v3:start -->` ile `<!-- beyin-v3:end -->` arasını düzenleme: kurulum `Reinstall conflict` ile durur. Kendi satırlarını bloğun dışına yaz. |
 | `.beyin-preferences.json`, `.beyin-daily-layout.json`, `.beyin-exclusions.json`, `.beyin-parts.json`, `.beyin-projects.json`, `.beyin-workspaces.json` ve kökteki öbür `.beyin-*.json` ayarları | evet | Kasanın ortak ayarlarıdır. Hariç tutma seçimi öbür makinede sonraki kurulum veya sürüm güncellemesinde uygulanır; o zamana kadar `doctor` onu `pending_exclusions` alanında gösterir. `.beyin-runtime.json` bir ayar değildir, eşitlenmez. |
 | `knowledge/conversations/` | sen seç | Konuşma özetleridir, içerik taşır. |
@@ -153,8 +153,8 @@ değildir (sparse checkout dahil).
 
 ### Daha önce izlenen kurulum dosyalarını ayırmak
 
-`git rm --cached` dosyayı bu makinede bırakır. Commit'i alan **öbür makinelerde `pull` o dosyayı siler.** Bu
-beklenir; o makinede kurucu dosyaları geri yazar.
+`git rm --cached` dosyayı yalnız bu makinede bırakır. Bu yüzden **aynı işi her makinede yap.** Yapmadan `pull` edersen
+Git ya `Your local changes` diyerek durur ya da kurulum dosyalarını siler.
 
 1. Her makinede kasayı ve state klasörünü yedekle. `.beyin-runtime.json` içindeki `state` yolunu bir yere yaz.
    `.claude/settings.local.json`, `.codex/hooks.json` gibi dosyalara kendi satırlarını eklediysen onları yedekten
@@ -166,8 +166,12 @@ beklenir; o makinede kurucu dosyaları geri yazar.
    ```
 
    Bu, `.gitignore` kurallarına uyduğu halde izlenen dosyalardır. Kendi dosyanı çıkarma.
-3. Seçtiğin her dosya için `git rm --cached -- "DOSYA"` çalıştır, `git status --short` ile bak, commit et ve gönder.
-4. Öbür makinelerde `git pull` yap. Sonra pakette o makinenin **kendi** state yoluyla kurucuyu çalıştır:
+3. Seçtiklerini `git rm --cached -- "DOSYA"` ile çıkar; klasörün tamamı için
+   `git rm -r --cached -- ".claude/scripts"` biçimini kullan. `.gitignore` dosyasını `git add` ile ekle,
+   `git status --short` ile bak, commit et ve gönder.
+4. Öbür makinelerde `pull` yapmadan önce 2. ve 3. adımı orada da yap, ama henüz gönderme. Commit'ten sonra
+   `git pull --rebase`, sonra `git push` çalıştır; dosyalar yerinde kalır. `pull` yine de kurulum dosyalarını sildiyse
+   pakette o makinenin **kendi** state yoluyla kurucuyu çalıştır:
 
    ```text
    python3 scripts/install_v3.py --vault "KASA_YOLU" --state "BU_MAKİNENİN_STATE_YOLU"
@@ -217,11 +221,19 @@ Bir dosyaya hangi kuralın uygulandığını `git check-attr text eol merge -- D
 
 Windows'ta Git genellikle `core.autocrlf=true` ile gelir ve receipt'leri CRLF olarak çıkarabilir. Güncel Beyin yalnız
 satır sonu farkını aynı receipt sayar; 3.12.0 ve öncesi `event id collision` verebilir. `doctor` uyarısı bilgidir,
-durumu değiştirmez.
+durumu değiştirmez. `.gitattributes` dosyasını ikinci makinede klonlamadan **önce** eklemek en iyisidir; yoksa kasa dışı
+işlerin özetleri bütün makinelerde gizlenebilir.
 
 1. `.gitattributes` dosyasına `receipts/** -text` ekle (`eol=lf` de olur).
-2. `git status --short -- receipts` ile yalnız satır sonu değişen dosyaları gördüğünden emin ol, sonra
-   `git checkout -- receipts` çalıştır. Bu komut izlenen receipt'leri depodaki haline döndürür.
+2. Receipt klasöründe commit edilmemiş değişiklik varsa önce commit et. Sonra sırayla çalıştır; izlenen receipt'ler
+   depodaki haline döner:
+
+   ```sh
+   git rm -r -q --cached receipts
+   git reset -q -- receipts
+   git checkout -- receipts
+   ```
+
 3. `python3 beyin.py sync` çalıştır.
 
 `memory.sqlite3` dosyasını silmek gerekmez.
@@ -342,7 +354,8 @@ metni taşır, eşitleme.
 `Rebind refused` nedenleri:
 
 - **`still exists or cannot be checked`:** eski yerde bu state'i kullanan bir kasa daha olabilir. Kalıntıysa adını
-  değiştir ve yeniden dene. İki kopyayı da kullanacaksan yeni kasayı state klasörünün bir **kopyasıyla** kur.
+  değiştir ve yeniden dene. İki kopyayı da kullanacaksan yeni kasayı state klasörünün bir **kopyasıyla** ve yine
+  `--rebind-state` ile kur.
 - **`is not the one this state's install record wrote`:** yanlış state klasörünü verdin. Kasanın
   `.beyin-runtime.json` dosyasındaki yolu kullan.
 - **`is not an absolute path on this machine`:** state başka bir işletim sisteminden geldi, bağlanamaz.
@@ -446,8 +459,8 @@ python3 beyin.py mutation-queue
   sıraya alır, `--dismiss KİMLİK` kapatır. `--clear-applied` uygulanan ve kapatılan kayıtları siler; en yeni 1024 kimliği
   hatırladığı için aynı istek yeniden uygulanmaz.
 - `status: succeeded` kuyruğun işlendiğini söyler, her kaydın uygulandığını değil: `applied`, `conflicts` ve `failed`
-  sayılarına bak. Çıktıda `source_sync` varsa son
-  indeks yenilemesi uyarı verdi; `python3 beyin.py sync` ile nedenine bak.
+  sayılarına bak. Çıktıda `source_sync` varsa son indeks
+  yenilemesi uyarı verdi; `python3 beyin.py sync` ile nedenine bak.
 - `--replay` yarıda kesilirse yeniden çalıştır. Hedef değişikliği zaten taşıyorsa kayıt `reconciled: true` ile kapanır,
   ikinci kez yazılmaz.
 - `--disable` kuyruğu kapatır, bekleyen kayıtları silmez. Bozuk kuyruk dosyası bildirilir ve olduğu gibi bırakılır.
