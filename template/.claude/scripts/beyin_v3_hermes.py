@@ -664,15 +664,46 @@ def plan_plugin(vault, state):
     The vault copy is the source of truth; ``hermes-plugin/__init__.py`` only pins the
     vault path for this machine, like ``.beyin-runtime.json`` does for the CLI.
     """
+    vault_raw = str(vault or "")
+    if any(char in vault_raw for char in "\r\n\x00"):
+        raise ValueError("Unsupported vault path")
     vault = Path(vault).resolve()
+    if any(char in str(vault) for char in "\r\n\x00"):
+        raise ValueError("Unsupported vault path")
     init = (
         '"""Hermes plugin shim for Beyin V3; the implementation lives in the vault."""\n'
-        "import importlib.util, os\n"
+        "import importlib.util, os, stat\n"
         "from pathlib import Path\n\n"
         f"VAULT = Path(os.environ.get('BEYIN_VAULT') or {str(vault)!r})\n\n\n"
+        "def _safe_module_path(vault):\n"
+        "    try:\n"
+        "        vault_real = vault.resolve(strict=True)\n"
+        "    except OSError:\n"
+        "        return None\n"
+        "    reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)\n"
+        "    current = vault\n"
+        "    for part, expect_dir in (('.claude', True), ('scripts', True), ('beyin_v3_hermes.py', False)):\n"
+        "        current = current / part\n"
+        "        try:\n"
+        "            info = os.lstat(current)\n"
+        "        except OSError:\n"
+        "            return None\n"
+        "        if stat.S_ISLNK(info.st_mode) or (getattr(info, 'st_file_attributes', 0) & reparse):\n"
+        "            return None\n"
+        "        if expect_dir and not stat.S_ISDIR(info.st_mode):\n"
+        "            return None\n"
+        "        if not expect_dir and not stat.S_ISREG(info.st_mode):\n"
+        "            return None\n"
+        "    try:\n"
+        "        resolved = current.resolve(strict=True)\n"
+        "    except OSError:\n"
+        "        return None\n"
+        "    if not resolved.is_relative_to(vault_real):\n"
+        "        return None\n"
+        "    return resolved\n\n\n"
         "def register(ctx):\n"
-        "    module_path = VAULT / '.claude/scripts/beyin_v3_hermes.py'\n"
-        "    if not module_path.is_file():\n"
+        "    module_path = _safe_module_path(VAULT)\n"
+        "    if module_path is None:\n"
         "        return\n"
         "    spec = importlib.util.spec_from_file_location('beyin_v3_hermes', module_path)\n"
         "    module = importlib.util.module_from_spec(spec)\n"
