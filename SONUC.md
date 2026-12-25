@@ -34,7 +34,9 @@ One independent subagent: no privacy leak and no lost note, skill or backup, als
 
 ## Tests
 - Every new test fails without its change. The changed modules pass on 3.13; the skill, plan, docs, installer-text and message tests also ran on 3.11. `evaluate_v3.py` passes.
-- Full suite on 3.13 on the final code: still running when this was written; the result follows here.
+- Full suite on 3.13 on the final code: 651 modules, 649 pass. The two that fail also fail on the untouched base `cdbe06c6`, so I left them:
+  - `v3_outside_secret_refusal_test.py`: the command `hafta` came in without the decision whether the outside secret refusal covers it. Please decide this before the release.
+  - `v3_extras_kapak_codex_sandbox_test.py` (`StopTest`, a signal while a run winds down): `uret.py` ends earlier than the test expects. I did not look for the cause.
 
 ## Not checked
 - Real Windows and macOS (junctions, open files, letter case), a live client session, a person who never used a terminal: I played that path myself.
