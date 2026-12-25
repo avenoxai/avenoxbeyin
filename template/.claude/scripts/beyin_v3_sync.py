@@ -503,6 +503,24 @@ def _parse_frontmatter(text):
     return normalized, body, warnings, conflict
 
 
+def _header_comments(text):
+    """True when a note's YAML header holds a # comment, which render() cannot write back."""
+    lines = text.splitlines()
+    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), 0)
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---' or ''.join(lines[1:end]).lstrip().startswith('{'):
+        return False
+    for line in map(str.strip, lines[1:end]):
+        if line.startswith('#'):
+            return True
+        value = line.partition(':')[2].strip()
+        if line.startswith('- ') or value.startswith(('[', '{')):
+            continue  # a comment is refused there, so a # is text
+        quoted = re.match(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value)
+        if re.search(r'\s#', value[quoted.end():] if quoted else value):
+            return True
+    return False
+
+
 def parse(text):
     """Parse source text, rejecting an unresolved Git merge before ingest.
 
@@ -2326,6 +2344,9 @@ class SyncEngine:
             revision = metadata.get('revision', 1)
             if metadata.get('id', record['id']) != id or type(revision) is not int or revision > expected_revision:
                 raise RevisionConflict('source revision conflict')
+            if _header_comments(text):
+                raise ValueError('the header of this task has # comments and an update would delete them; '
+                                 'move them into the text below the header, run sync and try again')
             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
             # Evidence is judged when it is linked: every ref when this update closes a strict task
             # (or opts a closed one in), only added refs on a strict task that was already done.

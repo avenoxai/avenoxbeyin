@@ -630,6 +630,26 @@ class SourceSyncTest(unittest.TestCase):
                     self.engine.update_task(record['id'], 2, {'status': 'done'})
                 self.assertEqual(self.engine.update_task(record['id'], 3, {'status': 'done'})['revision'], 4)
 
+    def test_task_update_never_deletes_the_comments_of_a_hand_written_header(self):
+        path = self.vault / 'tasks' / 'elle.md'
+        path.parent.mkdir(exist_ok=True)
+        for line, kept in (('# önce teklifi bitir', True), ('owner: ben  # Ayşe cuma arayacak', True),
+                           ("owner: 'ben'  # yarın", True), ('owner: "ben # sen"', False), ('owner: C#', False),
+                           ('tags: ["a # b", c]', False), ('tags:\n  - "a # b"', False)):
+            with self.subTest(line=line):
+                path.write_text('---\nid: elle\nkind: task\nstatus: active\n' + line + '\n---\nGövde\n',
+                                encoding='utf-8', newline='\n')
+                self.engine.sync()
+                with self.engine.store._connect() as db:
+                    record = json.loads(db.execute("SELECT payload FROM records WHERE id='elle'").fetchone()[0])
+                before = path.read_bytes()
+                if kept:
+                    with self.assertRaisesRegex(ValueError, 'comments'):
+                        self.engine.update_task('elle', record['revision'], {'status': 'waiting'})
+                    self.assertEqual(path.read_bytes(), before)
+                else:
+                    self.assertEqual(self.engine.update_task('elle', record['revision'], {'status': 'waiting'})['status'], 'waiting')
+
     def test_unsupported_metadata_reports_degraded_not_succeeded(self):
         source = self.vault / 'unsupported.md'
         source.write_text('---\nid: unsupported\nfacts:\n  owner:\n    name: Synthetic Reviewer\n---\nNebula calibration metadata fixture.\n', encoding='utf-8')
