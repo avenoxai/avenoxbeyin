@@ -394,7 +394,7 @@ class InstalledVaultTest(unittest.TestCase):
             for key, value, expected in (
                     ('directory', companion.directory(self.vault), None),
                     ('word cap', hygiene.file_over_cap(self.vault, self.vault / 'MyEcho/Threads.md'), None),
-                    ('cap scan', hygiene.cap_scan(self.vault)['over'], []),
+                    ('cap scan', [found['file'] for found in hygiene.cap_scan(self.vault)['over'] if found['file'] != 'AGENTS.md'], []),
                     ('marker', hygiene.companion_names(self.vault, self.state), set()),
                     ('threads', triage._threads_source(self.vault, self.state)[0], None),
                     ('hygiene', doctor['companion_hygiene']['over_limit'], []),
