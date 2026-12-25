@@ -664,10 +664,13 @@ def audit_memory(
         except ValueError:
             raise ValueError("audit target must be a note inside the vault") from None
 
-        # Find or construct target candidate
+        # Find or construct target candidate. macOS and Windows open a note typed in another letter case
+        # or Unicode form: it is the scanned note under its disk name, not a copy of it.
+        target_key = _link_fold(target_rel)
         for c in candidates:
-            if c['path'] == target_rel:
-                target_candidate = c
+            if c['path'] == target_rel or (_link_fold(c['path']) == target_key and
+                                           os.path.samefile(vault / c['path'], target_path)):
+                target_candidate, target_rel = c, c['path']
                 break
 
         if target_candidate is None:

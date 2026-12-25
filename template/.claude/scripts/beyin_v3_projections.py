@@ -1912,6 +1912,29 @@ def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
     return False
 
 
+def follow_relinked_views(engine, db, relinked):
+    """Keep owning a view in which an editor updated the same note links as in its receipts.
+
+    relinked maps a receipt source to its (old, new) summary. Undoing those updates must give
+    exactly the bytes this engine wrote; a view with any other edit stays a conflict.
+    """
+    _hash, _, _ = engine.projection_helpers()
+    for relative, tracked in receipt_view_rows(db):
+        try:
+            raw = engine._path(relative, existing=True).read_bytes()
+        except (ValueError, OSError):
+            continue  # the projection reports it
+        written = raw
+        for source in re.findall(rb'\[\[(receipts/[0-9a-f]{64}\.md)(?:\||\]\])', raw):
+            if source.decode('ascii') in relinked:
+                # A summary read from a CRLF receipt keeps its final CR (_receipt_event); no text follows from it.
+                old, new = (_receipt_lf(_literal_unclosed_tags(summary.removesuffix('\r'))).encode('utf-8')
+                            for summary in relinked[source.decode('ascii')])
+                written = written.replace(new, old)
+        if written != raw and _hash(written) == tracked:
+            db.execute(f'UPDATE {_receipt_view_table(relative)} SET hash=? WHERE path=?', (_hash(raw), relative))
+
+
 def project_receipts(engine, db, warnings=None, recover_views=False, recovered=None, desired=None,
                      allow_view_writes=True):
     _hash, atomic, _ = engine.projection_helpers()
@@ -2041,10 +2064,10 @@ NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
 def is_distillation_path_excluded(relative):
-    """Exclude receipt views and legacy index seeds from knowledge counts."""
+    """Exclude receipt views, legacy index seeds and `beyin.py moc` maps from knowledge counts."""
     folded = relative.casefold()
-    return any(folded.startswith(item) if item.endswith('/') else folded == item
-               for item in NOT_DISTILLATION)
+    return folded.endswith('/moc.md') or any(folded.startswith(item) if item.endswith('/') else folded == item
+                                             for item in NOT_DISTILLATION)
 
 
 def is_distilled_note(relative):
@@ -2083,6 +2106,7 @@ def knowledge_freshness(vault, db, now=None):
     """Diagnose knowledge distillation recency, with no receipts when no index exists."""
     if now is None:
         now = time.time()
+    from beyin_v3_hygiene import sensitive_source
     vault = Path(vault)
     latest_mtime = None
     latest_source = None
@@ -2141,7 +2165,8 @@ def knowledge_freshness(vault, db, now=None):
         'days_ago': days_ago,
         'receipts_since': receipts_since,
         'total_receipts': total_receipts,
-        'latest_source': latest_source,
+        # doctor says these folders are skipped, so it dates such a note without naming it.
+        'latest_source': None if sensitive_source(latest_source) else latest_source,
     }
 
 

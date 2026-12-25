@@ -413,7 +413,9 @@ görmek için bayraksız `project-scope list` kullan.
   sonuyla çözülür; kod blokları ve satır içi kod sayılmaz. Hassas, arşiv (`📦 900-Archive`,
   `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; hedef dosya
   diskte varsa böyle bir nota giden bağlantı `broken_links` yerine
-  `withheld_targets_count` içinde sayılır. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
+  `withheld_targets_count` içinde sayılır. Hassas veya arşiv klasöründeki ekler (PDF, resim gibi) ve
+  adı nedeniyle okunmayan `AGENTS.md`, `Codex.md`, `Setup.md` gibi dosyalar için de aynısı geçerlidir.
+  İstisna: kökteki `receipts/` klasörünün üst seviyesinde
   bulunan düz `.md` receipt dosyalarına tam vault yoluyla verilen bağlantı çözülür; receipt
   gövdesi okunmaz ve `#başlık` bölümü doğrulanmaz. Receipt dosyaları tarama/MOC listesine
   girmez; yalın ad veya olmayan receipt hâlâ kırık sayılır. Sayılar her zaman tam döner; listeler en fazla 100 kayıt
@@ -500,6 +502,13 @@ güncel biçimle değiştirilir. Saat dilimi, başka bir üretici biçimi veya e
 nedeniyle bu kanıt kurulamıyorsa görünüm korunur; aşağıdaki açık kurtarma komutunu
 kullanın. Aynı kontrol eski günlük düzenine ait takip edilen görünümün kaldırılmasında
 da geçerlidir.
+
+Bir not Obsidian'da yeniden adlandırılınca ya da taşınınca Obsidian, eski receipt'lerdeki
+ve görünümlerdeki `[[bağlantı]]` hedefini de günceller. Receipt kaynağında yalnız not
+bağlantısının hedefi değiştiyse bu bir çakışma sayılmaz: indeks kaynağı izler, bağlam ve
+geçmiş açık kalır. Görünümde de yalnız aynı bağlantılar değiştiyse görünüm yenilenmeye
+devam eder. Bağlantının görünen metni, web adresi veya özetin başka bir yeri değiştiyse
+çakışma eskisi gibi bildirilir.
 
 Takip edilen veya mevcut receipt'lerin üreteceği görünüm, başlığı silinse bile kaynak
 not olarak dizine eklenmez. Aynı dosyanın sabit bağlantıları da dışlanır. Önceden

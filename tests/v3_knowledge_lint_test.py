@@ -701,11 +701,34 @@ class KnowledgeLintTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'\x89PNG')
         result = linter.lint_vault(self.vault)
-        self.assertEqual(sorted(link['raw'] for link in result['broken_links']),
-                         ['![[yok.png]]', '[[diagram.png]]'])
+        # gizli/diagram.png exists in a folder lint does not list: withheld like a note there, not broken.
+        self.assertEqual([link['raw'] for link in result['broken_links']], ['![[yok.png]]'])
+        self.assertEqual(result['withheld_targets_count'], 1)
         self.assertNotIn('notlar/Sürüm v1.2.md', result['orphans'])
         self.assertIn('notlar/Sürüm v1.md', result['orphans'])
         self.assertIn('diagram.md', result['orphans'])
+
+    def test_links_to_existing_files_that_lint_skips_are_withheld_not_broken(self):
+        for relative in ('notlar/Codex.md', 'notlar/Setup.md', 'AGENTS.md', 'Arşiv/logo.png', 'Arşiv/Rapor v1.2.md',
+                         'Faturalar/2026-12 elektrik.pdf'):
+            path = self.vault / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('# Var\n', encoding='utf-8')
+        note = self.vault / 'notlar/araçlar.md'
+        existing = ('[[Codex]] [[notlar/Setup#Masa]] [[AGENTS]] [talimat](../AGENTS.md) ![[logo.png]] '
+                    '![logo](../Arşiv/logo.png) [[Faturalar/2026-12 elektrik.pdf]] [[Rapor v1.2]]')
+        note.write_text(existing, encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual((result['status'], result['broken_links'], result['withheld_targets_count']), ('ok', [], 8))
+        self.assertNotIn('elektrik', json.dumps(result, ensure_ascii=False))
+        missing = ('[[Kodex]]', '![[amblem.png]]', '![logo](logo.png)', '[[Arşiv/elektrik.pdf]]')
+        note.write_text(' '.join(missing), encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual(sorted(link['raw'] for link in result['broken_links']), sorted(missing))
+        self.assertEqual((result['broken_links_count'], result['withheld_targets_count']), (4, 0))
+        # A map of the folder keeps listing these notes.
+        linter.generate_moc(self.vault, 'notlar')
+        self.assertIn('[[notlar/Codex.md|Var]]', (self.vault / 'notlar/MOC.md').read_text(encoding='utf-8'))
 
     def test_lint_folder_must_exist_inside_the_vault(self):
         (self.vault / 'knowledge').mkdir()
