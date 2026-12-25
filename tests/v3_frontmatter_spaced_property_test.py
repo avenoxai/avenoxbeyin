@@ -101,6 +101,14 @@ class SpacedPropertyTest(unittest.TestCase):
                 self.assertNotEqual(parse(nfd(f'---\n{header}\n---\nGövde.\n'))[0].get('visibility'), 'private')
         self.assertEqual(parse(nfd('---\ngörev: x\ngizli: evet\n---\nGövde.\n'))[0]['visibility'], 'private')
 
+    def test_a_decomposed_name_about_privacy_keeps_the_note_out_whatever_its_value(self):
+        # 3.33.0 and 3.34.0 refused every decomposed name, so these notes were never in the context.
+        for row in ('özel: çok gizli', 'görünürlük: hidden', 'kişiye özel: high', 'erişim: engellendi', 'erişim izni:',
+                    'görünürlük:\n  - no', 'görev:\n  erişim: low'):
+            with self.subTest(row), self.assertRaises(ValueError):
+                parse(unicodedata.normalize('NFD', f'---\ntitle: Bir\n{row}\n---\n') + 'Gövde.\n')
+        self.assertEqual(len(parse(unicodedata.normalize('NFD', '---\ngörev: ev\nbaşlık: çok gizli\n---\n'))[0]), 2)
+
     def test_the_same_name_composed_and_decomposed_is_one_repeated_field(self):
         decomposed = unicodedata.normalize('NFD', 'görev: 2')
         for rows in (['görev: 1', 'a: b', decomposed], [decomposed, 'a: b', 'görev: 1']):

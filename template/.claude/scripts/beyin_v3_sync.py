@@ -336,26 +336,42 @@ _PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confide
 _OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
 # Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
 _ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
+_VISIBILITY_NAME = re.compile(r'\bgorunur')
 _NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
 _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
 _PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
 
 
+def _plain(text):
+    text = unicodedata.normalize('NFKC', str(text))
+    return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
+
+
+def _plain_name(name):
+    return re.sub(r'[ _-]+', ' ', _plain(name))
+
+
 def _says_private(name, value):
     """Whether a property, read whole, marks its note as private or untrusted without being a gate."""
-    def plain(text):
-        text = unicodedata.normalize('NFKC', str(text))
-        return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
-    name = re.sub(r'[ _-]+', ' ', plain(name))
+    name = _plain_name(name)
     if _PRIVATE_NAME.search(name):
         return True
     if isinstance(value, dict):
         return any(_says_private(key, item) for key, item in value.items())
     # Each part without the quotes, braces or # around it; one greedy step keeps a long value linear.
     words = [found[0] for item in (value if isinstance(value, list) else [value])
-             for part in re.split(r'[,;|]', plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
+             for part in re.split(r'[,;|]', _plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
     return any(_PRIVATE_VALUE.fullmatch(word) or _OPENNESS_NAME.search(name) and word in _YES_NO
                or _ACCESS_NAME.search(name) and word in _NO for word in words)
+
+
+def _may_say_private(name, value):
+    """The same beside a decomposed letter, which kept the whole note out until 3.34.0: a name that speaks
+    of privacy or access is enough, whatever its value (`özel: çok gizli`, `görünürlük: hidden`)."""
+    names = [_plain_name(key) for key in (name, *(value if isinstance(value, dict) else ()))]
+    return (any(pattern.search(key) for key in names
+                for pattern in (_PRIVATE_NAME, _OPENNESS_NAME, _ACCESS_NAME, _VISIBILITY_NAME)) or
+            _says_private(name, value))
 
 
 def _applied_gate(key):
@@ -520,7 +536,8 @@ def _parse_frontmatter(text):
         metadata[key] = parsed
     # A header with a decomposed letter in any name, nested ones included, was refused before it was read
     # at all, and so was a name with a space: what says "private" must not open now.
-    if any((' ' in key or decomposed and (isinstance(value, dict) or not _applied_gate(key))) and _says_private(key, value)
+    if any(' ' in key and _says_private(key, value) or
+           decomposed and (isinstance(value, dict) or not _applied_gate(key)) and _may_say_private(key, value)
            for key, value in metadata.items()):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     normalized, warnings, conflict = _normalized_privacy(metadata)
@@ -636,8 +653,8 @@ def _header_says_private(text):
                 parent = name
         else:
             continue
-        if ((' ' in name or ' ' in parent or decomposed and not _applied_gate(name)) and
-                _says_private(name, _uncommented(value))):
+        if ((' ' in name or ' ' in parent) and _says_private(name, _uncommented(value)) or
+                decomposed and not _applied_gate(name) and _may_say_private(name, _uncommented(value))):
             return True
     return False
 
