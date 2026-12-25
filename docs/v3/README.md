@@ -82,7 +82,7 @@ Gelen kutusunu, uzun süredir hareket görmeyen görevleri ve konuları (varsay�
 <a id="yeniden-bakılacak-notlar"></a>
 **Yeniden bakılacak notlar:** Frontmatter'ındaki `review_at` tarihi gelen notlar en eskisinden başlayarak gösterilir. `--human` ilk 5 notu, JSON çıktısı en çok 20 notu ve toplam sayıyı verir. Özel, emekli, reddedilmiş veya yerine yenisi geçmiş notlar sayılmaz. Triage indeksi kendisi tazelemez; notları yeni değiştirdiysen önce `sync` çalıştır.
 
-Okunamayan gelen kutusu, görev ve companion kaynakları çıktıda `Taranamadi` veya `eksik` diye belirtilir (JSON'da ilgili bölümün `status` alanı). Bilgi ve karar notları bölümü okuyamadığı dosyayı uyarısız atlar.
+Okunamayan gelen kutusu, görev ve companion kaynakları çıktıda `Taranamadi` veya `eksik` diye belirtilir (JSON'da ilgili bölümün `status` alanı). Bilgi ve karar notları bölümü de okuyamadığı dosya varsa sayının eksik olduğunu yazar.
 
 ## Kasanın verdiği cevabı sınama
 

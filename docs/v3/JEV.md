@@ -13,12 +13,12 @@ Komutları kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` y
 1. Anahtarı kendi kabuk ortamına koy. TypeSafe için değişken `TYPESAFE_API_KEY`; ötekiler [tabloda](#sağlayıcı-seçimi). Anahtarı sohbete, nota veya komuta yazma: `jev` komutu anahtar kabul etmez ve göstermez.
 2. Önce gölge modda dene, sonra aç:
 
-```sh
-python3 beyin.py jev shadow          # puanlar kaydedilir, sonuç değişmez
-python3 beyin.py jev status --human  # mod, anahtar var mı, son 24 saat
-python3 beyin.py jev on              # puanlar sonuca uygulanır
-python3 beyin.py jev off             # kapat
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py jev shadow` | Puanlar kaydedilir, sonuç değişmez |
+| `python3 beyin.py jev status --human` | Mod, anahtar var mı, son 24 saat |
+| `python3 beyin.py jev on` | Puanlar sonuca uygulanır |
+| `python3 beyin.py jev off` | Kapatır |
 
 | Mod | Ne olur |
 | --- | --- |
@@ -60,7 +60,7 @@ State klasörüne `jev.disabled` adlı boş bir dosya koymak bütün süreçlerd
 **Yukarıdaki kullanımların hiçbirinde gönderilmeyenler:**
 
 - `visibility: private` notlar
-- `remote_allowed: false` veya `sensitivity: sensitive` notlar (başlıkları da gitmez)
+- `remote_allowed: false` notlar ve `sensitivity` değeri `public`, `internal` ya da `normal` dışında olan notlar (başlıkları da gitmez)
 - `daily/` oturum notları
 - aşağıdaki [`.beyin-remote.json`](#klasörle-yerelde-tutma-isteğe-bağlı) listesindekiler
 - içinde sır örüntüsü (API anahtarı gibi) bulunan notlar. Sorguda örüntü varsa istek hiç gitmez. Bu tarama her hassas bilgiyi tanıyamaz.
@@ -106,11 +106,11 @@ Sağlayıcıyı yalnız `--provider` seçer ve seçim saklanır. Seçmezsen Type
 | `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` | `--base-url` ile verdiğin adres | hayır, gölge |
 | `laya` | gerekmez | [bu bilgisayardaki Laya](#yerel-laya-arka-ucu-isteğe-bağlı) | hayır, gölge |
 
-```sh
-python3 beyin.py jev shadow --provider google
-python3 beyin.py jev shadow --provider openai-compatible --base-url https://example.invalid/v1 --model org/model
-python3 beyin.py jev on --provider typesafe    # TypeSafe'e dön
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py jev shadow --provider google` | Google'ı ölçer, sonuç değişmez |
+| `python3 beyin.py jev shadow --provider openai-compatible --base-url https://example.invalid/v1 --model org/model` | Uyumlu başka bir sunucuyu ölçer |
+| `python3 beyin.py jev on --provider typesafe` | TypeSafe'e döner |
 
 `--model` TypeSafe ve Vercel dışındakilerde modeli seçer. `--base-url` yalnız `laya` ve `openai-compatible` içindir. Ücret her zaman anahtarın bağlı olduğu hesaba yazılır; harcama sınırını orada koy.
 
@@ -128,10 +128,10 @@ Anahtar ve adres birlikte gerekir; biri eksikse istek gitmez ve `jev status` eks
 
 TypeSafe hesabı olmayan ama OpenRouter hesabı olanlar içindir. Model yine TypeSafe'in Jev'idir; aynı metin önce OpenRouter'a, oradan TypeSafe'e gider ve iki şirketin politikası birlikte geçerlidir. AB içi yönlendirme yoktu (2026-12-02).
 
-```sh
-python3 beyin.py jev shadow --provider openrouter
-python3 beyin.py jev on --provider openrouter --model '~typesafe/jev-latest'    # isteğe bağlı: en yeni sürüm
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py jev shadow --provider openrouter` | Puanlar kaydedilir, sonuç değişmez |
+| `python3 beyin.py jev on --provider openrouter --model '~typesafe/jev-latest'` | İsteğe bağlı: en yeni sürüm |
 
 Varsayılan model, eşiklerin ölçüldüğü `typesafe/jev-1.14-20261014`'tür. Her cevapta modelin adına bakılır: cevap başka bir sürümden geldiyse `on` modunda bile yalnız kaydedilir (`calibration: "unverified_for_model"`). Takma ad yeni sürüme geçince Jev bu yüzden sonuçları değiştirmeyi bırakabilir.
 
@@ -165,10 +165,10 @@ Son iki satır yüzünden, OpenRouter bu desteği kaldırırsa sabitleme sessizc
 
 ### Google Gemini Decisions API (isteğe bağlı)
 
-```sh
-python3 beyin.py jev shadow --provider google
-python3 beyin.py jev on --provider google --model gemini-decision-1    # v1 istersen
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py jev shadow --provider google` | Puanlar kaydedilir, sonuç değişmez |
+| `python3 beyin.py jev on --provider google --model gemini-decision-1` | v1 modelini kullanır |
 
 Gemini cevabı hangi modelin cevapladığını söylemez; eşikleri ayardaki model adı belirler. Ölçülmemiş bir ad (`gemini-decision-3` gibi) gölge çalışır. Google aynı adın arkasındaki modeli değiştirirse bu anlaşılamaz, bu yüzden önce `shadow` ile bak. Cevapta ücret bilgisi yoktur; ölçümde istek ortalama 2.400 girdi token'ı tuttu. Ayrıntı: [karar notu](decisions/jev-google.md).
 
@@ -274,11 +274,11 @@ Notun kendi `project` alanı önce gelir; iç içe klasörlerde en uzun eşleşm
 
 Diğer özellikleri sen veya ajan çağırır; bu özellik **her mesajında** kendiliğinden çalışır. Bu yüzden ayrıca açılır:
 
-```sh
-python3 beyin.py jev shadow --enable auto_context    # önce ölç
-python3 beyin.py jev on --enable auto_context        # sonra uygula
-python3 beyin.py jev on --disable auto_context       # yalnız bunu kapat
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py jev shadow --enable auto_context` | Önce ölç |
+| `python3 beyin.py jev on --enable auto_context` | Sonra uygula |
+| `python3 beyin.py jev on --disable auto_context` | Yalnız bunu kapat |
 
 Yerel arama ortak sözcük arar; bu yüzden başka sözcüklerle sorulan soruyu kaçırabilir. `auto_context` güçlü eşleşmelerin yanına zayıf adaylar da ekleyip toplam en çok 8 notu tek istekte sorar. `on` modunda:
 
@@ -310,11 +310,11 @@ $env:LAYA_HOST = "127.0.0.1"; $env:LAYA_PORT = "8765"; $env:LAYA_MODELS = "multi
 
 `LAYA_HOST=127.0.0.1` şarttır, yoksa sunucu yerel ağa açılır. İlk çalıştırma yaklaşık 650 MB model indirir. Sunucu 4,5 ile 5,9 GB bellek tuttu. İndirmeden sonra `HF_HUB_OFFLINE=1` ile başlatırsan ağa çıkmaz.
 
-```sh
-python3 beyin.py jev shadow --provider laya
-python3 beyin.py jev status --check --human    # yalnız yerel sunucuyu yoklar
-python3 beyin.py jev on --provider typesafe    # Jev'e dön
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py jev shadow --provider laya` | Puanlar kaydedilir, sonuç değişmez |
+| `python3 beyin.py jev status --check --human` | Yalnız yerel sunucuyu yoklar |
+| `python3 beyin.py jev on --provider typesafe` | Jev'e döner |
 
 - `jev on --provider laya` reddedilir (`laya_shadow_only`). `jev.json` elle `on` yapılsa da gölge çalışır: `jev status` insan çıktısında `golge (yalniz)`, `doctor --human` çıktısında `gölge (yalnız)` görünür.
 - Adres yalnız `127.0.0.1` veya `[::1]` olabilir, `localhost` kabul edilmez. Başka port için `--base-url http://127.0.0.1:PORT`.

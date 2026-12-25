@@ -38,10 +38,10 @@ Proje klasöründe ajana **"hafızamı burada kullan"** de. Bir onay penceresi a
 
 Kendin de yapabilirsin:
 
-```sh
-python3 /tam/yol/Beynim/beyin.py bagla                        # bulunduğun klasör
-python3 /tam/yol/Beynim/beyin.py bagla "/kod/mağaza" --ad "Mağaza"
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 /tam/yol/Beynim/beyin.py bagla` | Bulunduğun klasörü bağlar |
+| `python3 /tam/yol/Beynim/beyin.py bagla "/kod/mağaza" --ad "Mağaza"` | Yolunu verdiğin klasörü bu adla bağlar |
 
 - Bir Git deposunun içindeysen deponun kökü bağlanır. Alt klasörleri de aynı projedir.
 - Proje adı klasör adıdır; aynı adlı ikinci klasör `ad 2` olur.

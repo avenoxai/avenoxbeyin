@@ -43,7 +43,7 @@ bir sürümden kaldıysa da çıkış yolu budur; diğer seçimler o dosyanın �
 
 - Bu kademede Beyin'i **tek bilgisayarda** çalıştır. İki bilgisayar aynı eşitlenen klasörden çalıştırırsa kurulum
   dosyaları birbirinin yollarını taşır ve kurulum `Reinstall conflict` ile durur.
-- Kasayı iCloud klasörüne taşıdıysan kurucuyu `--rebind-state` ile yeniden çalıştır
+- Kasayı iCloud klasörüne taşıdıysan yeni yerde `python3 beyin.py update --rebind-state` çalıştır
   ([kasayı taşımak](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak)). Telefonda Obsidian'da "Open folder as
   vault" ile iCloud Drive/Obsidian altındaki klasörü aç.
 - State klasörünü eşitlenen bir yere koyma; SQLite indeksi bozulabilir.
@@ -73,7 +73,7 @@ commit'lerini de gönderir. Commit atmaz; değişikliklerini önce sen commit et
 | --- | --- | --- |
 | `synced`, `up_to_date` | 0 | Tamam. `up_to_date` iken `ahead_after` 0'dan büyükse gönderilmemiş commit vardır. |
 | `dirty_worktree` | 2 | Commit edilmemiş değişiklik var. Commit et, yeniden çalıştır. |
-| `conflict` | 2 | `conflicts` içindeki dosyaları düzelt, `git add` ve `git rebase --continue` yap, yeniden çalıştır. Vazgeçmek için `git rebase --abort`. |
+| `conflict` | 2 | `conflicts` içindeki dosyaları düzelt, `recovery_steps` içinde yazan Git komutunu çalıştır, sonra komutu yinele. Vazgeçme komutu da oradadır; `git rebase --abort` durduktan sonra yazdıklarını da siler, önce `git status` listesindeki değişen dosyaları başka yere kopyala. |
 | `unsafe_incoming` | 2 | Uzak depodan beklenmeyen bir dosya geliyor. Hiçbir dosya değişmedi; aşağıya bak. |
 | `sync_degraded` | 2 | Git adımı bitti ama indeks uyarı verdi, gönderim yapılmadı. `python3 beyin.py sync` ile nedenini gör. |
 | `push_rejected` | 2 | Uzak depo gönderimi kabul etmedi, çoğunlukla yeni commit gelmiştir. Aynı komutu yeniden çalıştır. |

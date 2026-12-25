@@ -1,6 +1,6 @@
 # Karar notu: Gemini Decisions API, Jev için açık seçimli sağlayıcı
 
-Durum öneri. Kullanıcı belgesi: [JEV.md, Google bölümü](../JEV.md#google-gemini-decisions-api-isteğe-bağlı). Bu not yalnız Jev'in karar (yeniden sıralama ve susma) adımını kapsar. Embedding ile aday bulma ayrı bir konudur ve #1195 / #1177 çizgisinde ele alınır.
+Durum: uygulandı. Kullanıcı belgesi: [JEV.md, Google bölümü](../JEV.md#google-gemini-decisions-api-isteğe-bağlı). Bu not yalnız Jev'in karar (yeniden sıralama ve susma) adımını kapsar. Embedding ile aday bulma ayrı bir konudur ve #1195 / #1177 çizgisinde ele alınır.
 
 ## Sorun
 

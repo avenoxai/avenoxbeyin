@@ -3,10 +3,10 @@
 İndirdiğin bir skill klasörünü kasaya almadan önce incele, sonra içe aktar. Kasa klasöründe çalıştır (Windows'ta
 `python3` yerine `py -3`):
 
-```sh
-python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor" --plan   # yalnız inceler
-python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor"          # içe aktarır
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor" --plan` | Yalnız inceler |
+| `python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor"` | İçe aktarır |
 
 Klasörün kökünde `SKILL.md` olmalıdır. Klasör adı yerine başka ad vermek için `--name ad` ekle. Birden çok skill taşıyan
 pakette her skill klasörünü ayrı ver.
@@ -86,4 +86,4 @@ Bulgu kodları:
 
 `.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki klasörünü **birlikte** sil. Eşitleme onu geri getirmez,
 kendi kurduğu ve boşa düşen bağları da kaldırır.
-Yalnız birini silersen eşitleme o ad için çakışma bildirir; kalanları da sil.
+Yalnız birini silersen eşitleme çakışma bildirebilir ya da sildiğini geri koyabilir; kalanları da sil.

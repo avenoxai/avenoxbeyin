@@ -294,7 +294,7 @@ Otomatik bağlam (`UserPromptSubmit`) açık aramadan daha seçicidir: notun tam
 - **Codex.** IDE bağlamı açıkken eklenen etkin dosya, seçim ve sekmeler aranmaz, yalnız senin mesajın aranır. Yanıt açıklamalarında yalnız yorumların ve isteğin aranır; ikisi de yoksa seçilen metin.
 - **`unmatched_terms`** getirilen kayıtlarda geçmeyen en çok sekiz soru kelimesidir. Yer yoksa yazılmaz, kayıtlardan yer almaz. `BEYIN_V3_ABSTAIN_COVERAGE` ile zayıf eşleşmeyi tümüyle tutabilirsin: [eşik ve bedeli](PREFERENCES.md#eşleşmeyen-terimler-ve-isteğe-bağlı-çekimserlik-909).
 
-**Türkçe ekler.** Kelimeler aramadan önce sözlüksüz bir ek ayırıcıyla köke indirgenir: `farkı` `fark` notunu, `kitabı` `kitap` notunu, `kaydı` `kayıt` notunu bulur. Bilinen sınırlar: t/d ve nk/ng yumuşaması (`ümit`/`ümidi`, `renk`/`rengi`), ünsüz ikizleşmesi (`hak`/`hakkı`) ve kısa köklere gelen çoğu ek (`ev`/`evden`) buluşmaz. Fiil çekimlerinin yalnız bir bölümü buluşur (`kaydediyor`/`kaydetti` evet, `yazıyor`/`yazdım` hayır). Birkaç İngilizce kelime karışır (`quota`/`quote`). Kelime sayıları `token-counts.json` içinde önbelleklenir (en çok 64 MiB, silinebilir).
+**Türkçe ekler.** Kelimeler aramadan önce sözlüksüz bir ek ayırıcıyla köke indirgenir: `farkı` `fark` notunu, `kitabı` `kitap` notunu, `kaydı` `kayıt` notunu bulur. Bilinen sınırlar: t/d ve nk/ng yumuşaması (`ümit`/`ümidi`, `renk`/`rengi`), ünsüz ikizleşmesi (`hak`/`hakkı`; açık arama çoğunu bulur) ve kısa köklere gelen çoğu ek (`ev`/`evden`) buluşmaz. Fiil çekimlerinin yalnız bir bölümü buluşur (`kaydediyor`/`kaydetti` evet, `yazıyor`/`yazdım` hayır). Birkaç İngilizce kelime karışır (`quota`/`quote`). Kelime sayıları `token-counts.json` içinde önbelleklenir (en çok 64 MiB, silinebilir).
 
 ### Hatırlama sorusunda ilgili notlar
 
@@ -374,7 +374,7 @@ python3 beyin.py state-compact --dry-run
 python3 beyin.py state-compact
 ```
 
-`--dry-run` neyin gideceğini söyler. Komut vadesi gelenleri siler ve indeksi `VACUUM` eder; indeks meşgulse yaklaşık 10 saniye bekleyip `database is locked` hatasıyla çıkar (kilit işlem sırasında gelirse `status: busy`); sonra yeniden çalıştır. Doctor bunu, boş alan en az 64 MiB ve dosyanın dörtte biri olduğunda önerir (`state_storage`). Receipt'lere dokunmaz.
+`--dry-run` neyin gideceğini söyler. Komut vadesi gelenleri siler ve indeksi `VACUUM` eder; indeks meşgulse yaklaşık 10 saniye bekler, hiçbir şeyi değiştirmeden `status: busy` yazar; sonra yeniden çalıştır. Doctor bunu, boş alan en az 64 MiB ve dosyanın dörtte biri olduğunda önerir (`state_storage`). Receipt'lere dokunmaz.
 
 Kasada yalnız Beyin'in yarıda kesilmiş yazımlarından kalan geçici kopyaları siler: tam Beyin adını taşıyan, bu kullanıcıya ait, 15 dakikadan eski ve Beyin'in yazdığı klasörlerde duranları. Kasayı baştan sona taramaz, not silmez.
 
@@ -425,7 +425,7 @@ Kurulum ve güncelleme şu dosyaları yönetir:
 
 - Giriş ve üst veri: `beyin.py`, `.beyin-runtime.json`, `.beyin-version`
 - Motor: `.claude/scripts/beyin_v3*.py`
-- Hazır skill'ler: `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` altında `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`. Aynı adda kendi skill'in varsa olduğu gibi kalır.
+- Hazır skill'ler: `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` altında `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`. Aynı adda kendi `beyin-kontrol` ya da `veri-cek` skill'in varsa olduğu gibi kalır; öteki üç adda ilk kurulum [çakışma bildirip durur](PARTS.md#birlikte-yaşama-kuralları).
 - Güncelleme başlatıcısı (sisteme göre): `Beyni Guncelle.cmd`, `Beyni Güncelle.sh`, `Beyni Güncelle.command`, `Beyni Güncelle.desktop`
 - İstemci uyarlayıcıları: `.claude/hermes-plugin/`, `.claude/hermes-compat/`, `.opencode/plugins/beyin-v3.js`, `.omp/hooks/pre/beyin-v3.ts`, `.pi/extensions/beyin-v3.ts`
 - Kanca kayıtları: `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.agents/hooks.json`, `.kiro/hooks/beyin-v3.json`

@@ -21,10 +21,8 @@ python scripts/evaluate_v3.py
 | `windows.yml` | Windows ve Ubuntu, Python 3.13 | V2 motoru, PowerShell ön kontrolü, temiz kurulum, Antigravity adaptörü |
 | `launcher-windows.yml` | Windows, Python 3.13 | Kullanıcı başlatıcısının npm ile kurulan gerçek Codex ve Claude Code komutlarını bulması |
 | `jev-quality.yml` | Karar ölçümü Ubuntu; kurulum aynı altı ortam | İsteğe bağlı Jev'in kurulu pakette açılıp kapanması ve geri alınması |
-| `shell-regressions.yml` | Ubuntu, Python 3.11 | V2 kabuk hook'ları ve yükseltme işlemi |
 
-- `v3.yml` pull request'te macOS'u yalnız Python 3.13 ile çalıştırır (`maint/train-*` dalları hariç);
-  `main` iki sürümü de çalıştırır. Windows testleri ikiye bölünür.
+- `v3.yml` içinde Windows testleri ikiye bölünür.
 - `windows.yml` dışındaki işler yalnız ilgili dosyalar değişince başlar. Başlamayan iş, geçmiş test
   değildir.
 - Tam testler yayın için elle başlatılan `release.yml` koşusunda yeniden çalışır.

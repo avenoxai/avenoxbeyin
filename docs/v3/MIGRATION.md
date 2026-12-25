@@ -130,7 +130,8 @@ python3 beyin.py note-create --file not.json
 ```
 
 `note-create` yalnız yeni dosya açar; `notes/`, `knowledge/` ve var olan proje klasörünün altına
-(`🏰 300-Projects/<proje>/`, `🚀 Projeler/<proje>/` veya `projects/<proje>/` gibi) yazar. Proje klasörünün adını
+(`🏰 300-Projects/<proje>/`, `🚀 Projeler/<proje>/` veya `projects/<proje>/` gibi) ya da kayıtlı bir çalışma alanının
+klasörüne yazar. Proje klasörünün adını
 diskteki yazımıyla ver. Windows ve macOS'ta `notes/` ve `knowledge/` altında büyük küçük harfi farklı yazılan klasör
 var olan klasör sayılır; cevaptaki `source` gerçek yazımı gösterir. Komut, üretilen görünümleri ve başka sistemlere
 taşınamayan dosya adlarını reddeder. Böyle adlı eski notlar `note-read` ve `note-edit` ile açılmaya devam eder.

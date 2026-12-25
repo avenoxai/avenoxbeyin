@@ -8,10 +8,10 @@ Normal kurulum yalnız kasa içinde açılan oturumlarda çalışır. Köprü, s
 
 Komutları kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` yaz.
 
-```sh
-python3 beyin.py bridge --harness claude --project-root "/tam/yol/Projelerim" --print-config   # yalnız göster
-python3 beyin.py bridge --harness claude --project-root "/tam/yol/Projelerim" --install
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py bridge --harness claude --project-root "/tam/yol/Projelerim" --print-config` | Yalnız gösterir, yazmaz |
+| `python3 beyin.py bridge --harness claude --project-root "/tam/yol/Projelerim" --install` | Kurar |
 
 `--project-root` alt klasörleri de kapsar ve tekrarlanabilir. Sonra istemcide yeni bir oturum aç. Codex'te kanca özelliği açık olmalı ve yeni kancaları `/hooks` ile onaylamalısın.
 

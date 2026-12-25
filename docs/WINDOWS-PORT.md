@@ -22,7 +22,7 @@ Kurucu `template/` klasörünü kopyalar, sonra kurduğu kasada iki dosyayı Win
 `upgrade.sh` yalnız POSIX `.sh` kancalarını tanır. PowerShell kancalı bir kasada `.sh` kancalarını da
 ekler; her olay iki kez bağlanır ve kasa bu halde 2.3.0 damgası alabilir. Yerel
 Windows'ta V2 sürümleri arasında yükseltme yolu yoktur. Mevcut kasa doğrudan V3'e geçer:
-`py -3 scripts/install_v3.py --vault "KASA_YOLU"` ([SETUP-V3.md](../SETUP-V3.md)).
+`py -3 scripts/install_v3.py --vault "VAULT_YOLU"` ([SETUP-V3.md](../SETUP-V3.md)).
 
 ## Farklar
 

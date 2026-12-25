@@ -48,11 +48,11 @@ claude "Read SETUP.md and follow it exactly to set up my second brain from this 
 Yalnız macOS, Linux ve WSL'de. `SETUP.md` mevcut kasayı bulur ve işi `scripts/upgrade.sh` betiğine
 bırakır. V3 damgalı kasayı bu betik reddeder.
 
-```bash
-bash scripts/upgrade.sh --vault /tam/yol/kasa --stage check      # yalnız plan, hiçbir şey değişmez
-bash scripts/upgrade.sh --vault /tam/yol/kasa --stage apply      # check'in istediği onay bayraklarıyla
-bash scripts/upgrade.sh --vault /tam/yol/kasa --stage finalize   # denetler, commit atar, sürümü yazar
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `bash scripts/upgrade.sh --vault /tam/yol/kasa --stage check` | Yalnız plan, hiçbir şey değişmez |
+| `bash scripts/upgrade.sh --vault /tam/yol/kasa --stage apply` | `check` adımının istediği onay seçenekleriyle uygular |
+| `bash scripts/upgrade.sh --vault /tam/yol/kasa --stage finalize` | Denetler, commit atar, sürümü yazar |
 
 - **Korunanlar:** hafıza dosyaların, Dashboard, `CLAUDE.md` ve notların.
 - **Üzerine yazılanlar:** `.claude/hooks` altındaki beyin kancaları, `.claude/scripts` altındaki

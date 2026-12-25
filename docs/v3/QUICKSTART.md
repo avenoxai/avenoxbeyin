@@ -27,7 +27,7 @@ python3 beyin.py context --file sorgu.json
 ```
 
 - Aramadan önce yerel indeks tazelenir. `--no-sync` hiçbir şey yazmadan mevcut indeksi okur: yeni notları kaçırabilir, değişmiş veya silinmiş kaynağı yine göstermez. İndeks hiç oluşmadıysa hata verir ve `--jev` ile birlikte kullanılamaz.
-- `--limit` varsayılanı 5, `--budget-chars` varsayılanı 8000'dir. `--status` tekrarlanabilir. `--list` gövde yerine kısa aday listesi verir.
+- `--limit` varsayılanı 5 (`--list` ile 20), `--budget-chars` varsayılanı 8000'dir. `--status` tekrarlanabilir. `--list` gövde yerine kısa aday listesi verir.
 - `--audience internal` (varsayılan) `visibility: private` notları dışarıda bırakır; `public` yalnız herkese açık işaretlileri gösterir. İç notlar yine hassas olabilir.
 - `sorgu.json` alanları: `query`, `project`, `audience`, `statuses`, `limit`, `budget_chars`, `share`. JSON alanları komut satırından önce gelir; yalnız `--project` ve `--share` açıkça yazılırsa JSON'u geçer.
 
@@ -119,7 +119,7 @@ python3 beyin.py triage --stale-days 30
 Gelen kutusunu, açık görevleri, `Threads.md` konularını ve son bilgi notlarını raporlar. Hiçbir dosyayı değiştirmez. Varsayılan eşik 14 gündür. Haftalık özet ve `review_at` bölümleri: [README](README.md#yeniden-bakılacak-notlar).
 
 - **Konular:** aktif bölümlerdeki (Active, Open, Aktif, Açık; `## 🟢 Aktif Konular` da olur) veya sayfa başlığı altındaki `###` başlıkları sayılır. Hiç yoksa üst düzey liste maddeleri ve boş `[ ]` kutular konu sayılır; `[x]` ve iptal edilen `[-]` sayılmaz. Obsidian'da `%%` arasına yazılan yorum okunmaz. Tek bir biçim kullan.
-- **Tarih:** başlık ya da gövdedeki en yeni `YYYY-MM-DD` alınır. Bu yalnız tarih anmasıdır, **durumun doğrulandığını göstermez**. Tarih yoksa `last_date: null`; dosya tarihi kullanılmaz, yazıyla yazılmış tarih çıkarılmaz.
+- **Tarih:** başlık ya da gövdedeki en yeni tarih alınır: `2026-12-25`, `25.12.2026` ya da `25 Aralık 2026`. Bu yalnız tarih anmasıdır, **durumun doğrulandığını göstermez**. Tarih yoksa `last_date: null`; dosya tarihi kullanılmaz.
 - **Görevler:** kod örnekleri okunmaz; dört boşluk veya sekmeyle girintili satır da örnek sayılır. Bitmiş, iptal ve arşiv durumları açık sayılmaz.
 - **Eksik tarama:** bir bölümde `status: partial` veya `unavailable` varsa sayılar tam değildir. Komut yine 0 ile çıkar, önce duruma bak. `status: absent`, `Threads.md` olmadığını söyler. Gizli, güvenilmeyen ve hariç tutulan kaynaklar bilerek atlanır.
 
@@ -150,7 +150,7 @@ python3 beyin.py observation reject KIMLIK --reason "yanlış yorum"
 
 ### Oturum kontrol noktası
 
-`checkpoint` kartı, açık konunun sonraki adımını, öğrenileni ve receipt'i tek çağrıda yazar. Örneği `kontrol.json` olarak kaydet, kaynak yolunu var olan kendi notunla değiştir. Her alan isteğe bağlıdır, ama boş istek ya da tanınmayan bir alan adı (`body` yerine `text` gibi) hiçbir şey yazmadan hata verir.
+`checkpoint` kartı, açık konunun sonraki adımını, öğrenileni ve receipt'i tek çağrıda yazar. Örneği `kontrol.json` olarak kaydet, kaynak yolunu var olan kendi notunla değiştir. Her alan isteğe bağlıdır. Tanınmayan bir alan adı (`body` yerine `text` gibi) hiçbir şey yazmadan hata verir; boş istek de bir şey yazmaz, sonucu `failed` olur ama çıkış kodu 0 kalır.
 
 ```json
 {

@@ -29,8 +29,9 @@ python3 beyin.py ingest-server
 
 Varsayılan adres `127.0.0.1`, varsayılan port `8484`; portu `--port` değiştirir.
 
-Notlar `000-Inbox/` klasörüne gider. Kasanın en üstünde adı gelen kutusu olan tek bir klasör varsa (`📥 Gelen Kutusu`,
-`00_INBOX`) o kullanılır. Birden fazlaysa Beyin tahmin etmez, `000-Inbox/` açar.
+Notlar `000-Inbox/` klasörüne gider. Kasanın en üstünde `📥 000-Inbox`, `Inbox` veya `Gelen Kutusu`
+varsa o kullanılır. Yoksa adı gelen kutusu olan tek klasör (`📥 Gelen Kutusu`, `00_INBOX`) kullanılır. Böyle birden
+fazla klasör varsa Beyin tahmin etmez, `000-Inbox/` açar.
 
 ## iPhone ve iPad (Kestirmeler)
 
@@ -99,7 +100,7 @@ curl -sS http://127.0.0.1:8484/ingest -H "Content-Type: application/json" \
 ```
 
 ```json
-{"status": "accepted", "file": "📥 000-Inbox/20261225-005500-toplanti-notu.md", "bytes": 218, "message": "Kayit basariyla gelen kutusuna eklendi."}
+{"status": "accepted", "file": "000-Inbox/20261225-005500-toplanti-notu.md", "bytes": 218, "message": "Kayit basariyla gelen kutusuna eklendi."}
 ```
 
 Dosya adındaki tarih ve saat bu bilgisayarın yerel saatidir, `created_at` alanı UTC'dir. Var olan dosyanın üzerine
@@ -132,8 +133,8 @@ bir JSON nesnesiyse alanlarıyla işlenir.
 - Kendi dosyanı yazarsan tek satır olsun. macOS ve Linux'ta başkalarının okuyabildiği dosya reddedilir;
   `chmod 600 DOSYA` çalıştır.
 - Yalnız İngilizce harf, rakam ve işaret kullan, en az 24 karakter olsun. `ş`, `ğ`, `ı`, `İ` içeren token
-  reddedilir; `ü`, `ö`, `ç`, boşluk veya kısa token uyarı verir.
-- `127.0.0.1` dışında token zorunludur. Belgelerdeki örnek değerler (`token` gibi) reddedilir.
+  reddedilir; `ü`, `ö`, `ç` veya boşluk uyarı verir. Ağ adresinde kısa token da uyarı verir.
+- `127.0.0.1` dışında token zorunludur ve belgelerdeki örnek değerler (`token` gibi) reddedilir.
 - Bir adresten bir dakikada 5 yanlış deneme o adresi 5 dakika kilitler; doğru token da bekler.
 
 ## Sınırlar

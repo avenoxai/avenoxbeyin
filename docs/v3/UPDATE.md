@@ -1,6 +1,6 @@
 # Kurulum, güncelleme ve geri alma
 
-Komutları vault klasöründe çalıştır. Örneklerdeki `python3` yerine Windows'ta `py -3` yaz. Python 3.11+ gerekir.
+Komutları vault klasöründe çalıştır. Örneklerdeki `python3` yerine Windows'ta `py -3` yaz. `/tam/yol/Beynim` örnektir, yerine kendi klasörünün yolunu yaz. Python 3.11+ gerekir.
 
 | İstediğin | Komut |
 | --- | --- |
@@ -36,6 +36,8 @@ python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 ### Güncellemeden sonra
 
 - Sonuçta "Guncelleme sonrasi adimlar" varsa onları uygula.
+- 3.34.0 ya da daha eski bir sürümden geldiysen bir kez `python3 beyin.py sync --passages` çalıştır. Çalıştırmazsan büyük kasada ilk mesajlar notsuz kalabilir.
+- Kullandığın eklentileri (`extras`) depodan yeniden al, `update` onları yenilemez.
 - `trust_review_required: true` ise kanca tanımları değişmiştir. `trust_review_files` hangileri olduğunu söyler: `.codex/hooks.json` için Codex'te `/hooks`, `.kiro/hooks/beyin-v3.json` için Kiro Agent Hooks paneli veya CLI `/hooks`, `.agents/hooks.json` için Antigravity klasör güveni, `.claude/settings.local.json` için Claude Code'da yeni oturum. Beyin güven kaydını senin yerine yazmaz.
 - Hermes kullanıyorsan gateway'i veya Desktop arka ucunu yeniden başlat ([Hermes adımları](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar)).
 
@@ -55,7 +57,7 @@ Kurucu vault'a platformuna uygun başlatıcıyı koyar; hepsi `beyin.py update` 
 
 Güncelleme yalnız Beyin'in yönettiği dosyaları yazar: motor betikleri, `beyin.py`, başlatıcılar, beş resmi beceri (`beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`) ve istemci bağlantıları. Notların, companion dosyaların ve ilgisiz istemci ayarların değişmez.
 
-Değiştirdiğin yönetilen bir dosya ezilmez: güncelleme hiçbir şey yazmadan durur ve dosyaları sayar. `content differs` düzenlenmiş, `deleted` silinmiş demektir. Yalnız satır sonu (CRLF) farkı değişiklik sayılmaz. Sürdürmek için:
+Değiştirdiğin yönetilen bir dosya ezilmez: güncelleme hiçbir şey yazmadan durur ve dosyaları sayar. Terminalde yanlarında `değişmiş` ya da `silinmiş` yazar, JSON'da `content differs` ya da `deleted`. Yalnız satır sonu (CRLF) farkı değişiklik sayılmaz. Sürdürmek için:
 
 ```sh
 python3 beyin.py update --restore-changed
@@ -100,11 +102,11 @@ Başka bir güncelleyici ya da yazıcı çalışıyor. Komut güncelleme kilidin
 python3 beyin.py rollback
 ```
 
-Yalnız son sistem işlemini geri alır, bir adım geriye gider; ikinci kez çalıştırınca `no update backup available` der. Notların silinmez, vault geçmişi geri sarılmaz. Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır: Beyin'i kaldırır, Kapı'yı da istemcilerden siler ve `uninstalled` döner. Aynı sürümü kurucuyla yeniden kurmak yedeği korur; kurucunun `--plan` çıktısındaki `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
+Yalnız son sistem işlemini geri alır, bir adım geriye gider; ikinci kez çalıştırınca `no update backup available` der. Notların silinmez, vault geçmişi geri sarılmaz. Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır: Beyin'i kaldırır, Kapı'yı da istemcilerden siler ve `uninstalled` döner. Terminalde önce sorar. Yakala kuruluysa durur, önce `yakala kaldir` ister. Aynı sürümü kurucuyla yeniden kurmak yedeği korur; kurucunun `--plan` çıktısındaki `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
 
 Güncellemeden sonra değiştirdiğin yönetilen bir dosya varsa `rollback conflict` ile durur ve dosyanın adını verir. Sonradan eklediğin izinler, kancalar, `AGENTS.md` ve `CLAUDE.md` içinde Beyin bloğunun dışına yazdıkların ve `.codex/config.toml` ayarların kalır.
 
-Kasayı ya da state klasörünü son güncellemeden sonra taşıdıysan `rollback refused` der ve hiçbir şeyi değiştirmez; sonraki güncelleme yeni bir yedek oluşturur.
+Kasayı ya da state klasörünü son güncellemeden sonra taşıdıysan `rollback` durur ve hiçbir şeyi değiştirmez; sonraki güncelleme yeni bir yedek oluşturur.
 
 **Çok eski bir sürüme dönmeden önce:**
 
@@ -142,7 +144,7 @@ Bu yolu şu durumlarda kullan:
 
 4. Plan temizse aynı komutu `--plan` olmadan çalıştır, sonra vault'ta `python3 beyin.py doctor`.
 
-State'i kurulumda kendin seçtiysen `--state` zorunludur; vermezsen kurucu varsayılan yere bakar, kaydı bulamaz ve `Unmanaged file conflict` ile durur. Eski state'e ulaşamıyorsan: [Eski state'e artık ulaşılamıyorsa](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa).
+`.beyin-runtime.json` yoksa ve state varsayılan yerdeyse `--state` yazma. State'i kurulumda kendin seçtiysen o durumda yolunu vermelisin; vermezsen kurucu kaydı bulamaz ve `Unmanaged file conflict` ile durur. Eski state'e ulaşamıyorsan: [Eski state'e artık ulaşılamıyorsa](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa).
 
 Kurucu silinmiş dosyaları yeniden yazar ve `restored_deleted` altında listeler. Değiştirilmiş bir yönetilen dosya da varsa durur; komutu `--restore-changed` ekleyerek yinele, senin halinin kopyası state klasöründe kalır.
 
@@ -213,7 +215,7 @@ Adım adım anlatım: [ana sayfa](../../README.md#kurulum) ve [Windows'ta kurulu
 
 5. Vault'u istemcinde aç, istenirse [kanca güvenini](#güncellemeden-sonra) onayla ve yeni oturum başlat.
 
-State (yerel veritabanı) vault dışında, işletim sisteminin uygulama verisi alanında tutulur. Başka yer istersen `--state "/ayrı/yerel/dizin"` ver; yalnız Beyin'e ayrılmış bir klasör olsun. `beyin.py` ve başlatıcılar bu seçimi hatırlar, paketin kurucusu hatırlamaz.
+State (yerel veritabanı) vault dışında, işletim sisteminin uygulama verisi alanında tutulur. Başka yer istersen `--state "/ayrı/yerel/dizin"` ver; yalnız Beyin'e ayrılmış bir klasör olsun. Seçimin vault'taki `.beyin-runtime.json` dosyasında durur; `beyin.py`, başlatıcılar ve paketin kurucusu yolu oradan okur.
 
 Windows'ta normal bir terminal kullan. Yönetici penceresinde oluşturulan klasörlere istemciler erişemeyebilir (`WinError 5`); kurucu bu durumda durmaz, sonuca `elevated_shell_warning` ekler.
 

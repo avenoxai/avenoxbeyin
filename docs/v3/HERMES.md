@@ -17,8 +17,10 @@ VAULT="/tam/yol/Kasam"
 mkdir -p "$HERMES_HOME/plugins"
 ln -s "$VAULT/.claude/hermes-plugin" "$HERMES_HOME/plugins/beyin-v3"
 hermes plugins enable beyin-v3
-hermes plugins list        # beyin-v3 "enabled" görünmeli
+hermes plugins list
 ```
+
+Son komutun listesinde `beyin-v3` "enabled" görünmeli.
 
 ```powershell
 $hermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:LOCALAPPDATA 'hermes' }
@@ -94,11 +96,11 @@ Kanallar gözetimli (kişisel sohbet) veya gözetimsiz (bot, zamanlanmış iş) 
 
 Varsayılan gözetimsizler: `a2a`, `cron`, `telegram`, `discord`, `slack`, `whatsapp`, `signal`, `matrix`, `email`, `sms`, `webhook`.
 
-```sh
-python3 beyin.py preferences --hermes-attended-platform slack          # Slack kişisel asistanım
-python3 beyin.py preferences --hermes-unattended-platform api_server   # bot olarak bağlam alsın
-python3 beyin.py preferences --hermes-reset-platforms                  # varsayılana dön
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py preferences --hermes-attended-platform slack` | Slack kişisel asistanın sayılır |
+| `python3 beyin.py preferences --hermes-unattended-platform api_server` | Kanal bot olarak bağlam alır |
+| `python3 beyin.py preferences --hermes-reset-platforms` | Varsayılana döner |
 
 `api_server` kanalını herhangi bir yerel araç çağırabilir; yalnız kimin kullandığını biliyorsan aç. Ayar bu makinenin runtime klasöründe, `hermes-platforms.json` dosyasındadır. `cli`, `tui`, `desktop` gibi yerel adlar bu ayarla kanal yapılamaz.
 

@@ -87,10 +87,10 @@ python3 "KASA_YOLU/beyin.py" doctor --human --query "örnek soru"
 `Last-Session.md` 3.000, `Threads.md` 8.000 karakteri aşınca oturum başında `Memory hygiene:` uyarısı gelir. Kasada çalıştır
 (Windows'ta `python3` yerine `py -3`):
 
-```sh
-python3 beyin.py companion-compact --dry-run   # ne taşınacağını gösterir, yazmaz
-python3 beyin.py companion-compact             # eski kayıtları arşive taşır
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py companion-compact --dry-run` | Ne taşınacağını gösterir, yazmaz |
+| `python3 beyin.py companion-compact` | Eski kayıtları arşive taşır |
 
 Hiçbir metin silinmez ve model çağrılmaz. Arka planda kendiliğinden çalışmaz, ama uyarıyı gören ajan
 çalıştırabilir. Aynı kasada başka oturum sürüyorsa onlar
@@ -105,7 +105,7 @@ kayıtları silmeden ayrı bir arşiv notuna taşı.
   `## Önceki` ve `## Kapalı` gibi bölümler taşınır. Konunun içindeki ileri tarihli kayıt (son tarih, planlanan adım) kalır.
 - Arşiv `visibility: private` işaretlidir: aramaya girmez, gerekince dosyayı açarsın. Bu işareti kaldırırsan komut
   taşımayı durdurur (`needs_attention`).
-- `**Karar:**` satırları, altlarındaki maddelerle birlikte ayrıca `Kararlar.md` dosyasına yazılır ve aramada bulunur, ama
+- `**Karar:**` satırları (yanı boşsa altındaki maddeler) ayrıca `Kararlar.md` dosyasına yazılır ve aramada bulunur, ama
   uzak danışmana ([Jev](JEV.md)) gönderilmez.
 - Son 14 günün kartlarındaki `**Açık:**` satırları `Threads.md` içine `### Last-Session'dan taşınan açık işler` başlığıyla
   taşınır. `- [ ]` ile yazılan iş de taşınır, `- [x]` ile işaretlenen bitmiş sayılır. Gizli veya güvenilmeyen kaynaktan
@@ -115,7 +115,7 @@ Komutun sonucu:
 
 | `status` | Ne yapmalı |
 | --- | --- |
-| `within_limit`, `compacted` | Bir şey yapma |
+| `within_limit`, `compacted`, `off` (sınır kapalı) | Bir şey yapma |
 | `dry_run`, `planned` | Yalnız önizleme, hiçbir şey yazılmadı |
 | `needs_rewrite` | Taşınacak eski kayıt yok ya da yetmedi. Çıktıda `"backup": "written"` veya `"exists"` varsa tam metin arşivdedir, dosyayı sınır içinde yeniden yaz. `"planned"` ise yedek henüz yoktur; önce komutu `--dry-run` olmadan çalıştır |
 | `deferred_active_sessions` | Kartlar çalışan oturumlara ait, taşınmadı ve yedeklenmedi. Oturumlar kapanınca yeniden çalıştır |

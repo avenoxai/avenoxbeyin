@@ -3,12 +3,12 @@
 Vault'un görevlerini, son receipt'lerini, hafıza dosyalarını ve doktor özetini tarayıcıda gösterir.
 Vault klasöründe çalıştır:
 
-```sh
-python3 beyin.py web ac              # sunucuyu başlatır, tarayıcıyı açar
-python3 beyin.py web ac --read-only  # yalnız okuma: görev, eşitleme ve sıkıştırma kapalı
-python3 beyin.py web durum
-python3 beyin.py web durdur
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py web ac` | Sunucuyu başlatır, tarayıcıyı açar |
+| `python3 beyin.py web ac --read-only` | Yalnız okuma: görev, eşitleme ve sıkıştırma kapalı |
+| `python3 beyin.py web durum` | Açık mı, hangi adreste |
+| `python3 beyin.py web durdur` | Kapatır |
 
 Windows'ta `py -3 beyin.py web ac`. Kurulum, güncelleme ve hook'lar sunucuyu hiçbir zaman
 başlatmaz. Terminal açık kalır; `Ctrl+C`, `web durdur` ya da 30 dakika kullanılmaması kapatır. Beyin
@@ -41,8 +41,7 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden 
 - Her yazma, CLI komutunun kendisi çalıştırılarak yapılır; revizyon denetimi, kilitler ve sır süzgeci
   aynıdır.
 - Görev bu arada değiştiyse güncelleme `revision conflict` ile reddedilir: Eşitle, sayfayı yenile,
-  yeniden dene. Elle yazılmış bir görevde `id` ya da `revision` alanı yoksa durumu buradan değiştirilemez;
-  dosyadaki `status` satırını düzenleyip **Eşitle** düğmesine bas ([görevler](MARKDOWN.md#görevler)).
+  yeniden dene ([görevler](MARKDOWN.md#görevler)).
 - Standart sütunlara uymayan durumlar **Diğer** sütununda görünür. Kokpit sayıları 500 sınırından
   etkilenmez.
 - Tarihi olmayan görev ve konu bayat sayılmaz, **Tarihsiz** olarak ayrı gösterilir; ilk 20'si listelenir.
@@ -92,7 +91,7 @@ bulunması görevin etkin olduğunu kanıtlamaz.
 Ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez. Gizli işaretli, bağlantılı,
 okunamayan veya 64 KiB üzerindeki Markdown dosyaları listelenmez. Adında `fatura`, `şifre` veya `müşteri`
 gibi bir söz geçen klasörün içi de listelenmez; bu yüzden `fatura-takip` adlı bir skill kurulu olsa
-bile görünmez. Bağlantılar dışında kalanların sayısı en altta yazar. Metin önizlemesi öğeye tıklanınca
+bile görünmez. Dosyanın kendi adına bakılmaz: `.claude/agents/fatura-takip.md` listelenir. Bağlantılar dışında kalanların sayısı en altta yazar. Metin önizlemesi öğeye tıklanınca
 açılır, sır süzgecinden geçer ve ilk 2.000 karakteri gösterir; kesildiyse `[Kısaltıldı]` ile biter. Kırık bağlantı düğmesi `lint` taramasını
 çalıştırır.
 

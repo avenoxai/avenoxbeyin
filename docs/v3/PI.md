@@ -43,8 +43,8 @@ Geçersiz kök, sınır veya olay adı kapsamı genişletmez, köprüyü kapatı
 sembolik bağlantılar, vault'un alt klasörleri ve başka vault'lar reddedilir.
 
 Köprü yalnız kısa başlangıç talimatını (CLI yolu ve receipt oturumu) verir ve oturum olaylarını
-kaydeder. Her istemde arama yapmaz, companion dosyalarını taşımaz, dış projedeki düzenlemeleri izlemez
-ve receipt hatırlatmaz; ajan `context --project PROJE` ve `receipt` komutlarını kendisi çalıştırır.
+kaydeder. Her istemde arama yapmaz, companion dosyalarını taşımaz, dış projedeki düzenlemeleri izlemez;
+receipt'i yalnız ajan `beyin.py` ile not ya da görev yazdıysa bir kez hatırlatır. Ajan `context --project PROJE` ve `receipt` komutlarını kendisi çalıştırır.
 `preferences --project-context on` aynı projenin kısa bloğunu ekler. Ayrıntı:
 [genel köprü](GLOBAL-BRIDGE.md).
 
@@ -102,8 +102,8 @@ Extension'ı çalıştıran testler Bun ister, yoksa atlanır; CI Bun kurmaz. Bu
 gerçek yükleyicisi de model çağırmadan denenir (1.3.0 ve 1.11.0 ile geçti).
 
 Gerçek oturumlar Pi 1.3.0 ile denendi: Linux'ta gerçek modelle RPC
-([kayıt](evidence/pi-live-linux.json)), macOS'ta yerel test sunucusuyla TUI ve `-p`. Windows'ta hiç
-denenmedi; Linux'ta TUI denenmedi.
+([kayıt](evidence/pi-live-linux.json)), macOS'ta yerel test sunucusuyla TUI ve `-p`. Pi 1.11.0 Linux'ta sahte
+modelle denendi ([canlı denemeler](LIVE-CLIENTS.md)). Windows'ta hiç denenmedi; Linux'ta TUI denenmedi.
 
 Pi belgeleri: [extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md),
 [configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md),

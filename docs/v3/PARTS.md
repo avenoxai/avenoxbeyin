@@ -4,10 +4,10 @@ Beyin'in kasaya dokunan her işi, adı ve sınırı olan bir **parçadır**. Ken
 parçayı kapatabilir ya da işini kendi betiğinize devredebilirsiniz. Ayar yapmayan kullanıcı için
 bir şey değişmez: ayarsız kurulum tam kurulumdur.
 
-```sh
-python3 beyin.py parts --human   # her parça açık mı, hangi ayarla kapanır
-python3 beyin.py --json parts    # aynı liste, kasadaki yollarla
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py parts --human` | Her parça açık mı, hangi ayarla kapanır |
+| `python3 beyin.py --json parts` | Aynı liste, kasadaki yollarla |
 
 Kapatmanın iki yolu vardır:
 
@@ -327,7 +327,7 @@ Katkıcılar için. Kasaya yazan her değişiklik bu kurallara uyar. Numaraları
      yapmadan 0 ile çıkar. Codex komutu aynıdır, çünkü değişen komut yeniden `/hooks` onayı isterdi.
    - Kullanıcının taşıdığı Beyin kanca girdisi ve pozitif tam sayıya değiştirdiği zaman aşımı korunur.
    - `--plan` JSON çıktısına alan eklenir: her zaman `hook_ownership` ve `diger_hooklar`; duruma göre
-     `diger_hooklar_notu`, `preserved_rollback_version`, `rebind`, `restore_changed`, `restored_deleted` ve `index_scope`. Var olan
+     `diger_hooklar_notu`, `preserved_rollback_version`, `rebind`, `restore_changed`, `restored_deleted`, `settings_notice` ve `index_scope`. Var olan
      alanların değeri aynıdır. İnsan okunur güncelleme önizlemesi açık kanca kayıtları için satır eklemez.
 2. **Sahipsiz dosya yoktur.** Varsayılan düzende kurucunun ve bir tam kanca turunun kasaya yazdığı her
    dosya tam bir parçanın alanındadır (`tests/v3_parts_contract_test.py`). Yeni dosya yazan değişiklik onu

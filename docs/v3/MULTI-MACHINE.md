@@ -191,8 +191,8 @@ gönderdiyse burada `Reinstall conflict: managed file changed` ya da `runtime be
 yabancı dosyaları siler, kurucu bu makineninkileri yazar. State yolunu bilmiyorsan bu makinenin varsayılan yolu için
 kurucuyu `--state` vermeden çalıştır.
 
-Git kullanmıyorsan mesajdaki dosyaları kasanın dışına taşı ve aynı kurucu komutunu çalıştır; eksik dosyaları geri yazar.
-Kendi eklediğin satırları taşıdığın kopyadan al. `devices --sync-once` böyle dosyaları almadan durur ([DEVICES.md](DEVICES.md)).
+Git kullanmıyorsan aynı kurucu komutunu `--restore-changed` ekleyerek çalıştır; Beyin kendi dosyalarını geri yazar.
+Kendi eklediğin satırları state klasöründeki `changed-files/` kopyasından al. `devices --sync-once` böyle dosyaları almadan durur ([DEVICES.md](DEVICES.md)).
 
 ## Önerilen `.gitattributes`
 
@@ -254,7 +254,7 @@ işlerin özetleri bütün makinelerde gizlenebilir.
 
 | Belirti | Ne olur | Ne yapmalı |
 | --- | --- | --- |
-| `unresolved git conflict markers` | Dosya çözülene kadar bağlama girmez, `sync` `degraded` olur. Kod bloğunda alıntılanan üç işaret de sayılır. | Dosyayı düzelt, `git add`, `git rebase --continue`, sonra `sync`. Bitmeden yeni oturum açma. |
+| `unresolved git conflict markers` | Dosya çözülene kadar bağlama girmez, `sync` `degraded` olur. Kod bloğunda alıntılanan üç işaret de sayılır. | Dosyayı düzelt, `git add`, `git rebase --continue` (birleştirmede `git commit`), sonra `sync`. Bitmeden yeni oturum açma. |
 | `file sync conflict copy` (`… conflicted copy …`, `(Case Conflict)`, `.sync-conflict-…`) | Kopya indekslenmez, asıl not indekslenir, durum `degraded` olur. | İkisini karşılaştır, doğru metni asıl notta bırak, kopyayı sil. |
 | `possible file sync copy` (`Not 2.md`, `Not (1).md`, yanında `Not.md`) | İkisi de indekslenir, durum değişmez. `sync_copy_candidates` içeriklerin aynı olup olmadığını gösterir. | Kopyaysa sil. Gerçek bir notsa uyarının kalkması için adını değiştir. |
 | `duplicate source id` | Kopya notun `id` değerini de taşıyordur. İkisi de indeksten çıkar, kasanın geri kalanı çalışır, durum `degraded` olur. | Fazla kopyayı sil ya da ona kendi `id` değerini ver. |
@@ -338,7 +338,8 @@ yer kalacaksa yeni klasörde çalıştır:
 python3 beyin.py update --rebind-state
 ```
 
-Sonra yeni oturum aç. [Genel köprü](GLOBAL-BRIDGE.md#vaultun-yeri-değiştiğinde) ya da Kapı kurduysan onu da yenile.
+Komut sürüm paketini indirir, internet gerekir. Sonra yeni oturum aç. [Genel köprü](GLOBAL-BRIDGE.md#vaultun-yeri-değiştiğinde),
+Kapı (`kapi kur`) ya da Yakala (`yakala kur`) kurduysan onu da yenile.
 
 Kanca dosyaları ve indeks kasanın eski yolunu taşır, notların sağlamdır. Onarana kadar `beyin.py` komutları iki yolu yazıp
 durur; Claude Code ve Kiro hata göstermez ama hafıza da gelmez. Codex'te kancaları onarımdan **sonra** onayla: eski yolu
@@ -377,8 +378,8 @@ metni taşır, eşitleme.
 - **`is not an absolute path on this machine`:** state başka bir işletim sisteminden geldi, bağlanamaz.
   [Yeni kayıt oluştur](#eski-statee-artık-ulaşılamıyorsa).
 
-`beyin.py rollback` dosyaları geri alır, indeks bağını almaz. Ardından `hook_paths: stale` görürsen kurucuyu yeni yolda
-aynı `--state` ile bir kez daha çalıştır; bu kez `--rebind-state` gerekmez.
+`beyin.py rollback` taşımadan önceki yedeğe dönmez: bunu söyler ve hiçbir şeyi değiştirmeden durur. Sonraki güncelleme
+yeni bir yedek alır.
 
 ### Eski state'e artık ulaşılamıyorsa
 
@@ -467,6 +468,7 @@ python3 beyin.py mutation-queue
 | `task_update` | `id`, `expected_revision`, `changes` |
 | `receipt` | `event_id`, `summary`, `refs`, isteğe bağlı `harness`, `session`, `links` |
 
+- `source` her istekte bulunmalıdır, `task_update` ve `receipt` dahil.
 - `mutation_id` (8-64 İngilizce harf, rakam, `_`, `-`) verirsen aynı istek ikinci kez sıraya girmez. Aynı kimlik farklı
   istekle gelirse reddedilir.
 - Hedef not değiştiyse `--replay` ona dokunmaz, yanına `.sync-conflict-*.md` kopyası açar. Kopya notun gizlilik

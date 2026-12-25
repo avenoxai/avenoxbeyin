@@ -2,10 +2,10 @@
 
 Beyin'in ne sıklıkta kontrol yapacağını, ajana ne kadar not vereceğini ve hangi klasörleri arayacağını buradan ayarlarsın. Hiçbirini değiştirmek zorunda değilsin.
 
-```bash
-python3 beyin.py preferences --human   # ayarları oku, hiçbir şeyi değiştirme
-python3 beyin.py preferences --help    # bütün seçenekler
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py preferences --human` | Ayarları gösterir, hiçbir şeyi değiştirmez |
+| `python3 beyin.py preferences --help` | Bütün seçenekleri gösterir |
 
 Komutları kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` yaz. Ajandan da isteyebilirsin; aynı komutları `beyin` skill'i kullanır.
 
@@ -83,7 +83,7 @@ Varsayılan `Last-Session.md` için 3.000, `Threads.md` için 8.000 karakterdir.
 python3 beyin.py preferences --context-dedupe on
 ```
 
-Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez.
+Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.
@@ -94,11 +94,11 @@ Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son rec
 
 ## Aramada bütçe paylaşımı ve aday listesi
 
-```bash
-python3 beyin.py context "konu" --share balanced        # bir kez
-python3 beyin.py preferences --context-share balanced   # bu makinede varsayılan
-python3 beyin.py context "konu" --list --limit 30       # yalnız aday listesi
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py context "konu" --share balanced` | Yalnız bu aramada |
+| `python3 beyin.py preferences --context-share balanced` | Bu makinede varsayılan |
+| `python3 beyin.py context "konu" --list --limit 30` | Yalnız aday listesi |
 
 - `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az iki katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
 - Ayar yalnız `context` komutunu etkiler, kanca bağlamını değiştirmez. Komuttaki `--share` ayardan önce gelir; `--jev` ve `--list` ile birlikte verilemez.
@@ -176,10 +176,10 @@ Notlarının çoğu tek bir projedeyse `--project` vermeden yaptığın `context
 
 ### Ölçüm ve varsayılan `strict_floor`
 
-```bash
-python3 scripts/evaluate_v3_passages.py                               # sentetik
-python3 scripts/evaluate_v3_passages.py --vault DIR --questions FILE  # kendi kasan, salt okunur
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 scripts/evaluate_v3_passages.py` | Hazır örnekte ölçer |
+| `python3 scripts/evaluate_v3_passages.py --vault DIR --questions FILE` | Kendi kasanda ölçer, salt okunur |
 
 Betik depo klasöründedir. `answerable` yanıt cümlesinin bağlamda birebir geldiği soruların payı, `noise` karşılığı olmayan mesaja not eklenen payıdır. Sentetik korpusta (152 not, 42 soru, eşik 0,20) yanıt gelen soru sayısı:
 
@@ -218,7 +218,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 | `learn` adayı | Süzgeç kapalıyken de maskeler |
 | Yakala, `ingest-server`, `workspace provision`, `ingest` | **Süzmez** |
 
-**Süzgeç kapalıyken kasa dışından yazma.** Kasa klasörünün dışından çalışan not, görev, receipt, `homepage-create`, `checkpoint`, `chat-trace` (`write` ve özet veren `backfill`) ve `mutation-queue --enqueue` isteğinde sır varsa komut `OutsideSecretRefused` ile çıkış 1 verir. Hangi alanda olduğunu söyler, sırrı göstermez. Sırrı çıkarıp yeniden dene. Metin sır değilse tam değeri yazmadan anlat ya da komutu kasa içinden çalıştır; `chat-trace backfill` için ikincisi işe yaramaz. İstek kaydedilmeden önce denetlenir; ama çok adımlı bir komut (`checkpoint`), var olan notta sır bulursa önceki temiz adımları yazdıktan sonra durabilir. Web sayfası, Yakala, `ingest-server` ve `ingest` bu denetimin dışındadır. Kasaya giden symlink içeride, okunamayan çalışma klasörü dışarıda sayılır.
+**Süzgeç kapalıyken kasa dışından yazma.** Kasa klasörünün dışından çalışan not, görev, receipt, `observation`, `homepage-create`, `checkpoint`, `chat-trace` (`write` ve özet veren `backfill`) ve `mutation-queue --enqueue` isteğinde sır varsa komut `OutsideSecretRefused` ile çıkış 1 verir. Hangi alanda olduğunu söyler, sırrı göstermez. Sırrı çıkarıp yeniden dene. Metin sır değilse tam değeri yazmadan anlat ya da komutu kasa içinden çalıştır; `chat-trace backfill` için ikincisi işe yaramaz. İstek kaydedilmeden önce denetlenir; ama çok adımlı bir komut (`checkpoint`), var olan notta sır bulursa önceki temiz adımları yazdıktan sonra durabilir. Web sayfası, Yakala, `ingest-server` ve `ingest` bu denetimin dışındadır. Kasaya giden symlink içeride, okunamayan çalışma klasörü dışarıda sayılır.
 
 **Kendi sabit sırların.** Runtime klasörüne `secret-patterns.txt` koy, her satıra bir değer yaz (4-1000 karakter, en çok 100 değer; `#` yorumdur, regex çalışmaz). `doctor` yalnız toplam eşleşme sayısını gösterir.
 
@@ -256,11 +256,11 @@ Adında `Kasa`, `Şifre`, `Parola`, `Kimlik`, `Finans`, `Müşteri`, `Vergi`, `F
 
 Bir notu saklamanın üç yolu vardır:
 
-| Koruma | Otomatik bağlamda ve aramada | `note-read` | `note-edit` |
-|---|---|---|---|
-| Notun başında `visibility: private` | gizli | okur | yazar |
-| Klasör [`--index-exclude-dir`](#indeks-dışı-klasörler) listesinde | gizli | okur | yazar |
-| Klasörün adı yukarıdaki listede | gizli | reddeder | reddeder |
+| Koruma | Otomatik bağlamda gizli | Aramada gizli | `note-read` okur | `note-edit` yazar |
+|---|---|---|---|---|
+| Notun başında `visibility: private` | evet | evet | evet | evet |
+| Klasör [`--index-exclude-dir`](#indeks-dışı-klasörler) listesinde | evet | evet | evet | evet, `note-create` ve `task-create` hariç |
+| Klasörün adı yukarıdaki listede (`Özel` gibi) | evet | evet | hayır | hayır |
 
 - Dosya erişimi verdiğin ajan üç durumda da dosyayı kendi araçlarıyla açabilir. Dosyalar silinmez, taşınmaz ve şifrelenmez; işletim sistemi ve Git izinleri değişmez.
 - `doctor --human`, `Özel:` satırında özel not sayısını ve aranmayan klasörleri gösterir (üst klasörler adıyla, alt klasörler sayısıyla). Listedeki bir adı ayarla aramaya açamazsın; notu başka klasöre taşı ya da klasörün adını değiştir.
@@ -277,12 +277,12 @@ Ajan notu `note-edit` ile değiştirdiyse eski halleri kasadaki `.beyin-note-wri
 
 ## İndeks dışı klasörler
 
-```bash
-python3 beyin.py preferences --index-exclude-dir 3rdparty   # her derinlikte
-python3 beyin.py preferences --index-exclude-root-dir tmp   # yalnız kasa kökünde
-python3 beyin.py preferences --index-include-dir 3rdparty   # listeden çıkar (kök: --index-include-root-dir)
-python3 beyin.py sync                                       # uygula
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py preferences --index-exclude-dir 3rdparty` | Bu addaki klasörü her derinlikte dışlar |
+| `python3 beyin.py preferences --index-exclude-root-dir tmp` | Yalnız kasa kökündekini dışlar |
+| `python3 beyin.py preferences --index-include-dir 3rdparty` | Listeden çıkarır (kök için `--index-include-root-dir`) |
+| `python3 beyin.py sync` | Seçimi uygular |
 
 İlk taramadan önce dışlamak için aynı iki seçeneği kurucuya ver; `--plan` hiçbir şey yazmaz:
 
@@ -316,7 +316,7 @@ python3 beyin.py sync
 | `off` | Yok; `knowledge/v3/outcomes.md` de üretilmez |
 
 - Kendi yazdığın günlükler, `receipts/` ve `recap` hiçbir düzende değişmez. `flat` hedefinde kendi günlüğün varsa Beyin ona yazmaz; o günü `python3 beyin.py recap --since 2026-09-28 --until 2026-09-28 --limit 100` ile oku (`--limit` yazmazsan yalnız en yeni 20 kayıt gelir).
-- Üretilen sayfaya elle yazma. Yazdıysan korunur, `sync` ve `doctor` uyarır; `sync --recover-views` metnini `.archive/` içine alıp sayfayı yeniden üretir ([kurtarma](RUNTIME.md#receipt-görünümü-çakışması-ve-kurtarma)). `flat` düzende Obsidian günlük not eklentisi aynı dosyayı açabilir.
+- Üretilen sayfaya elle yazma. Yazdıysan korunur, `sync` ve `doctor` uyarır; `sync --recover-views` metnini yanındaki `.archive/` klasörüne alıp sayfayı yeniden üretir ([kurtarma](RUNTIME.md#receipt-görünümü-çakışması-ve-kurtarma)). `flat` düzende Obsidian günlük not eklentisi aynı dosyayı açabilir.
 - Düzen değişince eski sayfa yalnız değiştirilmemişse kaldırılır.
 - `outcomes.md` en yeni 50 receipt'i gösterir; tümü `receipts/` altında kalır.
 - Dosya adı makinenin yerel günü, kayıttaki saat receipt'in yazıldığı yerin saatidir.
@@ -334,11 +334,11 @@ Receipt dosyasının adı (`receipts/<hash>.md`) kimliğidir. Yeniden adlandırm
 
 ## Bileşen ve skill hariç tutma (susturma)
 
-```bash
-python3 beyin.py preferences --exclude-component skills/beyin-doktor
-python3 beyin.py preferences --include-component skills/beyin-doktor
-python3 beyin.py parts                                            # neler açık, salt okunur
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py preferences --exclude-component skills/beyin-doktor` | Bileşeni hariç tutar |
+| `python3 beyin.py preferences --include-component skills/beyin-doktor` | Geri alır |
+| `python3 beyin.py parts` | Neler açık, gösterir |
 
 Adlar: `agents_block`, `adapters`, `adapters/hermes`, `adapters/kiro`, `adapters/omp`, `adapters/opencode`, `harnesses/antigravity`, `launchers`, `skills`, `skills/beyin`, `skills/beyin-doktor`, `skills/beyin-guncelle`.
 
@@ -350,8 +350,10 @@ Adlar: `agents_block`, `adapters`, `adapters/hermes`, `adapters/kiro`, `adapters
 ## Kişi notu şablonu
 
 ```bash
-python3 beyin.py preferences --person-template off    # geri dönmek için: seed
+python3 beyin.py preferences --person-template off
 ```
+
+Geri dönmek için `off` yerine `seed` yaz.
 
 Kurulum ve güncelleme `📋 Templates/Kisi.md` dosyasını yeniden oluşturmaz; var olana dokunmaz. Şablon klasörünü yalnız başka ada taşıdıysan (`Templates/Kisi.md`, `05-Templates/Kisi.md`) gerek yoktur, tanınır. `.beyin-parts.json` içinde `seed/person-template` kapalıysa geri açmak için onu da aç.
 
@@ -420,8 +422,10 @@ Companion, hassas adlı, arşiv ve nokta klasörleri üçünden de muaftır. Kla
 ```bash
 python3 beyin.py preferences --inbox-report on --inbox-max-items 10 --inbox-max-days 7
 python3 beyin.py preferences --inbox-folder "Yakalama" --inbox-folder "📥 Notlar"
-python3 beyin.py preferences --inbox-folder=     # listeyi boşalt, ad tanımaya dön
+python3 beyin.py preferences --inbox-folder=
 ```
+
+Son komut listeyi boşaltır, klasör yine adından tanınır.
 
 Varsayılan kapalıdır. `doctor`, adında `inbox` ya da `gelen kutusu` geçen üst klasörlerdeki Markdown notlarını ve en eskisinin yaşını gösterir. `--inbox-folder` ad tanımanın yerine geçer (en çok 20 klasör). 10 not ya da 7 gün sınırına ulaşan klasör `attention` alır; `doctor` durumu değişmez, not taşınmaz.
 
@@ -429,10 +433,10 @@ Yaş notun `created` tarihinden, yoksa dosya zamanından alınır; klonlama ve e
 
 ## Zamanlanmış sağlık denetimi ve bildirim
 
-```bash
-python3 beyin.py scheduled-check            # sync, sonra doctor
-python3 beyin.py scheduled-check --notify   # sonuç değişince masaüstü bildirimi de göster
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py scheduled-check` | `sync`, sonra `doctor` çalıştırır |
+| `python3 beyin.py scheduled-check --notify` | Sonuç değişince masaüstü bildirimi de gösterir |
 
 Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz ve sorun onarmaz. `sync` olağan eşitlemesini yapar.
 
@@ -504,10 +508,10 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-```sh
-systemctl --user enable --now beyin-saglik.timer
-journalctl --user -u beyin-saglik    # çıktıyı oku
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `systemctl --user enable --now beyin-saglik.timer` | Zamanlayıcıyı açar |
+| `journalctl --user -u beyin-saglik` | Çıktıyı gösterir |
 
 `cron` ile de çalışır ama bildirim ekrana gelmez; çıktıyı bir dosyaya yönlendir (`>> ~/beyin-saglik.log 2>&1`). macOS'ta cron da Tam Disk Erişimi ister. Kaldırmak için zamanlayıcı görevini sil.
 
@@ -583,11 +587,11 @@ Son görünür receipt bir ders bildirip kavram notu göstermiyorsa yeni oturumd
 
 ### Hermes kanalları
 
-```bash
-python3 beyin.py preferences --hermes-attended-platform slack         # başında ben varım
-python3 beyin.py preferences --hermes-unattended-platform custom-bot  # bot kanalı
-python3 beyin.py preferences --hermes-reset-platforms                 # varsayılana dön
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py preferences --hermes-attended-platform slack` | Başında sen varsın |
+| `python3 beyin.py preferences --hermes-unattended-platform custom-bot` | Bot kanalı olarak ayarlar |
+| `python3 beyin.py preferences --hermes-reset-platforms` | Varsayılana döner |
 
 `a2a`, `cron`, `telegram`, `discord`, `slack`, `whatsapp`, `signal`, `matrix`, `email`, `sms` ve `webhook` varsayılan olarak gözetimsizdir: receipt hatırlatması ve oturum sonu kaydı üretmezler. Kişisel asistanın bunlardan birindeyse gözetimli yap ([ayrıntı](HERMES.md#kanal-ayarı)).
 

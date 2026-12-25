@@ -2,13 +2,13 @@
 
 `scripts/evaluate_v3_usage.py`, kancanın bağlama koyduğu notu ajanın sonradan açıp açmadığını Claude Code transkriptlerinden sayar. Depodaki bir geliştirici aracıdır: yayın paketine girmez, `beyin.py` komutu değildir.
 
-```sh
-python3 scripts/evaluate_v3_usage.py --vault /vault/yolu            # JSON, son 14 gün
-python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --human    # okunur tablo
-python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --days 0   # tüm geçmiş
-python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --names    # not yollarını da yazar
-python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --hermes-db ~/.hermes/state.db  # Hermes oturumlarını da sayar
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 scripts/evaluate_v3_usage.py --vault /vault/yolu` | JSON, son 14 gün |
+| `python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --human` | Okunur tablo |
+| `python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --days 0` | Tüm geçmiş |
+| `python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --names` | Not yollarını da yazar |
+| `python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --hermes-db ~/.hermes/state.db` | Hermes oturumlarını da sayar |
 
 Varsayılan çıktı yalnız sayaç ve orandır. `--names` çıktısını paylaşmadan önce kontrol et.
 

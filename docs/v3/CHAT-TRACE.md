@@ -50,13 +50,13 @@ de sayılır. Aramayı kapatmaz ve daha önce yazılmış bir kaydı silmez.
 Claude Code yerel oturum kayıtlarını varsayılan olarak 30 gün sonra siler (`cleanupPeriodDays`). Silinmeden önce onlardan
 iz çıkarabilirsin. Bu komut hiçbir zaman kendiliğinden çalışmaz ve yalnız Claude Code kayıtlarını okur.
 
-```sh
-python3 beyin.py chat-trace backfill                                  # bekleyen oturumları listeler, yazmaz
-python3 beyin.py chat-trace on
-python3 beyin.py chat-trace backfill --session OTURUM --show          # temizlenmiş dökümü gösterir
-python3 beyin.py chat-trace backfill --session OTURUM --file iz.txt   # yazdığın özeti kaydeder
-python3 beyin.py chat-trace backfill --session OTURUM --skip          # kaydedilecek bir şey yok
-```
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 beyin.py chat-trace backfill` | Bekleyen oturumları listeler, yazmaz |
+| `python3 beyin.py chat-trace on` | Sohbet izini açar |
+| `python3 beyin.py chat-trace backfill --session OTURUM --show` | Temizlenmiş dökümü gösterir |
+| `python3 beyin.py chat-trace backfill --session OTURUM --file iz.txt` | Yazdığın özeti kaydeder |
+| `python3 beyin.py chat-trace backfill --session OTURUM --skip` | Kaydedilecek bir şey yok |
 
 Liste dışındaki `backfill` komutları yalnız iz açıkken çalışır.
 

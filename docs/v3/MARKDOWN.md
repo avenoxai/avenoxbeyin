@@ -4,7 +4,8 @@ Kasandaki Markdown dosyaları asıl kaynaktır. Beyin bunlardan yerel bir indeks
 durur. Bu sayfa bir notun başına neler yazabileceğini, bunların ne yaptığını ve notları komutla nasıl güvenle
 değiştireceğini anlatır.
 
-Komutlar kasa klasöründe çalışır. Windows'ta `python3` yerine `py -3` yaz.
+Komutlar kasa klasöründe çalışır. Windows'ta `python3` yerine `py -3` yaz. `<<'JSON'` blokları Windows'ta
+çalışmaz; JSON'u bir dosyaya kaydedip `--file istek.json` ver.
 
 ## Örnek not
 
@@ -245,6 +246,7 @@ JSON
 
 - `id`, `status` ve `owner` zorunludur. `id` İngilizce harf veya rakamla başlar; yalnız İngilizce harf, rakam, `_` ve `-`
   içerir, en çok 100 karakterdir. Durumlar: `inbox`, `active`, `waiting`, `blocked`, `done`, `cancelled`.
+  Silinen görevin `id` değeri yeniden kullanılamaz.
 - `task-update` yalnız şu alanları değiştirir: `title`, `status`, `project`, `visibility`, `facts`, `next_action`, `owner`,
   `priority`, `due_at`, `updated_at`, `supersedes`, `completion_contract`, `completion_criterion`, `evidence_refs`. Görevin
   metnini düzenleyicide değiştir. `"next_action": null` ve `"due_at": null` alanı boşaltır.

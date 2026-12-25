@@ -533,7 +533,7 @@ Genel kabuk ve dosya aracı yoktur. Ajan yalnız şu sekiz aracı kullanır:
 | `complete` | Sonucu bildirir; kartı ve günlüğü Yakala günceller |
 
 - `visibility: private`, `remote_allowed: false` ya da reddedilmiş kaynaklı notlar, `sensitivity` değeri `public`,
-  `internal`, `normal` ya da `low` dışında olan notlar, hassas klasörler, receipt'ler ve başka kartların ekleri ajana açılmaz. Yalnız kendi kartını, ham metnini, eklerini ve
+  `internal`, `normal`, `ordinary`, `low`, `none`, `düşük` ya da `yok` dışında olan notlar, hassas klasörler, receipt'ler ve başka kartların ekleri ajana açılmaz. Yalnız kendi kartını, ham metnini, eklerini ve
   sonuç notlarını okur.
 - Okuduğu notlar seçtiğin CLI'nin model hizmetine gider. Ad ve etiket süzgeci sıradan bir nota yazılmış sırrı
   bulamaz.
