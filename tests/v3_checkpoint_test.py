@@ -254,6 +254,24 @@ class CheckpointTest(unittest.TestCase):
             self.assertIn("Elle yazılan fikir.", text)
         self.assertNotIn("Tur 18.", text)
 
+    def test_a_card_whose_closing_line_is_gone_stays_and_the_new_one_is_saved(self):
+        path = self.comp / "Last-Session.md"
+        path.write_text("# Last-Session\n", encoding="utf-8")
+
+        def checkpoint(body, now):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": "is-pc", "body": body}, "now": now}, session="is-pc")
+            self.assertEqual(result["steps"]["card"], "written")
+            return path.read_text(encoding="utf-8")
+
+        text = checkpoint("Eski metin.", "2026-12-25T12:00:00")
+        end = next(line for line in text.splitlines(True) if line.startswith("<!-- /beyin-checkpoint:"))
+        path.write_text(text.replace(end, ""), encoding="utf-8")
+        checkpoint("Tur 13.", "2026-12-25T13:00:00")
+        text = checkpoint("Tur 14.", "2026-12-25T14:00:00")
+        self.assertNotIn("Tur 13.", text)
+        self.assertLess(text.index("Tur 14."), text.index("Eski metin."))
+
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"
         original = path.read_bytes().replace(b"\r\n", b"\n")  # Windows writes the fixture with CRLF
