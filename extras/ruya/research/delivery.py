@@ -3,6 +3,27 @@
 _ENGINE = None
 
 
+def _stop_present(path):
+    """Fail-closed kill-switch check: dangling symlinks/reparse points still stop delivery."""
+    import os
+    try:
+        return bool(os.path.lexists(path))
+    except OSError:
+        return True
+
+
+def _plain_file(path):
+    """True only for a regular, non-symlink, non-reparse, single-link file at its canonical path."""
+    import stat
+    try:
+        info = path.lstat()
+        return (stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+                and not getattr(info, 'st_reparse_tag', 0) and info.st_nlink == 1
+                and path.resolve(strict=True) == path)
+    except OSError:
+        return False
+
+
 def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False):
     import sqlite3,time,json,re
     import ruya_settings as cfg
@@ -12,7 +33,7 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
     vault,state,home=[Path(x).resolve() for x in (vault,state,home)]
     db=home/'trial.db'
     if [cfg.path(k) for k in ('vault','state','trial')]!=[vault,state,home]:return ''
-    if (not db.is_file() or db.is_symlink() or (home/'DUR').exists()
+    if (not _plain_file(db) or _stop_present(home/'DUR')
             or client not in ('codex','antigravity','claude')):return ''
     try:
         with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True,timeout=.025)) as c,c:
@@ -151,9 +172,23 @@ def _ruya3_text(rel,raw):
 
 
 def _ruya3_policy(vault):
-    import hashlib
-    return [hashlib.sha256((vault/name).read_bytes()).hexdigest() if (vault/name).exists() else None
-            for name in ('.beyin-remote.json','.beyin-projects.json','.beyin-preferences.json')]
+    import hashlib, os, stat
+    folder = vault
+    for part in (*reversed(folder.parents), folder):
+        meta = part.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or stat.S_ISLNK(meta.st_mode)
+                or getattr(meta, 'st_reparse_tag', 0)):
+            raise ValueError('unsafe vault directory')
+    out = []
+    for name in ('.beyin-remote.json','.beyin-projects.json','.beyin-preferences.json'):
+        path = vault / name
+        if not os.path.lexists(path):
+            out.append(None)
+            continue
+        if not _plain_file(path):
+            raise ValueError('unsafe policy file')
+        out.append(hashlib.sha256(path.read_bytes()).hexdigest())
+    return out
 
 
 def _ruya3_survey(c,vault,state):
