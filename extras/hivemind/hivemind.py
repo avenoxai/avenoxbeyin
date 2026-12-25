@@ -1969,7 +1969,9 @@ def taslak_gonder(kovan, ben, kimlik, kaynak, kayit_yolu):
                 return gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, len(metin), supheli)
             if kayit and g.tip != kayit["ust"]:
                 # Dal ilerlemiş ve içinde bu commit yok. Uzak depo dalı yalnız beklediği eski uçtan
-                # ilerlettiği için eski deneme artık kabul edilemez; yeni commit güvenle kurulur.
+                # ilerlettiği için eski deneme artık kabul edilemez; kayıt silinir, yeni commit kurulur.
+                if not sil(kayit_yolu):
+                    raise Hata("gönderim kaydı silinemedi; biraz sonra yeniden dene")
                 kayit, supheli = None, False
             if kayit and kayit_anahtari(kayit) != (g.yazan()["kimlik"].hex() if g.yazan() else None):
                 # Deneme şifresiz ya da başka bir anahtarla kurulmuş, sonra anahtar değişmiş: eski commit yeniden gönderilmez.
@@ -1987,7 +1989,10 @@ def taslak_gonder(kovan, ben, kimlik, kaynak, kayit_yolu):
                 git(kovan, "update-ref", UZAK, kayit["commit"], izin=True, sure_dolunca_dur=False)  # yalnız yerel görünüm
                 return gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, len(metin), False)
             if sonuc == "red" and not supheli:
-                kayit = None  # bu commit'in tek push'u açıkça reddedildi: kovana girmedi, giremez
+                # Bu commit'in tek push'u açıkça reddedildi: kovana girmedi, giremez; kaydı da sil.
+                if not sil(kayit_yolu):
+                    raise Hata("gönderim kaydı silinemedi; biraz sonra yeniden dene")
+                kayit = None
             else:
                 supheli = True
             time.sleep(0.3)
