@@ -1,0 +1,119 @@
+Problem: ikinci bilgisayarın ilk kurulumu eşitlenen iş kayıtlarını V2 geçmişi sayıyor; daily/v3 onları göstermiyor, eşitlenen günlük sayfa "elle düzenlenmiş" sayılıp büyümüyor. CRLF ile gelen kasa dışı iş kaydının yanına .private işareti yazılıyor, özeti her bilgisayarda gizleniyor.
+Fix: historical_receipts() V3'ün kendi <hash>.md kayıtlarını saymaz; external_work_reason() CRLF'yi LF gibi okur. Testler: v3_receipt_second_machine_test (düzeltme olmadan ikisi de kalıyor), v3_receipt_projection_conflict_test.
+Untested: gerçek Windows checkout; daha önce bozulmuş ikinci bilgisayarda günlük sayfa sync ile değil, ancak recover-views ile düzeliyor; düzeltmeden önce oluşan .private dosyaları silinmiyor.
+
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 83d3e81e..86cd615d 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -573,7 +573,8 @@ def external_work_reason(event):
+     if (not isinstance(ident, str) or not isinstance(summary, str)
+             or event.get('refs') != ['receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md']):
+         return None
+-    first, separator, _ = summary.partition('\n\n')
++    # A CRLF checkout (core.autocrlf) of the receipt keeps its line endings in the summary.
++    first, separator, _ = summary.replace('\r\n', '\n').partition('\n\n')
+     if separator and first.startswith(EXTERNAL_REASON_PREFIX):
+         return first[len(EXTERNAL_REASON_PREFIX):].strip() or None
+     return None
+@@ -1638,6 +1639,8 @@ def historical_receipts(state):
+ 
+     The marker is written once and only this list is read again. A damaged one raises a
+     ValueError that names the file; sync checks it first and leaves the views as they are.
++    A receipt named <hash>.md is V3's own: another machine synced it here before this machine's
++    first install, which listed it all the same. It belongs in the views.
+     """
+     migration = Path(state) / 'v2-migration.json'
+     if not os.path.lexists(migration):
+@@ -1651,7 +1654,7 @@ def historical_receipts(state):
+         raise ValueError('damaged v2-migration.json in the runtime state (' + type(exc).__name__ + ': ' +
+                          str(exc)[:160] + '); receipt views left unchanged. Restore it from a backup of the '
+                          'state folder; beyin.py doctor names it.') from None
+-    return set(historical)
++    return {name for name in historical if not re.fullmatch(r'receipts/[0-9a-f]{64}\.md', name)}
+ 
+ 
+ def receipt_view_plan(engine, db, warnings):
+diff --git a/tests/v3_receipt_projection_conflict_test.py b/tests/v3_receipt_projection_conflict_test.py
+index 4262cbb9..4fa4eec6 100644
+--- a/tests/v3_receipt_projection_conflict_test.py
++++ b/tests/v3_receipt_projection_conflict_test.py
+@@ -478,9 +478,9 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
+         view = self.vault / 'knowledge/v3/outcomes.md'
+         view.write_bytes(view.read_bytes() + b'\nUser annotation')
+         raw = view.read_bytes()
+-        (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
+-            'receipts/' + hashlib.sha256(b'seed').hexdigest() + '.md'
+-        ]}), encoding='utf-8')
++        (self.vault / 'receipts' / (hashlib.sha256(b'seed').hexdigest() + '.md')).unlink()
++        with engine.store._connect() as db:
++            db.execute('DELETE FROM receipts')
+         unlink = os.unlink
+         def deny(path, *args, **kwargs):
+             if Path(path) == view:
+diff --git a/tests/v3_receipt_second_machine_test.py b/tests/v3_receipt_second_machine_test.py
+new file mode 100644
+index 00000000..5e58fe0e
+--- /dev/null
++++ b/tests/v3_receipt_second_machine_test.py
+@@ -0,0 +1,60 @@
++"""Receipts another machine wrote, read by a machine that starts with an empty state folder."""
++import hashlib
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
++import beyin_v3_migrate as migrate
++from beyin_v3_sync import SyncEngine
++
++
++class SecondMachineReceiptTest(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        self.root = Path(temp.name)
++        self.vault = self.root / 'vault'
++        (self.vault / 'notes').mkdir(parents=True)
++        (self.vault / 'notes/kirpi.md').write_text('# Kirpi\n', encoding='utf-8')
++        first = SyncEngine(self.vault, self.root / 'first')
++        first.sync()
++        first.receipt('is-1', 'Kirpi notu yazıldı', ['notes/kirpi.md'], 'codex')
++        first.receipt('is-2', 'Randevu alındı', [], 'codex', evidence='none', reason='Belediyede iş')
++        self.outside = self.vault / 'receipts' / (hashlib.sha256(b'is-2').hexdigest() + '.md')
++
++    def install(self):
++        """The cutover record every first install writes, with the receipts that are already there."""
++        state = self.root / 'second'
++        state.mkdir()
++        with migrate.migration_guard(self.vault, state) as plan:
++            migrate.finalize_migration(self.vault, state, plan)
++        return SyncEngine(self.vault, state)
++
++    def daily(self):
++        return ''.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily/v3').glob('*.md'))
++
++    def test_daily_page_keeps_growing_on_the_second_machine(self):
++        second = self.install()
++        result = second.sync()
++        self.assertEqual(result['status'], 'succeeded', result)
++        second.receipt('is-3', 'İkinci makinede çalışıldı', ['notes/kirpi.md'], 'codex')
++        self.assertEqual(second.sync()['status'], 'succeeded')
++        page = self.daily()
++        for text in ('Kirpi notu yazıldı', 'Randevu alındı', 'İkinci makinede çalışıldı'):
++            self.assertIn(text, page)
++
++    def test_crlf_checkout_keeps_work_outside_the_vault_visible(self):
++        for path in (self.vault / 'receipts').glob('*.md'):
++            path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
++        for path in (self.vault / 'daily/v3').glob('*.md'):
++            path.unlink()  # a repository that shares receipts/ only
++        self.install().sync()
++        self.assertEqual(sorted((self.vault / 'receipts').glob('*.private-*')), [])
++        self.assertIn('Randevu alındı', self.daily())
++
++
++if __name__ == '__main__':
++    unittest.main()
