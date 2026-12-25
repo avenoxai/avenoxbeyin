@@ -827,6 +827,16 @@ STRUCTURAL_FIELDS = frozenset((
     'created_at', 'updated_at', 'due_at', 'due', 'generated', 'event_id', 'session', 'harness'))
 
 
+def shown_fields(names, state):
+    """Field names that are safe to repeat. One that does not look like a field, or that the secret
+    filter matches, may be a value in the wrong place: only counted."""
+    shown = [name for name in sorted(map(str, names)) if re.fullmatch(r'[^\W\d][\w-]{0,39}', name)
+             and not redact_secrets(name, state)[1]][:10]
+    if len(names) > len(shown):
+        shown.append(f'{len(names) - len(shown)} more')
+    return shown
+
+
 class SyncEngine:
     # What the last scan skipped on the user's word; None while no index.json exists.
     index_exclusions = None
@@ -2235,12 +2245,8 @@ class SyncEngine:
         return entry
 
     def _unsupported_fields(self, message, names):
-        """The refusal with the field names, never a value (#1741). A name that does not look like a
-        field, or that the secret filter matches, may be a value in the wrong place: only counted."""
-        shown = [name for name in sorted(map(str, names)) if re.fullmatch(r'[^\W\d][\w-]{0,39}', name)
-                 and not redact_secrets(name, self.state)[1]][:10]
-        if len(names) > len(shown):
-            shown.append(f'{len(names) - len(shown)} more')
+        """The refusal with the field names, never a value (#1741)."""
+        shown = shown_fields(names, self.state)
         return ValueError(message + (': ' + ', '.join(shown) if shown else ''))
 
     def update_task(self, id, expected_revision, changes):

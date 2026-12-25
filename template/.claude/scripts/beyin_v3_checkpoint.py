@@ -551,6 +551,45 @@ def _learning_source(sync, source):
     return relative
 
 
+_STEP_FIELDS = {
+    "card": ("label", "title", "body", "include_goal"),
+    "threads": ("heading", "next_step", "old", "new"),
+    "learn": ("candidate", "source", "scope"),
+    "receipt": ("event_id", "summary", "refs", "links", "evidence", "reason"),
+}
+_STEP_NEEDS = {
+    "card": 'card needs "label" or "body"',
+    "threads": 'every threads item needs "heading" and "next_step", or "old" and "new"',
+    "learn": 'every learn item needs "candidate"',
+}
+
+
+def _empty_step(name, data):
+    """True when a step's data holds nothing its writer would save, as after a misspelled field:
+    an empty card would replace the session's own card, and empty items are skipped in silence.
+    Data of another type is left to the step, which reports it."""
+    if name == "card":
+        return isinstance(data, dict) and not any(data.get(field) for field in _STEP_FIELDS["card"])
+    if name not in _STEP_NEEDS or not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        return False
+    if name == "learn":
+        return not any(item.get("candidate") for item in data)
+    return not any((item.get("old") and item.get("new")) or (item.get("heading") and item.get("next_step"))
+                   for item in data)
+
+
+def _ignored_fields(request, state):
+    """Names in the request that no step reads. Reported only: the rest of the request is still saved."""
+    from beyin_v3_sync import shown_fields
+    ignored = shown_fields(set(request) - set(_STEP_FIELDS) - {"chat_trace", "now"}, state)
+    for name, known in _STEP_FIELDS.items():
+        data = request.get(name)
+        names = {field for item in (data if isinstance(data, list) else [data]) if isinstance(item, dict)
+                 for field in item} - set(known)
+        ignored += [name + "." + field for field in shown_fields(names, state)]
+    return ignored
+
+
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
     """Execute a unified session checkpoint handoff.
 
@@ -585,6 +624,12 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
     steps = {}
     evidence = None
+    ignored = _ignored_fields(request, state)
+    empty = [name for name in _STEP_NEEDS if request.get(name) and _empty_step(name, request[name])]
+    for name in empty:
+        steps[name] = {"status": "needs_attention", "message": _STEP_NEEDS[name] + "; nothing was written"}
+    request = {name: value for name, value in request.items() if name not in empty}
+    requested = any(request.get(name) for name in (*_STEP_FIELDS, "chat_trace"))
 
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
@@ -788,6 +833,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     statuses = [value["status"] if isinstance(value, dict) else value for value in steps.values()]
     has_error = any(status in failures for status in statuses)
     has_success = any(status not in failures and status != "skipped_within_limit" for status in statuses)
+    if not requested:  # compaction alone keeps nothing of this session
+        has_error, has_success = True, steps.get("compact") == "compacted"
     status = ("partial" if has_success else "failed") if has_error else "succeeded"
 
     response = {
@@ -795,6 +842,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         "steps": steps,
         "session": session or "cli"
     }
+    if not requested:
+        response["message"] = "Nothing of this session was saved: give a card, threads, learn, receipt or chat_trace."
+    if ignored:
+        response["ignored_fields"] = ignored
     if previous_card_archived:
         response["previous_card_archived"] = True
     if review is not None:

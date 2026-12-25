@@ -1646,6 +1646,10 @@ def human_result(result, command, installed_version=None):
         parts = [f"{k}={v.get('status') if isinstance(v, dict) else v}" for k, v in steps.items()]
         summary = ', '.join(parts) if parts else 'adim yok'
         lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
+        if result.get('message'):
+            lines.append('Bu oturumdan hiçbir şey kaydedilmedi: istekte card, threads, learn, receipt ya da chat_trace içeriği yok.')
+        if result.get('ignored_fields'):
+            lines.append('Tanınmayan ve kaydedilmeyen alanlar: ' + ', '.join(plain_text(name) for name in result['ignored_fields']))
         if result.get('previous_card_archived') is True:
             lines.append('Bu oturumun önceki devir kartı arşivde.')
         if isinstance(result.get('evidence'), dict):
