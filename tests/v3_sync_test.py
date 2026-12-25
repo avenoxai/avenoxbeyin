@@ -1023,7 +1023,7 @@ class SourceSyncTest(unittest.TestCase):
                 self.assertEqual(source.read_bytes().decode('utf-8'), (bom + expected + body).replace('\n', newline))
 
     def test_a_rewritten_header_never_reads_more_open(self):
-        for lines, changes in (('Visibility: private  # aile\ntitle: Kira', {'visibility': 'internal'}),
+        for lines, changes in (('Visibility: private\ntitle: Kira', {'visibility': 'internal'}),
                                ('gizli: evet\ntitle: Kira', {'title': 'Yeni'}),
                                ('visibility: Private\ntitle: Kira', {'visibility': 'private', 'title': 'Yeni'}),
                                ('trusted: hayır\ntitle: Kira', {'title': 'Yeni', 'facts': {'a': 1}})):
@@ -1033,6 +1033,18 @@ class SourceSyncTest(unittest.TestCase):
                 wanted = dict(metadata, **changes)
                 header = self.module.rewrite_header(text, body, wanted)
                 self.assertEqual(self.module.parse(header + body), self.module.parse(self.module.render(wanted, body)))
+
+    def test_comments_that_cannot_stay_refuse_the_change(self):
+        for lines, changes in (('Visibility: private  # aile\ntitle: Kira', {'visibility': 'internal'}),
+                               ('status: active # bekle\ntags: [a, b]', {'status': None})):
+            text = '---\n' + lines + '\n---\nmetin\n'
+            metadata, body = self.module.parse(text)
+            with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, '# comments'):
+                self.module.rewrite_header(text, body, dict(metadata, **changes))
+        text = '---\n# sözleşme 2027\ntags:\n- a\n- b\ntitle: Kira\n---\nmetin\n'  # a list without indentation
+        metadata, body = self.module.parse(text)
+        self.assertEqual(self.module.rewrite_header(text, body, dict(metadata, tags=['c'])),
+                         '---\n# sözleşme 2027\ntags: ["c"]\ntitle: Kira\n---\n')
 
     def test_receipt_has_immutable_iso_created_at(self):
         self.write()

@@ -842,12 +842,31 @@ def _with_value(line, value):
     return name + colon + ' ' + json.dumps(value, ensure_ascii=False) + kept + old[len(text):]
 
 
+def _header_comments(text):
+    """True when a note's YAML header holds a # comment, which render() cannot write back."""
+    lines = text.splitlines()
+    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), 0)
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---' or ''.join(lines[1:end]).lstrip().startswith('{'):
+        return False
+    for line in map(str.strip, lines[1:end]):
+        if line.startswith('#'):
+            return True
+        value = line.partition(':')[2].strip(' \t')  # as the reader does: a no-break space starts plain text
+        if line.startswith('- ') or value.startswith(('[', '{')):
+            continue  # a comment is refused there, so a # is text
+        quoted = re.match(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value)
+        if re.search(r'\s#', value[quoted.end():] if quoted else value):
+            return True
+    return False
+
+
 def rewrite_header(text, body, wanted):
     """The front matter of `text` holding the fields `wanted`; `body` is what parse() returned for it.
 
     In a YAML header only the lines of changed and new fields move, so the person's comments, quotes
     and order stay. It is used only if sync reads it exactly as the whole JSON header, with no warning
-    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written."""
+    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written. JSON holds
+    no comments: a header that has some is refused then."""
     lines = text[:len(text) - len(body)].splitlines(keepends=True)
     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
     newline = '\r\n' if '\r\n' in (lines[0] if end else text) else '\n'
@@ -863,7 +882,8 @@ def rewrite_header(text, body, wanted):
         if at is None:
             lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
             continue
-        stop = next(i for i in range(at + 1, end + 1) if not lines[i].startswith((' ', '\t')))
+        # A list may stand without indentation: `tags:`, then `- a`.
+        stop = next(i for i in range(at + 1, end + 1) if i == end or not re.match(r'[ \t]|-(?:\s|$)', lines[i]))
         old, block = current.get(key), lines[at + 1:stop]
         if value and isinstance(value, dict) and isinstance(old, dict) and block:
             names = [line.partition(':')[0].strip() for line in block]
@@ -884,6 +904,9 @@ def rewrite_header(text, body, wanted):
             return header
     except (ValueError, RecursionError):
         pass
+    if _header_comments(text):
+        raise ValueError('the header of this note has # comments and this change would delete them; '
+                         'move them into the text below the header, run sync and try again')
     return whole
 
 
