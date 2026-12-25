@@ -393,17 +393,25 @@ class PanelHandler(BaseHTTPRequestHandler):
                 and (self.headers.get('Sec-Fetch-Mode') or '').strip().lower() == 'navigate'
                 and (self.headers.get('Sec-Fetch-Dest') or '').strip().lower() == 'document')
 
+    def _single_header(self, name):
+        values = self.headers.get_all(name)
+        if not values:
+            return None, True
+        if len(values) != 1:
+            return None, False
+        return values[0], True
+
     def _cross_site(self):
-        site = self.headers.get('Sec-Fetch-Site')
-        return site is not None and site.strip().lower() not in ('same-origin', 'none')
+        site, ok = self._single_header('Sec-Fetch-Site')
+        return (not ok) or (site is not None and site.strip().lower() not in ('same-origin', 'none'))
 
     def _guard(self, launch=False):
         hosts = self.headers.get_all('Host') or []
         if len(hosts) != 1 or hosts[0].strip().lower() not in self._authorities():
             self._fail(403, 'Bu sunucu yalnız kendi yerel adresinden kullanılabilir')
             return False
-        origin = self.headers.get('Origin')
-        if origin is not None and origin.strip().lower() not in {'http://' + a for a in self._authorities()}:
+        origin, ok = self._single_header('Origin')
+        if not ok or (origin is not None and origin.strip().lower() not in {'http://' + a for a in self._authorities()}):
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
         if self._cross_site() and not launch:
@@ -426,21 +434,25 @@ class PanelHandler(BaseHTTPRequestHandler):
         return None
 
     def _bearer(self):
-        value = self.headers.get('Authorization', '')
-        return value.startswith('Bearer ') and hmac.compare_digest(value[7:].encode(), self.server.token.encode())
+        value, ok = self._single_header('Authorization')
+        return bool(ok and value and value.startswith('Bearer ')
+                    and hmac.compare_digest(value[7:].encode(), self.server.token.encode()))
 
     def _read_body(self):
-        length = self.headers.get('Content-Length')
-        if self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal():
+        lengths = self.headers.get_all('Content-Length') or []
+        length = lengths[0].strip() if len(lengths) == 1 else None
+        if (self.headers.get_all('Transfer-Encoding') or len(lengths) != 1
+                or not length or not length.isascii() or not length.isdigit()):
             self.close_connection = True
-            self._fail(411 if length is None else 400, 'Geçersiz istek gövdesi')
+            self._fail(411 if not lengths else 400, 'Geçersiz istek gövdesi')
             return None
-        if int(length) > MAX_BODY:
+        size = int(length)
+        if size > MAX_BODY:
             self.close_connection = True
             self._fail(413, 'İstek gövdesi çok büyük')
             return None
-        body = self.rfile.read(int(length)) if int(length) else b''
-        if len(body) != int(length):
+        body = self.rfile.read(size) if size else b''
+        if len(body) != size:
             self.close_connection = True
             self._fail(400, 'Eksik istek gövdesi')
             return None
@@ -533,11 +545,15 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._fail(500, (type(exc).__name__ + ': ' + str(exc))[:300])
 
     def do_POST(self):
+        if not self._guard():
+            self.close_connection = True
+            return
         body = self._read_body()
-        if body is None or not self._guard():
+        if body is None:
             return
         path = urllib.parse.urlsplit(self.path).path
-        if self._bearer() and self.headers.get('Origin') is None:
+        origin, origin_ok = self._single_header('Origin')
+        if self._bearer() and origin_ok and origin is None:
             if path == '/api/kapat':
                 self._json(200, {'durum': 'kapaniyor'})
                 self.server.stop_soon()
@@ -550,13 +566,14 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
             return
         path = '/' + path[len(self.server.app_path):]
-        if self.headers.get('Origin') is None:
+        if not origin_ok or origin is None:
             self._fail(403, 'İstek kaynak (Origin) başlığı taşımalı')
             return
         if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
             self._fail(415, 'İstek JSON olmalı')
             return
-        if not hmac.compare_digest(self.headers.get('X-Panel-CSRF', '').encode(), self.server.sessions[session].encode()):
+        csrf, csrf_ok = self._single_header('X-Panel-CSRF')
+        if not csrf_ok or not csrf or not hmac.compare_digest(csrf.encode(), self.server.sessions[session].encode()):
             self._fail(403, 'CSRF belirteci geçersiz; sayfayı yenile')
             return
         try:
