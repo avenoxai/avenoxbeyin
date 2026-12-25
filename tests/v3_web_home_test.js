@@ -42,21 +42,21 @@ const document = {
   addEventListener(name, handler) { this[name] = handler; },
 };
 const answers = {
-  '/api/durum': { kasa: 'sentetik' },
-  '/api/gorevler': {
+  './api/durum': { kasa: 'sentetik' },
+  './api/gorevler': {
     durumlar: ['active', 'done'], toplam: 8, eski: 0, kisaltildi: false, acik_sayilari: { toplam: 7, aktif: 7, engellenmis: 0 },
     gorevler: [task('tarihsiz', ''), task('yarin', day(1)), task('eski', day(-400)), task('bitmis', day(0), false),
       task('dun', day(-1) + 'T23:30:00Z'), task('bugun', day(0)), task('okunmaz', '03.04.2026'), task('olmayan', '2026-02-31')],
   },
-  '/api/makbuzlar': { gun: 14, toplam: 4, makbuzlar: ['bir', 'iki', 'üç', 'dört'].map(ozet => ({ ozet, zaman: '' })) },
-  '/api/kayit?id=olmayan': { baslik: 'olmayan', kaynak: 'tasks/olmayan.md', metin: 'Tam metin' },
+  './api/makbuzlar': { gun: 14, toplam: 4, makbuzlar: ['bir', 'iki', 'üç', 'dört'].map(ozet => ({ ozet, zaman: '' })) },
+  './api/kayit?id=olmayan': { baslik: 'olmayan', kaynak: 'tasks/olmayan.md', metin: 'Tam metin' },
 };
 const asked = [];
 const waiting = {};
 const fetch = url => {
   asked.push(url);
   const reply = json => ({ ok: true, status: 200, json: async () => json });
-  if (url.startsWith('/api/ara')) { return new Promise(resolve => { waiting[url] = json => resolve(reply(json)); }); }
+  if (url.startsWith('./api/ara')) { return new Promise(resolve => { waiting[url] = json => resolve(reply(json)); }); }
   return Promise.resolve(reply(answers[url]));
 };
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout, clearTimeout });
@@ -66,7 +66,7 @@ const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
   document.DOMContentLoaded();
   await settle();
   // The slow doctor check belongs to the cockpit; the home page does not wait for it.
-  assert.deepEqual(asked.sort(), ['/api/durum', '/api/gorevler', '/api/makbuzlar']);
+  assert.deepEqual(asked.sort(), ['./api/durum', './api/gorevler', './api/makbuzlar']);
   const rows = get('bugun-gorevler').children;
   assert.deepEqual(rows.map(row => row.children[0].children[0].textContent), ['bugun', 'dun', 'eski', 'yarin', 'tarihsiz']);
   assert.match(rows[0].text(), /Bugün/);
@@ -76,7 +76,7 @@ const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(get('bugun-makbuzlar').children.length, 3);
 
   // A date the page cannot read is shown as written: 03.04 is not guessed to be the 4th of March.
-  answers['/api/gorevler'].gorevler = [task('okunmaz', '03.04.2026'), task('olmayan', '2026-02-31')];
+  answers['./api/gorevler'].gorevler = [task('okunmaz', '03.04.2026'), task('olmayan', '2026-02-31')];
   window.hashchange();
   await settle();
   assert.match(get('bugun-gorevler').text(), /okunmaz \| bitiş 03\.04\.2026.*olmayan \| bitiş 2026-02-31/);
@@ -89,7 +89,7 @@ const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
   document.visibilitychange();
   assert.notEqual(get('bugun-tarih').textContent, 'dün');
   await settle();
-  assert.deepEqual(asked, ['/api/gorevler', '/api/makbuzlar']);
+  assert.deepEqual(asked, ['./api/gorevler', './api/makbuzlar']);
 
   rows[1].children[0].handlers.click();
   await settle();
@@ -104,14 +104,14 @@ const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
   await type('ka');
   await type('kapak');
   assert.equal(get('bugun-isler').hidden, true);
-  waiting['/api/ara?q=kapak'](found('yeni'));
+  waiting['./api/ara?q=kapak'](found('yeni'));
   await settle();
   get('bugun-sonuclar').children[0].children[0].focus();
   await type('kapakl');
-  waiting['/api/ara?q=kapakl'](found('yeni'));
+  waiting['./api/ara?q=kapakl'](found('yeni'));
   await settle();
   assert.equal(document.activeElement, get('bugun-sorgu'));  // the focused row was replaced
-  waiting['/api/ara?q=ka'](found('eski'));
+  waiting['./api/ara?q=ka'](found('eski'));
   await settle();
   assert.match(get('bugun-sonuclar').text(), /^yeni \|.*<b>$/);
   await type('');
