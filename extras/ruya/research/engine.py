@@ -228,6 +228,9 @@ def cycle():
         save(folder/'summary.json',summary)
         return summary
 if __name__=='__main__':
+    for _stream in (sys.stdout, sys.stderr):
+        if _stream is not None and hasattr(_stream, 'reconfigure'):
+            _stream.reconfigure(encoding='utf-8', errors='replace')
     if sys.argv[1:]!=['cycle']:raise SystemExit(2)
     if not settings.allowed("research") or not settings.allowed("astra"): raise SystemExit(2)
     out=cycle()
