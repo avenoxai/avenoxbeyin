@@ -1,0 +1,103 @@
+Problem: with #2145 a page whose header charset is unknown ignores its own <meta> (windows-1254 letters are lost without a word). With #2147 an ASP.NET login page is saved as an article, menus enter the text, and the search is quadratic.
+Fix: an unknown name counts as a missing one (page fetch and agent bridge); a page with a password field stays out as before; select, textarea and button are skipped; [^<>]*. Covers #2145 and #2147.
+Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), a real site.
+
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+index 1e9d64f..6f4e5b3 100644
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -2406,8 +2406,7 @@ def _fetch_html(url, complete=False, budget=None):
+                     return None  # never compare headings from a truncated response
+                 raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
+             named = response.headers.get_content_charset()
+-            # The server names it: `utf8mb4` is no codec and would lose the whole page.
+-            return raw.decode(_web_charset(named) if named else _meta_charset(raw), 'replace')
++            return raw.decode(_page_charset(named, raw), 'replace')
+ 
+     def run():
+         try:
+@@ -2644,8 +2643,11 @@ def via_stdlib(url):
+     if html is None:
+         return None
+     parser = Text()
+-    if re.search(r'<input\b[^>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I):
+-        parser.skip = Text.skip - {'form'}  # ASP.NET Web Forms wraps the whole page in one <form>
++    if (re.search(r'<input\b[^<>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I)
++            and not re.search(r'<input\b[^<>]*\btype=["\']?password\b', html, re.I)):
++        # ASP.NET Web Forms wraps the whole page in one <form>. A page that asks for a password stays
++        # out: its menu and labels are no article, and the user is told to open it in the browser.
++        parser.skip = (Text.skip - {'form'}) | {'select', 'textarea', 'button'}
+     parser.feed(html)
+     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
+     title = ' '.join(parser.title.split())  # a heading is one line
+@@ -13614,6 +13616,17 @@ def _web_charset(name):
+     return 'utf-8'
+ 
+ 
++def _page_charset(named, raw):
++    """The codec of an HTML body. A header name that is no codec at all (`utf8mb4`, `none`) says as
++    little as a missing one, so the page itself is asked."""
++    import codecs
++    try:
++        codecs.lookup(named or '')
++    except (LookupError, ValueError):
++        return _meta_charset(raw)
++    return _web_charset(named)
++
++
+ def _meta_charset(raw):
+     """The codec of an HTML body whose response header names none: utf-8 when the bytes are valid
+     utf-8, else the one its <meta> declares near the top, as older Turkish sites do (windows-1254).
+@@ -13641,10 +13654,11 @@ def _agent_fetch_source(url):
+     if mime and not (mime.startswith('text/') or mime in ('application/xhtml+xml', 'application/json', 'application/xml')):
+         raise ValueError('This source is not text; use download for a media file.')
+     charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
+-    if charset:
+-        codec = _web_charset(charset.group(1))
++    named = charset.group(1) if charset else None
++    if mime in ('', 'text/html', 'application/xhtml+xml'):
++        codec = _page_charset(named, fetched['body'])
+     else:
+-        codec = _meta_charset(fetched['body']) if mime in ('', 'text/html', 'application/xhtml+xml') else 'utf-8'
++        codec = _web_charset(named)
+     text = fetched['body'].decode(codec, 'replace')
+     if '\0' in text:
+         raise ValueError('The source body is not plain text.')
+diff --git a/tests/v3_yakala_agent_fetch_test.py b/tests/v3_yakala_agent_fetch_test.py
+index c490ba8..e9776fe 100644
+--- a/tests/v3_yakala_agent_fetch_test.py
++++ b/tests/v3_yakala_agent_fetch_test.py
+@@ -356,6 +356,15 @@ class TableTextTest(unittest.TestCase):
+         self.assertNotIn('gizli', text)
+         with patch.object(yakala, '_fetch_html', return_value=page % ('', body)):
+             self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # another form stays out
++        extra = '<select><option>Adana</option></select><textarea>yaz</textarea><button>Yolla</button>'
++        with patch.object(yakala, '_fetch_html', return_value=page % (state, body + extra)):
++            text = yakala.via_stdlib('https://kaynak.example/sayfa')
++        self.assertIn('Duyuru metni.', text)
++        for word in ('Adana', 'yaz', 'Yolla'):
++            self.assertNotIn(word, text)
++        login = '<label>Parola</label><input id="p" type="password" />'
++        with patch.object(yakala, '_fetch_html', return_value=page % (state, login + body)):
++            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # a login page is no article
+ 
+     def test_cells_and_rows_stay_apart_for_the_agent_bridge(self):
+         fetched = {'url': 'https://kaynak.example/sayfa', 'body': self.PAGE.encode('utf-8'), 'bytes': len(self.PAGE),
+@@ -415,6 +424,17 @@ class SourceCharsetTest(unittest.TestCase):
+                 opener.return_value.open.return_value = response
+                 self.assertIn(line.strip(), yakala.via_stdlib('https://kaynak.example/sayfa') or '')
+ 
++    def test_an_unknown_header_charset_still_leaves_the_page_its_own_meta(self):
++        page = '<meta charset="windows-1254"><p>çay, ışık</p>'.encode('cp1254')
++        for named in (None, '', 'none', 'utf8mb4', 'turkish'):
++            with self.subTest(named=named):
++                self.assertEqual(yakala._page_charset(named, page), 'cp1254')
++        self.assertEqual(yakala._page_charset('utf-8', page), 'utf-8')  # a real name still wins
++        fetched = {'url': 'https://kaynak.example/', 'body': page, 'bytes': len(page), 'sha256': '0' * 64,
++                   'content_type': 'text/html; charset=none'}
++        with patch.object(yakala, '_agent_public_get', return_value=fetched):  # the agent bridge reads the same page
++            self.assertIn('çay, ışık', yakala._agent_fetch_source(fetched['url'])['text'])
++
+     def test_a_codec_that_is_not_a_web_text_encoding_falls_back_to_utf8(self):
+         for charset, body in (('punycode', b'abc-def'), ('utf-7', b'+AGEAYgBj-'), ('unicode_escape', b'\\u0041'),
+                               ('raw_unicode_escape', b'\\u0041'), ('idna', b'xn--abc'), ('rot13', b'nop'),

@@ -1,0 +1,71 @@
+Problem: with #2139 a rebase that git abandons halfway (a file in use) says "did not start"; whoever then commits deletes notes on every device. The stash step of #2141 opens an editor.
+Fix: name the half changed state, say not to commit and give "git reset --hard" (the tree was clean just before); a next step for index.lock; doctor records rebase_failed; commit -m. Covers #2139 and #2141.
+Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), a file held open on Windows (tried with a read-only folder on Linux).
+
+diff --git a/template/.claude/scripts/beyin_v3_devices.py b/template/.claude/scripts/beyin_v3_devices.py
+index f1a16ea..468cbf0 100644
+--- a/template/.claude/scripts/beyin_v3_devices.py
++++ b/template/.claude/scripts/beyin_v3_devices.py
+@@ -428,7 +428,7 @@ def _conflict_steps(vault):
+         return ['Run: git add <resolved-files> && git commit --no-edit',
+                 'Or run git merge --abort to cancel the interrupted merge.']
+     # Unmerged paths without either, for example after `git stash pop`.
+-    return ['Run: git add <resolved-files> && git commit (there is no rebase or merge to continue).']
++    return ['Run: git add <resolved-files> && git commit -m "Resolve conflict" (there is no rebase or merge to continue).']
+ 
+ 
+ def _stash_warning(count):
+@@ -920,6 +920,15 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+                 lines = [line.strip() for line in rebased_proc.stderr.splitlines()]
+                 reason = next((line[:400] for line in lines if line.startswith(('error:', 'fatal:'))),
+                               _short_err(rebased_proc))
++                _write_last_sync(state, {'status': 'rebase_failed'})
++                if _git(vault, 'status', '--porcelain', local_only=True).stdout.strip():
++                    # The tree was clean a moment ago: git replaced some files and could not replace one
++                    # that is in use. A commit now would delete notes on every device.
++                    raise DevicesError('git stopped halfway and left files half changed. Do not commit them. Close '
++                                       'the program that uses the file, run `git reset --hard` to put your last '
++                                       'commit back, then try again. Git said: ' + reason)
++                if 'index.lock' in reason:
++                    reason += ' Close other Git programs; if none is running, delete that file.'
+                 raise DevicesError('git rebase did not start: ' + reason)
+             result = {
+                 'status': 'conflict',
+diff --git a/tests/v3_devices_test.py b/tests/v3_devices_test.py
+index 9626fbe..3598abb 100644
+--- a/tests/v3_devices_test.py
++++ b/tests/v3_devices_test.py
+@@ -647,6 +647,33 @@ runpy.run_path(sys.argv[0], run_name='__main__')
+         self.assertIn("git rebase did not start", out + err)
+         self.assertIn("index.lock", out + err)
+ 
++    def test_a_rebase_that_stopped_halfway_warns_against_a_commit(self):
++        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
++        devices.apply(vault_b, state_b, {"level": "computers"})
++        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
++        git(vault_a, "commit", "-qam", "A")
++        git(vault_a, "push", "-q")
++        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
++        git(vault_b, "add", "local.md")
++        git(vault_b, "commit", "-q", "-m", "B")
++        real = devices._git
++
++        def held(vault, *args, **kwargs):
++            if args[0] != 'rebase':
++                return real(vault, *args, **kwargs)
++            # What git leaves when another program holds one of the files it replaces.
++            (vault_b / "local.md").unlink()
++            (vault_b / "shared.md").write_text("from A\n", encoding="utf-8")
++            return subprocess.CompletedProcess(args, 1, '', "error: unable to unlink old 'zz.md': Permission denied\n")
++
++        with mock.patch.object(devices, '_git', side_effect=held), self.assertRaisesRegex(
++                devices.DevicesError, 'Do not commit.*git reset --hard.*unable to unlink'):
++            devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)
++        self.assertEqual(devices._read_last_sync(state_b)['status'], 'rebase_failed')
++        git(vault_b, "reset", "-q", "--hard")
++        self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "from B\n")
++        self.assertTrue(devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)['rebased'])
++
+     def test_sync_once_reports_busy_when_lock_is_held(self):
+         _, (vault_a, state_a), _ = self.setup_bare_pair()
+         devices.apply(vault_a, state_a, {"level": "computers"})
