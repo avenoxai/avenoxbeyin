@@ -132,7 +132,7 @@ class RememberedGateTest(unittest.TestCase):
         names = ('a.md', 'Kasa', 'kasa.md', '', '.', '..', '\u015eifreler', 'Yazar Kasa', 'M\u00dc\u015eTER\u0130LER', 'c:x', 'Kasa\\not.md', 'notlar')
         for parts in itertools.product(names, repeat=3):
             for source in ('/'.join(parts), '/' + '/'.join(parts), '//' + parts[0] + '/' + parts[1]):
-                expected = any(core.sensitive_excluded(part) for part in Path(source).parts[:-1])
+                expected = any(core.sensitive_excluded(part) for part in Path(source.replace('\\', '/')).parts[:-1])
                 self.assertEqual(core.sensitive_source(source), expected, source)
                 self.assertEqual(core.sensitive_source(source), expected, source)
         self.assertFalse(core.sensitive_source(None))
