@@ -250,6 +250,59 @@ class LauncherRecoveryTest(unittest.TestCase):
             self.launcher.register_windows_path(registry, directory, data, config, remove=True)
             registry.DeleteValue.assert_called_once_with(key, 'Path')
 
+    def test_native_accepts_quoted_path_entry(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / 'Program Files' / 'codex bin'
+            tools.mkdir(parents=True)
+            suffix = '.cmd' if os.name == 'nt' else ''
+            binary = tools / ('codex' + suffix)
+            binary.write_text('@echo off\r\n' if os.name == 'nt' else '#!/bin/sh\n', encoding='utf-8')
+            binary.chmod(0o755)
+            with mock.patch.dict(os.environ, {'PATH': f'"{tools}"'}):
+                self.assertEqual(self.launcher.native('codex'), binary)
+
+    def test_windows_user_path_removal_matches_case_and_expanded_vars(self):
+        from unittest import mock
+        from unittest.mock import MagicMock
+        registry = MagicMock()
+        registry.REG_EXPAND_SZ = 2
+        key = registry.CreateKey.return_value.__enter__.return_value
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'config'
+            directory = r'C:\Users\TestUser\AppData\Local\Beyin\bin'
+            data = {'path_setup': 'windows', 'had_registry_path': True}
+            registry.QueryValueEx.return_value = (r'C:\Windows\System32;' + directory.lower() + ';later', 2)
+            self.launcher.register_windows_path(registry, directory, data, config, remove=True)
+            registry.SetValueEx.assert_called_with(key, 'Path', 0, 2, r'C:\Windows\System32;later')
+            with mock.patch.dict(os.environ, {'USERPROFILE': r'C:\Users\TestUser'}):
+                registry.QueryValueEx.return_value = (r'%USERPROFILE%\AppData\Local\Beyin\bin', 2)
+                data = {'path_setup': 'windows', 'had_registry_path': False}
+                self.launcher.register_windows_path(registry, directory, data, config, remove=True)
+            registry.DeleteValue.assert_called_once_with(key, 'Path')
+
+    def test_config_with_utf8_bom_is_accepted(self):
+        from contextlib import redirect_stdout
+        import io
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault = root / 'vault'
+            vault.mkdir()
+            bindir = root / 'Beyin' / 'bin'
+            bindir.mkdir(parents=True)
+            config = bindir.parent / 'beyin-launcher.json'
+            config.write_bytes(b'\xef\xbb\xbf' + json.dumps({'vault': str(vault), 'default': 'codex'}).encode('utf-8'))
+            with mock.patch.object(self.launcher, 'directories', return_value=(bindir, config)):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(self.launcher.manage(vault, ['status']), 0)
+                self.assertEqual(json.loads(out.getvalue())['vault'], str(vault))
+                with mock.patch.object(self.launcher.subprocess, 'call', return_value=0):
+                    self.assertEqual(self.launcher.entry(vault, ['doctor']), 0)
+                self.launcher.uninstall_bound(vault)
+                self.assertFalse(config.exists())
+
 
 class WindowsNpmLauncherTest(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'real Windows npm wrappers')

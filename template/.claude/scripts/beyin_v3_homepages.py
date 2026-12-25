@@ -6,6 +6,7 @@ beside each cell, so a crash after a source write converges without repeating it
 import errno
 import html
 import hashlib
+from html.entities import html5
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from urllib.parse import quote
 
 from beyin_v3 import BLOCKED_SCOPE, _trusted_record, _status_allowed, read_project_scopes, record_scope, resolve_supersedes
 from beyin_v3_notes import NoteConflict, locked, source_path, require_utf8_values
-from beyin_v3_sync import atomic, parse, render
+from beyin_v3_sync import atomic, parse, render, rewrite_header
 try:
     from beyin_v3_preferences import read_settings_bytes
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
@@ -38,6 +39,10 @@ SELECTIONS = 'homepage-selections.json'
 SELECTIONS_MAX_BYTES = 4 * 1024 * 1024
 UNSELECTED = ('homepage-create did not select this field; source not written (if you moved the page, '
               'move it back; then rerun homepage-create with the same request)')
+EMPTY_FACT = 'an empty fact cannot be filled from the homepage; write the value in its source note'
+FACT_TYPE = 'keep the selected fact scalar type'
+# metadata row: what the last refresh could not apply, for doctor, which refreshes nothing itself.
+OPEN_ROWS = 'homepage_open_rows'
 UNCONFIRMED = ('homepage shows values that were not written to their source; set them back to the source '
                'values, rerun homepage-create with the same request, then edit again')
 
@@ -53,6 +58,17 @@ def _display(value):
     for character in '|`[]*':
         displayed = displayed.replace(character, '&#' + str(ord(character)) + ';')
     return displayed
+
+
+# A closed reference such as &amp; or &#124;, the only kind Markdown decodes.
+_REFERENCE = re.compile(r'&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|([A-Za-z][A-Za-z0-9]*));')
+
+
+def _shown(displayed):
+    """The value a cell shows. html.unescape alone also reads names without a semicolon: a pasted
+    link with &region=tr or &copy=2 would reach the source with a sign in place of the name."""
+    return _REFERENCE.sub(lambda match: html.unescape(match[0]) if not match[1] or match[1] + ';' in html5
+                          else match[0], displayed)
 
 
 def _markdown_text(value):
@@ -226,7 +242,7 @@ def _selections(engine):
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > SELECTIONS_MAX_BYTES:
             return {}
-        data = json.loads(path.read_bytes().decode('utf-8'))
+        data = json.loads(path.read_bytes().decode('utf-8-sig'))
     except (OSError, ValueError, UnicodeError, RecursionError):
         return {}
     pages = data.get('pages') if isinstance(data, dict) and data.get('version') == 1 else None
@@ -481,7 +497,7 @@ def _create_locked(engine, request):
             key = (binding.get('source'), binding.get('field'), binding.get('editable'))
             actual_cells.append(key)
             bindings[key] = binding
-            shown[key] = html.unescape(match[2])
+            shown[key] = _shown(match[2])
         if (target['content'].count('<!-- beyin-field:') != len(actual_cells) or
                 len(actual_cells) != len(expected_cells) or set(actual_cells) != expected_cells):
             raise NoteConflict('homepage selections changed')
@@ -573,11 +589,8 @@ def _create_locked(engine, request):
                CREATION.pattern.replace('([0-9a-f]{64})', fingerprint) + '\n\n' + '\n'.join(blocks))
     if target['exists']:
         newline = '\r\n' if '\r\n' in target['content'] else '\n'
-        new_header = render(home, '').replace('\n', newline)
-        if target['content'].startswith('\ufeff'):
-            new_header = '\ufeff' + new_header
-            if body.startswith('\ufeff'):
-                body = body[1:]
+        new_header = rewrite_header(target['content'], body, home)
+        body = body.removeprefix('\ufeff')
         # Keep the human body byte for byte, then append the new section. A
         # single SHA-checked anchor also handles an empty or header-only note.
         separator = newline * (0 if body.endswith(newline * 2) else 1 if body.endswith(newline) else 2)
@@ -602,6 +615,36 @@ def _create_locked(engine, request):
 def _edit(engine, snapshot, old, new):
     return engine.note_edit(dict(source=snapshot['source'], expected_sha256=snapshot['sha256'],
                                  edits=[dict(old=old, new=new)]))
+
+
+def _proposed(displayed, base, value):
+    """The value typed into a cell, as the scalar its base is."""
+    if displayed == _shown(_display(value)) or (value is None and not displayed):
+        return value  # both sides show the same, whatever type the fact had before
+    if isinstance(base, str):
+        return displayed
+    try:
+        proposed = _binding(displayed)
+    except json.JSONDecodeError:
+        raise ValueError(EMPTY_FACT if base is None else FACT_TYPE) from None
+    if type(proposed) is not type(base) and not {type(proposed), type(base)} <= {int, float}:
+        raise ValueError(EMPTY_FACT if base is None else FACT_TYPE)
+    return proposed
+
+
+def remember_open(store, outcome):
+    """Keep what this refresh could not apply; a state whose pages never had such a row stores nothing."""
+    rows = {key: outcome[key][:20] for key in ('conflicts', 'warnings') if outcome[key]}
+    with store._connect() as db:
+        stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
+        if stored is None or json.loads(stored[0]) != rows:
+            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (OPEN_ROWS, json.dumps(rows)))
+
+
+def remembered_open(db):
+    """The rows of remember_open, or None when no refresh by this release had one."""
+    stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
+    return json.loads(stored[0]) if stored else None
 
 
 def reconcile(engine, *, on_write=None):
@@ -637,6 +680,7 @@ def reconcile(engine, *, on_write=None):
         # Only a cell homepage-create recorded for this page may write its source.
         selected = selections.get(page, {})
         unselected = False
+        cell_of = {}  # the source and field a warning is about, once they are read
         try:
             snapshot = live_note(page)
             home, _ = parse(snapshot['content'])
@@ -651,9 +695,11 @@ def reconcile(engine, *, on_write=None):
             if len(keys) != len(set(keys)):
                 raise ValueError('duplicate homepage field binding')
             for original in matches:
+                cell_of = {}
                 binding = _binding(original[1])
                 field = binding['field']
                 source = binding['source']
+                cell_of = dict(source=source, field=field)
                 if source not in indexed or source == page:
                     raise ValueError('selected source must be a separate indexed human note')
                 current = live_note(source)
@@ -664,13 +710,11 @@ def reconcile(engine, *, on_write=None):
                 value = _fact(metadata, field)
                 base = binding['base']
                 _display(base)
-                displayed = html.unescape(original[2])
+                displayed = _shown(original[2])
                 allowed = selected.get((source, binding['record_id'], field))
                 try:
-                    proposed = displayed if isinstance(base, str) else _binding(displayed)
+                    proposed = _proposed(displayed, base, value)
                     _display(proposed)
-                    if type(proposed) is not type(base) and not {type(proposed), type(base)} <= {int, float}:
-                        raise ValueError('keep the selected fact scalar type')
                     grouped = re.compile(r'-?[1-9][0-9]{0,2}\.[0-9]{3}')
                     if type(base) in (int, float) and grouped.fullmatch(displayed.strip()) and not grouped.fullmatch(_display(base)):
                         raise ValueError('18.500 is eighteen thousand in Turkish, not 18.5')
@@ -700,13 +744,10 @@ def reconcile(engine, *, on_write=None):
                     continue
                 if local_changed and not _same(proposed, value):
                     metadata['facts'][field[6:]] = proposed
-                    # Keep body and unrelated facts; use the existing CAS writer and backup.
-                    header = current['content'][:-len(body)] if body else current['content']
-                    newline = '\r\n' if '\r\n' in current['content'] else '\n'
-                    updated_header = render(metadata, '').replace('\n', newline)
-                    if current['content'].startswith('\ufeff'):
-                        updated_header = '\ufeff' + updated_header
-                    written = _edit(engine, current, header, updated_header)
+                    # Keep body and unrelated facts; use the existing CAS writer and backup. The whole
+                    # note is the anchor: a body may show the same front matter again as an example.
+                    written = _edit(engine, current, current['content'],
+                                    rewrite_header(current['content'], body, metadata) + body)
                     if on_write:
                         on_write(written)
                     value = proposed
@@ -724,5 +765,5 @@ def reconcile(engine, *, on_write=None):
             if unselected:
                 result['warnings'].append(dict(homepage=page, reason=UNSELECTED))
         except (ValueError, KeyError, TypeError, OSError, NoteConflict) as exc:
-            result['warnings'].append(dict(homepage=page, reason=str(exc)))
+            result['warnings'].append(dict(homepage=page, **cell_of, reason=str(exc)))
     return result

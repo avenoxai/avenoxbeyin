@@ -7,6 +7,16 @@ import stat
 import sys
 import tempfile
 import uuid
+try:
+    from beyin_v3_files import remove_file, rename_file, replace_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import rename as rename_file
+
+    def replace_file(source, destination, **_):
+        os.replace(source, destination)
+
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
 
 
 class NoteReplacementRefused(OSError):
@@ -20,8 +30,7 @@ def publish_new(staged, path):
     used after the last check is never replaced, and a reader sees nothing or the whole file.
     """
     if os.name == 'nt':
-        from beyin_v3_sync import _retry_sharing
-        _retry_sharing(os.rename, staged, path)  # Windows refuses every existing destination.
+        rename_file(staged, path)  # Windows refuses every existing destination.
         return
     try:
         if not hasattr(os, 'link'):  # Termux
@@ -32,13 +41,13 @@ def publish_new(staged, path):
         # taken, then replace only that reservation.
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         try:
-            os.replace(staged, path)
+            replace_file(staged, path)
         except BaseException:
-            os.unlink(path)
+            remove_file(path)
             raise
     else:
         with suppress(OSError):  # published; the caller's cleanup tries this name again
-            os.unlink(staged)
+            remove_file(staged)
 
 
 def create_note(path, text, *, newline=''):
@@ -51,7 +60,7 @@ def create_note(path, text, *, newline=''):
             os.fsync(out.fileno())
         publish_new(staged, path)
     finally:
-        staged.unlink(missing_ok=True)
+        remove_file(staged)
 
 
 def _staging_is_private(directory_mode, note_mode):
@@ -85,10 +94,18 @@ def _snapshot(path):
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if (not stat.S_ISREG(info.st_mode) or not _single_link(info) or
-            getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+    if not stat.S_ISREG(info.st_mode) or not _single_link(info) or getattr(info, 'st_reparse_tag', 0):
         raise OSError('note replacement requires a single-link regular file')
     return info
+
+
+# OneDrive and its like set and clear these by themselves, some seconds after a write as well: sparse, reparse,
+# offline, recall on open, pinned ("Always keep on this device"), unpinned, recall on data access.
+_CLOUD_ATTRIBUTES = 0x5C1600
+
+
+def _file_attributes(info):
+    return getattr(info, 'st_file_attributes', 0) & ~_CLOUD_ATTRIBUTES
 
 
 def _stamp(info):
@@ -96,7 +113,7 @@ def _stamp(info):
         return None
     return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid, info.st_gid,
             info.st_size, info.st_mtime_ns, info.st_ctime_ns, getattr(info, 'st_flags', 0),
-            getattr(info, 'st_file_attributes', 0))
+            _file_attributes(info))
 
 
 class _DarwinAttributes:
@@ -340,7 +357,6 @@ def _attribute_refusal(path, attributes):
 @contextmanager
 def staged_note(path, data, *, expected_exists=None):
     """Yield the rename so note-edit can journal before it and record success before cleanup."""
-    from beyin_v3_sync import _safe_replace
     path.parent.mkdir(parents=True, exist_ok=True)
     info = _snapshot(path)
     if expected_exists is not None and expected_exists != (info is not None):
@@ -386,7 +402,7 @@ def staged_note(path, data, *, expected_exists=None):
                     _check_windows_replacement_metadata(path, name)
                     # Keep encryption, compression and other file attributes inherited on the stage.
                     ignored = stat.FILE_ATTRIBUTE_ARCHIVE | stat.FILE_ATTRIBUTE_NORMAL
-                    if (info.st_file_attributes ^ os.stat(name).st_file_attributes) & ~ignored:
+                    if (_file_attributes(info) ^ _file_attributes(os.stat(name))) & ~ignored:
                         raise _attribute_refusal(path, info.st_file_attributes)
                 handle.write(data)
                 handle.flush()
@@ -394,7 +410,7 @@ def staged_note(path, data, *, expected_exists=None):
                     _prepare_posix(source, fd, info, api)
                 os.fsync(fd)
 
-            def publish():
+            def look(waiting=False):
                 try:
                     if _stamp(_snapshot(path)) != _stamp(info):
                         raise OSError('note or permissions changed before replacement')
@@ -409,9 +425,14 @@ def staged_note(path, data, *, expected_exists=None):
                         finally:
                             os.close(staged)
                 except OSError as exc:
+                    if waiting and isinstance(exc, PermissionError):
+                        raise  # still held: replace_file goes on waiting
                     raise NoteReplacementRefused(str(exc)) from exc
+
+            def publish():
+                look()
                 if info is not None:
-                    _safe_replace(name, path)
+                    replace_file(name, path, recheck=lambda: look(waiting=True))
                     return
                 try:
                     publish_new(name, path)
@@ -420,8 +441,7 @@ def staged_note(path, data, *, expected_exists=None):
 
             yield publish
         finally:
-            if os.path.exists(name):
-                os.unlink(name)
+            remove_file(name)
 
 
 def atomic_note(path, text, *, expected_exists=None):

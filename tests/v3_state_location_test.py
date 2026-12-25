@@ -288,6 +288,7 @@ beyin_v3_hook.main()
             self.assertIsNone(location["pinned_resolves_here_to"])
             self.assertIsNone(location["installed_at_pinned_state"])
         with self.subTest(mode="human"):
+            self.assertEqual(run_python(self.vault / "beyin.py", ["sync"], self.state, env).returncode, 0)
             done = run_python(self.vault / "beyin.py", ["doctor", "--human"], self.state, env)
             self.assertEqual(done.returncode, 0, done.stderr)
             output = done.stdout.decode("utf-8")
@@ -300,6 +301,8 @@ beyin_v3_hook.main()
         with patch.dict(os.environ, env, clear=True):
             local = CLI.default_state(self.vault)
         done = install(self.vault, local, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = run_python(self.vault / "beyin.py", ["sync"], self.state, env)  # before it, doctor asks for that first
         self.assertEqual(done.returncode, 0, done.stderr)
         pins = ([r"C:\Users\ayse\AppData\Local\beyin-v3\0123456789abcdef"] if os.name == "nt" else
                 ["/Users/ayse/Library/Application Support/beyin-v3/0123456789abcdef", r"E:\Beyin-State"])

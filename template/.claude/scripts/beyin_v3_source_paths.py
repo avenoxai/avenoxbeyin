@@ -2,12 +2,16 @@
 
 from datetime import date
 import re
+import unicodedata
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 
 # Files a supported client loads by name as trusted project instructions (casefolded basenames):
 # Claude Code reads CLAUDE.local.md beside CLAUDE.md, Codex reads AGENTS.override.md in place of
-# AGENTS.md. A note writer must never create one and sync never indexes one as a note; the
-# companion's INSTRUCTION_FILES basenames are a subset of this set (tested).
+# AGENTS.md. A note writer must never create one and sync never indexes one as a note.
 CLIENT_INSTRUCTION_FILES = frozenset({'agents.md', 'agents.override.md', 'claude.md', 'claude.local.md', 'gemini.md'})
 EXCLUDED_FILES = set(CLIENT_INSTRUCTION_FILES) | {'skill.md', 'hooks.md', 'config.md', 'settings.md', 'instructions.md', 'codex.md', 'setup.md', 'install.md'}
 EXCLUDED_DIRS = {'node_modules', 'receipts', '__pycache__'}
@@ -42,7 +46,7 @@ _FLAT_STAMP = r'(?=[^()]*\)\.md\Z)[^()]*' + _STAMP_WORDS + r'[^()]*'
 # Nested parentheses are supported for Dropbox's possessive, dated stamp.
 _DROPBOX_STAMP = (_DEVICE_NAME + r"['’]s conflicted copy (?P<dropbox_date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
                   r'(?: \([0-9]+\))?')
-_STAMPED_COPY = re.compile(
+_STAMPED_COPY = _pattern(
     r'.*\((?:' + _FLAT_STAMP + r'|' + _DROPBOX_STAMP + r')\)\.md'
     r'|.*\.sync-conflict-\d{8}(?:-\d{6})?-[0-9A-Za-z]+\.md'
     r'|.*_conflict-\d{8}-\d{6}\.md', re.IGNORECASE)
@@ -50,7 +54,7 @@ _STAMPED_COPY = re.compile(
 
 def stamped_copy(name):
     """True when a file-sync service named this file as the other side of a clash."""
-    match = _STAMPED_COPY.fullmatch(name)
+    match = _STAMPED_COPY.fullmatch(unicodedata.normalize('NFC', name))
     if match is None:
         return False
     dropbox_date = match['dropbox_date']

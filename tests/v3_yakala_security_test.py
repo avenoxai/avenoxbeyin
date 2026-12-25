@@ -8,7 +8,7 @@ import subprocess
 import threading
 import types
 import zipfile
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import socket
 import sys
 import tempfile
@@ -16,6 +16,7 @@ import unittest
 import warnings
 from unittest.mock import patch
 
+from local_server import HTTPServer
 from v3_yakala_defuddle_consent_test import approved_test_state
 from v3_package_helpers import build_package, inherited_env, isolated_env, isolate_user_state
 

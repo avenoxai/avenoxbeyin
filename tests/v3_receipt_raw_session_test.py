@@ -2,6 +2,7 @@
 
 The hook prints a 24-hex key and an agent normally sends it back. One that sends the ID it finds in its
 environment (a UUID) had its receipt accepted and stored, yet was reminded again as if it had sent none."""
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -64,6 +65,17 @@ class RawSessionReceiptTest(unittest.TestCase):
         with self.engine.store._connect() as db:
             stored = json.loads(db.execute("SELECT payload FROM receipts WHERE id='own-claude'").fetchone()[0])
         self.assertEqual(stored['session'], OWN + 'b', 'the receipt keeps the ID it was given')
+
+    def test_a_receipt_of_the_same_clock_tick_follows_the_edit(self):
+        # Python before 3.13 reads a clock on Windows that moves in steps of up to 16 ms.
+        self.receipt('own', OWN)
+        database = self.state / 'memory.sqlite3'
+        with self.engine.store._connect() as db:
+            stored = json.loads(db.execute("SELECT payload FROM receipts WHERE id='own'").fetchone()[0])
+        written = datetime.fromisoformat(stored['created_at']).timestamp()
+        for edited, count in ((written, 1), (written + 7e-7, 1), (written + 0.001, 0)):
+            with self.subTest(edited=edited - written):
+                self.assertEqual(len(hook._get_session_receipts(database, 'claude', key(OWN), edited, OWN)), count)
 
     def test_the_gap_report_counts_it_for_its_own_session_only(self):
         now = time.time()

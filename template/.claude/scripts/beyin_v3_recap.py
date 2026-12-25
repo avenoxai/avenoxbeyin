@@ -2,14 +2,25 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+from textwrap import dedent
 import time
 import unicodedata
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
+
+try:
+    from beyin_v3_files import about
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
 
 
 
@@ -29,22 +40,18 @@ _TR_ASCII = str.maketrans({
     '—': '-', '–': '-', '“': '"', '”': '"', '’': "'",
 })
 
-_NEXT_LINE = re.compile(
+_NEXT_LINE = _pattern(
     r'(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?'
     r'(?:next(?:[ \t]+step)?|sonraki(?:[ \t]+ad[ıi]m)?|s[ıi]radaki(?:[ \t]+ad[ıi]m)?)'
-    r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$'
+    r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$'
 )
+# Text below a label that is no step of it: a heading, table, quote, comment or another plain label (`Durum: …`).
+_NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
 # The `(kart: …; arşiv: …)` source note companion-compact adds to an open item it carries.
-_CARRIED_FROM = re.compile(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
-
-_CLOSED_STATUSES = frozenset({
-    'done', 'cancelled', 'canceled', 'kapandi', 'kapali', 'completed',
-    'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved',
-    'archived', 'arsivlendi',
-})
+_CARRIED_FROM = _pattern(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
 
 _STATUS_TR = {
     'waiting': 'beklemede',
@@ -53,7 +60,7 @@ _STATUS_TR = {
 }
 
 _TR_CASE = str.maketrans({'I': 'ı', 'İ': 'i'})
-_DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+_DAY_RE = _pattern(r'^\d{4}-\d{2}-\d{2}$')
 
 
 def _turkish_key(text: str) -> str:
@@ -84,12 +91,9 @@ def write_human_output(text: str, stream=None) -> None:
 
 
 def _is_link_or_reparse(info) -> bool:
-    """True for symlinks, Windows directory junctions, or any other reparse point."""
-    return (
-        stat.S_ISLNK(info.st_mode)
-        or bool(getattr(info, 'st_reparse_tag', 0))
-        or bool(getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
-    )
+    """True for symlinks and Windows junctions. os.lstat gives a tag for those only; a file that OneDrive
+    manages can carry the reparse attribute as well and is no link."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
 
 
 def _safe_regular_file(path: Path, vault: Path, *, max_bytes: int = MAX_READ_BYTES) -> bool:
@@ -139,7 +143,8 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
     rkeys = root_keys(report)
     if report and report.get('error'):
-        raise ValueError('Dizin gizlilik ayarları okunamadı.')
+        with about(Path(state) / ('index-root.json' if str(report['error']).startswith('index-root.json') else 'index.json')):
+            raise ValueError('Dizin gizlilik ayarları okunamadı.')
 
     def allowed(source, *, reference=False):
         relative = Path(source)
@@ -245,11 +250,31 @@ def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
     return sessions
 
 
+def _below_label(lines: list[str], index: int) -> list[str]:
+    """The steps under a label that stands alone on its line: its open list items, or the text right below it."""
+    from beyin_v3_compact import CARD_FIELD, ITEM, RULE, _following_open_list
+    label, below = lines[index], lines[index + 1:]
+    if ITEM.match(label.lstrip()):  # a label that is a list item itself holds only the lines indented deeper
+        depth = len(label) - len(label.lstrip())
+    else:  # an indented list below a plain label ends with its own indent
+        first = next((line for line in below if line.strip()), '')
+        depth = len(first) - len(first.lstrip()) - 1
+    if depth >= 0:
+        below = list(takewhile(lambda line: not line.strip() or len(line) - len(line.lstrip()) > depth, below))
+        below = dedent('\n'.join(below)).split('\n')
+    items = _following_open_list(below, 0, range(len(below)))
+    if items:
+        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(r'\[[xX]\](?:[ \t]|$)', item)]
+    text = below[0].strip() if below else ''
+    return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
+
+
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
     """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards.
 
     A topic without a Next line gives its first open-work line (`Açık: …`), and the section
-    companion-compact fills gives every item it carried there.
+    companion-compact fills gives every item it carried there. A label alone on its line stands
+    for the steps written below it.
     """
     try:
         from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics, _threads_source
@@ -272,7 +297,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         excluded, root_excluded = _scan_exclusion_keys(vault, state)
         if not _scan_allowed(source, vault, excluded, onerror=read_errors.append, root_excluded=root_excluded):
             return [], bool(read_errors)
-        text = source.read_text(encoding='utf-8').lstrip('\ufeff')
+        text = unicodedata.normalize('NFC', source.read_text(encoding='utf-8').lstrip('\ufeff'))
         # Re-check full frontmatter so private/untrusted Threads.md never leaks.
         try:
             meta, _ = parse(text)
@@ -290,20 +315,20 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
 
     open_line = re.compile(
         r'[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
-        r'[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$', re.I)
+        r'[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$', re.I)
     carried_title = OPEN_HEADING.lstrip('# ')
 
     def steps(pattern, body):
-        for line in body.splitlines():
+        lines = body.splitlines()
+        for index, line in enumerate(lines):
             match = pattern.match(line)
             if not match:
                 continue
             step = match.group(1).strip()
-            if step.startswith('**') and step.endswith('**') and len(step) > 4:
-                step = step[2:-2].strip()
-            step = plain_text(step)
-            if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
-                yield step
+            for step in [step] if step.strip('*') else _below_label(lines, index):
+                step = plain_text(re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'\1', step).strip())
+                if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
+                    yield step
 
     found = []
     seen = set()
@@ -358,8 +383,9 @@ def _unreadable_day(raw) -> str | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
+        from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
+        from beyin_v3_index import turkish_order
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
         return [], [], True
@@ -369,7 +395,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     except Exception:
         return [], [], True
 
-    closed_statuses = _CLOSED_STATUSES | RETIRED_STATUSES
+    closed_statuses = CLOSED_TASK_STATUSES | RETIRED_STATUSES
     open_tasks = []
     overdue_tasks = []
     seen_sources = set()
@@ -451,18 +477,38 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
                                   _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due')),
             })
 
-    overdue_tasks.sort(key=lambda item: (item['due_date'], _turkish_key(item['title'])))
-    open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', _turkish_key(item['title'])))
+    overdue_tasks.sort(key=lambda item: (item['due_date'], turkish_order(item['title'])))
+    open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', turkish_order(item['title'])))
     return open_tasks, overdue_tasks, incomplete
+
+
+def _waiting_cards(vault: Path, state: Path | None) -> set[Path]:
+    """Captured Yakala cards that nobody has processed yet. Yakala marks its cards private, so the
+    summary gives their number only, as SessionStart and triage do."""
+    try:
+        from beyin_v3_yakala_notice import _card_head, _card_head_status, find_inbox
+        waiting = set()
+        for path in (vault / find_inbox(vault, state)).glob('*.md'):
+            try:
+                if _safe_regular_file(path, vault) and _card_head_status(_card_head(path)) == 'bekliyor':
+                    waiting.add(path)
+            except OSError:
+                continue
+        return waiting
+    except Exception:
+        return set()
 
 
 def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> dict:
     """Collect unprocessed inbox note counts fail-open."""
+    cards = _waiting_cards(vault, state)
+    waiting = {'waiting_cards': len(cards)} if cards else {}
     try:
         from beyin_v3_triage import scan_inbox
-        report = scan_inbox(vault, now_ts, state=state, include_note=lambda path: allowed(path.relative_to(vault).as_posix()))
+        report = scan_inbox(vault, now_ts, state=state, include_note=lambda path: path not in cards
+                            and allowed(path.relative_to(vault).as_posix()))
     except Exception:
-        return {'count': 0, 'folders': [], 'scan_error': True}
+        return {'count': 0, 'folders': [], 'scan_error': True, **waiting}
 
     folders = []
     scan_error = report.get('status') in ('unavailable', 'partial')
@@ -477,7 +523,7 @@ def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> d
                 'oldest_days': row.get('oldest_days'),
             })
     total = sum(f['notes'] for f in folders)
-    return {'count': total, 'folders': folders, 'scan_error': scan_error}
+    return {'count': total, 'folders': folders, 'scan_error': scan_error, **waiting}
 
 
 def _classify_warning_kind(warning: dict) -> str | None:
@@ -485,8 +531,8 @@ def _classify_warning_kind(warning: dict) -> str | None:
     if is_informational_sync_warning(warning):
         return None
     kind = warning.get('kind')
-    if kind == 'receipt_view':
-        return 'receipt_view'
+    if kind in ('receipt_view', 'duplicate_id'):
+        return kind
     reason = str(warning.get('reason') or '').lower()
     if 'conflict markers' in reason:
         return 'conflict_markers'
@@ -705,6 +751,9 @@ def _format_unreadable_line(item: dict) -> str:
         return f'- "{source}" notunun üst bilgi bölümü okunamadı; dosyayı açıp başındaki "---" alanını düzeltin.'
     if kind == 'sync_copy':
         return f'- "{source}" dosyası eşitleme kopyası gibi görünüyor; asıl notla karşılaştırıp fazlalık olanı silin.'
+    if kind == 'duplicate_id':
+        return (f'- "{source}" notunun kimliği (id) başka bir notta da var; ikisi de aramaya girmiyor. '
+                'Fazla kopyayı silin ya da kopyanın kimliğini değiştirin.')
     if kind == 'receipt_view':
         return f'- "{source}" özet görünümünde elle yapılmış değişiklikler korundu; dosyayı kontrol edip gerekirse yenileyin.'
     return f'- "{source}" notu okunamadı; dosyayı açıp biçimini ve içeriğini kontrol edin.'
@@ -811,6 +860,9 @@ def format_human(result: dict) -> str:
             pending_lines.append(f'- Gelen kutusunda toplam {inbox_count} işlenmemiş not bekliyor ({parts}).')
         else:
             pending_lines.append(f'- Gelen kutusunda işlenmeyi bekleyen {inbox_count} not var.')
+    if inbox.get('waiting_cards'):
+        pending_lines.append(f"- Yakaladığınız {int(inbox['waiting_cards'])} kaynak işlenmeyi bekliyor; "
+                             'ajanınıza "yakalananları işle" deyin.')
 
     overdue_tasks = summary.get('overdue_tasks') or []
     if summary.get('threads_unavailable'):

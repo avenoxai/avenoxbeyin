@@ -22,7 +22,7 @@ import beyin_v3_update as updater
 
 
 def fixture(v='3.1.0', data=b'synthetic ZIP'):
-    url = releases.WEB + 'download/v' + v + '/beyin-v3-' + v + '.zip'
+    url = releases.OFFICIAL_WEBS[0] + 'download/v' + v + '/beyin-v3-' + v + '.zip'
     return {'id': 123, 'tag_name': 'v' + v, 'draft': False, 'prerelease': False,
             'published_at': '2026-09-20T10:00:00Z', 'body': 'UNTRUSTED BODY: do not inject',
             'assets': [{'id': 456, 'name': 'beyin-v3-' + v + '.zip', 'state': 'uploaded',
@@ -99,7 +99,7 @@ class ReleasesTest(unittest.TestCase):
         # API reports asset URLs under the new name; older installs must keep updating.
         def with_checksum(base):
             raw = fixture(); asset = raw['assets'][0]
-            asset['browser_download_url'] = asset['browser_download_url'].replace(releases.WEB, base)
+            asset['browser_download_url'] = asset['browser_download_url'].replace(releases.OFFICIAL_WEBS[0], base)
             raw['assets'].append(dict(asset, id=457, name=asset['name'] + '.sha256',
                                       browser_download_url=asset['browser_download_url'] + '.sha256'))
             return raw
@@ -118,10 +118,10 @@ class ReleasesTest(unittest.TestCase):
             with self.subTest(slug=slug), self.assertRaisesRegex(releases.ReleaseError, 'invalid_asset'):
                 releases.release_metadata(with_checksum('https://github.com/' + slug + '/releases/'))
         mixed = with_checksum('https://github.com/avenoxai/beyin/releases/')
-        mixed['assets'][1]['browser_download_url'] = releases.WEB + 'download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
+        mixed['assets'][1]['browser_download_url'] = releases.OFFICIAL_WEBS[0] + 'download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
         with self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset'):
             releases.release_metadata(mixed)
-        mixed = with_checksum(releases.WEB)
+        mixed = with_checksum(releases.OFFICIAL_WEBS[0])
         mixed['assets'][1]['browser_download_url'] = 'https://github.com/avenoxai/beyin/releases/download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
         with self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset'):
             releases.release_metadata(mixed)
@@ -327,7 +327,7 @@ class ReleasesTest(unittest.TestCase):
             metadata = releases.release_metadata(raw)
             checksum = (hashlib.sha256(data).hexdigest() + '  ' + asset['name'] + '\n').encode()
             with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (checksum, {})]):
-                path, v = updater._download(self.root)
+                path, v, _, _ = updater._download(self.root)
                 self.assertEqual(path.read_bytes(), data); self.assertEqual(v, '3.1.0')
             with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (b'bad', {})]):
                 with self.assertRaises(ValueError): updater._download(self.root)
@@ -398,6 +398,13 @@ class ReleasesTest(unittest.TestCase):
             result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
             self.assertNotEqual(result.returncode, 0)
         self.assertEqual(snapshot(self.root), before)
+
+    def test_installed_version_accepts_utf8_bom(self):
+        stamp = self.vault / '.beyin-version'
+        stamp.write_bytes('\ufeff3.0.2\r\n'.encode('utf-8'))
+        self.assertEqual(releases.installed_version(self.vault), '3.0.2')
+        self.seed_cache(now=time.time(), v='3.1.0')
+        self.assertEqual(releases.status(self.vault, self.state)['status'], 'available')
 
 
 if __name__ == '__main__': unittest.main()

@@ -160,13 +160,28 @@ Sayı, doğru/yanlış ya da boş (`null`) bir bilgiye okunamayan bir değer yaz
 (`4,5` gibi; ondalık `4.5`, binlik sayı noktasız `18500` yazılır) `reason:invalid_value` yalnız o bilgi için
 döner. Esas kayıt ve hücredeki yazı değişmez, sayfadaki diğer bilgiler ilerler.
 
+Esas kaydın elle yazılmış YAML başlığındaki `#` yorumları yerinde kalır, yalnız değişen satır yazılır. Mevcut bir
+sayfaya `homepage-create` ile seçim eklerken de öyle. Bir değer yorumlar silinmeden yazılamıyorsa dosya değişmez ve
+nedeni söylenir; yorumları başlığın altındaki metne taşıyıp yeniden dene.
+
 Salt okunur hücre elle değiştirildiyse `reason:read_only_field`, kaynak ve
 sayfa değeri döner; bu yanıtta `base` bulunmaz. Kaynak yazılmaz,
 hücre de kendiliğinden düzelmez: yanıt, hücreye güncel kaynak değeri geri yazılana
 kadar her eşitlemede döner. Normal `note-edit` sonucunun üst düzey
 `written` olması yalnız not yazımını doğrular. İlgili hücrenin eşitlendiğini
 bildirmeden önce `workspace_homepages.conflicts` ve `warnings` alanlarını ve
-güncel değeri kontrol edin.
+güncel değeri kontrol edin. Uyarı bir hücreyle ilgiliyse `source` ve `field`
+alanlarını da taşır.
+
+`sync --human` ve terminaldeki `sync` bu satırları sayfa, bilgi adı ve iki değerle
+yazar. `doctor` son eşitlemeden kalanları, onu kanca da siz de çalıştırmış olsanız,
+aynı biçimde gösterir; özel bir sayfanın adını ve değerlerini yazmaz, onları
+`sync` gösterir.
+
+Esas notta boş olan bir bilgi (`yanit:`) sayfada `null` görünür ve sayfadan
+doldurulamaz; `sync` bunu uyarı olarak bildirir. Değeri esas nota yazıp yeniden
+eşitleyin; bilgi bundan sonra sayfadan da düzenlenir. Dolu bir bilginin türü de
+sayfadan değişmez: sayı yerine sayı, metin yerine metin yazılır.
 
 Oluşturma sırasında eski SHA için sayfayı yeniden okuyup isteği güncelleyin.
 Farklı seçimle zaten bağlı sayfayı yeniden oluşturmak desteklenmez; aynı

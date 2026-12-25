@@ -129,7 +129,8 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
         # or socket with a .md name would block the scan, so it is skipped like a non-note.
         if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
             return None
-        meta, body = parse_frontmatter_and_body(path.read_text(encoding='utf-8', errors='replace'))
+        text = path.read_bytes().decode('utf-8-sig')  # sync refuses a note in another encoding
+        meta, body = parse_frontmatter_and_body(text.replace('\r\n', '\n').replace('\r', '\n'))
     except OSError as exc:
         if strict:
             _scan_error(exc)
@@ -679,10 +680,13 @@ def audit_memory(
         except ValueError:
             raise ValueError("audit target must be a note inside the vault") from None
 
-        # Find or construct target candidate
+        # Find or construct target candidate. macOS and Windows open a note typed in another letter case
+        # or Unicode form: it is the scanned note under its disk name, not a copy of it.
+        target_key = _link_fold(target_rel)
         for c in candidates:
-            if c['path'] == target_rel:
-                target_candidate = c
+            if c['path'] == target_rel or (_link_fold(c['path']) == target_key and
+                                           os.path.samefile(vault / c['path'], target_path)):
+                target_candidate, target_rel = c, c['path']
                 break
 
         if target_candidate is None:
@@ -751,10 +755,11 @@ def audit_memory(
                         elif f:
                             findings.append(f)
 
-    # Sort findings: status contradictions first, then highest overlap. Pairs come out of set
+    # Sort findings: status contradictions first, then highest overlap. A short note inside
+    # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
     # order, which changes between runs, so equal findings go by path: the limit keeps the same ones.
     type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
-    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'],
+    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'], -item['jaccard'],
                                     item['older_note'], item['newer_note']))
     findings_total = len(findings)
     findings = findings[:limit]

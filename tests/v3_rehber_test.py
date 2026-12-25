@@ -151,7 +151,7 @@ class RehberTest(unittest.TestCase):
         entry = [sys.executable, str(self.vault / 'beyin.py')]
         run = lambda *args: subprocess.run([*entry, *args], cwd=self.vault, env=inherited_env(HOME=str(self.base)),
                                            stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-        self.assertRegex(run('--help').stdout.decode('utf-8'), r'(?m)^    rehber ')
+        self.assertRegex(run('--help', '--tum').stdout.decode('utf-8'), r'(?m)^    rehber ')
         self.assertEqual(run('--vault', '.', 'rehber', 'gorev').stdout, self.run_guide('gorev').stdout)
         # The CLI module lists the name for --help only; it must not fall through to another command.
         direct = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_cli.py'), '--vault', str(self.vault),

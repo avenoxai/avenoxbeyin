@@ -1,6 +1,6 @@
 """#299: Defuddle and yt-dlp reach only public addresses, through a loopback guard proxy."""
 import os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 import base64
 import socket
@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlparse
 
+from local_server import ThreadingHTTPServer
 from v3_yakala_defuddle_consent_test import approved_test_state
 from v3_package_helpers import inherited_env, isolate_user_state
 

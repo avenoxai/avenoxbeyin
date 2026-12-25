@@ -163,7 +163,7 @@ class AntigravityTest(unittest.TestCase):
                 calls.append(command)
                 hook_path = Path(command[command.index("--hook-input") + 1])
                 session_id = json.loads(hook_path.read_text(encoding="utf-8"))["session_id"]
-                flush_state = hooks._flush_state_path(session_id)
+                flush_state = flush._session_state_path(state, session_id)
                 flush_state.write_text('{"status":"ok"}\n', encoding="utf-8")
                 return subprocess.CompletedProcess(command, 0)
 
@@ -219,6 +219,102 @@ class AntigravityTest(unittest.TestCase):
         bytes_stream = io.BytesIO(b"\xef\xbb\xbf" + json.dumps({"action": "stop"}).encode("utf-8"))
         payload2 = hooks._read_payload(bytes_stream)
         self.assertEqual(payload2, {"action": "stop"})
+
+    def test_main_outputs_utf8_json_under_cp1252_pipe(self) -> None:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        message = "kalıcı bağlam şimdi İstanbul"
+        code = (
+            "import sys; "
+            f"sys.path.insert(0, {str(SCRIPTS)!r}); "
+            "import antigravity_hooks as h; "
+            f"h.pre_invocation = lambda _p: {{'injectSteps': [{{'ephemeralMessage': {message!r}}}]}}; "
+            "sys.exit(h.main(['pre-invocation']))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            input=b"{}",
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr.decode("utf-8", errors="replace"))
+        decoded = json.loads(result.stdout.decode("utf-8"))
+        self.assertEqual(decoded, {"injectSteps": [{"ephemeralMessage": message}]})
+
+    def test_worker_and_state_files_handle_utf8_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root / "state"
+            vault = root / "vault"
+            scripts = vault / ".claude" / "scripts"
+            scripts.mkdir(parents=True)
+            transcript = root / "transcript.jsonl"
+            transcript.write_text(
+                json.dumps({"type": "USER_INPUT", "content": "karar"})
+                + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "content": "uygulandı"})
+                + "\n",
+                encoding="utf-8",
+            )
+            calls = []
+
+            def fake_run(command, **_kwargs):
+                calls.append(command)
+                hook_path = Path(command[command.index("--hook-input") + 1])
+                session_id = json.loads(hook_path.read_text(encoding="utf-8"))["session_id"]
+                flush_state = flush._session_state_path(state, session_id)
+                flush_state.write_bytes(b'\xef\xbb\xbf{"status":"ok"}\n')
+                return subprocess.CompletedProcess(command, 0)
+
+            payload = {"conversationId": "c-bom", "transcriptPath": str(transcript)}
+            with (
+                mock.patch.object(hooks, "STATE_DIR", state),
+                mock.patch.object(hooks, "VAULT_ROOT", vault),
+                mock.patch.object(hooks, "SCRIPT_DIR", scripts),
+                mock.patch.object(hooks.subprocess, "run", side_effect=fake_run),
+            ):
+                hooks._run_worker(payload)
+                state_path = hooks._conversation_state_path("c-bom")
+                self.assertTrue(state_path.is_file())
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
+                state_path.write_bytes(b"\xef\xbb\xbf" + json.dumps(saved).encode("utf-8"))
+                hooks._run_worker(payload)
+
+            self.assertEqual(len(calls), 1)
+
+            worker_payload = root / "worker-bom.json"
+            worker_payload.write_bytes(b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8"))
+            with mock.patch.object(hooks, "_run_worker") as run_worker:
+                self.assertEqual(hooks._worker_from_path(worker_payload), 0)
+            run_worker.assert_called_once_with(payload)
+            self.assertFalse(worker_payload.exists())
+
+    def test_renderer_cli_prints_turkish_vault_path_under_cp1252_pipe(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            vault = Path(temporary) / "kasa-Şule"
+            scripts = vault / ".claude" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "antigravity_hooks.py").write_text("# adapter\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["PYTHONIOENCODING"] = "cp1252"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "render_antigravity_hooks.py"),
+                    "--vault",
+                    str(vault),
+                    "--platform",
+                    "windows",
+                ],
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr.decode("utf-8", errors="replace"))
+            expected = (vault.resolve() / ".agents" / "hooks.json").resolve()
+            self.assertEqual(Path(result.stdout.decode("utf-8").strip()).resolve(), expected)
+            self.assertTrue(expected.is_file())
 
 
 if __name__ == "__main__":

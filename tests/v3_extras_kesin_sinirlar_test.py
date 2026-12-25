@@ -90,6 +90,41 @@ class KesinSinirlarTest(unittest.TestCase):
             'git push --force-if-includes origin main', 'git reset -- --hard', 'timeout 60 git push', 'sudo -u git ls', '-f git push -f', 'ls # sonra; git push -f',
             'bash a.sh; git commit -F - <<E\ngit reset --hard anlatımı\nE', 'cat > a.md <<E; bash a.sh\ngit reset --hard\nE'))
 
+    def test_a_substitution_does_not_end_the_command_around_it(self):
+        self.hepsi('git-destructive', (
+            'git push origin $(git branch --show-current) --force', 'git push -u origin $(git branch --show-current) --force-with-lease',
+            'git push origin `git branch --show-current` -f', 'git push origin HEAD:$(git branch --show-current) -f',
+            'git -C $(git rev-parse --show-toplevel) reset --hard', 'git -C `pwd` clean -fd', 'git reset $(git merge-base main HEAD) --hard',
+            'git push origin $(echo $(echo `echo main`)) --force', 'git push origin v$((1 + 2)) -f', 'X=$(date) git push -f',
+            'git push origin $(case $a in x) echo b;; (y) echo c;; esac) --force', 'git push origin +`git branch --show-current`'))
+        self.hepsi('git-destructive', ('git push origin $(git branch --show-current) --force',
+                                       'git push origin (git branch --show-current) --force'), arac='PowerShell')
+        self.hepsi('git-destructive', (  # içerideki ve kapanıştan sonra gelen komut yine görülür
+            'git push origin $(git reset --hard)', 'echo `git push -f`', 'ls $(pwd); git push -f', 'ls `pwd` && git push -f',
+            'echo $(case x in a) ls;; b) git push -f;; esac)', 'echo $(case x in a) ls;; esac); git push -f', 'git push -f $(ls'))
+        self.hepsi('git-destructive', ('if (git status) { git fetch } elseif ($a) { git reset --hard }',), arac='PowerShell')
+        self.hepsi('no-code-in-vault', ('echo $(cd ..; pwd) > a.py', 'echo `cd ..` > a.py'))
+        self.hepsi(None, ('git push origin $(git branch --show-current)', 'echo $(date) git push --force', 'echo `date` git push -f',
+                          'echo x > $(date +%F).py', 'echo $(cd ../proje; echo x > a.py)'))
+
+    def test_a_substitution_before_the_command_does_not_hide_it(self):
+        self.hepsi('git-destructive', (
+            'env $(cat .env | xargs) git push -f', 'env `cat .env` git reset --hard', 'env $(cat a)$(cat b) git push -f',
+            '$(command -v sudo) git push --force', 'timeout $(cat sure) git push -f', '$(brew --prefix)/bin/git push -f'))
+        self.hepsi(None, ('env $(cat .env | xargs) git push', 'env $(cat .env) echo git push -f', '$(cat a)', 'env $(cat .env)'))
+
+    def test_a_powershell_argument_in_parentheses_inside_a_block_or_assignment(self):
+        self.hepsi('git-destructive', (
+            'if ($a) { git push origin (git branch --show-current) --force }', '$x = git push origin (git branch --show-current) --force',
+            'try {git push origin (git branch --show-current) -f} catch {}', '[string]$x = git push origin $(git branch) -f'), arac='PowerShell')
+        self.hepsi(None, ('$x = git push origin (git branch --show-current)', '$x = (git status) -f', '(git status)'), arac='PowerShell')
+
+    def test_deeply_nested_substitutions_are_quick(self):
+        for metin in ('$(' * 20000, '$(a `b` ' * 5000, 'case x in a) ' * 5000, 'git $(a) ' * 5000, 'git ' + '$(a) ' * 5000):
+            basla = time.monotonic()
+            self.assertIsNone(self.bak(metin))
+            self.assertLess(time.monotonic() - basla, 2, metin[:20])
+
     def test_commands_run_by_submodule_foreach_and_cmd_are_read(self):
         self.hepsi('git-destructive', (
             'git submodule foreach git reset --hard', 'git submodule foreach --recursive git clean -ffdx',
@@ -274,6 +309,17 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa)).returncode, 0)
         self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa), '--powershell').returncode, 2)
 
+    def test_event_with_a_powershell_bom_is_read(self):
+        olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push --force'}}
+        self.assertEqual(self.kanca(b'\xef\xbb\xbf' + json.dumps(olay).encode(), '--kasa', str(self.kasa)).returncode, 2)
+
+    def test_tilde_in_a_patch_may_be_a_folder_in_the_vault(self):
+        olay = {'tool_name': 'apply_patch', 'cwd': str(self.kasa),
+                'tool_input': {'command': '*** Begin Patch\n*** Add File: ~/a.py\n+x\n*** End Patch'}}
+        self.assertEqual(duvar.karar(olay, HEPSI, str(self.kasa)), ('no-code-in-vault', './~/a.py'))
+        yaz = {'tool_name': 'Write', 'cwd': str(self.kasa), 'tool_input': {'file_path': '~/proje/a.py'}}
+        self.assertIsNone(duvar.karar(yaz, HEPSI, str(self.kasa)))  # Write ~ işaretini açar: kasanın dışı
+
     def test_turkish_folder_names_match_in_either_unicode_form(self):
         nfc, nfd = (unicodedata.normalize(b, 'Müşteri Arşivi') for b in ('NFC', 'NFD'))
         for yol, serbest in ((nfc, nfd), (nfd, nfc)):
@@ -293,6 +339,15 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertEqual(duvar.isaretler(f'~~~\n```\n{isaret}\n~~~\n{isaret}\n'), [(5, 'git-destructive')])
         # Satır içi kodla başlayan satır blok açmaz, altındaki işaret çalışır.
         self.assertEqual(duvar.isaretler(f'```npm test``` ile doğrula\n{isaret}\n'), [(2, 'git-destructive')])
+        # Liste işaretinin satırında açılan blok kendi sonunda biter, sonraki işaret çalışır.
+        self.assertEqual(duvar.isaretler(f'1. ```bash\n   {isaret}\n   ```\n- Zorla push yok. {isaret}\n'), [(4, 'git-destructive')])
+        self.assertEqual(duvar.isaretler(f'```\n- ```\n{isaret}\n```\n{isaret}\n'), [(5, 'git-destructive')])
+        # Blok liste maddesiyle birlikte biter. Kapanmamış blok ve üstü çizili yazı hiçbir duvarı kapatmaz.
+        for once in ('- Örnek:\n- ```\n- git push\n- ```\n', '1. ```bash\n   git push --force\n2. Sonraki adım\n\n## Kurallar\n',
+                     '- ```\n', '- ~~~Eski kural~~~ kalktı\n', '- [ ] ```bash\n  git push\n  ```\n', '```bash\ngit push\n- ```\n'):
+            with self.subTest(once=once):
+                self.assertEqual(duvar.isaretler(f'{once}- Zorla push yok. {isaret}\n'),
+                                 [(once.count('\n') + 1, 'git-destructive')])
 
     def test_a_broken_marker_does_not_stall_every_tool_call(self):
         for satir in ('<!-- beyin-guard:' + ' ' * 3000, '<!-- beyin-guard:' + ' x' * 3000, '<!-- beyin-guard: ' * 3000):
@@ -341,6 +396,21 @@ class KesinSinirlarTest(unittest.TestCase):
             with self.subTest(ad):
                 self.assertEqual(sonuc.returncode, 1)
                 self.assertTrue(sonuc.stderr)
+
+    def test_unreadable_rules_name_the_file_and_the_next_step(self):
+        olay = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
+        klasor = self.root / 'klasor.md'
+        klasor.mkdir()
+        for yol, neden in ((klasor, 'klasör.'), (self.root / 'yok.md', 'bulunamadı.')):
+            durum = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(yol)],
+                                   capture_output=True, env=inherited_env(), timeout=60)
+            for sonuc in (durum, self.kanca(olay, '--kasa', str(self.kasa), kurallar=yol)):
+                with self.subTest(yol.name):
+                    hata = sonuc.stderr.decode('utf-8')
+                    self.assertEqual(sonuc.returncode, 1)  # 2 olsaydı araç çağrısı engellenirdi
+                    self.assertIn(f'{yol} ', hata)
+                    self.assertIn(neden, hata)
+                    self.assertNotIn('codec', hata)
 
     def test_status_lists_walls_and_unknown_names(self):
         def durum():

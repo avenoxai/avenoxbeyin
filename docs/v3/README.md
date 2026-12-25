@@ -68,7 +68,7 @@ Aradığın konunun yanındaki belgeyi aç.
 
 Kurucu ortak motoru, `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek` skill'lerini, kurulu `beyin.py` girişini ve işletim sistemine uygun güncelleme kısayolunu dağıtır. Paket ZIP olarak açılıp kullanılabilir; Git gerekmez. Kurulu vault kaynak repo klasöründen bağımsız çalışır.
 
-[Son kararlı sürüm](https://github.com/avenoxai/avenoxbeyin/releases/latest) içindeki `beyin-v3-X.Y.Z.zip` dosyası resmi dağıtım paketidir. V3.36.0 için 535 modülde 9.179 çevrimdışı test ile 10 geliştirme ve 6 bağımsız değerlendirme senaryosu bulunur. Platforma özel testler uygun sistemde çalışır. CI aynı paketi Windows, macOS ve Linux üzerinde doğrular.
+[Son kararlı sürüm](https://github.com/avenoxai/avenoxbeyin/releases/latest) içindeki `beyin-v3-X.Y.Z.zip` dosyası resmi dağıtım paketidir. V3.37.0 için 646 modülde 10.030 çevrimdışı test ile 10 geliştirme ve 6 bağımsız değerlendirme senaryosu bulunur. Platforma özel testler uygun sistemde çalışır. CI aynı paketi Windows, macOS ve Linux üzerinde doğrular.
 
 ## Davranış
 
@@ -82,8 +82,8 @@ Kurucu ortak motoru, `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`,
 ### Haftalık bilgi özeti
 
 Triage, son `--digest-days` gündeki (varsayılan 7) bilgi ve karar notlarını listeler.
-`doctor` gibi `knowledge/v3/` altındaki receipt görünümlerini, `knowledge/index.md`
-ve `knowledge/log.md` dosyalarını sayıma katmaz.
+`doctor` gibi `knowledge/v3/` altındaki receipt görünümlerini, `knowledge/index.md`,
+`knowledge/log.md` ve `moc` komutunun yazdığı `MOC.md` dosyalarını sayıma katmaz.
 
 ### Yeniden bakılacak notlar
 

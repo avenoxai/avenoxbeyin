@@ -126,8 +126,10 @@ deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
   bir kopyasının yerini verir ve okumadan başka araç çağrısını hata sayar (çıkış 2, cevap gösterilmez).
 - Yalnız gerçek ses ve video dosyası dilimlenir. Başka dosyaları açan liste ya da betik biçimleri
   (ffconcat, HLS `.m3u8`, DASH ve benzeri) reddedilir. Bildirdiği süre 24 saati aşan dosya da
-  reddedilir; dosya bildirdiği süreden önce biterse dilimleme gerçek sonda durur. Ses ya da görüntü
-  olmayan dilim (kayıttaki bir boşluk) modele gönderilmez, sonrasındaki içerik dilimlenmeye devam eder.
+  reddedilir; dosya bildirdiği süreden önce biterse dilimleme gerçek sonda durur. Mp3 ve aac dosyası
+  süresini kesin yazmayabilir: süre ses paketlerinden okunur, okunamazsa ffprobe'un tahmini kullanılır
+  ve komut bunun tahmin olduğunu yazar. Ses ya da görüntü olmayan dilim (kayıttaki bir boşluk) modele
+  gönderilmez, sonrasındaki içerik dilimlenmeye devam eder.
 - Her ffmpeg adımının süre sınırı var; takılırsa durdurulur ve açık bir hata verilir. ffmpeg 9.1'in
   AAC kodlayıcısı bir denemede 24 kHz mono seste takıldı; paket bu yüzden sesi 48 kHz'e çevirir ve
   takılmada bir kez başka bit hızıyla dener.

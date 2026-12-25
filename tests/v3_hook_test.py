@@ -846,6 +846,11 @@ class HookInstallerTest(unittest.TestCase):
         payload = {'prompt': [{'type': 'text', 'text': prompt}]}
         self.assertEqual(self.hook._retrieval_query('codex', payload), 'süre\nrenk\nkaç?')
         self.assertEqual(self.hook._retrieval_query('claude', payload), prompt)
+        for end in ('\n', '\r\n'):
+            pasted = {'prompt': end.join(('Şuna bak', '<pasted_content id="b2f1">', 'Bulut fırını', '</pasted_content id="b2f1">'))}
+            self.assertEqual(self.hook._retrieval_query('claude', pasted), 'Şuna bak' + end + 'Bulut fırını' + end)
+        inline = {'prompt': 'HTML içinde <pasted_content> etiketi nedir?'}
+        self.assertEqual(self.hook._retrieval_query('claude', inline), inline['prompt'])
         self.assertTrue(self.hook.has_opt_out(self.hook.prompt_text(payload)))
         only_selection = header + json.dumps([{'text': 'Nebula'}]) + ending
         self.assertEqual(self.hook._retrieval_query('codex', {'prompt': only_selection}), 'Nebula')
@@ -855,6 +860,45 @@ class HookInstallerTest(unittest.TestCase):
                     # Another block between the annotations and the request belongs to the prompt.
                     prompt.replace('</response-annotations>\n\n##', '</response-annotations>\n# Page context:\nX\n##'),
                     prompt.split('## My request:')[0], prompt.replace('Each item contains', 'Items hold')):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
+
+    def test_codex_ide_context_searches_the_question_not_the_open_tabs(self):
+        # The envelope of openai/codex tui/src/ide_context/prompt.rs and tui/src/user_prompt.rs.
+        engine = self.seed()
+        tabs = ''
+        for name in ('bahce', 'butce', 'gezi', 'spor', 'tarif'):
+            (self.vault / 'notes' / (name + '.md')).write_text(f'# {name}\nSynthetic {name} plani.\n', encoding='utf-8')
+            tabs += f'- {name}.md: notes/{name}.md\n'
+        engine.sync()
+        envelope = ('# Context from my IDE setup:\n\n## Active file: notes/bahce.md\n\n## Open tabs:\n' + tabs +
+                    '\n## My request for Codex:\n')
+        prompt = envelope + 'Who owns Nebula calibration?'
+        text = self.lifecycle('UserPromptSubmit', 'ide', 'codex', prompt=prompt)['hookSpecificOutput']['additionalContext']
+        self.assertIn('notes/task.md', text)
+        self.assertNotIn('plani', text)
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'ide-thanks', 'codex', prompt=envelope + 'teşekkürler'), {})
+
+        from beyin_v3 import MemoryStore
+        store = MemoryStore(self.state, self.vault, read_only=True)
+        turn = self.hook.prompt_context(store, 'codex', {'prompt': prompt}, 5000)
+        self.assertEqual([r['source'] for r in turn.delivered['records']], ['notes/task.md'])
+
+    def test_ide_envelope_only_affects_codex_retrieval(self):
+        heading = '\n## My request for Codex:\n'
+        # A selection can quote the heading: Codex itself splits at the last one.
+        context = ('# Context from my IDE setup:\n\n## Active file: a.md\n\n## Active selection of the file:\nx' +
+                   heading + '[nosave]\n')
+        payload = {'prompt': context + heading + 'süre kaç?\n'}
+        self.assertEqual(self.hook._retrieval_query('codex', payload), 'süre kaç?')
+        self.assertEqual(self.hook._retrieval_query('claude', payload), payload['prompt'])
+        self.assertTrue(self.hook.has_opt_out(self.hook.prompt_text(payload)))
+        self.assertEqual(self.hook._retrieval_query('codex', {'prompt': context + heading}), '')
+        annotated = ('# Response annotations:\nEach item contains text selected from an earlier Codex response.'
+                     '\n<response-annotations>\n[{"text":"Nebula","annotation":"renk"}]\n</response-annotations>\n\n'
+                     '## My request:\nkaç?')
+        self.assertEqual(self.hook._retrieval_query('codex', {'prompt': context + heading + annotated}), 'renk\nkaç?')
+        for raw in (context.partition(heading)[0], 'örnek: ' + payload['prompt'], 'plain' + heading + 'x'):
             with self.subTest(raw=raw):
                 self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
 
@@ -1121,7 +1165,7 @@ class HookInstallerTest(unittest.TestCase):
                     self.assertEqual(response, {})
 
     def test_learning_declaration_reads_only_the_label_line(self):
-        declared = self.hook._has_declared_learning
+        from beyin_v3_learning import receipt_learning
         cases = {
             # Declared learnings the first regex missed.
             'Learned: WAL needs a 5 second busy timeout': True,
@@ -1147,7 +1191,7 @@ class HookInstallerTest(unittest.TestCase):
         }
         for summary, expected in cases.items():
             with self.subTest(summary=summary):
-                self.assertIs(declared(summary), expected)
+                self.assertIs(receipt_learning(summary)[0] == 'declared', expected)
 
     def test_stop_knowledge_reminder_accepts_human_knowledge_root(self):
         # The official template keeps human-curated knowledge in 🧠 500-Knowledge/ (or 500-Knowledge/).
@@ -1576,6 +1620,8 @@ class HookInstallerTest(unittest.TestCase):
                 ({'name': 'write_to_file', 'args': {'TargetFile': '/v/d.md', 'CodeContent': 'x'}}, '', {'file_path': '/v/d.md'}),
                 ({'name': 'replace_file_content', 'args': {'TargetFile': '/v/e.md'}}, '', {'file_path': '/v/e.md'}),
                 ({'name': 'multi_replace_file_content', 'args': {'TargetFile': '/v/f.md'}}, '', {'file_path': '/v/f.md'}),
+                ({'name': 'edit_file', 'args': {'Path': 'file:///v/not%20%C5%9F.md'}}, '', {'file_path': '/v/not ş.md'}),
+                ({'name': 'edit_file', 'args': {'Path': 'file:///C:/v/a.md'}}, '', {'file_path': 'C:/v/a.md'}),
                 ({'name': 'replace_file_content', 'args': {'TargetFile': '/v/e.md'}}, 'target content not found', None),
                 ({'name': 'view_file', 'args': {'AbsolutePath': '/v/a.md'}}, '', None),
                 ({'name': 'list_dir', 'args': {'DirectoryPath': '/v'}}, '', None),
@@ -1807,7 +1853,7 @@ class HookInstallerTest(unittest.TestCase):
                     dict(payload, transcriptPath=via_junction), 'PreInvocation'))
                 self.assertIsNone(self.hook._antigravity_transcript_steps(via_junction))
 
-        # Simulated Windows reparse point attribute on >2 MB regular file must be rejected before open.
+        # Simulated Windows link tag on >2 MB regular file must be rejected before open.
         real_lstat = Path.lstat
         class FakeStat:
             def __init__(self, inner):
@@ -1815,6 +1861,7 @@ class HookInstallerTest(unittest.TestCase):
                 self.st_mode = inner.st_mode
                 self.st_size = inner.st_size
                 self.st_file_attributes = getattr(inner, 'st_file_attributes', 0) | stat.FILE_ATTRIBUTE_REPARSE_POINT
+                self.st_reparse_tag = 0xA000000C
         with patch.object(Path, 'lstat', autospec=True,
                           side_effect=lambda p: FakeStat(real_lstat(p)) if p == transcript else real_lstat(p)), \
                 patch.object(os, 'open', side_effect=AssertionError('reparse point must not be opened')):
@@ -2067,6 +2114,39 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation']), {})
         digest = hashlib.sha256(conversation.encode()).hexdigest()
         self.assertTrue((self.state / 'receipt-reminders' / (digest + '.optout')).exists())
+
+    def test_antigravity_opt_out_in_a_message_that_opens_the_conversation_counts(self):
+        # Without a start marker (a client without SessionStart, or daily maintenance swept an idle
+        # conversation) the message itself opens the conversation; its [kaydetme] is still the user's word.
+        import beyin_v3_retention as retention
+        self.seed()
+
+        def check(conversation):
+            base = {'conversationId': conversation, 'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+            opening = self.invoke(dict(base, invocationNum=0, initialNumSteps=3,
+                                       lastUserInput='Nebula notunu düzelt [kaydetme]'),
+                                  'antigravity', extra=['--event', 'PreInvocation'])
+            self.assertIn('companion protocol', opening['injectSteps'][0]['ephemeralMessage'])
+            digest = hashlib.sha256(conversation.encode()).hexdigest()
+            self.assertTrue((self.state / 'receipt-reminders' / (digest + '.optout')).exists())
+            edit = dict(base, toolCall={'name': 'write_to_file',
+                                        'args': {'TargetFile': str(self.vault / 'notes/task.md')}})
+            self.assertEqual(self.invoke(edit, 'antigravity', extra=['--event', 'PostToolUse']), {})
+            stop = dict(base, fullyIdle=True, executionNum=0, terminationReason='NO_TOOL_CALL', error='')
+            self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop']), {'decision': 'stop'})
+
+        with self.subTest('no native SessionStart'):
+            check('agy-optout-legacy')
+        with self.subTest('start marker swept after an idle day'):
+            conversation = 'agy-optout-idle'
+            start = {'conversationId': conversation, 'cwd': str(self.vault), 'lastUserInput': 'selam'}
+            self.invoke(start, 'antigravity', extra=['--event', 'SessionStart'])
+            marker = self.hook.antigravity_session_marker(self.state, conversation)
+            expired = time.time() - retention.SESSION_MARKER_MAX_AGE_SECONDS - 3600
+            os.utime(marker, (expired, expired))
+            retention.sweep_session_markers(self.state)
+            self.assertFalse(marker.exists())
+            check(conversation)
 
     def test_antigravity_without_session_start_opens_once_then_retrieves(self):
         # A client without SessionStart, or a conversation begun before the update: the first
@@ -2513,6 +2593,7 @@ class HookInstallerTest(unittest.TestCase):
                 st_mode = stat_mod.S_IFREG | 0o600
                 st_size = 64
                 st_file_attributes = getattr(stat_mod, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+                st_reparse_tag = 0xA000000C
             notice_file.write_text(json.dumps({'at': time.time(), 'text': 'reparse\n'}), encoding='utf-8')
             def fake_lstat(p):
                 if p == notice_file:
@@ -2527,6 +2608,7 @@ class HookInstallerTest(unittest.TestCase):
                 st_mode = stat_mod.S_IFDIR | 0o700
                 st_size = 0
                 st_file_attributes = getattr(stat_mod, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+                st_reparse_tag = 0xA0000003
             def fake_dir_lstat(p):
                 if p == notice_dir:
                     return FakeDirReparse()
@@ -3440,6 +3522,8 @@ class HookFailOpenTest(unittest.TestCase):
         self.vault.mkdir()
         self.state.mkdir()
         self.env = inherited_env()  # an agent session's BEYIN_V3_SKIP would answer {} before any code under test (#169)
+        sys.path.insert(0, str(SCRIPTS))  # as for the installed hook, whose folder comes first
+        self.addCleanup(lambda: sys.path.remove(str(SCRIPTS)))
 
     def run_hook(self, payload, *extra, state=None):
         return subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(state or self.state),

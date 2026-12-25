@@ -369,7 +369,9 @@ class StatSignatureTest(unittest.TestCase):
         self.write('notes/copy.md')
         for _ in range(3):
             result = self.sync_both()
-            self.assertEqual(result['conflicts'], [{'id': 'note', 'reason': 'duplicate source id; all copies quarantined'}])
+            self.assertEqual((result['status'], result['conflicts']), ('degraded', []))
+            self.assertEqual([(w['source'], w['kind'], w['id']) for w in result['warnings']],
+                             [('notes/copy.md', 'duplicate_id', 'note'), ('notes/note.md', 'duplicate_id', 'note')])
             self.assertIsNone(self.record('note'))
         (self.vault / 'notes/copy.md').unlink()
         self.assertEqual(self.sync_both()['status'], 'succeeded')
@@ -915,12 +917,12 @@ def _load(name):
 
 
 class SafeReplaceTest(unittest.TestCase):
-    modules = ('beyin_v3_sync', 'beyin_v3_hook', 'beyin_v3_update')
+    modules = ('beyin_v3_files', 'beyin_v3_update')
 
     def test_posix_permission_error_is_raised_at_once(self):
         for name in self.modules:
             with self.subTest(module=name):
-                module = subject if name == 'beyin_v3_sync' else _load(name)
+                module = _load(name)
                 calls = []
 
                 def refuse(source, destination):
@@ -930,14 +932,14 @@ class SafeReplaceTest(unittest.TestCase):
                 with patch.object(module.os, 'name', 'posix'), patch.object(module.os, 'replace', refuse), \
                         patch.object(module.time, 'sleep') as sleep:
                     with self.assertRaises(PermissionError):
-                        module._safe_replace('a', 'b')
+                        module._patiently(module.os.replace, 'a', 'b')
                 self.assertEqual(len(calls), 1)
                 sleep.assert_not_called()
 
     def test_windows_sharing_violation_is_retried(self):
         for name in self.modules:
             with self.subTest(module=name):
-                module = subject if name == 'beyin_v3_sync' else _load(name)
+                module = _load(name)
                 calls = []
 
                 def busy(source, destination):
@@ -949,7 +951,7 @@ class SafeReplaceTest(unittest.TestCase):
 
                 with patch.object(module.os, 'name', 'nt'), patch.object(module.os, 'replace', busy), \
                         patch.object(module.time, 'sleep') as sleep:
-                    module._safe_replace('a', 'b')
+                    module._patiently(module.os.replace, 'a', 'b')
                 self.assertEqual(len(calls), 3)
                 self.assertEqual(sleep.call_count, 2)
                 # Not a sharing violation (e.g. a read-only target emulated without winerror): no retry.
@@ -962,7 +964,7 @@ class SafeReplaceTest(unittest.TestCase):
                 with patch.object(module.os, 'name', 'nt'), patch.object(module.os, 'replace', refuse), \
                         patch.object(module.time, 'sleep'):
                     with self.assertRaises(PermissionError):
-                        module._safe_replace('a', 'b')
+                        module._patiently(module.os.replace, 'a', 'b')
                 self.assertEqual(len(calls), 1)
 
     def test_windows_read_only_target_is_raised_at_once(self):
@@ -970,7 +972,7 @@ class SafeReplaceTest(unittest.TestCase):
         # causes. No wait lifts that flag, so the caller gets the error without 225 ms of retries.
         for name in self.modules:
             with self.subTest(module=name):
-                module = subject if name == 'beyin_v3_sync' else _load(name)
+                module = _load(name)
                 calls = []
 
                 def denied(source, destination):
@@ -983,15 +985,15 @@ class SafeReplaceTest(unittest.TestCase):
                         patch.object(module.time, 'sleep') as sleep:
                     with patch.object(module, '_read_only', return_value=True):
                         with self.assertRaises(PermissionError):
-                            module._safe_replace('a', 'b')
+                            module._patiently(module.os.replace, 'a', 'b')
                     self.assertEqual((len(calls), sleep.call_count), (1, 0))
                     # Not read-only and still denied: a scanner, an open handle, a target
                     # pending deletion. Worth the retries.
                     calls.clear()
                     with patch.object(module, '_read_only', return_value=False):
                         with self.assertRaises(PermissionError):
-                            module._safe_replace('a', 'b')
-                    self.assertEqual((len(calls), sleep.call_count), (5, 4))
+                            module._patiently(module.os.replace, 'a', 'b')
+                    self.assertEqual((len(calls), sleep.call_count), (len(module.WAITS) + 1, len(module.WAITS)))
 
     def test_read_only_is_the_file_attribute(self):
         with tempfile.TemporaryDirectory(prefix='beyin-safe-replace-') as directory:
@@ -999,7 +1001,7 @@ class SafeReplaceTest(unittest.TestCase):
             target.write_bytes(b'locked')
             for name in self.modules:
                 with self.subTest(module=name):
-                    module = subject if name == 'beyin_v3_sync' else _load(name)
+                    module = _load(name)
                     self.assertFalse(module._read_only(target))
                     self.assertFalse(module._read_only(Path(directory) / 'missing.md'))
                     target.chmod(stat.S_IREAD)
@@ -1017,9 +1019,10 @@ class SafeReplaceTest(unittest.TestCase):
             target.write_bytes(b'locked')
             target.chmod(stat.S_IREAD)
             try:
-                with patch.object(subject.time, 'sleep') as sleep:
+                module = _load('beyin_v3_files')
+                with patch.object(module.time, 'sleep') as sleep:
                     with self.assertRaises(PermissionError):
-                        subject._safe_replace(source, target)
+                        module._patiently(os.replace, source, target)
                 sleep.assert_not_called()
                 self.assertEqual(target.read_bytes(), b'locked')
             finally:

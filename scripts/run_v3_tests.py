@@ -52,6 +52,17 @@ def profile_module(filename, report):
             json.dump(durations, report_file)
 
 
+def fast_temp():
+    """TEMP for the test modules of a GitHub Windows runner: a folder on the disk of the checkout.
+
+    The default one lies on the system disk C:, where every flush of a small file or database waits
+    for remote storage; a module that writes much took 20 times longer there than elsewhere."""
+    folder = os.environ.get('RUNNER_TEMP')
+    if os.name != 'nt' or not folder or Path(folder).drive.lower() == Path(tempfile.gettempdir()).drive.lower():
+        return {}
+    return {'TEMP': folder, 'TMP': folder}
+
+
 def run_tests(filename, report):
     if report is None:
         args = ['-m', 'unittest', 'discover', '-s', 'tests', '-p', filename]
@@ -60,7 +71,7 @@ def run_tests(filename, report):
     started = time.perf_counter()
     result = subprocess.run(
         [sys.executable, *args], cwd=ROOT,
-        env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
+        env={**os.environ, **fast_temp(), 'PYTHONDONTWRITEBYTECODE': '1'},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     return result, time.perf_counter() - started
@@ -95,7 +106,7 @@ def stdout_text(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-j', '--jobs', type=int, default=8,
-                        help='maximum concurrent test modules (default: up to 8, capped at the CPU count)')
+                        help='maximum concurrent test modules (default: up to 8, capped at one more than the CPUs)')
     parser.add_argument('--shard', nargs=2, type=int, metavar=('INDEX', 'COUNT'),
                         help='run part INDEX of COUNT (one-based)')
     parser.add_argument('--timings', action='store_true',
@@ -134,7 +145,8 @@ def main():
     # Membership depends only on basenames and the record, irrespective of checkout line endings.
     order = sorted(split(sizes, seconds, count)[index - 1],
                    key=lambda name: (seconds.get(name, UNRECORDED), sizes[name]), reverse=True)
-    jobs = min(args.jobs, os.cpu_count() or 1, len(order))
+    # One more than the CPUs: a test module waits for its child processes and the disk a quarter of its time.
+    jobs = min(args.jobs, (os.cpu_count() or 1) + 1, len(order))
     started = time.monotonic()
     failed = []
     selection = f'{len(order)} test modules'
@@ -145,7 +157,7 @@ def main():
     test_times = []
     if args.timings:
         print(f'Python {sys.version.split()[0]}, CPUs={os.cpu_count()}, '
-              f'temp={stdout_text(tempfile.gettempdir())}', flush=True)
+              f'temp={stdout_text(fast_temp().get("TEMP") or tempfile.gettempdir())}', flush=True)
     report_dir = tempfile.TemporaryDirectory() if args.timings else nullcontext()
     with report_dir as tmp, ThreadPoolExecutor(max_workers=jobs) as pool:
         reports = {name: Path(tmp) / (name + '.json') if args.timings else None for name in order}

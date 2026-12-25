@@ -83,6 +83,40 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(before, {p:p.read_bytes() for p in before})
         self.assertEqual(stats, {p:p.stat().st_mtime_ns for p in before})
 
+    def test_a_pasted_link_reaches_the_source_as_typed(self):
+        link = 'https://example.com/ilan?id=7&region=tr&copy=2'
+        self.home_edit('-->12 Kasım<!--', '-->' + link + ' &amp; harita<!--')
+        self.cli('sync')
+        self.assertEqual(self.values()['gorusme'], link + ' & harita')
+        self.assert_replay()
+
+    def test_yaml_front_matter_keeps_the_persons_comments_and_order(self):
+        header = ('---\nid: aksam\nproject: kariyer  # iş arama\ntags: [iş, "a b"]\nfacts:\n'
+                  "  adres: 'Eski adres'  # taşınacaklar\n  gorusme: 12 Kasım  # saati sor\n---\n")
+        # The body shows the same front matter as an example, so the header is no unique anchor.
+        body = 'Özgün davet.\n\n```\n' + header + '```\n'
+        source = self.vault / 'notes/aksam.md'
+        source.write_bytes(('\ufeff' + header + body).replace('\n', '\r\n').encode('utf-8'))
+        self.cli('sync')
+        self.home_edit('-->12 Kasım<!--', '-->15 Kasım: 10\'da "ofis" # 2<!--')
+        self.assertEqual(self.cli('sync')['workspace_homepages']['warnings'], [])
+        expected = header.replace('gorusme: 12 Kasım ', 'gorusme: "15 Kasım: 10\'da \\"ofis\\" # 2" ')
+        self.assertEqual(source.read_bytes().decode('utf-8'), ('\ufeff' + expected + body).replace('\n', '\r\n'))
+        self.assertEqual(self.values()['gorusme'], '15 Kasım: 10\'da "ofis" # 2')
+        self.assert_replay()
+
+    def test_an_existing_yaml_page_keeps_its_front_matter_lines(self):
+        page = self.vault / 'notes/Plan.md'
+        text = '---\nproject: kariyer  # iş arama\ntitle: Planım\naliases:\n  - plan\n---\nGiriş.\n'
+        page.write_bytes(text.encode('utf-8'))
+        request = Path(self.tmp.name) / 'attach.json'
+        request.write_text(json.dumps(dict(source='notes/Plan.md',
+            expected_sha256=hashlib.sha256(text.encode('utf-8')).hexdigest(), selections=[dict(source='notes/aksam.md',
+                fields=[dict(field='facts.gorusme', label='Tarih', editable=True)])])), encoding='utf-8')
+        self.cli('homepage-create', '--file', str(request))
+        self.assertTrue(page.read_text(encoding='utf-8').startswith(
+            text.replace('  - plan\n', '  - plan\nworkspace_homepage: true\n') + '\n## Seçilen bilgiler\n'))
+
     def test_a_source_that_became_a_link_is_judged_where_it_ends(self):
         probe = self.vault.parent / 'link-probe'
         try:
@@ -169,6 +203,126 @@ class HomepageTest(unittest.TestCase):
         result = self.cli('sync')
         self.assertFalse(result.get('workspace_homepages', {}).get('conflicts'))
         self.assert_replay()
+
+    def source_address(self):
+        return parse((self.vault/'notes/aksam.md').read_text(encoding='utf-8'))[0]['facts']['adres']
+
+    def test_a_typed_web_address_reaches_the_source_unchanged(self):
+        # `&region`, `&currency` and `&section` start with the old entity names reg, curren and sect.
+        address = 'https://ornek.com/ilan?id=5&region=tr&currency=TRY&section=2'
+        self.home_edit('-->Eski adres<!--', '-->' + address + '<!--')
+        self.assertEqual(self.cli('sync')['status'], 'succeeded')
+        self.assertEqual(self.source_address(), address)
+        self.assertIn('-->' + address.replace('&', '&amp;') + '<!--', self.home.read_text(encoding='utf-8'))
+        self.assertNotIn('workspace_homepages', self.cli('sync'), 'the next sync finds nothing to write')
+        self.assertEqual(self.source_address(), address)
+        # A closed reference still stands for its character, as the page itself writes them.
+        self.home_edit(address.replace('&', '&amp;'), 'a &lt; b &#124; Ar&Ge &region;')
+        self.cli('sync')
+        self.assertEqual(self.source_address(), 'a < b | Ar&Ge &region;')
+
+    def test_replaying_the_request_reads_a_typed_web_address_as_sync_does(self):
+        address = 'https://ornek.com/ilan?id=5&region=tr'
+        self.home_edit('-->Eski adres<!--', '-->' + address + '<!--')
+        self.source_edit('adres', address)
+        self.assertEqual(self.cli('homepage-create', '--file', str(Path(self.tmp.name)/'homepage-create.json'))['status'], 'unchanged')
+
+    def human(self, command):
+        """The readable output of a command, and its result."""
+        result = self.cli(command)
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
+        import beyin_entry
+        return beyin_entry.human_result(result, command, '3.4.0'), result
+
+    def assert_open(self, *parts, times=1):
+        """Both commands name what is open, and doctor does not only send the reader back to sync."""
+        for command in ('sync', 'doctor'):
+            text, result = self.human(command)
+            lines = [line for line in text.splitlines() if 'notes/Ana Sayfa.md' in line]
+            self.assertEqual(len(lines), times, text)
+            for part in parts:
+                self.assertIn(part, lines[0])
+            self.assertNotIn('Her şey yolunda', text)
+            self.assertNotIn('durumu düzeltmek için', text)
+        self.assertEqual(result['status'], 'needs_attention')
+        self.assertEqual(result['sync_status'], 'degraded')
+
+    def assert_settled(self):
+        self.assertEqual(self.cli('sync')['status'], 'succeeded')
+        text, result = self.human('doctor')
+        self.assertNotIn('Ana Sayfa.md', text)
+        self.assertNotIn('workspace_homepages', result)
+        self.assertNotIn(result['sync_status'], ('degraded', 'conflict'))
+
+    def test_readable_output_names_the_page_the_field_and_both_values(self):
+        self.home_edit('-->12 Kasım<!--', '-->13 Kasım<!--')
+        self.source_edit('gorusme', '14 Kasım')
+        # No hook ran here: doctor has to know it from this command line sync.
+        self.assert_open('"gorusme"', '"13 Kasım"', 'notes/aksam.md', '"14 Kasım"')
+        self.home_edit('-->13 Kasım<!--', '-->14 Kasım<!--')
+        self.assert_settled()
+
+    def test_an_empty_fact_typed_on_the_page_says_where_to_write_it(self):
+        self.source_edit('adres', None)
+        self.cli('sync')
+        self.home_edit('-->null<!--', '-->Olumlu döndüler<!--')
+        warning = self.cli('sync')['workspace_homepages']['conflicts'][0]
+        self.assertEqual((warning['homepage'], warning['source'], warning['field']),
+                         ('notes/Ana Sayfa.md', 'notes/aksam.md', 'facts.adres'))
+        self.assertEqual(warning['reason'], 'invalid_value')
+        self.assert_open('"adres"', 'boş', 'notes/aksam.md', 'yeniden null yazın')
+        self.source_edit('adres', 'Olumlu döndüler')  # the advice of that line is enough
+        self.assert_settled()
+        self.assertIn('-->Olumlu döndüler<!--', self.home.read_text(encoding='utf-8'))
+        self.home_edit('-->Olumlu döndüler<!--', '-->Vazgeçtiler<!--')
+        self.cli('sync')
+        self.assertEqual(self.source_address(), 'Vazgeçtiler')
+
+    def test_a_number_replaced_by_other_text_names_the_kind_of_value(self):
+        self.source_edit('adres', 15)
+        self.cli('sync')
+        for typed in ('15,5', '"15"'):
+            self.home_edit('-->15<!--', '-->' + typed + '<!--')
+            self.assert_open('"adres"', 'aynı türde', 'eski değeri geri koyun')
+            self.home_edit('-->' + typed + '<!--', '-->15<!--')
+        self.assert_settled()
+
+    def test_the_same_value_on_both_sides_settles_the_row_whatever_its_type(self):
+        # The readable line tells the person to write the value on the other side too; that has to end it.
+        cases = ((None, 'null', '5', 5), (None, 'null', 'true', True), (15, '15', '15.5', 15.5), (15, '15', '15,5', '15,5'),
+                 ('on beş', 'on beş', '15', 15), ('eski', 'eski', '', None))
+        for before, shown, typed, after in cases:
+            with self.subTest(before=before, typed=typed):
+                self.source_edit('adres', before)
+                self.cli('sync')
+                self.home_edit('-->' + shown + '<!--', '-->' + typed + '<!--')
+                self.source_edit('adres', after)
+                self.assert_settled()
+                self.assertEqual(self.source_address(), after)
+
+    def test_an_older_hook_result_does_not_outlive_a_clean_sync(self):
+        self.cli('sync')
+        self.state.joinpath('hook-health.json').write_text(json.dumps({'sync': {'status': 'conflict', 'workspace_homepages': {
+            'updated': 0, 'warnings': [], 'conflicts': [dict(homepage='notes/Ana Sayfa.md', source='notes/aksam.md',
+            field='facts.adres', reason='choose_value', base='a', source_value='b', homepage_value='c')]}}}), encoding='utf-8')
+        self.assertNotIn('workspace_homepages', self.human('doctor')[1])
+
+    def test_doctor_does_not_name_a_private_homepage_or_its_values(self):
+        for path in (self.home, self.vault/'notes/aksam.md', self.vault/'notes/gunduz.md'):
+            metadata, body = parse(path.read_text(encoding='utf-8'))
+            path.write_text(render(dict(metadata, visibility='private'), body), encoding='utf-8')
+        self.cli('sync')
+        self.home_edit('-->12 Kasım<!--', '-->13 Kasım<!--')
+        self.source_edit('gorusme', '14 Kasım')
+        text = self.human('sync')[0]
+        self.assertIn('notes/Ana Sayfa.md', text)
+        text, result = self.human('doctor')
+        for leak in ('Ana Sayfa', 'aksam', 'gorusme', '13 Kasım', '14 Kasım'):
+            self.assertNotIn(leak, text)
+            self.assertNotIn(leak, json.dumps(result, ensure_ascii=False))
+        self.assertIn('özel bir ana sayfa', text.casefold())
+        self.assertEqual(result['status'], 'needs_attention')
 
     def test_crash_after_source_write_then_latest_note_and_resume(self):
         self.home_edit('-->12 Kasım<!--', '-->15 Kasım<!--')
@@ -374,6 +528,50 @@ class HomepageTest(unittest.TestCase):
                 self.assertNotIn(b'\r\r\n', raw)
         self.assertTrue(gunduz_raw.decode('utf-8').endswith('---\r\nÖzgün davet.\r\n'))
         self.assert_replay()
+
+    def test_selections_accept_utf8_bom(self):
+        from types import SimpleNamespace
+        import beyin_v3_homepages as homepages
+        sel = self.state / homepages.SELECTIONS
+        sel.parent.mkdir(parents=True, exist_ok=True)
+        payload = {'version': 1, 'pages': {'Home.md': [
+            {'source': 'notes/aksam.md', 'record_id': 'aksam', 'field': 'gorusme', 'editable': True}]}}
+        sel.write_bytes(('\ufeff' + json.dumps(payload)).encode('utf-8'))
+        self.assertEqual(
+            homepages._selections(SimpleNamespace(state=self.state)),
+            {'Home.md': {('notes/aksam.md', 'aksam', 'gorusme'): True}},
+        )
+
+
+    def test_a_write_back_never_deletes_the_comments_of_a_hand_written_header(self):
+        aksam = self.vault / 'notes/aksam.md'
+        written = ('---\nid: aksam\nkind: note\n# önce Ayşe\'ye sor\nproject: kariyer\n'
+                   'facts:\n  gorusme: 12 Kasım  # davette böyle yazıyor\n  adres: Eski adres\n'
+                   '---\nÖzgün davet.\n')
+        aksam.write_text(written, encoding='utf-8', newline='\n')
+        self.cli('sync')
+        self.home_edit('-->12 Kasım<!--', '-->19 Kasım<!--')
+        self.home_edit('-->12 Kasım<!--', '-->22 Kasım<!--')
+        self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
+        now = aksam.read_text(encoding='utf-8')
+        self.assertIn("# önce Ayşe'ye sor\n", now)
+        self.assertIn('  gorusme: "19 Kasım"  # davette böyle yazıyor\n', now)
+        self.assertEqual((self.values('aksam')['gorusme'], self.values('gunduz')['gorusme']), ('19 Kasım', '22 Kasım'))
+
+    def test_adding_selections_never_deletes_the_comments_of_an_existing_page(self):
+        page = self.vault / 'notes/elle.md'
+        written = b'---\ntitle: Elle\n# bu sayfay\xc4\xb1 elle tutuyorum\nproject: kariyer\n---\nKendi metnim.\n'
+        page.write_bytes(written)
+        self.cli('sync')
+        request = Path(self.tmp.name)/'elle.json'
+        request.write_text(json.dumps(dict(source='notes/elle.md',
+            expected_sha256=hashlib.sha256(written).hexdigest(), title='Elle', project='kariyer',
+            selections=[dict(source='notes/gunduz.md', fields=[dict(
+                field='facts.adres', label='Adres', editable=True)])])), encoding='utf-8')
+        self.cli('homepage-create', '--file', str(request))
+        now = page.read_text(encoding='utf-8')
+        self.assertTrue(now.startswith('---\ntitle: Elle\n# bu sayfayı elle tutuyorum\nproject: kariyer\n'), now)
+        self.assertIn('Kendi metnim.\n', now)
 
 
 class InstalledHomepageTest(HomepageTest):

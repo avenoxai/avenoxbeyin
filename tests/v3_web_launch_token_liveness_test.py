@@ -13,7 +13,7 @@ running record is believed only when its listener proves it holds the record's t
 """
 import contextlib
 import errno
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import http.client
 import io
 import json
@@ -31,6 +31,8 @@ import unittest
 import urllib.parse
 import urllib.request
 from unittest.mock import patch
+
+from local_server import HTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'

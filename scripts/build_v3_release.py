@@ -37,7 +37,7 @@ def build(output, version=None):
     steps_file = ROOT / 'after-update.json'
     if steps_file.is_file():
         # The manifest field also works with old updaters that reject new archive paths.
-        steps = json.loads(steps_file.read_text(encoding='utf-8'))
+        steps = json.loads(steps_file.read_text(encoding='utf-8-sig'))
         manifest['after_update_steps'] = steps['steps'] if isinstance(steps, dict) else steps
     legacy = [ROOT/'template/.claude/scripts'/name for name in ('flush.py','compile.py')] + [ROOT/'template/.claude/hooks'/(name+suffix) for name in ('session-start','session-end','pre-compact','prompt-counter') for suffix in ('.sh','.ps1')]
     manifest['legacy_hashes'] = {p.relative_to(ROOT/'template').as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in legacy if p.exists()}

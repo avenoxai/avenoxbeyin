@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 _TEMPLATE_SCRIPTS = str(ROOT / 'template/.claude/scripts')
@@ -112,6 +113,31 @@ class TriageTest(unittest.TestCase):
             for value in ('1900-01-01', '01.01.1900', '1900/01/01'):
                 with self.subTest(value=value):
                     self.assertIsNone(triage_module._parse_timestamp(value))
+
+    def test_threads_in_comments_and_item_code_are_not_topics(self):
+        for hidden in ('<!--\n### Örnek konu\n2020-01-01\n-->', '%%\n### Eski konu\n\n### Daha eski\n%%',
+                       '- ```md\n  ### Örnek\n  ```'):
+            with self.subTest(hidden=hidden):
+                self.thread_source(f'# Threads\n## Active Threads\n### Taşınma ###\n{hidden}\n2026-10-10 anahtar\n'
+                                   '### Vergi <!-- kart -->\n2026-10-11\n')
+                report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=0, state=self.state)
+                self.assertEqual([(row['title'], row['last_date']) for row in report['stale_threads']],
+                                 [('Taşınma', '2026-10-10'), ('Vergi', '2026-10-11')])
+                self.assertEqual(triage_module.scan_companion(self.vault, self.state)['active_threads'], 2)
+
+    def test_indented_dates_and_headings_belong_to_their_topic(self):
+        self.thread_source('# Threads\n## Active Threads\n### Kira\n\t- 2026-10-02: ev sahibiyle konuşuldu\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=0, state=self.state)
+        self.assertEqual([(row['title'], row['last_date']) for row in report['stale_threads']], [('Kira', '2026-10-02')])
+        self.thread_source('# Threads\n## Active Threads\n- Kira\n  ### Alt not\n  2026-10-02\n- Vergi\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=0, state=self.state)
+        self.assertEqual([row['title'] for row in report['stale_threads'] + report['undated_threads']], ['Kira', 'Vergi'])
+
+    def test_properties_comments_and_code_are_not_rules(self):
+        rules = self.thread_source('# Threads\n').with_name('Kurallar.md')
+        rules.write_text('---\ntags:\n- kural\n---\n- **kural:** Kısa yaz.\n  ```yaml\n  - örnek\n  ```\n'
+                         '%%\n- eski kural\n%%\n- **kural:** Önce oku.\n\n## Yazı\n\t- **kural:** Türkçe yaz.\n', encoding='utf-8')
+        self.assertEqual(triage_module.scan_companion(self.vault, self.state)['rules_count'], 3)
 
     def test_thread_dates_are_latest_valid_iso_mentions_never_mtime(self):
         source = self.thread_source('# Threads\n## Active Threads\n'
@@ -273,6 +299,53 @@ class TriageTest(unittest.TestCase):
                     self.assertEqual(triage_module.scan_companion(
                         self.vault, self.state, self.now)['active_threads'], 1)
 
+    def test_decorated_section_headings_open_and_close_like_plain_ones(self):
+        plain = '## Aktif Konular\n{}Old 2026-09-01\n{}No date\n## Kapalı Konular\n{}Done 2026-09-01\n'
+        for active in ('🟢 Aktif Konular', '🟢Aktif Konular', '**Aktif Konular**', '**Aktif** Konular',
+                       '1. Aktif Konular', '1️⃣ Açık Konular', '_Active_ threads', 'Open:'):
+            for closed in ('Kapalı Konular', '🔒 Kapalı Konular', '**Kapalı Konular**', '2. Kapalı Konular'):
+                for topic in ('### ', '- '):
+                    with self.subTest(active=active, closed=closed, topic=topic):
+                        text = plain.format(topic, topic, topic)
+                        text = text.replace('Aktif Konular', active).replace('Kapalı Konular', closed)
+                        self.thread_source('# Threads\n' + text, marker=True)
+                        report = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+                        self.assertEqual((report['open_count'], report['stale_count'], report['undated_count']),
+                                         (2, 1, 1))
+
+    def test_a_section_with_another_name_stays_ignored_when_decorated(self):
+        for other in ('Devam Eden Konular', '🟢 Devam Eden Konular', '**Notlar**', '3. Open-source projects', '🟢'):
+            for topic in ('### ', '- '):
+                with self.subTest(other=other, topic=topic):
+                    self.thread_source(f'# Threads\n## {other}\n{topic}Topic 2026-09-01\n', marker=True)
+                    report = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+                    self.assertEqual((report['status'], report['open_count']), ('ok', 0))
+        self.thread_source('# Threads\n## Aktif Konular\n### Topic\n# 🔒 Kapalı Konular\n### Done\n', marker=True)
+        self.assertEqual(triage_module.scan_stale_threads(self.vault, self.now, state=self.state)['open_count'], 1)
+
+    def _open_counts(self, text):
+        self.thread_source(text, marker=True)
+        return (triage_module.scan_stale_threads(self.vault, self.now, state=self.state)['open_count'],
+                triage_module.scan_companion(self.vault, self.state, self.now)['active_threads'])
+
+    def test_both_counts_of_a_report_close_at_a_decorated_closed_heading(self):
+        for active in ('Aktif Konular', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
+            for closed in ('Kapalı Konular', '🔒 Kapalı Konular', '2. Kapalı', '**Closed**', '📦 Arşiv', '🔒 KAPALI'):
+                for topic in ('### ', '- '):
+                    with self.subTest(active=active, closed=closed, topic=topic):
+                        open_part = f'## {active}\n{topic}One\n{topic}Two\n'
+                        closed_part = f'## {closed}\n{topic}Old\n{topic}Older\n{topic}Oldest\n'
+                        self.assertEqual(self._open_counts('# Threads\n' + open_part + closed_part), (2, 2))
+                        self.assertEqual(self._open_counts('# Threads\n' + closed_part + open_part), (2, 2))
+
+    def test_a_section_named_not_active_or_crossed_out_is_not_open(self):
+        for name in ('Aktif olmayan konular', '🔒 Aktif olmayan konular', '**Aktif** olmayan', 'Açık değil',
+                     '~~Aktif Konular~~'):
+            for topic in ('### ', '- '):
+                with self.subTest(name=name, topic=topic):
+                    self.assertEqual(self._open_counts(f'# Threads\n## {name}\n{topic}Old\n'), (0, 0))
+        self.assertEqual(self._open_counts('## Aktif konular (aktif olmayanlar aşağıda)\n### One\n'), (1, 1))
+
     def test_companion_legacy_status_records_take_precedence_over_action_bullets(self):
         self.thread_source(
             '# Threads\n## Active Threads\n**First topic**\n**Status:** active\n'
@@ -404,11 +477,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         skill.mkdir(parents=True)
         report = triage_module.scan_inbox(self.vault, self.now, self.state)
         self.assertFalse(report['has_yakala'])
-        recs = triage_module.generate_recommendations({'count': 1}, {}, {'digest_days': 7}, {}, vault=self.vault)
+        recs = triage_module.generate_recommendations(report, {}, {'digest_days': 7}, {})
         self.assertNotIn('beyin-yakala', ' '.join(recs))
         (skill / 'SKILL.md').write_text('# Yakala\n', encoding='utf-8')
-        self.assertTrue(triage_module.scan_inbox(self.vault, self.now, self.state)['has_yakala'])
-        recs = triage_module.generate_recommendations({'count': 1}, {}, {'digest_days': 7}, {}, vault=self.vault)
+        report = triage_module.scan_inbox(self.vault, self.now, self.state)
+        self.assertTrue(report['has_yakala'])
+        recs = triage_module.generate_recommendations(report, {}, {'digest_days': 7}, {})
         self.assertIn('beyin-yakala', ' '.join(recs))
 
     def test_nested_sensitive_private_and_excluded_notes_are_not_reported(self):
@@ -669,7 +743,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 ('active', {'status': 'active'}, 'status: Tamamlandı'),
                 ('waiting', {'durum': 'waiting'}, 'status: done'),
                 ('legacy-open', {'status': 'open'}, 'status: Tamamlandı'),
-                ('structured', {'status': [], 'durum': 'Kapalı'}, 'pending'),
+                ('structured', {'status': ['x', 'y'], 'durum': 'Kapalı'}, 'pending'),
+                ('empty', {'status': [], 'durum': 'Kapalı'}, 'pending'),  # an empty property is an unset one
                 ('body', {}, 'status: Tamamlandı'),
                 ('example', {}, '```text\nstatus: Tamamlandı\n```')):
             header = dict(head, title=name, updated_at='2026-09-01')
@@ -700,6 +775,40 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('SQLite Onbellek', titles)
         self.assertIn('Kazanimlar ve Sonuclar', titles)
         self.assertNotIn('Eski DB', titles)
+
+    def test_knowledge_junction_to_another_disk_does_not_stop_the_report(self):
+        other = self.vault.resolve().parent / 'other-disk'
+        other.mkdir()
+        (other / 'Fikir.md').write_text('---\ntitle: Disarida\n---\n', encoding='utf-8')
+        knowledge = self.vault / '500-Knowledge'
+        try:
+            knowledge.symlink_to(other, target_is_directory=True)
+        except OSError:
+            self.skipTest('symlinks unavailable on host')
+        # A junction looks like a plain folder to lstat and is_symlink; only its resolved path shows it.
+        with patch.object(Path, 'lstat', lambda path: path.stat()), \
+                patch.object(Path, 'is_symlink', lambda path: False):
+            report = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
+        self.assertEqual(report['count'], 0)
+        self.assertNotIn('status', report)
+
+    def test_junction_inside_knowledge_or_tasks_is_not_entered(self):
+        # os.walk enters a junction. lstat shows it as a folder with a reparse tag.
+        import beyin_v3
+        private = self.vault / '900-Kasa'
+        private.mkdir()
+        (private / 'maas.md').write_text('---\nkind: task\nstatus: active\ntitle: Gizli\n---\n', encoding='utf-8')
+        links = set()
+        for name in ('500-Knowledge', 'tasks'):
+            folder = self.vault / name / 'ev'
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'maas.md').write_bytes((private / 'maas.md').read_bytes())
+            links.add(folder)
+        redirected = beyin_v3._path_redirected
+        with patch.object(beyin_v3, '_path_redirected', lambda path: Path(path) in links or redirected(path)):
+            digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
+            tasks = triage_module.scan_stale_tasks(self.vault, self.now)
+        self.assertNotIn('Gizli', json.dumps([digest, tasks]))
 
     def test_knowledge_digest_excludes_receipt_view_and_index_seeds(self):
         from beyin_v3_projections import knowledge_freshness
@@ -890,6 +999,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('Tarih onceligi: created, yoksa updated, yoksa mtime', human)
         self.assertNotIn('Uretilen/guncellenen', human)
         self.assertFalse(any('uretildi/guncellendi' in item for item in report['recommendations']))
+
+    def test_the_heading_of_a_utf16_task_is_not_read(self):
+        # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        (self.vault / 'tasks/T2.md').write_text('---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')
+        self.assertNotIn('maas', json.dumps(triage_module.triage(self.vault, now=self.now), ensure_ascii=False))
 
 
 

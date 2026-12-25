@@ -22,6 +22,7 @@ never time the hook out.
 """
 from __future__ import annotations
 
+import bisect
 from collections import Counter
 import hashlib
 import json
@@ -109,7 +110,9 @@ DEFAULT_EXCLUDE = ("daily/", "receipts/")
 CONFIG_NAME = "retrieval.json"
 # The JSON cache of 3.34.0 and earlier. The index is built from the notes: this file is only deleted.
 CACHE_NAME = "passages.json"
-CACHE_VERSION = 3  # 2: each passage also stores its head-only tokens; 3: a ```code``` line opens no fence
+# 2: each passage also stores its head-only tokens; 3: a ```code``` line opens no fence; 4: a comment holds
+# no heading and a fence may stand in a list item or a callout
+CACHE_VERSION = 4
 MAX_EXCLUDES = 64
 # Tokenising budget per call for records the cache does not know yet, counted from when
 # those records are known. At least one record is always processed, so progress is guaranteed on any machine.
@@ -361,6 +364,8 @@ _EVERYDAY_ROOTS = frozenset(("konu", "kendi", "ayni", "geri", "biri", "baska", "
 # topic, so it also counts as ours, yours or in the plural (konumuz, konunuz, konuları); konum is a place.
 _POSSESSIVE = r"s[iu](?:n[iuaed]\w*|yl[ae]\w*)?"
 _TOPIC_POSSESSIVE = rf"(?:{_POSSESSIVE}|[mn]uz\w*|lari\w*)"
+# A line that opens with the plain word as its label names the topic too: `**Konu:** ...`, `## Konu`, `| Konu |`.
+_TOPIC_LABEL = r"|^(?:[^\w\n]|[\d_])*konu[ \t\r*_]*(?:[:|]|$)"
 
 
 def second_stems(query, terms, ignored):
@@ -374,14 +379,16 @@ def second_stems(query, terms, ignored):
 
     def spelled(root):
         ending = ""
-        if _fold(root) in _EVERYDAY_ROOTS:
-            ending = (_TOPIC_POSSESSIVE if _fold(root) == "konu" else _POSSESSIVE) + r"(?!\w)"
+        if _fold(root) == "konu":
+            ending = _TOPIC_POSSESSIVE + r"(?!\w)" + _TOPIC_LABEL
+        elif _fold(root) in _EVERYDAY_ROOTS:
+            ending = _POSSESSIVE + r"(?!\w)"
 
         def pattern(text):
             words = "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text)))
             if text[-1:].isdigit():  # 18.500 and 18.500,00, not 118.500 or 18.500.000
                 return re.compile(r"(?<![\w.,])" + words + r"(?!\d|\.\d|,\d{3})")
-            return re.compile(r"(?<!\w)" + words + ending)
+            return re.compile(r"(?<!\w)" + words + ending, re.M)
 
         exact, folded = pattern(root.translate(_UNMARKED)), pattern(_fold(root))
 
@@ -402,7 +409,7 @@ def _query_cases(query, terms, ignored):
         def passage_test(passage):
             record, head, start, end, _tokens_ = passage
             aliases, facts = record.get("aliases"), record.get("facts")
-            return test(" ".join((
+            return test("\n".join((
                 str(record.get("source", ""))[:META_CHARS], str(record.get("title", ""))[:META_CHARS],
                 _json(aliases)[:META_CHARS] if aliases else "", _json(facts)[:META_CHARS] if facts else "",
                 head, record["text"][start:end])))
@@ -463,7 +470,9 @@ class IndexPending(RuntimeError):
 # tabs backtrack quadratically (about 10 s for 40,000 spaces), inside a hook turn.
 _HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
-_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
+# It may stand after the marker of a list item: "- ```sh".
+_FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})")
+_QUOTE = re.compile(r"(?:[ \t]*>)+ ?")
 _SENTENCE = re.compile(r"[.!?…][\"')\]]*\s+")
 
 
@@ -580,17 +589,136 @@ def _windows(text, start, end, target, overlap):
     return out
 
 
+def visible_lines(lines):
+    """Each line with its comments as NULs, None for a line of a fenced block. `lines` have no line ends.
+
+    A fence may stand in a list item or a callout and ends with it. A <!-- --> comment runs over blank
+    lines only when it opens its line, and a %% comment over several lines only then: "50%%" in one sentence and
+    "20%%" in the next are no pair, and below such a loose %% nobody knows which belong together, so there a
+    %% comment ends on its own line. One that is never closed is text. Indented text is never hidden: a tab
+    under a heading is how many people write a list.
+    """
+    marks = None  # lines with a fence run
+    none = {}  # (closing mark, over blank lines) -> no such mark closes a comment before this line
+
+    def step(fence, index):
+        """(the fence open after the line, whether the line is code). A fence: (run, quote level, widest indent
+        of its closing run, indent of its list item's text or 0)."""
+        nonlocal marks
+        line = lines[index]
+        if not fence and "```" not in line and "~~~" not in line:
+            return None, False
+        quote = _QUOTE.match(line) if ">" in line else None
+        level = quote[0].count(">") if quote else 0
+        if fence:
+            run, depth, widest, column = fence
+            inner = line.split(">", depth)[-1].removeprefix(" ") if depth else line
+            bare = inner.strip(" \t")
+            indent = len(inner[:len(inner) - len(inner.lstrip(" \t"))].expandtabs(4))
+            if level >= depth:
+                if indent <= widest and bare.startswith(run) and not bare.strip(run[0]):
+                    return None, True
+                if not bare or indent >= column:
+                    return fence, True
+                # Left of its item: a body nobody indented when the next run closes it and the runs below pair up
+                # after that, else the item is over.
+                if marks is None:
+                    marks = [i for i, text in enumerate(lines)
+                             if ("```" in text or "~~~" in text) and _FENCE.match(text.lstrip(" \t>"))]
+                at = bisect.bisect_left(marks, index)
+                closer = lines[marks[at]].strip(" \t>") if at < len(marks) else ""
+                if (len(marks) - at) % 2 and closer.startswith(run) and not closer.strip(run[0]):
+                    return (run, depth, widest, 0), True
+        opened = _FENCE.match(line, quote.end() if quote else 0)
+        if not opened:
+            return None, False
+        indent = len(opened[1].expandtabs(4))
+        nested = indent > 3 or opened[1].strip(" \t")
+        return (opened[2], level, indent + 3 if nested else 3, indent if nested else 0), True
+
+    def closing(mark, index, whole):
+        """The line that closes a comment opened on line `index`, or None. A mark in a code block ("%% node",
+        "A-->B" in a diagram) closes nothing unless it is the whole line: then the fence is in the comment. Nor
+        does a line with a whole comment of its own: "%% yarın bak" left open is text, not the start of that one."""
+        if index < none.get((mark, whole), 0):
+            return None
+        fence, at = None, index + 1
+        while at < len(lines) and (whole or lines[at].strip()):
+            fence, code = step(fence, at)
+            line = lines[at]
+            if mark in line and (not code or line.strip() == mark) and (
+                    line.count(mark) % 2 if mark == "%%" else "<!--" not in line[:line.index(mark)]):
+                return at
+            at += 1
+        none[mark, whole] = at
+        return None
+
+    fence = comment = None  # comment: (its last line, its closing mark)
+    loose = False
+    for index, line in enumerate(lines):
+        start = 0
+        if comment:
+            if index < comment[0]:
+                yield "\0" * len(line)
+                continue
+            start = line.index(comment[1]) + len(comment[1])
+            comment = None
+            line = "\0" * start + line[start:]
+        else:
+            fence, code = step(fence, index)
+            if code:
+                yield None
+                continue
+        if "%%" not in line and "<!--" not in line:
+            yield line
+            continue
+        spans = iter(())
+        if "`" in line:
+            from beyin_v3_lint import _inline_code_candidates
+            spans = _inline_code_candidates(line)
+        span, parts, kept = next(spans, None), [], 0
+        found = {"%%": -1, "<!--": -1}  # next place of each mark, looked for again only when passed
+        while True:
+            for mark in [mark for mark in found if found[mark] < start]:
+                found[mark] = line.find(mark, start)
+                if found[mark] < 0:
+                    del found[mark]
+            if not found:
+                break
+            mark = min(found, key=found.get)
+            at = found[mark]
+            while span and span[0] < start:
+                span = next(spans, None)
+            if span and span[0] < at:
+                start = span[1]  # code: a mark in it opens nothing
+                continue
+            closer = "%%" if mark == "%%" else "-->"
+            stop = line.find(closer, at + len(mark))
+            if stop < 0:
+                opens = not line[:at].strip(" \t>\0")
+                end = closing(closer, index, opens) if mark != "%%" or opens and not loose else None
+                loose = loose or mark == "%%" and not opens
+                if end is None:
+                    del found[mark]
+                    continue
+                comment, stop = (end, closer), len(line)
+            else:
+                stop += len(closer)
+            parts += [line[kept:at], "\0" * (stop - at)]
+            start = kept = stop
+        yield "".join(parts) + line[kept:]
+
+
 def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
     """Heading-aware Markdown blocks as (heading path, start, end) spans of `text`.
 
     Spans index the text itself, so a delivered excerpt is a verbatim slice. Blank lines
-    separate paragraphs; ATX headings outside fenced code start a section and travel as a
+    separate paragraphs; ATX headings outside fenced code and comments start a section and travel as a
     path of the two nearest headings. "#tag" lines and "# comments" inside code fences are
     not headings. CRLF text keeps its offsets.
     """
     units = []
     heads = []
-    fence = None
     start = last = None
     offset = 0
 
@@ -600,22 +728,18 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
             units.append((" > ".join(title for _, title in heads[-2:]), start, last))
         start = last = None
 
-    for line in text.splitlines(keepends=True):
-        bare = line.rstrip("\r\n")
+    lines = text.splitlines(keepends=True)
+    if lines:
+        lines[0] = lines[0].removeprefix("\ufeff")  # Notepad's BOM is no part of the first heading
+        offset = len(text) - sum(map(len, lines))
+    bares = [line.rstrip("\r\n") for line in lines]
+    for line, bare, shown in zip(lines, bares, visible_lines(bares)):
         line_start, offset = offset, offset + len(line)
-        marker = _FENCE.match(bare)
-        if fence is not None:
-            if (marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence)
-                    and not bare[marker.end():].strip()):
-                fence = None
-            last = line_start + len(bare)
-            continue
-        if marker:
-            fence = marker.group(1)
+        if shown is None:
             start = line_start if start is None else start
             last = line_start + len(bare)
             continue
-        heading = _heading(bare)
+        heading = _heading(bare) if _HEADING.match(shown) else None
         if heading:
             close()
             level = heading[0]

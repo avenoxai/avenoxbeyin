@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import unicodedata
 
 import delivery
 from ruya_settings import VERSION as RELEASE, allowed, cleared
@@ -40,20 +41,23 @@ def _plain_file(path):
     try:
         meta = path.lstat()
         return (stat.S_ISREG(meta.st_mode) and not getattr(meta, "st_reparse_tag", 0)
-                and meta.st_nlink == 1 and path.resolve(strict=True) == path)
+                and meta.st_nlink < 2 and path.resolve(strict=True) == path)
     except OSError:
         return False
 
 
 def _load(path, *, digest=None):
-    if not _plain_file(path) or path.stat().st_size > 8_000_000:
-        raise ValueError("Unsafe metadata")
-    raw = path.read_bytes()
-    if digest is not None and digest != sha256(raw).hexdigest():
-        raise ValueError("Changed packet")
-    data = json.loads(raw.decode("utf-8-sig"))
-    if not isinstance(data, dict):
-        raise ValueError("Invalid metadata")
+    try:
+        if not _plain_file(path) or path.stat().st_size > 8_000_000:
+            raise ValueError("Unsafe metadata")
+        raw = path.read_bytes()
+        if digest is not None and digest != sha256(raw).hexdigest():
+            raise ValueError("Changed packet")
+        data = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid metadata")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ozet.dosya_hatasi(path, None if path.is_symlink() else exc, "Dosyayı başka yere taşıyın ya da yedeğinden geri yükleyin.") from exc
     return data
 
 
@@ -190,7 +194,7 @@ def _review_groups(entries):
 
 def _overlap_reason(item, hits, encoder):
     markers = ("artık","durdur","iptal","redded","istisna","yasak","geçersiz","değişti")
-    found = [term for term in markers if any(term in line.casefold() for _,(_,line,_) in hits)]
+    found = [term for term in markers if any(term in unicodedata.normalize("NFC", line).casefold() for _,(_,line,_) in hits)]
     source = " / ".join(found[:3]) or "ortak başlık veya kaynak adı"
     reason = "overlap"
     if encoder is not None:

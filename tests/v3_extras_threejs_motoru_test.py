@@ -184,6 +184,42 @@ class ToolTest(unittest.TestCase):
             self.assertIn("node", report["ozet"]["eksik"])
             self.assertNotIn("three", report["ozet"]["eksik"])
 
+    def test_kontrol_reads_bom_prefixed_package_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, version in (("three", "0.187.0"), ("playwright-core", "1.65.2")):
+                folder = Path(tmp) / "node_modules" / name; folder.mkdir(parents=True)
+                (folder / "package.json").write_bytes(
+                    b"\xef\xbb\xbf" + json.dumps({"name": name, "version": version}).encode("utf-8"))
+            result = run_kontrol("--proje", tmp, "--json")
+            self.assertNotIn("Traceback", result.stderr)
+            report = json.loads(result.stdout)
+            checks = {item["ad"]: item for item in report["kontroller"]}
+            self.assertEqual(checks["three"]["durum"], "tamam")
+            self.assertIn("0.187.0", checks["three"]["ayrinti"])
+            self.assertEqual(checks["playwright-core"]["durum"], "tamam")
+            self.assertNotIn("three", report["ozet"]["eksik"])
+            self.assertNotIn("playwright-core", report["ozet"]["eksik"])
+
+    def test_kontrol_names_a_broken_package_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve() / "node_modules/three/package.json"
+            for data, reason in ((b"", "boş"), (b'{"version":\n"gizli-metin', "geçerli JSON değil (satır 2)"),
+                                 ('{"version": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"),
+                                 (b'{"a":' * 60000 + b"1" + b"}" * 60000, "çok derin"), (None, "klasör")):
+                with self.subTest(reason):
+                    if data is None:
+                        target.unlink(); target.mkdir()
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
+                    result = run_kontrol("--proje", str(target.parents[2]), "--json")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertNotIn("gizli-metin", result.stdout + result.stderr)
+                    check = {item["ad"]: item for item in json.loads(result.stdout)["kontroller"]}["three"]
+                    self.assertEqual(check["durum"], "yok")
+                    self.assertIn(f"{target} ", check["ayrinti"])
+                    self.assertIn(reason, check["ayrinti"])
+                    self.assertIn("yeniden kur", check["ipucu"])
+
     def test_sunucu_serves_with_no_store_on_loopback(self):
         sunucu_mod = load_tool("sunucu")
         with tempfile.TemporaryDirectory() as tmp:

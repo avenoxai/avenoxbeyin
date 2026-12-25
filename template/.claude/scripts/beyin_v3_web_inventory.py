@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -19,6 +20,12 @@ LAYERS = {
     'Journal.md': 'Öğrenimler · oturum açılış bütçesine göre',
 }
 
+# Header fields of the client's own format: free text, hints and nested settings. Claude Code accepts spellings
+# that the strict note parser refuses (`description: >`), and none of these fields says who may see the file.
+CLIENT_FIELD = re.compile(r'(?:description|when_to_use|argument-hint|compatibility|allowed-tools|tools|paths|globs|'
+                          r'hooks|mcpServers):')
+NESTED_GATE = re.compile(r'[\s-]*["\']?(?:visibility|trust|trusted|untrusted|remote[_-]?allowed|private|gizli|gizlilik|[öo]zel|g[öo]r[üu]n[üu]rl[üu]k)["\']?\s*:', re.IGNORECASE)
+
 
 def safe_entry(root, path, directory=False):
     """Reject links and Windows reparse points at every component below the selected root."""
@@ -29,7 +36,7 @@ def safe_entry(root, path, directory=False):
             info = current.lstat()
             if _is_link_or_reparse(info):
                 return False
-        return stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        return stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink < 2
     except (ValueError, OSError):
         return False
 
@@ -41,7 +48,7 @@ def bounded_read(root, path, limit):
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     try:
         initial = path.lstat()
-        if initial.st_nlink != 1 or not stat.S_ISREG(initial.st_mode) or initial.st_size > limit:
+        if initial.st_nlink > 1 or not stat.S_ISREG(initial.st_mode) or initial.st_size > limit:
             return None
         stamp = _global_json_stamp(initial)
         with os.fdopen(os.open(path, flags), 'rb') as stream:
@@ -67,7 +74,8 @@ def configuration(root, path):
 
 
 def client_root():
-    return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').absolute()
+    configured = os.environ.get('CLAUDE_CONFIG_DIR')
+    return Path(configured).expanduser().absolute() if configured else (Path.home() / '.claude').absolute()
 
 
 def nested_entries(root, folder):
@@ -116,11 +124,34 @@ def markdown_paths(vault, state):
                     yield root, category, label, item.relative_to(folder).as_posix(), path, None
 
 
+def read_header(text):
+    """(metadata, body) as the note parser reads them; when it refuses, once more without CLIENT_FIELD entries.
+
+    Everything else in the header still has to pass the parser, so a privacy or trust mark counts as in any note.
+    """
+    from beyin_v3_sync import parse
+    try:
+        return parse(text)
+    except ValueError:
+        lines = text.splitlines(keepends=True)
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
+        if end is None or not lines[end].startswith('---'):  # an indented one may be text inside a block
+            raise
+        kept, skipping = [], False
+        for line in lines[1:end]:
+            if line[0] not in ' \t\n-':  # indented lines, blank lines and `- item` belong to the field above
+                skipping = bool(CLIENT_FIELD.match(line))
+            elif skipping and NESTED_GATE.match(line):
+                raise  # misplaced, but someone wanted it to count
+            if not skipping:
+                kept.append(line)
+        return parse(''.join([lines[0], *kept, *lines[end:]]))
+
+
 def markdown_items(vault, state, selected=None):
     from beyin_v3 import _untrusted, effective_visibility, sensitive_source
     from beyin_v3_index import exclusions, path_excluded, root_keys
     from beyin_v3_lint import _withheld_metadata
-    from beyin_v3_sync import parse
 
     excluded, report = exclusions(state, vault)
     root_excluded = root_keys(report)
@@ -138,7 +169,7 @@ def markdown_items(vault, state, selected=None):
             continue
         try:
             text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
-            metadata, body = parse(text)
+            metadata, body = read_header(text)
             if (_withheld_metadata(metadata) or effective_visibility(metadata) not in ('internal', 'public')
                     or _untrusted(metadata)):
                 continue
@@ -155,8 +186,10 @@ def inventory(vault, state):
     def add(category, group, name, path, detail):
         categories[category].append({'grup': group, 'ad': name, 'yol': str(path), 'bilgi': detail})
 
+    withheld = {path for _, _, _, _, path, _ in markdown_paths(vault, state)}  # Kurallar.md stands in two categories
     for _, category, label, name, path, detail in markdown_items(vault, state):
         add(category, label, name, path, detail)
+        withheld.discard(path)
 
     for label, root, config in (('Kasa', vault, vault / '.claude'), ('Claude Code', client, client)):
         for path in (config / 'settings.json', config / 'settings.local.json', root / '.mcp.json'):
@@ -204,7 +237,7 @@ def inventory(vault, state):
     status = scheduled.doctor(state)
     add('Zamanlanmış işler', 'Beyin', 'scheduled-check', Path(state) / scheduled.RECORD_FILE,
         status.get('finished_at', 'Henüz koşu kaydı yok') + ' · ' + status['status'])
-    return {'kategoriler': categories}
+    return {'kategoriler': categories, 'gizlenen': len(withheld)}
 
 
 def preview(vault, state, selected):

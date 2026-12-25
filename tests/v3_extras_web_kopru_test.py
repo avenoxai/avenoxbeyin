@@ -13,6 +13,7 @@ Tests verify:
 """
 
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -145,13 +146,14 @@ class WebKopruPackTest(unittest.TestCase):
         out = self.base / "BEYIN-OZET.md"
         threads = {
             **{h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nESKI\n" for h in (
-                "## Closed", "## Closed Threads", "## Kapanan", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
+                "## Closed", "## Closed Threads", "## Kapanan", "## Kapanma", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
             "closed first": "# Threads\n\n## Closed Threads\nESKI\n\n## Active Threads\nAKTIF\n",
             # A fence that never closes, or opened on a list line, must not hide the heading and let closed topics out.
             "unclosed fence": "# Threads\n\n## Active Threads\nAKTIF\n```bash\nls\n\n## Closed Threads\nESKI\n",
             "list fence": "# Threads\n\n## Active Threads\nAKTIF\n- ```bash\n  ls\n  ```\n\n## Closed Threads\nESKI\n",
             "two spaces": "# Threads\n\n## Active Threads\nAKTIF\n\n##  Closed Threads\nESKI\n",
             "tab": "# Threads\n\n## Active Threads\nAKTIF\n\n##\tKapanan konular\nESKI\n",
+            "to be closed": "# Threads\n\n## Kapanması gereken işler\nAKTIF\n\n## Kapanan\nESKI\n",
             "no active heading": "# Threads\n\nAKTIF\n\n## Kapananlar\nESKI\n",
         }
         for name, text in threads.items():
@@ -207,6 +209,20 @@ class WebKopruPackTest(unittest.TestCase):
                 info = json.loads(res.stdout)
                 self.assertEqual([item["reason"] for item in info["skipped_files"]], reasons)
                 self.assertEqual(info["count"], count)
+
+    def test_ozet_ends_at_a_decomposed_heading_and_still_refuses_what_the_core_refuses(self):
+        comp = self.vault / "🔮 850-Companion"
+        text = "# Son oturum\n\n## 2026-12-10 · Demo\nYeni karar.\n\n## Önceki oturumlar\nEski kart.\n"
+        (comp / "Last-Session.md").write_text(unicodedata.normalize("NFD", text), encoding="utf-8")
+        # The core refuses a decomposed property name that says private, so such a note stays here.
+        (comp / "Kurallar.md").write_text(unicodedata.normalize("NFD", "---\nözel: evet\n---\n# Kurallar\nUnreadable.\n"),
+                                          encoding="utf-8")
+        out = self.base / "OZET.md"
+        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+        content = out.read_text(encoding="utf-8")
+        self.assertIn("Yeni karar.", content)
+        self.assertNotIn("Eski kart.", content)
+        self.assertNotIn("Unreadable.", content)
 
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
@@ -368,6 +384,18 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(reasons["../outside.md"], "invalid_path_or_symlink")
         self.assertEqual(reasons["knowledge/concepts/not-md.txt"], "invalid_path_or_symlink")
 
+    def test_ozet_leaves_out_a_note_that_is_not_utf8(self):
+        vault = make_vault(self.base)
+        header = "---\nözel: true\nkind: task\nid: t\nrevision: 1\nstatus: active\nowner: a\ntitle: GIZLI_BASLIK\n---\nGIZLI_GOVDE\n"
+        (vault / "tasks" / "t.md").write_bytes(header.encode("cp1254"))
+        (vault / "knowledge/concepts/n.md").write_bytes(header.encode("cp1254"))
+        cfg, out = self.base / "c.json", self.base / "OZET.md"
+        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/n.md"]}), encoding="utf-8")
+        info = json.loads(self.run_cli("ozet", "--vault", str(vault), "--config", str(cfg), "--out", str(out), "--json").stdout)
+        self.assertNotIn("GIZLI", out.read_text(encoding="utf-8"))
+        self.assertEqual([row["reason"] for row in info["skipped"] if row["source"] in ("tasks/t.md", "knowledge/concepts/n.md")],
+                         ["invalid_utf8", "invalid_utf8"])
+
     def test_ozet_remote_policy_turkish_nfc_dup_keys_and_preserves_existing_out(self):
         ozel_dir = self.vault / "Özel"
         ozel_dir.mkdir()
@@ -480,6 +508,27 @@ class WebKopruPackTest(unittest.TestCase):
                                       "--out", str(out), "--json")
                 self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), shown)
                 self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
+        moved = self.vault / "knowledge" / "Yeni ad.md"
+        for place in (note, moved, None):
+            with self.subTest(place=place):
+                for path in (note, moved):
+                    path.unlink(missing_ok=True)
+                if place:
+                    place.write_text("Karar.\n" if place == note else "---\nprivate: true\n---\nKarar.\n", encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
+                                      "--out", str(out), "--json")
+                self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), place == note)
+                self.assertEqual("receipt_source_blocked" in result.stdout, place != note)
+
+    def test_a_receipt_of_work_outside_the_vault_is_shared(self):
+        name = "receipts/" + hashlib.sha256(b"olay-2").hexdigest() + ".md"
+        (self.vault / "receipts").mkdir(exist_ok=True)
+        (self.vault / name).write_text(f'---\nkind: receipt\nevent_id: olay-2\nharness: claude\nrefs: ["{name}"]\n---\n'
+                                       "External work: site\n\nDIS_KANARYA\n", encoding="utf-8")
+        cfg, out = self.base / "kopru.json", self.base / "OZET.md"
+        cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
+        result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
+        self.assertIn("DIS_KANARYA", out.read_text(encoding="utf-8"), result.stdout + result.stderr)
 
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
@@ -659,6 +708,64 @@ class WebKopruPackTest(unittest.TestCase):
         # Two notes in one block are still rejected: the second must not end up under the first one's project.
         self.assertEqual(self._notes_in(head + "- tarih: 2026-12-25\n- proje: Depo\n- ozet:\n- Raf alındı\n"), [])
 
+    def test_field_names_written_in_turkish_or_bold_are_read(self):
+        want = [("2026-12-24", "Sera", "karar", "Vana seçimi", ["İki teklif alındı", "Tarih: 5 Ocak"], ["B teklifi"], "Sipariş ver", "Bütçe")]
+        plain = ("tarih: 2026-12-24\nproje: Sera\ntür: karar\nbaşlık: Vana seçimi\nözet:\n- İki teklif alındı\n- Tarih: 5 Ocak\n"
+                 "kararlar:\n- B teklifi\nsonraki adım: Sipariş ver\nilgili not: Bütçe\n")
+        fields = r"(?m)^(tarih|proje|tür|başlık|özet|kararlar|sonraki adım|ilgili not):"
+        for name, block in (("turkish", plain), ("capital", re.sub(fields, lambda m: m[0].replace("i", "İ", 1)
+                                                                      if m[0][0] == "i" else m[0].capitalize(), plain)),
+                            ("bold", re.sub(fields, r"**\1:**", plain)), ("bullets", plain.replace("- ", "• ")),
+                            ("one line", " ".join(plain.replace("- Tarih: 5 Ocak", "- Tarihi 5 Ocak").split("\n")))):
+            with self.subTest(name=name):
+                self.assertEqual([(n["tarih"], n["proje"], n["tur"], n["baslik"], [i.replace("Tarihi", "Tarih:") for i in n["ozet"]],
+                                   n["kararlar"], n["sonraki_adim"], n["ilgili_not"]) for n in self._notes_in(block)], want)
+        # Where the field stands as asked, the same words in a list are an item of it.
+        found = self._notes_in("- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- Sonraki adım: ölçüm\n- sonraki_adim: Sipariş ver\n")
+        self.assertEqual([(n["ozet"], n["sonraki_adim"]) for n in found], [(["Sonraki adım: ölçüm"], "Sipariş ver")])
+        found = self._notes_in("**Tarih: 2026-12-24**\n**Başlık: Vana**\n**Özet: iyi**\n")
+        self.assertEqual([(n["tarih"], n["baslik"], n["ozet"]) for n in found], [("2026-12-24", "Vana", ["iyi"])])
+
+    def test_words_of_the_text_that_look_like_another_spelling_of_a_field_stay_text(self):
+        head = "tarih: 2026-12-24\nproje: Sera\ntur: karar\nbaslik: Vana\n"
+        want = dict(tarih="2026-12-24", proje="Sera", tur="karar", baslik="Vana", kaynak="gelen.md", trust="untrusted")
+        turkish = "Tarih: 2026-12-24\nProje: Sera\nTür: karar\nBaşlık: Vana\nÖzet:\nSayfa düzenlendi.\nBaşlık: büyük olsun.\nKararlar:\n- x\n"
+        for block, fields in (
+                (head + "ozet:\nToplantı yapıldı.\nSonraki adım: vana.\nkararlar:\n- x\nSonraki adım: sipariş\n",
+                 dict(ozet=["Toplantı yapıldı. Sonraki adım: vana."], kararlar=["x Sonraki adım: sipariş"])),
+                (turkish, dict(ozet=["Sayfa düzenlendi. Başlık: büyük olsun."], kararlar=["x"])),
+                ("- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- Tür: domates seçildi\n- Başlık: kısa olsun\n- kararlar:\n- x\n",
+                 dict(tur=None, baslik=None, ozet=["Tür: domates seçildi", "Başlık: kısa olsun"], kararlar=["x"])),
+                ("tarih: 2026-12-24 proje: Sera baslik: Vana ozet: Bakılan tür: domates ve biber kararlar: - x",
+                 dict(tur=None, ozet=["Bakılan tür: domates ve biber"], kararlar=["x"])),
+                *((f"tarih: 2026-12-24{end}proje: Sera, tür: cam{end}baslik: Yeni özet: kısa{end}kararlar: - x{end}",
+                   dict(proje="Sera, tür: cam", tur=None, baslik="Yeni özet: kısa", kararlar=["x"])) for end in " \n"),
+                ("biçimini anlatayım.\nBaşlık: kısa yaz.\nÖzet: iki cümle yaz.\n", None)):
+            with self.subTest(block=block):
+                wanted = [] if fields is None else [{k: v for k, v in {**want, **fields}.items() if v is not None}]
+                self.assertEqual([{**n, "kaynak": "gelen.md"} for n in self._notes_in(block)], wanted)
+
+    def test_a_block_given_again_after_a_cut_off_answer_is_read(self):
+        found = self._notes_in("tarih: 2026-12-24\nproje: Sera\nozet:\n- İki tek\n\nYanıt kesildi, yeniden:\n\n"
+                               "[BEYIN-NOTU]\ntarih: 2026-12-24\nproje: Sera\nozet:\n- İki teklif alındı\n")
+        self.assertEqual([(n["proje"], n["ozet"]) for n in found], [("Sera", ["İki teklif alındı"])])
+        # A line of the text that only begins with the mark cuts nothing off.
+        for head in ("tarih: 2026-12-24\nproje: Sera\ntur: karar\nbaslik: Şablon\n", "tarih: 2026-12-24\nproje: Sera\n"):
+            found = self._notes_in(head + "ozet:\n- Şablon düzeltildi\n[BEYIN-NOTU] bloğu artık tek satır olabilir.\nkararlar:\n- a\n")
+            self.assertEqual([(n["proje"], n["ozet"], n["kararlar"]) for n in found],
+                             [("Sera", ["Şablon düzeltildi [BEYIN-NOTU] bloğu artık tek satır olabilir."], ["a"])])
+
+    def test_a_block_inside_a_list_step_or_a_quote_is_read(self):
+        lines = ("[BEYIN-NOTU]", "tarih: 2026-12-24", "proje: Sera", "ozet:", "- İki teklif - biri pahalı", "- Proje: ikinci aşama",
+                 "sonraki_adim: Sipariş ver", "[/BEYIN-NOTU]")
+        source = self.base / "icerde.md"
+        for mark in ("   ", "> "):
+            with self.subTest(mark=mark):
+                source.write_text("1. Kopyala:\n\n" + "".join(mark + line + "\n" for line in lines), encoding="utf-8")
+                found = json.loads(self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json").stdout)["notes"]
+                self.assertEqual([(n["tarih"], n["proje"], n["ozet"], n["sonraki_adim"]) for n in found],
+                                 [("2026-12-24", "Sera", ["İki teklif - biri pahalı", "Proje: ikinci aşama"], "Sipariş ver")])
+
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"
         state.mkdir()
@@ -795,6 +902,38 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
         self.assertNotIn(CUSTOM_SECRET, text)
         code, info, text = self.ozet("--state", str(self.base / "missing-state"))
         self.assertEqual((code, info["error"], text), (1, "state_dir_not_found", None))
+
+    def test_broken_files_are_named_in_turkish_beside_the_stable_code(self):
+        config, policy = self.base / "kopru-config.json", self.vault / ".beyin-remote.json"
+        pin = self.vault / ".beyin-runtime.json"
+        cases = ((b"", "boş."), (b'{"a": 1,\n"gizli-metin', "geçerli JSON değil (satır 2)."),
+                 ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil."), (b'["gizli-metin"]', "beklenen biçimde değil."),
+                 (b"[" * 30_000 + b"]" * 30_000, "değil."), (None, "klasör."))
+        for path, code in ((config, "config_"), (policy, "remote_policy_invalid"), (pin, "runtime_pin_invalid")):
+            for data, reason in cases:
+                with self.subTest(path=path.name, reason=reason):
+                    if data is None:
+                        path.mkdir()
+                    else:
+                        path.write_bytes(data)
+                    status, info, text = self.ozet(*(("--config", str(config)) if path == config else ()))
+                    self.assertEqual((status, text), (1, None))
+                    self.assertTrue(info["error"].startswith(code), info)
+                    self.assertTrue(info["mesaj"].startswith(f"{path} "), info)
+                    self.assertIn(reason, info["mesaj"])
+                    self.assertNotIn("gizli-metin", json.dumps(info))
+                    if data is None:
+                        path.rmdir()
+                    else:
+                        path.unlink()
+
+    def test_kontrol_adds_a_line_for_each_broken_file(self):
+        policy = self.vault / ".beyin-remote.json"
+        policy.write_text("", encoding="utf-8")
+        command = [sys.executable, "-I", "-B", str(PACK / "web_kopru.py"), "kontrol", "--vault", str(self.vault)]
+        result = subprocess.run(command, capture_output=True, encoding="utf-8", env=self.env(), timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"\n{policy} boş. ", result.stdout)
 
     def test_unreadable_pin_fails_closed(self):
         state = self.secret_state(self.base / "custom-state")

@@ -31,6 +31,8 @@ def main():
         p.error('multiple companion directories; nothing read')
     locations = {}
     _, versions = _archive_history(target, args.name, vault, locations=locations)
+    if args.output is not None and not args.sha256:
+        p.error('--output requires --sha256')
     if args.sha256:
         if args.output is None or args.sha256 not in versions:
             p.error('provide --output and a verified hash from the list')

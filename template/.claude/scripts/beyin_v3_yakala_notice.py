@@ -92,7 +92,7 @@ def find_inbox(vault, state=None):
         for part in relative.split('/'):
             path = path / part
             try:
-                if path.is_symlink() or getattr(os.lstat(path), 'st_reparse_tag', 0) & 0x20000000 or \
+                if path.is_symlink() or (getattr(os.lstat(path), 'st_reparse_tag', 0) or 0) & 0x20000000 or \
                         not path.is_dir():
                     return False
             except OSError:

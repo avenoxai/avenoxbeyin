@@ -305,6 +305,20 @@ c.compact(Path(sys.argv[2]), Path(sys.argv[3]), now=datetime(2026,10,26,tzinfo=t
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(recovered.read_bytes(), version.encode('utf-8'))
 
+    def test_recovery_utility_rejects_output_without_sha256(self):
+        (self.vault / '.claude/scripts').mkdir(parents=True)
+        import shutil
+        for source in SCRIPTS.glob('*.py'):
+            shutil.copy2(source, self.vault / '.claude/scripts' / source.name)
+        recovered = self.root / 'unused.md'
+        result = subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / 'scripts/restore_v3_compact_backup.py'),
+                                 '--vault', str(self.vault), '--name', 'Threads.md',
+                                 '--output', str(recovered)], capture_output=True, text=True,
+                                env=inherited_env(), timeout=30)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--output', result.stderr)
+        self.assertFalse(recovered.exists())
+
     def test_small_changes_keep_every_version_and_one_unchanged_heading(self):
         base = oversized_threads()
         versions = []

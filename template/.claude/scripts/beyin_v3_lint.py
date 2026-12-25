@@ -12,13 +12,20 @@ import posixpath
 from pathlib import Path
 import re
 import stat
-import tempfile
 import time
 import unicodedata
 import urllib.parse
 
-from beyin_v3_index import dir_key
+from beyin_v3_index import dir_key, turkish_order
 from beyin_v3_source_paths import EXCLUDED_FILES as EXCLUDED_FILE_NAMES
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, *, before_replace=None, **_):
+        from beyin_v3_update import atomic
+        if before_replace is not None:
+            before_replace(path)
+        atomic(path, data)
 
 # ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
 # Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
@@ -36,12 +43,10 @@ MOC_END_MARKER = "<!-- beyin-moc:end -->"
 HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
 # An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
-CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
-# Obsidian leaves these out of the heading link it writes: "## Karar: fiyat" is [[note#Karar fiyat]].
-HEADING_LINK_STRIPPED_PATTERN = re.compile(r"[:#|^\\]|%%|\[\[|\]\]")
-# Obsidian ignores links and headings inside fenced code and inline code spans.
-# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
-FENCE_PATTERN = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
+CLOSING_HASHES_PATTERN = re.compile(r"(?:^|(?<![ \t])[ \t]+)#+[ \t]*$")
+LINE_END_PATTERN = re.compile(r"\r\n?|\n")
+# What Obsidian leaves out of a heading when it compares it with a link.
+HEADING_MARKS_PATTERN = re.compile(r"""[!"#$%&()*+,.:;<=>?@^`{|}~/\\\[\]]""")
 BLOCK_ID_PATTERN = re.compile(r"(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
@@ -101,72 +106,58 @@ def _blank_inline_code(line):
 
 
 def _lines_outside_code(text, *, blank_inline_code=True):
-    """Yield (line number, line) pairs outside fences, masking inline code by default."""
-    fence = None
-    for line_idx, line in enumerate(text.splitlines(), 1):
-        opener = FENCE_PATTERN.match(line)
-        if fence is not None:
-            if (opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence)
-                    and not line[opener.end():].strip()):
-                fence = None
+    """Yield (line number, line) pairs outside fences, blanking comments and, by default, inline code.
+
+    Lines end where an editor ends them, so a pasted U+2028 or form feed does not shift the numbers.
+    """
+    from beyin_v3_passage import visible_lines
+    for line_idx, line in enumerate(visible_lines(LINE_END_PATTERN.split(text)), 1):
+        if line is None:
             continue
-        if opener:
-            fence = opener.group(1)
-            continue
+        line = line.replace("\0", " ")
         if blank_inline_code:
             line = _blank_inline_code(line)
         yield line_idx, line
 
 
-def _blank_comments(lines):
-    """Lines outside fences with each Obsidian %% comment %% replaced by a space.
-
-    Only a %% at the start of its line opens a comment over several lines. Once it is unclear which %% belong
-    together (one stands alone inside a line, as in "50%%"), later comments count only within one line.
-    """
-    lines, opened, several = list(lines), None, True
-    for i, line in enumerate(lines):
-        if "%%" not in line:
-            continue
-        marks = [found.start() for found in re.finditer("%%", _blank_inline_code(line))]
-        parts, kept = [], 0
-        if opened is not None and marks:
-            if len(marks) % 2:
-                lines[opened:i] = [" "] + [""] * (i - opened - 1)
-                parts, kept = [" "], marks.pop(0) + 2
-            else:
-                several = False
-            opened = None
-        if len(marks) % 2:
-            if several and len(marks) == 1 and re.fullmatch(" {0,3}", line[:marks[0]]):
-                opened = i
-            else:
-                several = False
-        for start, stop in zip(marks[::2], marks[1::2]):
-            parts += [line[kept:start], " "]
-            kept = stop + 2
-        lines[i] = "".join(parts) + line[kept:]
-    return lines
+def _heading_rows(text):
+    """(level, title without code and comments, title as written) of each ATX heading outside code and comments."""
+    raw = LINE_END_PATTERN.split(text)
+    for line_idx, line in _lines_outside_code(text, blank_inline_code=False):
+        # Match the raw line: a masked `a` span must not pass for heading indentation.
+        match = HEADING_PATTERN.fullmatch(line)
+        if match:
+            title = _blank_inline_code(re.sub(" +", " ", line[match.start(1):]))
+            yield line.count("#", 0, match.start(1)), title, raw[line_idx - 1][match.start(1):]
 
 
-def _lines_outside_comments(text):
-    """Code-free (line number, line) pairs with Obsidian %% comments blanked: a link there is no link."""
-    numbered = list(_lines_outside_code(text))
-    return zip([number for number, _ in numbered], _blank_comments(line for _, line in numbered))
+def _loose_heading(title, blanked=False):
+    """A heading as Obsidian compares it: a link cannot hold "Toplantı: bütçe" or "`config`", so it writes a
+    space for each such mark, and "Toplantı bütçe" reaches the heading. In a `blanked` text the place of
+    inline code stays visible: a link that leaves the code out does not open."""
+    if blanked:
+        title = re.sub(" {3,}", " \0 ", title)
+    return " ".join(_norm_key(HEADING_MARKS_PATTERN.sub(" ", title)).split())
 
 
 def _headings(text):
     headings = set()
-    for _, line in _lines_outside_code(text, blank_inline_code=False):
-        # Match the raw line: a masked `a` span must not pass for heading indentation.
-        match = HEADING_PATTERN.fullmatch(line)
-        if match:
-            title = _blank_inline_code(line)[match.start(1):]
-            headings.add(_norm_key(title.strip().rstrip("#").strip()))
-            # Clean the raw heading, then blank its code, as the link's own code is blanked.
-            linked = " ".join(HEADING_LINK_STRIPPED_PATTERN.sub(" ", match.group(1)).split())
-            headings.add(_norm_key(_blank_inline_code(linked)))
-    return headings
+    for _level, title, raw in _heading_rows(text):
+        headings |= {_loose_heading(title, blanked=True), _loose_heading(raw)}
+        headings |= {_norm_key(CLOSING_HASHES_PATTERN.sub("", value)) for value in (title, raw)}
+    return headings - {""}
+
+
+def _heading_paths(text):
+    """Last title -> the titles above each heading that has it, for [[note#Heading#Subheading]]."""
+    paths, above = defaultdict(list), []
+    for level, _shown, raw in _heading_rows(text):
+        while above and above[-1][0] >= level:
+            above.pop()
+        key = _loose_heading(raw)
+        paths[key].append([title for _, title in above])
+        above.append((level, key))
+    return paths
 
 
 def _block_ids(text):
@@ -186,7 +177,7 @@ def _heading_anchors(text):
         match = HEADING_PATTERN.fullmatch(line)
         if not match:
             continue
-        heading = match.group(1).strip().rstrip('#').strip().lower()
+        heading = unicodedata.normalize('NFC', match.group(1).strip().rstrip('#').strip()).lower()
         slug = ''.join(c for c in heading if c in ' -_' or
                        unicodedata.category(c)[0] in 'LNM').replace(' ', '-')
         if not slug:
@@ -212,7 +203,7 @@ def extract_wikilinks(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_comments(text):
+    for line_idx, line in _lines_outside_code(text):
         for match in WIKILINK_PATTERN.finditer(line):
             raw_inside = match.group(1).strip()
             is_embed = match.group(0).startswith("!")
@@ -266,7 +257,7 @@ def extract_markdown_links(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_comments(text):
+    for line_idx, line in _lines_outside_code(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()
@@ -415,21 +406,21 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
     return (metadata, body, text) if include_content else metadata
 
 
-def build_vault_index(vault_root, target_folder=None):
+def build_vault_index(vault_root):
     """Build fast lookup table of markdown files in the vault."""
     from beyin_v3_sync import _hash
     vault_root = Path(vault_root)
-    start_dir = (vault_root / target_folder) if target_folder else vault_root
-    if not start_dir.exists():
+    if not vault_root.exists():
         return {"by_rel": {}, "by_basename": {}, "attachments": {}}
 
     files_by_rel = {}
     files_by_basename = defaultdict(list)
     attachments = defaultdict(list)
+    withheld_attachments = defaultdict(list)
     records = []
     withheld_paths = []
 
-    for root, dirs, files in os.walk(start_dir):
+    for root, dirs, files in os.walk(vault_root):
         # Prune excluded dirs
         dirs[:] = [
             d for d in dirs
@@ -447,14 +438,17 @@ def build_vault_index(vault_root, target_folder=None):
                     rel_path = full_path.relative_to(vault_root).as_posix()
                 except ValueError:
                     continue
-                if not full_path.is_symlink() and not _withheld_path(rel_path):
-                    attachments[_norm_key(f)].append(rel_path)
-                continue
-            if f.casefold() in EXCLUDED_FILE_NAMES:
+                if not full_path.is_symlink():
+                    (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
                 continue
             try:
                 rel_path = full_path.relative_to(vault_root).as_posix()
             except ValueError:
+                continue
+            if f.casefold() in EXCLUDED_FILE_NAMES:
+                # Never read here, but a link to an existing AGENTS.md or Codex.md is not broken.
+                if full_path.is_file() and not full_path.is_symlink():
+                    withheld_paths.append(rel_path)
                 continue
 
             metadata = _note_metadata(vault_root, full_path, include_withheld=True)
@@ -494,6 +488,7 @@ def build_vault_index(vault_root, target_folder=None):
         "receipts": _receipt_targets(vault_root),
         "withheld_by_rel": withheld_by_rel,
         "withheld_by_basename": dict(withheld_by_basename),
+        "withheld_attachments": dict(withheld_attachments),
     }
 
 
@@ -631,11 +626,13 @@ def lint_vault(vault_root, folder=None, *, state=None):
     ambiguous_links = []
     withheld_count = 0
     withheld_index = {"by_rel": vault_index.get("withheld_by_rel", {}),
-                      "by_basename": vault_index.get("withheld_by_basename", {})}
+                      "by_basename": vault_index.get("withheld_by_basename", {}),
+                      "attachments": vault_index.get("withheld_attachments", {})}
     outgoing_links = defaultdict(set)
     incoming_links = defaultdict(set)
     all_extracted_count = 0
-    # One read and one parse per target and run: [text, headings, anchors, block ids], or None when unreadable.
+    # One read and one parse per target and run: [text, headings, anchors, block ids, heading paths],
+    # or None when unreadable.
     # Re-parsing per link made many links to one large note cost links x target size.
     target_headings = {}
 
@@ -647,19 +644,31 @@ def lint_vault(vault_root, folder=None, *, state=None):
                 target_headings[resolved_path] = None
             else:
                 blocks = _block_ids(text) if '^' in text else ()
-                target_headings[resolved_path] = [text, _headings(text), None, blocks]
+                target_headings[resolved_path] = [text, _headings(text), None, blocks, None]
         entry = target_headings[resolved_path]
         if entry is None:
             return False
         if _norm_key(heading) in entry[1]:
             return True
+        loose = _loose_heading(heading, blanked=True)
+        if loose and not heading.startswith('^') and not heading.endswith('\\'):  # the odd pipe escape
+            if loose in entry[1]:
+                return True
+            if '#' in heading:
+                if entry[4] is None:
+                    entry[4] = _heading_paths(entry[0])
+                *above, last = [part for part in map(_loose_heading, heading.split('#')) if part]
+                for titles in entry[4].get(last, ()):
+                    rest = iter(titles)
+                    if all(part in rest for part in above):
+                        return True
         if heading.startswith('^'):
             return heading[1:].lower() in entry[3]
         if not markdown:
             return False
         if entry[2] is None:
-            entry[2], entry[0] = _heading_anchors(entry[0]), None
-        return heading.lower() in entry[2]
+            entry[2] = _heading_anchors(entry[0])
+        return unicodedata.normalize('NFC', heading).lower() in entry[2]
 
     for rel_path in all_files:
         full_path = vault_root / rel_path
@@ -703,12 +712,15 @@ def lint_vault(vault_root, folder=None, *, state=None):
             # An attachment (image, PDF) unless a note itself has a dotted name ("Sürüm v1.2").
             if (not res["exists"] and Path(file_target).suffix
                     and not file_target.lower().endswith(".md")):
-                if link_type == "markdown":
-                    candidates = vault_index["attachments"].get(posixpath.basename(key), ())
-                    exists = any(_norm_key(path) == key for path in candidates)
-                else:
-                    exists = _attachment_exists(vault_index, file_target, rel_path)
-                if not exists:
+                def found(index):
+                    if link_type == "markdown":
+                        return any(_norm_key(path) == key for path in index["attachments"].get(posixpath.basename(key), ()))
+                    return _attachment_exists(index, file_target, rel_path)
+                exists = found(vault_index)
+                if not exists and (found(withheld_index) or link_type == "wikilink" and
+                                   resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]):
+                    withheld_count += int(rel_path in target_set)
+                elif not exists:
                     broken_links.append({
                         "source": rel_path,
                         "line": link["line"],
@@ -813,33 +825,6 @@ def lint_vault(vault_root, folder=None, *, state=None):
         result["truncated"] = truncated
         result["report_limit"] = LINT_REPORT_LIMIT
     return result
-
-
-def extract_note_title(full_path):
-    """Extract human-readable title from markdown note (frontmatter title, first # Heading, or stem)."""
-    from beyin_v3_sync import parse
-    path = Path(full_path)
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except Exception:
-        return path.stem
-
-    try:
-        metadata, body = parse(content)
-    except (ValueError, RecursionError):
-        metadata, body = {}, content
-        lines = content.splitlines()
-        if lines and lines[0].strip() == "---":
-            for idx, line in enumerate(lines[1:], 1):
-                stripped = line.strip()
-                if stripped == "---":
-                    body = "\n".join(lines[idx + 1:])
-                    break
-                if stripped.startswith("title:"):
-                    val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
-                    if val:
-                        return val
-    return _note_title(path.stem, metadata, body, content)
 
 
 def _note_title(stem, metadata, body, content):
@@ -976,20 +961,6 @@ def _snapshot(path):
     return data, (hashlib.sha256(data).hexdigest(), before.st_mtime_ns, before.st_size, before.st_ino)
 
 
-def _rename(source, destination):
-    from beyin_v3_sync import _safe_replace
-    _safe_replace(source, destination)
-
-
-def _write_temporary(directory, data):
-    fd, temporary = tempfile.mkstemp(prefix=".beyin-moc-", suffix=".tmp", dir=directory)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    return temporary
-
-
 def _read_held(fd):
     """((mtime, size), bytes) of the file behind an open descriptor."""
     after = os.fstat(fd)
@@ -1010,10 +981,11 @@ def _replace_if_unchanged(path, data, expected):
     again right before the rename. On POSIX the old file stays open across the rename: an
     in-place save that lands in the remaining window is detected and its bytes put back.
     """
-    temporary = _write_temporary(path.parent, data)
     held = None
-    try:
-        if os.name != "nt":  # Windows cannot rename over a file this process holds open.
+
+    def last_look(_):
+        nonlocal held
+        if os.name != "nt" and held is None:  # Windows cannot rename over a file this process holds open.
             try:
                 held = os.open(path, os.O_RDONLY)
             except FileNotFoundError:
@@ -1021,7 +993,9 @@ def _replace_if_unchanged(path, data, expected):
         current = _snapshot(path)
         if current is None or current[1] != expected or (held is not None and os.fstat(held).st_ino != expected[3]):
             raise MocConflict("MOC changed during update; nothing was replaced, rerun moc")
-        _rename(temporary, path)
+
+    try:
+        write_file(path, data, before_replace=last_look)
         if held is not None:
             state = _read_held(held)
             if (*state[0], hashlib.sha256(state[1]).hexdigest()) != (expected[1], expected[2], expected[0]):
@@ -1036,19 +1010,30 @@ def _replace_if_unchanged(path, data, expected):
                 user = state[1]
                 restored = _snapshot(path)
                 if restored is not None and restored[0] == data:
-                    back = _write_temporary(path.parent, user)
-                    try:
-                        _rename(back, path)
-                    finally:
-                        if os.path.exists(back):
-                            os.unlink(back)
+                    write_file(path, user)
                     raise MocConflict("MOC changed while it was being replaced; the edit was restored, rerun moc")
                 raise MocConflict("MOC changed while it was being replaced; the newest file was kept, rerun moc")
     finally:
         if held is not None:
             os.close(held)
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+
+
+def _moc_region(text, body):
+    """(start, end) of the only marker pair in a MOC, or None. A marker shown as an example, in code
+    or in the front matter, is the user's text and marks nothing."""
+    from beyin_v3_passage import visible_lines
+    starts, ends = [], []
+    offsets = [len(text) - len(body) + at for at in (0, *(match.end() for match in LINE_END_PATTERN.finditer(body)))]
+    lines = LINE_END_PATTERN.split(body)
+    for offset, line, shown in zip(offsets, lines, visible_lines(lines)):
+        if shown is None:
+            continue
+        line = _blank_inline_code(line)  # the markers are comments, so `shown` holds them blanked
+        for marker, found in ((MOC_START_MARKER, starts), (MOC_END_MARKER, ends)):
+            found += [offset + match.start() for match in re.finditer(re.escape(marker), line)]
+    if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
+        return None
+    return starts[0], ends[0] + len(MOC_END_MARKER)
 
 
 def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
@@ -1093,17 +1078,15 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             existing_text = original[len(bom):].decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError(f"{moc_rel} is not UTF-8 text; it was left unchanged") from None
-        start = existing_text.find(MOC_START_MARKER)
-        end = existing_text.find(MOC_END_MARKER)
-        if (existing_text.count(MOC_START_MARKER) != 1 or existing_text.count(MOC_END_MARKER) != 1
-                or end < start):
+        try:
+            moc_metadata, moc_body = parse(existing_text)
+        except ValueError:
+            raise ValueError(f"{moc_rel} frontmatter could not be read; it was left unchanged") from None
+        region = _moc_region(existing_text, moc_body)
+        if region is None:
             raise ValueError(f"{moc_rel} has no single {MOC_START_MARKER} ... {MOC_END_MARKER} pair; "
                              "only that generated block is ever rewritten. Add the pair where the index "
                              "should go, or choose another --file")
-        try:
-            moc_metadata, _ = parse(existing_text)
-        except ValueError:
-            raise ValueError(f"{moc_rel} frontmatter could not be read; it was left unchanged") from None
     moc_scope, moc_rank = _moc_reader(moc_metadata, moc_rel, scopes)
     # A title kept local never enters a MOC remote models may read. The advisor's own gate decides (front
     # matter, .beyin-remote.json, daily/). An unusable policy raises here, before anything is written.
@@ -1134,7 +1117,8 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             metadata, body, content = note
 
             rel_to_vault = f_path.relative_to(vault_root).as_posix()
-            if _norm_key(rel_to_vault) in withheld_paths:
+            # Lint leaves these file names unread; a map lists such a note like any other.
+            if _norm_key(rel_to_vault) in withheld_paths and f.casefold() not in EXCLUDED_FILE_NAMES:
                 continue
             reason = _moc_skip_reason(metadata, rel_to_vault, scopes, moc_scope, moc_rank)
             if reason is not None:
@@ -1170,8 +1154,8 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
     if not notes_by_category:
         generated_lines.append("_Bu klasörde henüz indekslenecek not bulunmuyor._")
     else:
-        for cat in sorted(notes_by_category):
-            cat_notes = sorted(notes_by_category[cat], key=lambda x: x["title"].casefold())
+        for cat in sorted(notes_by_category, key=lambda name: (turkish_order(name), name)):
+            cat_notes = sorted(notes_by_category[cat], key=lambda x: (turkish_order(x["title"]), x["rel_path"]))
             generated_lines.append(f"### {cat}")
             for n in cat_notes:
                 generated_lines.append(f"- [[{n['rel_path']}|{n['title']}]]")
@@ -1183,8 +1167,8 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
 
     if snapshot is not None:
         newline = "\r\n" if "\r\n" in existing_text else "\n"
-        new_text = (existing_text[:start] + generated_block.replace("\n", newline)
-                    + existing_text[end + len(MOC_END_MARKER):])
+        new_text = (existing_text[:region[0]] + generated_block.replace("\n", newline)
+                    + existing_text[region[1]:])
         if new_text == existing_text:
             action_status = "unchanged"
         else:

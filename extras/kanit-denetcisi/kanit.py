@@ -2,8 +2,9 @@
 """Kanıt denetçisi: "unutma" türü kurallar için Stop kancası.
 
 Bir kural bir istek türünü (niyet) bir kanıt kaydına bağlar. Bileşik araç işini bitirince
-`kaydet` ile kanıt bırakır; Stop kancası tur biterken son kullanıcı isteği bir niyete uyuyorsa
-o istekten sonra yazılmış kanıtı arar. Varsayılan mod `rapor`: yalnız sayar, turu durdurmaz.
+`kaydet` ile kanıt bırakır; Stop kancası tur biterken son kullanıcı isteği ya da ajan çalışırken
+yazılan bir mesaj bir niyete uyuyorsa o istekten sonra yazılmış kanıtı arar. Varsayılan mod `rapor`:
+yalnız sayar, turu durdurmaz.
 `engelle` modunda eksik kanıt turu bir kez geri çevirir.
 
     python3 kanit.py kaydet --durum DIR --ad posta-kontrol [--parca Gmail=tamam --parca Outlook=hata]
@@ -19,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 KANIT_DOSYASI = 'kanitlar.jsonl'
 OLAY_DOSYASI = 'olaylar.jsonl'
@@ -49,9 +51,45 @@ def zaman(deger):
     return sonuc if sonuc.tzinfo else sonuc.replace(tzinfo=timezone.utc)
 
 
+class DosyaHatasi(Exception):
+    """Hangi dosyanın nesi bozuk ve tek sonraki adım; dosyanın içeriği yazılmaz."""
+
+
+def dosya_hatasi(yol, hata):
+    if os.path.islink(yol) and not os.path.exists(yol):
+        neden = 'olmayan bir dosyaya bağlantı. Bağlantıyı düzelt ya da kaldır.'
+    elif os.path.isdir(yol):
+        neden = 'bir dosya değil, klasör. Klasörü başka yere taşı.'
+    elif isinstance(hata, FileNotFoundError):
+        neden = 'bulunamadı. Yolu denetle.'
+    elif isinstance(hata, PermissionError) and not os.path.exists(yol):
+        neden = f'açılamadı, klasörüne izin yok. Klasörün iznini düzelt: {next(p for p in Path(yol).parents if os.path.exists(p))}'
+    elif isinstance(hata, PermissionError):
+        neden = 'için izin yok. Dosyanın iznini düzelt.'
+    elif isinstance(hata, UnicodeError):
+        neden = 'UTF-8 değil. Dosyayı UTF-8 olarak kaydet.'
+    elif isinstance(hata, json.JSONDecodeError):
+        neden = (f'geçerli JSON değil (satır {hata.lineno}). Dosyayı düzelt.' if hata.doc.strip()
+                 else 'boş. ornek-kurallar.json dosyasından doldur.')
+    elif isinstance(hata, RecursionError):
+        neden = 'geçerli JSON değil (çok derin iç içe). Dosyayı düzelt.'
+    elif isinstance(hata, (AttributeError, TypeError)):
+        neden = 'beklenen biçimde değil. Alan türlerini düzelt.'
+    else:
+        neden = f'açılamadı ({type(hata).__name__}). Diski ve yolu denetle.'
+    return DosyaHatasi(f'{yol} {neden}')
+
+
 def ekle(dizin, dosya, kayit):
-    dizin.mkdir(parents=True, exist_ok=True)
     yol = dizin / dosya
+    try:
+        _ekle(yol, kayit)
+    except OSError as hata:
+        raise dosya_hatasi(yol, hata) from None
+
+
+def _ekle(yol, kayit):
+    yol.parent.mkdir(parents=True, exist_ok=True)
     satir = (json.dumps(kayit, ensure_ascii=False) + '\n').encode('utf-8')
     with open(yol, 'a+b') as cikti:
         if cikti.seek(0, os.SEEK_END):
@@ -81,6 +119,8 @@ def satirlar(yol):
             nesne = json.loads(satir)
         except ValueError:
             continue
+        except RecursionError as hata:
+            raise dosya_hatasi(yol, hata) from None
         if isinstance(nesne, dict):
             sonuc.append(nesne)
     return sonuc
@@ -123,7 +163,7 @@ def son_istek(dokum):
     indeks = None
     for i in range(len(dokum) - 1, -1, -1):
         kayit = dokum[i]
-        if kayit.get('type') != 'user' or kayit.get('isMeta') or kayit.get('isCompactSummary'):
+        if kayit.get('type') != 'user' or kayit.get('isMeta') or kayit.get('isCompactSummary') or kayit.get('isSidechain') is True:
             continue
         yazi = yazilan(metin((kayit.get('message') or {}).get('content')))
         if yazi and not yazi.startswith('<'):
@@ -138,18 +178,53 @@ def son_istek(dokum):
     return yazi, zaman(kayit.get('timestamp')), yanit
 
 
+def kuyruktakiler(dokum):
+    """[(metin, zaman)]: ajan çalışırken yazılan mesajlar.
+
+    Claude Code bunları user satırı değil, queued_command eki olarak yazar; kökeni insan olmayan ek
+    (görev bildirimi, başka ajanın mesajı) istek sayılmaz."""
+    sonuc = []
+    for kayit in dokum:
+        ek = kayit.get('attachment')
+        if kayit.get('type') != 'attachment' or not isinstance(ek, dict) or ek.get('type') != 'queued_command':
+            continue
+        koken = ek.get('origin')
+        if (koken.get('kind') if isinstance(koken, dict) else koken) != 'human' or kayit.get('isMeta') or ek.get('isMeta'):
+            continue
+        yazi = yazilan(metin(ek.get('prompt')))
+        if yazi and not yazi.startswith('<'):
+            sonuc.append((yazi, zaman(kayit.get('timestamp'))))
+    return sonuc
+
+
 def kurallari_oku(yol):
-    with open(yol, encoding='utf-8-sig') as girdi:  # Not Defteri ve PowerShell 5.1 başa BOM koyar
-        veri = json.load(girdi)
+    try:
+        with open(yol, encoding='utf-8-sig') as girdi:  # Not Defteri ve PowerShell 5.1 başa BOM koyar
+            veri = json.load(girdi)
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as hata:
+        raise dosya_hatasi(yol, hata) from None
+    except ValueError as hata:
+        raise DosyaHatasi(f'{yol} kullanılamıyor: {hata}. ornek-kurallar.json dosyasına bakıp düzelt.') from None
+    try:
+        return _kurallar(veri)
+    except (re.error, RecursionError, OverflowError):  # çok derin ya da çok büyük tekrarlı desen
+        raise DosyaHatasi(f'{yol} içinde geçersiz bir niyet ya da haric deseni var. Düzenli ifadeyi düzelt.') from None
+    except (AttributeError, TypeError) as hata:
+        raise dosya_hatasi(yol, hata) from None
+    except ValueError as hata:
+        raise DosyaHatasi(f'{yol} kullanılamıyor: {hata}. ornek-kurallar.json dosyasına bakıp düzelt.') from None
+
+
+def _kurallar(veri):
     kurallar = veri.get('kurallar') if isinstance(veri, dict) else None
     if not isinstance(kurallar, list):
-        raise ValueError('kurallar listesi yok')
+        raise ValueError("içinde 'kurallar' listesi yok")
     sonuc = []
     for kural in kurallar:
         ad, kanit = kural.get('ad'), kural.get('kanit')
         mod = kural.get('mod', 'rapor')
         if not (isinstance(ad, str) and AD.fullmatch(ad) and isinstance(kanit, str) and AD.fullmatch(kanit)):
-            raise ValueError(f'geçersiz kural adı ya da kanıt: {ad!r}')
+            raise ValueError("bir kuralın 'ad' ya da 'kanit' alanı eksik ya da geçersiz")
         if mod not in MODLAR:
             raise ValueError(f'{ad}: mod rapor ya da engelle olmalı')
         niyet = [re.compile(d, re.I) for d in kural.get('niyet', [])]
@@ -164,17 +239,19 @@ def kurallari_oku(yol):
 def eslesir(kural, istek):
     # casefold() kullanılmaz: 'İ' iki karaktere ('i' + birleşik nokta) döner ve 'GELDİ Mİ' gibi büyük
     # harfli Türkçe istek 'geldi mi' desenini kaçırır. Desenler zaten re.I ile derlenir.
-    yazi = ' '.join(istek.split())
+    # NFC ile ayrışık (NFD) 'İ' ('I' + birleşik nokta) tek karaktere toplanır.
+    yazi = unicodedata.normalize('NFC', ' '.join(istek.split()))
     return any(d.search(yazi) for d in kural['niyet']) and not any(d.search(yazi) for d in kural['haric'])
 
 
 def kanit_bul(durum, ad, baslangic):
     """Başlangıçtan sonra yazılmış en yeni `ad` kanıtı."""
-    bulunan = None
+    bulunan, bulunan_zamani = None, None
     for kayit in satirlar(durum / KANIT_DOSYASI):
         ne_zaman = zaman(kayit.get('zaman'))
-        if kayit.get('ad') == ad and ne_zaman and baslangic and ne_zaman >= baslangic:
-            bulunan = kayit
+        if (kayit.get('ad') == ad and ne_zaman and baslangic and ne_zaman >= baslangic
+                and (bulunan_zamani is None or ne_zaman >= bulunan_zamani)):
+            bulunan, bulunan_zamani = kayit, ne_zaman
     return bulunan
 
 
@@ -194,15 +271,22 @@ def stop(olay, kurallar_yolu, durum):
     dokum_yolu = olay.get('transcript_path')
     if not isinstance(dokum_yolu, str) or not dokum_yolu:
         return {}
-    istek, istek_zamani, yanit = son_istek(satirlar(Path(dokum_yolu)))
+    dokum = satirlar(Path(dokum_yolu))
+    try:
+        istek, istek_zamani, yanit = son_istek(dokum)
+    except (AttributeError, TypeError):
+        raise DosyaHatasi(f'{dokum_yolu} (oturum dökümü) beklenen biçimde değil. Yeni bir oturum aç.') from None
     if not istek or not istek_zamani:
         return {}
+    # Araya yazılan "hızlı ol" turu başlatan isteği düşürmesin: kural turun bütün isteklerine sorulur.
+    istekler = [(istek, istek_zamani)] + [(y, z) for y, z in kuyruktakiler(dokum) if z and z >= istek_zamani]
     kurallar = kurallari_oku(kurallar_yolu)
     engel = []
     for kural in kurallar:
-        if not eslesir(kural, istek):
+        uyan = [z for y, z in istekler if eslesir(kural, y)]
+        if not uyan:
             continue
-        sonuc, anilmayan = denetle(kural, istek_zamani, yanit, durum)
+        sonuc, anilmayan = denetle(kural, max(uyan), yanit, durum)
         ekle(durum, OLAY_DOSYASI, {'zaman': simdi(), 'oturum': str(olay.get('session_id', ''))[:64],
                                    'kural': kural['ad'], 'sonuc': sonuc, 'mod': kural['mod']})
         if sonuc == 'tamam' or kural['mod'] != 'engelle':
@@ -273,15 +357,19 @@ def main(argv=None):
             raise
         print('{}')
         return 0
-    if args.komut == 'kaydet':
-        kaydet(args.durum, args.ad, args.parca)
-        return 0
-    if args.komut == 'rapor':
-        print(json.dumps(rapor(args.durum), ensure_ascii=False, indent=2))
-        return 0
+    try:
+        if args.komut == 'kaydet':
+            kaydet(args.durum, args.ad, args.parca)
+            return 0
+        if args.komut == 'rapor':
+            print(json.dumps(rapor(args.durum), ensure_ascii=False, indent=2))
+            return 0
+    except DosyaHatasi as hata:
+        print(f'kanit-denetcisi: {hata}', file=sys.stderr)
+        return 1
     # Stop: kancanın kendi arızası turu asla durdurmaz; yalnız stderr'e yazar.
     try:
-        olay = json.loads(sys.stdin.buffer.read().decode('utf-8') or '{}')
+        olay = json.loads(sys.stdin.buffer.read().decode('utf-8-sig') or '{}')
         cikti = stop(olay, args.kurallar, args.durum)
     except Exception as hata:  # bozuk kural (liste yerine metin, sayı desen) dahil: iz yığını basılmaz
         print(f'kanit-denetcisi: {hata}', file=sys.stderr)

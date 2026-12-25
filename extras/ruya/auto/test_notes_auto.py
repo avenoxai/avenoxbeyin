@@ -104,6 +104,33 @@ class NoteBoundary(unittest.TestCase):
         monthly=self.collect("monthly")[0]
         self.assertEqual(sorted(r["date"] for r in monthly),["2026-11-01","2026-12-02"])
 
+    def test_a_paragraph_of_tag_lines_stays_here(self):
+        for i,tag in enumerate("kişiye-özel özel-hayat gizli_not çokgizli mahremiyet terapi sera".split()):
+            self.add(f"300-Projects/P{i}/Plan.md",f"#{tag} Vana kararı bekliyor.\n\n#{tag} #okuma")
+            self.add(f"300-Projects/Q{i}/Plan.md",f"##{tag} Vana kararı bekliyor.")
+        self.assertEqual(self.collect()[0],[])
+
+    def test_a_line_that_starts_with_a_tag_ends_no_dated_section(self):
+        self.add("850-Companion/Journal.md","## 2026-12-15\n#sera Çerçeve kararı tamamlandı.\n```sh\n# kur\n```\n"
+                 "Tohum teslimi iptal edildi.",modified="")
+        with patch.object(n,"EXPANDED",True):
+            rows={r["text"]:r["date"] for r in self.collect()[0]}
+        self.assertEqual(rows.get("Tohum teslimi iptal edildi."),"2026-12-15")
+
+    def test_a_private_tag_in_the_text_keeps_it_here(self):
+        for i,tag in enumerate("hassas kisisel KİŞİSEL personal sensitive nosave yayinlama yayınlama özel aile embargo "
+                               "hassas/aile iş/hassas".split()):
+            for j,text in enumerate(("#{} Vana kararı bekliyor.","Vana kararı bekliyor. #{}","#{}\nVana kararı bekliyor.",
+                                     "- Vana kararı bekliyor.\n- Tohum geldi (#{})","#sera #{}\n\n## Durum\nVana kararı bekliyor.")):
+                self.add(f"300-Projects/P{i}/N{j}.md",text.format(tag))
+            self.add(f"850-Companion/N{i}.md",f"## 2026-12-15\n#{tag}\nVana kararı bekliyor.")
+        self.add("300-Projects/One/Plan.md","Boya kararı bekliyor. #sera\n\nCam kararı bekliyor. #özel")
+        for expanded in (False,True):
+            with self.subTest(expanded=expanded),patch.object(n,"EXPANDED",expanded):
+                self.assertEqual([r["text"] for r in self.collect()[0]],["Boya kararı bekliyor. #sera"])
+        self.add("300-Projects/Two/Plan.md","- [ ] Vana kararı bekliyor. #blocked")  # the state of a task
+        self.assertTrue(any("#blocked" in r["text"] for r in self.collect()[0]))
+
     def test_monthly_project_anchor(self):
         self.add("300-Projects/T1/Summary.md","Karar bekliyor, uygulama tamamlanamadı.",generated=True)
         self.add("300-Projects/T1/First.md","Karar bekliyor, teslimat tamamlanamadı.")

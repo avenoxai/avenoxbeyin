@@ -304,8 +304,8 @@ def evaluate(vault=None, questions=None, budgets=(2000, 5000), seed=83, floor=No
             _ingest_notes(store, root, notes)
             report["records"] = len(notes)
         else:
-            root = Path(vault).resolve()
-            labelled = json.loads(Path(questions).read_text(encoding="utf-8-sig"))
+            root = Path(vault).expanduser().resolve()
+            labelled = json.loads(Path(questions).expanduser().read_text(encoding="utf-8-sig"))
             if isinstance(labelled.get("controls"), list):
                 labelled["controls"] = {"controls": labelled["controls"]}
             store = runtime.MemoryStore(tmp / "runtime", root)
@@ -335,6 +335,11 @@ def main():
     if bool(args.vault) != bool(args.questions):
         parser.error("--vault and --questions go together")
     report = evaluate(args.vault, args.questions, tuple(args.budgets), args.seed, args.floor, args.exclude)
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 

@@ -21,6 +21,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import socketserver
 import sys
 
 # Kökte ya da üst klasörlerinden birinde bunlardan biri varsa orası bir not kasasıdır.
@@ -102,6 +103,13 @@ class Sessiz(SimpleHTTPRequestHandler):
         pass
 
 
+class Sunucu(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind makinenin adını DNS'e sorar; bu, açılışı yarım dakika bekletebilir.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def sunucu_kur(kok, port=4981):
     """Sunucuyu kurar ama başlatmaz; çağıran `serve_forever()` ve `shutdown()` ile yönetir.
 
@@ -109,7 +117,7 @@ def sunucu_kur(kok, port=4981):
     sorun = kok_sorunu(kok)
     if sorun:
         raise ValueError(sorun)
-    sunucu = ThreadingHTTPServer(("127.0.0.1", port), partial(Sessiz, directory=str(Path(kok).resolve())))
+    sunucu = Sunucu(("127.0.0.1", port), partial(Sessiz, directory=str(Path(kok).resolve())))
     sunucu.daemon_threads = True
     return sunucu
 

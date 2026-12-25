@@ -6,12 +6,14 @@ import shlex
 import subprocess
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from email.message import Message
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import Mock, patch
+
+from local_server import HTTPServer, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))

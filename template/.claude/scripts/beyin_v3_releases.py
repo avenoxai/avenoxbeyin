@@ -26,7 +26,6 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
         sys.path.append(_folder)
     del _guarded, _folder, _first
 from contextlib import contextmanager
-import argparse
 import hashlib
 import json
 import math
@@ -36,16 +35,22 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 sys.dont_write_bytecode = True
+try:
+    from beyin_v3_files import about, names_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from contextlib import nullcontext as about
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 
 OFFICIAL = 'https://api.github.com/repos/avenoxai/avenoxbeyin/releases/latest'
-WEB = 'https://github.com/avenoxai/avenoxbeyin/releases/'
 # Exact official repository slugs. A GitHub rename (avenoxai/avenoxbeyin -> avenoxai/beyin)
 # keeps the old API URL working through a redirect, but the API then reports asset URLs under
 # the new name. Both names are accepted, nothing broader: the old name must never be recreated.
@@ -68,19 +73,30 @@ def version(value):
 
 
 def safe_url(url):
-    parts = urllib.parse.urlsplit(url)
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
     if (parts.scheme != 'https' or parts.username or parts.password or parts.port not in (None, 443)
             or parts.hostname not in {'api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}):
         raise ReleaseError('untrusted_download_url')
     return url
 
 
-class OfficialRedirect(urllib.request.HTTPRedirectHandler):
-    max_redirections = 3
-    max_repeats = 2
+def __getattr__(name):
+    """`urllib` and OfficialRedirect on first use: the HTTP client takes 14 ms to import, and a session
+    start only reads what an earlier check saved."""
+    if name not in ('urllib', 'OfficialRedirect'):
+        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+    import urllib.error
+    import urllib.request
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return super().redirect_request(req, fp, code, msg, headers, safe_url(newurl))
+    class OfficialRedirect(urllib.request.HTTPRedirectHandler):
+        max_redirections = 3
+        max_repeats = 2
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return super().redirect_request(req, fp, code, msg, headers, safe_url(newurl))
+    globals().update(urllib=urllib, OfficialRedirect=OfficialRedirect)
+    return globals()[name]
 
 
 def request_bytes(url, limit, etag=None):
@@ -88,9 +104,10 @@ def request_bytes(url, limit, etag=None):
                'User-Agent': 'avenoxbeyin-updater'}
     if etag:
         headers['If-None-Match'] = etag
+    opener = globals().get('OfficialRedirect') or __getattr__('OfficialRedirect')
     request = urllib.request.Request(safe_url(url), headers=headers)
     try:
-        with urllib.request.build_opener(OfficialRedirect()).open(request, timeout=5) as response:
+        with urllib.request.build_opener(opener()).open(request, timeout=5) as response:
             data = response.read(limit + 1)
             if len(data) > limit:
                 raise ReleaseError('response_too_large')
@@ -164,9 +181,10 @@ def fetch_metadata(etag=None):
     return value, tag
 
 
+@names_file('.beyin-version')
 def installed_version(vault):
     path = Path(vault) / '.beyin-version'
-    current = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
+    current = path.read_text(encoding='utf-8-sig').strip() if path.exists() else '0.0.0'
     version(current)
     return current
 
@@ -195,6 +213,11 @@ def check(vault, state=None):
 
 
 def read_json(path):
+    with about(path):
+        return _read_json(path)
+
+
+def _read_json(path):
     path = Path(path)
     if path.is_symlink(): raise ReleaseError('unsafe_state_file')
     if not path.exists(): return None
@@ -208,18 +231,7 @@ def atomic_json(path, value):
     path = Path(path)
     if path.is_symlink(): raise ReleaseError('unsafe_state_file')
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.release-')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(value, out, ensure_ascii=True)
-            out.flush(); os.fsync(out.fileno())
-        try:
-            from beyin_v3_preferences import replace_file
-        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
-            replace_file = os.replace
-        replace_file(name, path)
-    finally:
-        if os.path.exists(name): os.unlink(name)
+    write_file(path, json.dumps(value, ensure_ascii=True).encode('utf-8'))
 
 
 def preferences(state, enabled=None):
@@ -409,6 +421,7 @@ def session_start(vault, state):
 
 
 if __name__ == '__main__':
+    import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('--worker', required=True, type=Path)
     args = parser.parse_args()

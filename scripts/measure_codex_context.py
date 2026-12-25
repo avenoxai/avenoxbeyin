@@ -71,6 +71,10 @@ def main():
         parser.add_argument('--' + name + '-hook', type=Path, help='optional captured SessionStart hook JSON')
     parser.add_argument('--vault', type=Path, help='optional vault for static AGENTS.md and memory SKILL.md sizes')
     args = parser.parse_args()
+    for name in ('baseline', 'enabled', 'baseline_hook', 'enabled_hook', 'vault'):
+        value = getattr(args, name)
+        if value is not None:
+            setattr(args, name, value.expanduser())
     report = {}
     for name in ('baseline', 'enabled'):
         try:

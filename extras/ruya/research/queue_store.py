@@ -1,7 +1,8 @@
 """Local review and explicit feedback. No write access to source notes."""
-import argparse,hashlib,html,json,os,re,sqlite3,time,uuid
+import argparse,hashlib,html,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 from contextlib import closing
+from ruya_files import rename_file,write_file
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
 
 OPEN=('ready','small','hold','offered')
@@ -20,7 +21,7 @@ def init(c):
 
 def bounds(c,vault,home):
     m=meta(c)
-    vault=Path(vault).resolve(); home=Path(home).resolve()
+    vault=Path(vault).expanduser().resolve(); home=Path(home).expanduser().resolve()
     if m.get('version')!='0.3.0' or not home.is_dir() or vault==home or vault in home.parents:
         raise ValueError('unsafe trial directory or version')
     if m['bind'][0]!=str(vault) or not Path(m['bind'][1]).is_absolute():raise ValueError('vault binding')
@@ -39,10 +40,7 @@ def render(text):
 
 def write(path,body):
     if path.resolve()!=path:raise ValueError('redirected output')
-    tmp=path.with_name('.review-'+uuid.uuid4().hex)
-    with tmp.open('x',encoding='utf8',newline='\n') as f:
-        f.write(body);f.flush();os.fsync(f.fileno())
-    os.replace(tmp,path)
+    write_file(path,body.encode('utf8'))
 
 
 def remember(c,snapshot,path,raw):
@@ -324,7 +322,7 @@ def display(c,vault,home):
                 with tmp.open('xb') as f:
                     f.write(raw.encode('utf8'));f.flush();os.fsync(f.fileno())
                 # Windows rename refuses to overwrite a concurrent user edit.
-                if os.name=='nt':os.rename(tmp,p)
+                if os.name=='nt':rename_file(tmp,p)
                 else:os.link(tmp,p)
             if p.resolve()==p and not p.is_symlink() and p.read_bytes()==raw.encode():
                 if not c.execute("SELECT 1 FROM delivery_log WHERE kind='draft' AND json_extract(data,'$.id')=? LIMIT 1",(k,)).fetchone():
@@ -392,6 +390,9 @@ def respond(c,vault,home,command,key,choice,note='',hours=None,*,aliases=()):
     return dict(id=k,state=status,source_modified=False)
 
 if __name__=='__main__':
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap=argparse.ArgumentParser()
     ap.add_argument('--vault',type=Path,required=True)
     ap.add_argument('--home',type=Path,required=True)
@@ -401,6 +402,8 @@ if __name__=='__main__':
     ap.add_argument('--hours',type=int)
     ap.add_argument('--note',default='')
     a=ap.parse_args()
+    a.vault=a.vault.expanduser()
+    a.home=a.home.expanduser()
     db=a.home.resolve()/'trial.db'
     if db.is_symlink():raise ValueError('database path')
     with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True)) as c,c:

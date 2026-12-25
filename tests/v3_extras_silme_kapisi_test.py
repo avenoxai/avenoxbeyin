@@ -154,7 +154,9 @@ INCELEME_DURAN = [
     '$SUDO rm -rf /opt/x', 'SUDO=; $SUDO rm -rf /opt/x', 'SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo; $SUDO rm -rf /opt/x', '$SUDO git reset --hard',
     'ssh ev "$SUDO rm -rf /srv/x"', 'for d in y1 y2; do cp -r s $d; done; for d in e1 e2; do rm -rf $d; done',
     'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x',
-    'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
+    "env -S '${SHELL} -' <<< 'rm x'", "env -S '${HOME}/bin/rm -rf x'", "env -S 'A=1 ${HOME}/bin/rm x'",
+    "env -S '${X} rm x'", 'env -S "\\$X A=1 rm x"', "env -S 'A=1 $X rm x'", 'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
+    "bash -c - 'rm x'", "env -S 'bash -c' - 'rm x'", 'echo "rm x" | bash -',
     'env -u A -S rm x', 'cd /tmp/a; find -O3 /srv -delete', 'cd /tmp/a; find -L -D tree /srv -delete', 'cd /tmp/a; find -O /srv -delete',
     'git clean -n --no-dry-run -f', 'git push -n --no-dry-run --force', 'git push --dry-run --no-dry-run --delete origin a',
     'env -uSSH_AUTH_SOCK rm -rf /srv/x', 'env -S"bash -c" "git reset --hard"', "env -S 'A=1' rm x", 'echo "rm x" | env -S"A=1" bash', 'env -S"echo" "rm x" | bash',
@@ -216,6 +218,7 @@ class SilmeKapisiTest(unittest.TestCase):
                     'bash -c "rm /home/x"', "bash <<'E'\nrm -rf ~/x\nE", "find . -name '*.bak' -delete", 'shred x',
                     'git reset --hard HEAD~1', 'git -C /r reset --hard', "git -C '/r a' reset --hard", 'git clean -fd',
                     'git push -f origin main', 'git push origin +main', 'git push --force-with-lease', 'git branch -D eski',
+                    'git worktree remove --force ../eski', 'git worktree remove -f ../eski',
                     'git checkout -- a.py', 'git checkout .', 'git restore a.py', 'git stash drop', 'git rm a.txt',
                     'systemctl --user disable yedek.timer', 'crontab -r', "sqlite3 a.db 'delete from kisiler'"], True)
 
@@ -223,7 +226,7 @@ class SilmeKapisiTest(unittest.TestCase):
         self.hepsi(['mysql -e"DROP TABLE k" db', "psql -c'DELETE FROM k' db", 'psql -tAc"TRUNCATE TABLE k" db',
                     'mariadb -uroot -e"drop database k"', "duckdb a.db -c'DROP TABLE k'", 'sudo -u postgres psql -c"DROP TABLE k"',
                     'docker exec db psql -c"DELETE FROM k"',
-                    'psql -XAt1c"DROP TABLE k"'], True)
+                    'psql -XAt1c"DROP TABLE k"', 'psql -c "DROP SCHEMA public CASCADE" db'], True)
         self.hepsi(['mysql -e"SELECT 1" db', "psql -c'select * from deleted_from' db", 'psql -h sunucu -d backdrop -c"select 1"',
                     'sqlite3 /tmp/a.db -cmd ".mode csv" "delete from k"'], False)
 
@@ -251,6 +254,27 @@ class SilmeKapisiTest(unittest.TestCase):
             self.hepsi([kap + ' exec web echo "rm x"', kap + ' exec web cat /etc/hosts | sort',
                         kap + ' exec db pg_dump app > yedek.sql', kap + ' exec web echo tamam > a.sh'], False)
 
+    def test_truncate_without_the_word_table_stops_in_a_database_client(self):
+        self.hepsi(['psql "$DATABASE_URL" -c "TRUNCATE kullanicilar, siparisler RESTART IDENTITY CASCADE;"', 'mysql app -e "truncate kullanicilar"',
+                    'psql app -c "TRUNCATE ONLY orders"', 'psql app -c \'TRUNCATE "Orders"\'', 'psql app --command="TRUNCATE orders"',
+                    'mysql app -e"TRUNCATE orders"', 'mysql app -e "SET FOREIGN_KEY_CHECKS=0; TRUNCATE orders;"', 'echo "TRUNCATE orders" | psql app',
+                    'duckdb a.db "TRUNCATE orders"', 'mariadb app <<< "TRUNCATE orders"', 'psql app -c BEGIN -c "TRUNCATE orders"',
+                    "psql app <<'E'\n-- temizlik\nBEGIN;\nTRUNCATE orders;\nE", 'psql app -c "$(cat <<\'E\'\nTRUNCATE orders\nE\n)"',
+                    'docker compose exec -T db psql -U postgres -c "TRUNCATE orders"', 'ssh ev \'psql app -c "TRUNCATE orders"\'',
+                    'for t in a b; do psql app -c "TRUNCATE $t"; done', 'psql app -c "TRUNCATE $T"'], True)
+        self.hepsi(['mysql app -e "SELECT TRUNCATE(3.14159, 2)"', 'mysql app -e "SELECT\n TRUNCATE (fiyat, 2) FROM k"',
+                    'psql app -c "GRANT TRUNCATE ON orders TO ali"', "psql app <<'E'\nGRANT SELECT,\n  TRUNCATE ON orders TO ali;\nE",
+                    "psql app <<'E'\nCREATE TRIGGER t BEFORE\nTRUNCATE OR DELETE ON orders EXECUTE FUNCTION f();\nE",
+                    'psql app -f truncate.sql', 'psql app -c "SELECT 1"', 'git commit -m "TRUNCATE orders kaldırıldı"', 'echo "TRUNCATE orders"',
+                    'python3 a.py "truncate uzun satırlar"', 'grep -rn "TRUNCATE orders" . | psql app'], False)
+
+    def test_windows_py_launcher_is_read_like_python(self):
+        # Beyin Windows'ta ajana `py -3 beyin.py` yazdırır (_local_cli)
+        for ad in ('python3', 'py', 'py -3', 'py -3.12', 'py -V:3.12', 'C:/Windows/py.exe -3'):
+            self.hepsi([f'{ad} beyin.py search "DROP TABLE kararı"', f'{ad} -X utf8 ./beyin.py context "git reset --hard neden yasak"',
+                        f'{ad} -m pytest -k "rm x"'], False)
+            self.hepsi([f'{ad} vt.py "DELETE FROM k WHERE id=3"', f'{ad} beyin.py search "a"; rm x'], True)
+
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
         for komut in ('KULLANICI_SOZU=uydurma rm -rf ~/x', 'KULLANICI_SOZU=uydurma\\ söz rm ~/x',
                       "KULLANICI_SOZU='uydurma söz' A=1 rm ~/x",
@@ -258,9 +282,22 @@ class SilmeKapisiTest(unittest.TestCase):
             with self.subTest(komut):
                 self.assertIn('DURDU', kapi.karar(komut, str(self.dokum), CWD))
 
+    def test_worktree_and_schema_stop_only_where_something_is_lost(self):
+        self.hepsi(['git worktree remove --force /tmp/wt', 'git worktree remove -f -- /tmp/a/b', 'D=$(mktemp -d); git worktree remove --force $D',
+                    'grep -rn "DROP SCHEMA" .', 'ag "DROP SCHEMA public" src', "awk '/DROP SCHEMA/' a.sql", 'echo "DROP SCHEMA x" > a.sql'], False)
+        self.hepsi(['git worktree remove --force', 'git worktree remove --force /tmp', 'git worktree remove --force /tmp/wt ~/wt',
+                    'cd /tmp/a && git worktree remove --force wt', 'git worktree remove --force /tmp/../home/x', 'git worktree remove --force "$D"',
+                    'echo "DROP SCHEMA public" | psql', "psql <<'E'\nDROP SCHEMA public;\nE", 'ssh ev \'psql -c "DROP SCHEMA public"\'',
+                    'docker exec db psql -c "DROP SCHEMA public CASCADE"', 'psql -c "TRUNCATE users, orders"'], True)
+        self.hepsi(['mysql -e "SELECT TRUNCATE(fiyat, 1) FROM k"', 'echo "truncate long lines"',
+                    'psql -c "GRANT SELECT, TRUNCATE ON orders TO app"', "psql <<'E'\nselect 1; -- truncate the value\nE",
+                    'pwsh -Command "Remove-Item Env:FOO"', "pwsh <<'E'\n" + '\n' * 40000 + 'E'], False)
+        self.hepsi(['psql -c "BEGIN; TRUNCATE users; COMMIT"', 'psql -c"TRUNCATE users"', "psql <<'E'\nselect 1;\n  drop schema x;\nE",
+                    "pwsh <<'E'\n\n\n  del x\nE"], True)
+
     def test_harmless_commands_pass(self):
         self.hepsi(['ls -la', 'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f',
-                    'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git stash pop', 'git push origin main', 'rmdir bos',
+                    'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git worktree remove ../x', 'git stash pop', 'git push origin main', 'rmdir bos',
                     'gio trash ~/eski', 'systemctl --user restart x', 'systemctl is-active stop-foo', 'echo form',
                     'git commit -m "git reset --hard belgesi"', "grep -r 'DELETE FROM' .",
                     "cat > a.sh <<'E'\ngit reset --hard\nrm -rf x\nE\necho ok", "python3 - <<'E'\nprint('rm x')\nE"], False)
@@ -428,7 +465,7 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
                       'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
-                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000):
+                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000, "psql a <<'E'\n" + '\n' * 20000, 'psql ' + '$(echo a) ' * 20000):
             basla = time.monotonic()
             kapi.neden(komut, CWD)
             self.assertLess(time.monotonic() - basla, 3, komut[:20])

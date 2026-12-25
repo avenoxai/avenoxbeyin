@@ -16,6 +16,14 @@ import tempfile
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+try:
+    from beyin_v3_files import remove_file, replace_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def replace_file(source, destination, **_):
+        os.replace(source, destination)
+
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
 
 from beyin_v3_bridge import _copy_global_json_metadata, _global_json_stamp, _same_directory, refused_root
 
@@ -38,13 +46,12 @@ def _checked_path(path: Path, *, directory=False) -> Path:
             info = item.lstat()
         except FileNotFoundError:
             continue
-        if (stat.S_ISLNK(info.st_mode) or
-                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
             raise ValueError("Linked OpenBot paths are unsupported")
         if item != path or directory:
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError("An OpenBot path component is not a directory")
-        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
             raise ValueError("Expected a regular, unshared OpenBot file")
     return path
 
@@ -258,9 +265,10 @@ def _read_target(path, vault):
 
 
 def _prepare(vault, roots, home, remove, replace):
-    if vault is None or not Path(vault).is_dir() or not roots:
+    vault_path = Path(vault).expanduser() if vault is not None else None
+    if vault_path is None or not vault_path.is_dir() or not roots:
         raise ValueError("OpenBot bridge requires a vault and at least one project root")
-    vault = Path(vault).resolve()
+    vault = vault_path.resolve()
     owner = hashlib.sha256(os.fsencode(os.path.normcase(str(vault)))).hexdigest()
     workspaces = list(dict.fromkeys(validate_workspace(r, vault, home) for r in roots))
     changes = []
@@ -298,7 +306,7 @@ def _stage(change, payload, cleanup):
         return None
     fd, name = tempfile.mkstemp(prefix=".beyin-openbot-", dir=change.path.parent)
     staged = Path(name)
-    cleanup.callback(staged.unlink, missing_ok=True)
+    cleanup.callback(remove_file, staged)
     with os.fdopen(fd, "wb") as out:
         out.write(payload)
         out.flush()
@@ -308,11 +316,11 @@ def _stage(change, payload, cleanup):
     return staged
 
 
-def _apply(path, staged):
+def _apply(path, staged, recheck=None):
     if staged is None:
-        path.unlink()
+        remove_file(path, recheck=recheck)
     else:
-        os.replace(staged, path)
+        replace_file(staged, path, recheck=recheck)
 
 
 def _backup_paths(path):
@@ -332,7 +340,7 @@ def _backup(path, payload):
                 out.flush()
                 os.fsync(out.fileno())
         except OSError:
-            backup.unlink()
+            remove_file(backup)
             raise
         return backup
 
@@ -352,7 +360,7 @@ def _commit(workspaces, changes, vault, home):
             validate_workspace(ws, vault, home)
             lock = ws / ".beyin-openbot.lock"
             with lock.open("xb"):
-                locks.callback(lock.unlink)
+                locks.callback(remove_file, lock)
         try:
             with ExitStack() as temps:
                 staged = []
@@ -369,16 +377,17 @@ def _commit(workspaces, changes, vault, home):
                         verify_original(c)
                         if c.needs_backup:
                             backups.append(_backup(c.path, c.original))
-                        _apply(c.path, new)
+                        _apply(c.path, new, lambda: verify_original(c))
                         applied.append((c, old))
                 except (OSError, ValueError):
                     for c, old in reversed(applied):
-                        raw, _ = _read_target(c.path, vault)
-                        if raw != c.desired:
-                            raise ValueError("Concurrent workspace edit; inspect backups before retrying")
-                        _apply(c.path, old)
+                        def verify_desired():
+                            if _read_target(c.path, vault)[0] != c.desired:
+                                raise ValueError("Concurrent workspace edit; inspect backups before retrying")
+                        verify_desired()
+                        _apply(c.path, old, verify_desired)
                     for backup in backups:
-                        backup.unlink()
+                        remove_file(backup)
                     raise
         except (OSError, ValueError):
             for directory in reversed(created_dirs):
@@ -391,18 +400,21 @@ def _commit(workspaces, changes, vault, home):
 
 
 def install_openbot_bridge(vault, state, roots, openbot_db=None, *, home=None, replace=False):
-    if not Path(state).is_absolute() or Path(state).resolve().is_relative_to(Path(vault).resolve()):
+    vault_path = Path(vault).expanduser().resolve()
+    state_path = Path(state).expanduser()
+    if not state_path.is_absolute() or state_path.resolve().is_relative_to(vault_path):
         raise ValueError("Runtime state must be absolute and outside vault")
-    workspaces, changes = _prepare(vault, roots, home, False, replace)
-    result = _plan(vault, workspaces, changes, openbot_db)
-    backups = _commit(workspaces, changes, Path(vault).resolve(), home)
+    workspaces, changes = _prepare(vault_path, roots, home, False, replace)
+    result = _plan(vault_path, workspaces, changes, openbot_db)
+    backups = _commit(workspaces, changes, vault_path, home)
     return dict(result, status="installed", backup_files=backups, agent_files=[str(c.path) for c in changes if c.path.name == "AGENTS.md"],
                 skill_files=[str(c.path) for c in changes if c.path.name == "SKILL.md"])
 
 
 def uninstall_openbot_bridge(roots, *, vault, home=None):
-    workspaces, changes = _prepare(vault, roots, home, True, False)
-    backups = _commit(workspaces, changes, Path(vault).resolve(), home)
+    vault_path = None if vault is None else Path(vault).expanduser().resolve()
+    workspaces, changes = _prepare(vault_path, roots, home, True, False)  # refuses a missing vault
+    backups = _commit(workspaces, changes, vault_path, home)
     removed = [c.path for c in changes if c.original != c.desired]
     return dict(harness="openbot", status="uninstalled", backup_files=backups, project_roots=list(map(str, workspaces)),
                 removed_count=len(removed), agent_files=[str(p) for p in removed if p.name == "AGENTS.md"],

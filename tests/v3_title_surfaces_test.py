@@ -81,7 +81,7 @@ class TitleSurfacesTest(unittest.TestCase):
                 'triage': triage.scan_stale_tasks(vault, now)['stale_tasks'][0]['title'],
                 'digest': triage.scan_knowledge_digest(vault, now)['items'][0]['title'],
                 'audit': audit._candidate(path, f'knowledge/{STEM}.md', metadata, body)['title'],
-                'moc': lint.extract_note_title(path),
+                'moc': lint._note_title(path.stem, *lint._note_metadata(vault, path, include_content=True)),
             }
 
     def test_every_surface_reads_the_same_title(self):

@@ -8,8 +8,8 @@ da açılış bütçesinde kırpılabilir (#1318, #1557).
 
 Bu paket ikinci tür için bir Stop kancasıdır. Bir kural bir istek türünü (niyet) bir kanıt kaydına
 bağlar. İşi yapan araç bitince `kaydet` ile kanıt bırakır. Tur biterken kanca son kullanıcı isteğine
-bakar; istek bir niyete uyuyorsa ve o istekten sonra yazılmış kanıt yoksa bunu sayar. İsterseniz turu
-bir kez geri çevirir.
+ve ajan çalışırken yazılan mesajlara bakar; biri bir niyete uyuyorsa ve ondan sonra yazılmış kanıt
+yoksa bunu sayar. İsterseniz turu bir kez geri çevirir.
 
 Kanca araç adlarına bakmaz, yalnız kanıt kaydına bakar. Bir işi yapmanın birden çok yolu varsa
 (MCP aracı, kabuk komutu, betik) hepsi aynı kanıtı bırakır; denetçi yolu bilmek zorunda kalmaz.

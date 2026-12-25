@@ -87,6 +87,11 @@ class UzunCikti(unittest.TestCase):
                 self.assertEqual(self.sonuc.returncode, 0, self.sonuc.stderr)
                 self.assertEqual(self.dosyalar(), [])
 
+    def test_event_with_a_powershell_bom_is_read(self):
+        olay = {'tool_name': 'Bash', 'tool_input': {'command': 'make'}, 'tool_response': yanit(UZUN)}
+        s = self.calistir(girdi=b'\xef\xbb\xbf' + json.dumps(olay).encode())
+        self.assertIn(b'KISALTILDI', s.stdout, s.stderr)
+
     def test_error_lines_in_the_middle_stay_visible(self):
         for hata in ('src/a.c:3: error: x', 'Traceback (most recent call last):', 'ValueError: x', '2 FAILED', 'npm ERR! x',
                      'bash: foo: command not found', 'HATA: yazılamadı', 'İŞLEM BAŞARISIZ', 'Killed', 'thread main panicked'):
@@ -239,6 +244,28 @@ class UzunCikti(unittest.TestCase):
             self.assertEqual(s.returncode, 1)
             self.assertIn(os.path.realpath(self.ayar), s.stderr.decode('utf-8'))  # hangi dosya olduğu yazar
             self.assertEqual(self.ayar.read_bytes(), bozuk)
+
+    def test_unreadable_settings_name_the_file_and_the_next_step(self):
+        self.ayar.parent.mkdir()
+        for veri, neden in ((b'', 'boş.'), (b'{"a": 1,\n"gizli-metin', 'geçerli JSON değil (satır 2).'),
+                            ('{"a": "gizli-metin ş"}'.encode('cp1254'), 'UTF-8 değil.'),
+                            (b'["gizli-metin"]', 'beklenen biçimde değil.'),
+                            (b'{"hooks": {"PostToolUse": [{"a": "gizli-metin"}]}}', 'beklenen biçimde değil.'),
+                            (b'{"a":' * 60000 + b'1' + b'}' * 60000, 'çok derin'), (None, 'klasör.')):
+            with self.subTest(neden):
+                if veri is None:
+                    self.ayar.unlink()
+                    self.ayar.mkdir()
+                else:
+                    self.ayar.write_bytes(veri)
+                sonuc = self.calistir('kur')
+                hata = sonuc.stderr.decode('utf-8')
+                self.assertEqual(sonuc.returncode, 1)
+                self.assertIn(f'{self.ayar} ', hata)
+                self.assertIn(neden, hata)
+                self.assertNotIn('gizli-metin', hata)
+                if veri is not None:
+                    self.assertEqual(self.ayar.read_bytes(), veri)
 
 
 if __name__ == '__main__':

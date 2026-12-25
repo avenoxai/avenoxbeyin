@@ -90,14 +90,14 @@ class PublishedIntentTest(unittest.TestCase):
         """A task-update whose final rename fails; its journal entry waits for the next sync."""
         path, revision = self.task()
         before = path.read_bytes()
-        original = sync._safe_replace
+        original = os.replace
 
         def refused(src, dst):
             if Path(dst).resolve() == path.resolve():
                 raise PermissionError(13, 'synthetic sharing violation', str(dst))
             return original(src, dst)
 
-        with patch.object(sync, '_safe_replace', side_effect=refused):
+        with patch.object(os, 'replace', side_effect=refused):
             with self.assertRaises(PermissionError):
                 self.engine.update_task('synthetic-task', revision, {'status': 'done'})
         self.assertEqual(path.read_bytes(), before)
@@ -192,14 +192,14 @@ class PublishedIntentTest(unittest.TestCase):
         # Documented recovery: a failed replace is retried while the source keeps its old bytes.
         path, revision = self.task()
         before = path.read_bytes()
-        original = sync._safe_replace
+        original = os.replace
 
         def interrupted(src, dst):
             if Path(dst).resolve() == path.resolve():
                 raise OSError('synthetic interrupted replace')
             return original(src, dst)
 
-        with patch.object(sync, '_safe_replace', side_effect=interrupted):
+        with patch.object(os, 'replace', side_effect=interrupted):
             with self.assertRaisesRegex(OSError, 'synthetic interrupted replace'):
                 self.engine.update_task('synthetic-task', revision, {'status': 'done'})
         self.assertEqual(path.read_bytes(), before)

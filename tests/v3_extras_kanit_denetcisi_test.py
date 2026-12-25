@@ -212,6 +212,47 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=7), {'Gmail': 'tamam', 'Outlook': 'hata'})
         self.assertEqual(self.calistir(self.dokum(yanit="Gmail boş; outlook'a ulaşılamadı.")), {})
 
+    def kuyruk(self, yazi, saniye, koken='human', **ek):
+        """Ajan çalışırken yazılan mesaj: Claude Code bunu user satırı değil, queued_command eki olarak yazar."""
+        return {'type': 'attachment', 'timestamp': iso(self.istek_zamani + timedelta(seconds=saniye)), **ek,
+                'attachment': {'type': 'queued_command', 'prompt': yazi, 'origin': {'kind': koken}}}
+
+    def test_ajan_calisirken_yazilan_istek_denetlenir(self):
+        self.yaz_kurallar('engelle')
+        for yazi in ('yeni mail var mı kontrol et', [{'type': 'text', 'text': 'yeni mail var mı kontrol et'}]):
+            olay = self.dokum(istek='README dosyasını düzelt', ek=[self.kuyruk(yazi, 20)])
+            self.assertEqual(self.calistir(olay).get('decision'), 'block')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=10))  # kuyruktaki istekten önceki kanıt onu karşılamaz
+        self.assertEqual(self.calistir(olay).get('decision'), 'block')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=30))
+        self.assertEqual(self.calistir(olay), {})
+        self.assertEqual([o['sonuc'] for o in self.olaylar()], ['eksik', 'eksik', 'eksik', 'tamam'])
+
+    def test_kuyruktaki_istegin_onundeki_editor_blogu_atilir(self):
+        self.yaz_kurallar('engelle')
+        ek, yazi = '<ide_opened_file>a.md</ide_opened_file>', 'yeni mail var mı kontrol et'
+        for prompt in (ek + '\n' + yazi, [{'type': 'text', 'text': ek}, {'type': 'text', 'text': yazi}]):
+            self.assertEqual(self.calistir(self.dokum(istek='README dosyasını düzelt', ek=[self.kuyruk(prompt, 20)])).get('decision'), 'block')
+        for prompt in ('<ide_selection>' + yazi + '</ide_selection>', '<ide_selection>' + yazi + '</ide_selection> bunu çevir'):
+            self.assertEqual(self.calistir(self.dokum(istek='README dosyasını düzelt', ek=[self.kuyruk(prompt, 20)])), {})
+
+    def test_araya_yazilan_baska_mesaj_ilk_istegi_dusurmez(self):
+        self.yaz_kurallar('engelle')
+        olay = self.dokum(ek=[self.kuyruk('hızlı ol', 20)])
+        self.assertEqual(self.calistir(olay)['decision'], 'block')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
+        self.assertEqual(self.calistir(olay), {})
+
+    def test_kuyrukta_kullanicinin_yazmadigi_ve_onceki_turda_kalan_mesaj_sayilmaz(self):
+        self.yaz_kurallar('engelle')
+        yazi = 'yeni mail var mı kontrol et'
+        for ek in (self.kuyruk(yazi, 20, 'task-notification'), self.kuyruk(yazi, 20, None), self.kuyruk(yazi, 20, isMeta=True),
+                   self.kuyruk('<task-notification>' + yazi + '</task-notification>', 20), self.kuyruk(yazi, -30),
+                   {'type': 'attachment', 'timestamp': iso(self.istek_zamani + timedelta(seconds=20)), 'attachment': yazi}):
+            with self.subTest(ek=ek):
+                self.assertEqual(self.calistir(self.dokum(istek='README dosyasını düzelt', ek=[ek])), {})
+        self.assertEqual(self.olaylar(), [])
+
     def test_haric_deseni_niyeti_iptal_eder(self):
         self.yaz_kurallar('engelle')
         self.assertEqual(self.calistir(self.dokum(istek='şu mail var mı diye bakıp cevabı gönder')), {})
@@ -322,6 +363,52 @@ class KanitDenetcisiTest(unittest.TestCase):
         sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum)], input=olay,
                                capture_output=True, text=True, env=inherited_env(), timeout=30)
         self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
+
+    def komut(self, *args, girdi=''):
+        return subprocess.run([sys.executable, str(KANIT), *args, '--durum', str(self.durum)], input=girdi,
+                              capture_output=True, encoding='utf-8', env=inherited_env(), timeout=30)
+
+    def test_bozuk_dosyanin_adi_nedeni_ve_sonraki_adim_yazilir(self):
+        olay = json.dumps(self.dokum())
+        for veri, neden in ((b'', 'boş.'), (b'{"kurallar": [\n"gizli-metin', 'geçerli JSON değil (satır 2)'),
+                            ('{"a": "gizli-metin ş"}'.encode('cp1254'), 'UTF-8 değil'), (b'["gizli-metin"]', "'kurallar' listesi yok"),
+                            (b'{"kurallar": ["gizli-metin"]}', 'beklenen biçimde değil'),
+                            (b'{"kurallar": [{"ad": "gizli metin"}]}', "'kanit' alanı eksik"),
+                            (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["("]}]}', 'deseni'),
+                            (b'{"a":' * 60000 + b'1' + b'}' * 60000, 'çok derin'), (None, 'klasör')):
+            with self.subTest(neden):
+                if veri is None:
+                    self.kurallar.unlink()
+                    self.kurallar.mkdir()
+                else:
+                    self.kurallar.write_bytes(veri)
+                sonuc = self.komut('stop', '--kurallar', str(self.kurallar), girdi=olay)
+                self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
+                self.assertIn(f'{self.kurallar} ', sonuc.stderr)
+                self.assertIn(neden, sonuc.stderr)
+                self.assertNotIn('gizli', sonuc.stderr.replace(str(self.kurallar), ''))
+
+    def test_yazilamayan_kayit_iz_yigini_basmaz(self):
+        (self.durum / kanit.KANIT_DOSYASI).mkdir(parents=True)
+        sonuc = self.komut('kaydet', '--ad', 'posta-kontrol')
+        self.assertEqual(sonuc.returncode, 1)
+        self.assertNotIn('Traceback', sonuc.stderr)
+        self.assertIn('kanitlar.jsonl bir dosya değil, klasör.', sonuc.stderr)
+
+    def test_kapali_klasorde_olmayan_dosyanin_izni_suclanmaz(self):
+        self.durum.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(kanit, 'open', side_effect=PermissionError(13, 'x'), create=True), \
+                self.assertRaises(kanit.DosyaHatasi) as hata:
+            kanit.ekle(self.durum, 'yeni.jsonl', {})
+        self.assertIn(f'Klasörün iznini düzelt: {self.durum}', str(hata.exception))
+
+    def test_cok_derin_desen_json_hatasi_sayilmaz(self):
+        self.kurallar.write_text('{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["x"]}]}', encoding='utf-8')
+        with mock.patch.object(kanit.re, 'compile', side_effect=RecursionError), \
+                self.assertRaises(kanit.DosyaHatasi) as hata:
+            kanit.kurallari_oku(self.kurallar)
+        self.assertIn('deseni', str(hata.exception))
+        self.assertNotIn('JSON', str(hata.exception))
 
     def test_buyuk_harfli_turkce_istek_ve_parca_adi_eslesir(self):
         self.yaz_kurallar('engelle', niyet=['geldi mi'])

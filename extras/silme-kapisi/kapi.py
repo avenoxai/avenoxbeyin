@@ -12,6 +12,7 @@ Güvenlik sınırı değildir; dikkatsizliği yakalar. Dosya yazmaz, ağ ve mode
     python3 kapi.py                     (PreToolUse JSON'u stdin'den)
     python3 kapi.py --dene "<komut>"    (komutu çalıştırmadan kararı yazar)
 """
+import base64
 import itertools
 import json
 import os
@@ -32,8 +33,13 @@ SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
+# DROP SCHEMA ve TABLE sözcüğü yazılmamış TRUNCATE yalnız veritabanı istemcisinde, ifadenin başında aranır; GRANT ... TRUNCATE ON,
+# BEFORE TRUNCATE OR DELETE ve TRUNCATE(3.14, 2) silmez.
+ISTEMCI_SQL = re.compile(r'(?:^(?:--\w+=|-\w*[ce])?|;)[ \t]*(?:DROP\s+SCHEMA\b|TRUNCATE\s+(?!O[NR]\b|\()\S)', re.IGNORECASE | re.MULTILINE)
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
-IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
+IPUCU = re.compile(r'\b(?:rm|shred|dd|git|find|fd|fdfind|systemctl|crontab|(?i:remove-item))\b|[$`]')
+PS_SILME_ANAHTAR = {'-recurse', '-force', '-r', '-fo', '-confirm'}  # değer almaz
+PS_SILME_YOL = {'-path', '-literalpath'}
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
@@ -360,13 +366,15 @@ def komutu_denetle(sozler, d, giris):
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
-    if re.fullmatch(r'python[\d.]*', ad):
+    if re.fullmatch(r'python[\d.]*|py', ad):
+        if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
+            args = args[1:]
         _, kalan = ayir(args, {'-W', '-X'})
         if args and args[0].yazi == '-m':
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
-    kural = KOMUTLAR.get(ad)
+    kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
     if kural:
         if dis is not d and ad in DURUM_DEGISTIREN:  # IFS= read -r f
             kural(args, dis, giris)
@@ -409,6 +417,7 @@ def bol(metin):
 
 def sarmali_soy(sozler, d, giris):
     """sudo, env, timeout, xargs gibi önekleri atar. (kalan sözcükler, durum, bitti mi)"""
+    bolundu = False
     while sozler:
         ad = posixpath.basename(sozler[0].yazi)
         if ad not in SARMAL:
@@ -425,12 +434,14 @@ def sarmali_soy(sozler, d, giris):
                 if not metin and kalan:
                     bolunen, kalan = kalan[0], kalan[1:]
                     metin = bolunen.yazi
-                sozler = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan]
+                sozler, bolundu = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan], True
                 continue
         if ad in ('sudo', 'doas') and not kalan and set(harfler(secenekler, 'ugpCDRThU')) & set('si'):
             giris.calissin(d)
         kalan = kalan[ad in ONCE_ARGUMAN:]
-        while kalan and ad in ('env', 'sudo') and (ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'):  # env "PATH=$PATH" rm x
+        while kalan and ad in ('env', 'sudo') and (
+                ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'  # env "PATH=$PATH" rm x
+                or bolundu and kalan[1:] and kalan[1].yazi != '-' and re.fullmatch(r'\$(?:\w+|\{\w+\})', kalan[0].yazi)):  # env -S '${X} rm x': X boşsa komut rm'dir
             kalan = kalan[1:]
         if ad == 'flock' and kalan and kalan[0].yazi == '-c':
             kalan = kalan[1:]
@@ -456,6 +467,8 @@ def kabuk_metni(sozler, d, giris, uzak=False, ayni_kabuk=False):
 
 def kabuk(args, d, giris):
     secenekler, kalan = ayir(args, {'-o', '-O', '+o', '--rcfile', '--init-file'})
+    if kalan[:1] and kalan[0].yazi == '-':
+        kalan = kalan[1:]  # tek '-' de '--' gibi seçenekleri bitirir
     if 'c' in harfler(secenekler, 'oO') and kalan:
         kabuk_metni(kalan[:1], d, giris)
     elif kalan and 's' not in harfler(secenekler, 'oO'):
@@ -518,6 +531,36 @@ def rm(args, d, giris):
 
 def shred(args, d, giris):
     raise Durdu('kalıcı silme')
+
+
+def dd(args, d, giris):
+    """Diske ya da başka bir cihaza yazan dd; imaj dosyası yaratmak ve /dev/null serbesttir."""
+    if any(re.match(r'of=/dev/(?!(?:null|zero|full|stdout|stderr|tty)$|(?:fd|shm|pts)/)', s.yazi) for s in args):
+        raise Durdu('dd ile disk/cihaz yazma')
+
+
+def ps_silme(args, d, giris=None):
+    """Remove-Item ve kısa adlarının argümanları: -WhatIf denemedir, geçici klasör ve Env: serbesttir."""
+    yazilar = [s if isinstance(s, str) else s.yazi for s in args]
+    if any(y.lower() == '-whatif' for y in yazilar):
+        return
+    hedefler, i = [], 0
+    while i < len(yazilar):
+        k = yazilar[i].lower()
+        if k.startswith(('-path:', '-literalpath:')):
+            hedefler.append(yazilar[i].split(':', 1)[1])
+        elif k in PS_SILME_YOL:
+            hedefler += yazilar[i + 1:i + 2]
+            i += 1
+        elif not k.startswith('-'):
+            hedefler.append(yazilar[i])
+        elif k not in PS_SILME_ANAHTAR and not k.startswith('-whatif'):
+            i += 1  # -Filter *.log, -ErrorAction Stop
+        i += 1
+    # Virgül birden çok hedef yazar, ters tırnak kaçıştır; C: ile başlayan yol bu klasöre göre okunmaz
+    if not hedefler or not all(re.match(r'(?:env|alias):', h, re.IGNORECASE)
+                               or not re.search(r'^[A-Za-z]:|[,`]', h) and silinebilir(h, d) for h in hedefler):
+        raise Durdu('PowerShell ile silme')
 
 
 def find(args, d, giris):
@@ -594,6 +637,11 @@ def git(args, d, giris):
             islem = 'uzak dalı silme'
     elif alt == 'branch' and ('D' in kisa or zorla and ('d' in kisa or '--delete' in uzun)):
         islem = 'git branch -D'
+    elif alt == 'worktree' and adlar[:1] == ['remove'] and zorla:
+        # Göreli adı git başka yerdeki bir çalışma ağacıyla da eşleştirebilir; yalnız tam yol geçici sayılır
+        agaclar = adlar[1:] + [s.yazi for s in sonrasi]
+        if not agaclar or not all(a.startswith('/') and silinebilir(a, d) for a in agaclar):
+            islem = 'git worktree remove --force'
     elif alt == 'checkout':
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
@@ -634,12 +682,24 @@ def veritabani(args, d, giris):
 
 
 def sqlite(args, d, giris):
-    # sqlite3 tek tireli uzun seçenek kullanır (-header -column)
-    veritabani([s for s in args if not re.fullmatch(r'-[a-z]+', s.yazi)], d, giris)
+    # sqlite3 tek tireli uzun seçenek kullanır (-header -column); değer alan seçenekleri atlama.
+    temiz, i = [], 0
+    while i < len(args):
+        if args[i].yazi in ('-cmd', '-separator', '-init'):
+            temiz += args[i:i + 2]
+            i += 2
+        elif re.fullmatch(r'-[a-z]+', args[i].yazi):
+            i += 1
+        else:
+            temiz.append(args[i])
+            i += 1
+    veritabani(temiz, d, giris)
 
 
 def sunucu_veritabani(args, d, giris):
-    if sql_argumani(s.yazi for s in args):
+    yazilar = [s.yazi for s in args]
+    gelen = [y for akis in (giris, *(s.akis for s in args)) for y in akis.yazilar + akis.govdeler]
+    if sql_argumani(yazilar) or any(ISTEMCI_SQL.search(y) for y in yazilar + gelen):
         raise Durdu('veritabanı silme')
     argumanlari_denetle(args, d)
     giris.calissin(d)
@@ -707,12 +767,53 @@ def cp(args, d, giris):
 
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
             **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(('docker-compose', 'podman-compose'), compose), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
+
+
+# İfadenin başındaki silme komutu ve ifadenin kalanı
+_PS_SILME = re.compile(
+    r'(?:^|[;\n|&{][^\S\n]*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)(?![\w-])([^;\n|&}]*)', re.IGNORECASE)
+_PS_ENC_FLAG = re.compile(r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$', re.IGNORECASE)
+_PS_CMD_FLAG = re.compile(r'^-(?:c|co|com|comm|comma|comman|command)$', re.IGNORECASE)
+
+
+def _ps_metni_denetle(metin, d):
+    for kalan in _PS_SILME.findall(metin):
+        ps_silme(bol(kalan.replace('\\', '/')), d)
+    yaziyi_denetle(metin, d)
+
+
+def powershell(args, d, giris):
+    """-Command ve -EncodedCommand metni; kod verilmediyse ya da '-' ise boru, <<< ve heredoc çalışır."""
+    girdiden = True
+    for i, soz in enumerate(args):
+        deger = args[i + 1].yazi if i + 1 < len(args) else ''
+        if _PS_ENC_FLAG.match(soz.yazi):
+            girdiden = False
+            try:
+                _ps_metni_denetle(base64.b64decode(deger, validate=True).decode('utf-16le'), d)
+            except ValueError:  # base64 ya da UTF-16 değil; PowerShell de çalıştırmaz
+                pass
+        elif _PS_CMD_FLAG.match(soz.yazi):
+            girdiden = deger == '-'
+            _ps_metni_denetle(' '.join(s.yazi for s in args[i + 1:]), d)
+            break
+        elif re.search(r'^-f(?:ile)?$|\.ps1$', soz.yazi, re.IGNORECASE):
+            girdiden = deger == '-'
+            break
+    if girdiden:
+        for yazi in giris.yazilar + giris.govdeler:
+            _ps_metni_denetle(yazi, d)
+    argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
+
+
+KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
 
 
 def neden(komut, cwd=None):
@@ -857,7 +958,9 @@ def karar(komut, dokum, cwd=None):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    for akis in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(sys.stdin, 'reconfigure'):
+        sys.stdin.reconfigure(encoding='utf-8-sig', errors='replace')
+    for akis in (sys.stdout, sys.stderr):
         if hasattr(akis, 'reconfigure'):
             akis.reconfigure(encoding='utf-8', errors='replace')
     if len(argv) == 2 and argv[0] == '--dene':

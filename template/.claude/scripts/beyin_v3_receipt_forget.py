@@ -9,6 +9,13 @@ from pathlib import Path
 
 from beyin_v3 import receipt_forgotten
 from beyin_v3_receipt_preview import PreviewError, _digest, _file, _stat, preview
+try:
+    from beyin_v3_files import remove_file, replace_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 SUFFIX = '.forgotten'
 # Hashes only, in machine-local state; beyin_v3_sync reads the same file name.
@@ -92,11 +99,11 @@ def _queue(state, digest, *, scrub):
 def _record_local(state, digest):
     """Remember that this device forgot the hash, so its sync never reports its own marker."""
     from beyin_v3_sync import atomic
-    from beyin_v3_notes import _unlinked
+    from beyin_v3_notes import _unlinked, read_json
     path = Path(state) / LOCAL_RECORD
-    _unlinked(path)
+    _unlinked(path)  # a link stops the record; only a missing or damaged file starts a new one
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = read_json(path)
         digests = [item for item in data['digests'] if isinstance(item, str) and item != digest]
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         digests = []
@@ -107,7 +114,7 @@ def _receipt_source(engine, path, name, ident, payload):
     info = _stat(path)
     if info is None:
         return None
-    if not _file(info) or info.st_nlink != 1:
+    if not _file(info) or info.st_nlink > 1:
         raise PreviewError('Source must be one ordinary, unaliased file')
     from beyin_v3_sync import render_receipt
     from beyin_v3 import _receipt_lf
@@ -132,7 +139,7 @@ def _finish_pending(engine, pending, name, ident, payload):
             raise PreviewError('Unknown files in pending receipt directory; preserved')
         path = pending / 'source'
         _receipt_source(engine, path, name, ident, payload)
-        path.unlink()
+        remove_file(path)
     pending.rmdir()
 
 
@@ -142,9 +149,9 @@ def _remove_checked(path, expected, pending):
         return
     pending.mkdir(mode=0o700)
     parked = pending / 'source'
-    os.replace(path, parked)
+    replace_file(path, parked)
     info = parked.lstat()
-    if not _file(info) or info.st_nlink != 1 or hashlib.sha256(parked.read_bytes()).digest() != expected:
+    if not _file(info) or info.st_nlink > 1 or hashlib.sha256(parked.read_bytes()).digest() != expected:
         # Never replace a newer file. Leave an unresolved version for the owner.
         try:
             if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
@@ -153,10 +160,10 @@ def _remove_checked(path, expected, pending):
         except (OSError, NotImplementedError):
             pass
         else:
-            parked.unlink()
+            remove_file(parked)
             pending.rmdir()
         raise PreviewError('Source changed; inspect the pending receipt before retrying')
-    parked.unlink()
+    remove_file(parked)
     pending.rmdir()
 
 

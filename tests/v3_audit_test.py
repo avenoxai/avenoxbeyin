@@ -1,5 +1,6 @@
 """Unit tests for advisory memory auditor (Issue #372 & RFC #368)."""
 from datetime import datetime, timezone
+import itertools
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -484,6 +486,23 @@ class MemoryAuditorTest(unittest.TestCase):
     def _public_twin(self):
         (self.knowledge / 'kuyruk.md').write_text(
             "---\ntitle: Kuyruk\nupdated_at: 2026-09-01\n---\n" + self.SHARED, encoding='utf-8')
+
+    def test_target_typed_in_another_spelling_is_not_a_duplicate_of_itself(self):
+        decomposed = unicodedata.normalize('NFD', 'Görüşme.md')
+        for name, text in (('Plan.md', 'Bahçe düzeni, sulama hattı, gübre miktarı, fidan sırası ve çit boyası.'),
+                           (decomposed, 'Müşteri fiyat listesi, teslim tarihi, garanti süresi ve ödeme planı.')):
+            (self.knowledge / name).write_text(f'# Not\n\n{text}\n', encoding='utf-8')
+        spellings = [(typed, disk) for typed, disk in (
+            ('knowledge/plan.md', 'knowledge/Plan.md'), ('Knowledge/PLAN.md', 'knowledge/Plan.md'),
+            (unicodedata.normalize('NFC', 'knowledge/Görüşme.md'), 'knowledge/' + decomposed))
+            if (self.vault / typed).exists()]
+        if not spellings:
+            self.skipTest('this disk keeps every spelling apart')
+        for typed, disk in spellings:
+            with self.subTest(typed=ascii(typed)):
+                report = audit_module.audit_memory(self.vault, state=self.state, target_file=typed)
+                self.assertEqual(report['findings'], [])
+                self.assertEqual(report['target'], disk)
 
     def test_private_or_kasa_target_is_refused_without_printing_its_terms(self):
         """An explicit target passes the same boundary as the scan; nothing of it reaches the report."""
@@ -1418,6 +1437,27 @@ class TemplatePairInvariantTest(unittest.TestCase):
         self.assertEqual(len(runs[0]), 20)
         self.assertEqual(runs[0], sorted(runs[0]))
         self.assertEqual(runs[1:], [runs[0]] * 2)
+
+    def test_limit_keeps_a_copy_before_notes_contained_in_a_larger_one(self):
+        # Six short notes sit inside one large note and two notes are near copies: every pair has
+        # overlap 1.0, only jaccard tells them apart, and the copies come last by path.
+        tmp = tempfile.TemporaryDirectory(prefix='v3-audit-copy-')
+        self.addCleanup(tmp.cleanup)
+        vault = Path(tmp.name).resolve()
+        (vault / 'knowledge').mkdir()
+        blocks = [[f'k{b}{i}x' for i in range(10)] for b in range(4)]
+        copy = [f'z{i}y' for i in range(30)]
+        notes = {'a-buyuk': sum(blocks, []), 'z-kopya1': copy, 'z-kopya2': copy + ['z30y', 'z31y']}
+        for i, (one, two) in enumerate(itertools.combinations(blocks, 2)):
+            notes[f'b-kucuk{i}'] = one + two
+        for name, words in notes.items():
+            (vault / 'knowledge' / f'{name}.md').write_text(
+                f'---\ntitle: {words[0]}\ncreated: 2026-01-01\n---\n{" ".join(words)}\n', encoding='utf-8')
+        every = audit_module.audit_memory(vault)['findings']
+        self.assertEqual([f['overlap'] for f in every], [1.0] * 7)
+        kept = audit_module.audit_memory(vault, limit=5)['findings']
+        self.assertEqual((kept[0]['older_note'], kept[0]['newer_note']),
+                         ('knowledge/z-kopya1.md', 'knowledge/z-kopya2.md'))
 
 
 if __name__ == '__main__':

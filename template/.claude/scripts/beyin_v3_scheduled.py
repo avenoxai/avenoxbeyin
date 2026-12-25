@@ -20,8 +20,9 @@ reach another machine whose health it does not describe. Files:
 
 The notification is opt-in (`scheduled-check --notify`) and uses only what the platform ships:
 Windows PowerShell 5.1 toast on Windows, osascript on macOS, notify-send on Linux. It fires on
-a state change (healthy -> needs attention, needs attention -> healthy) and, while a problem
-lasts, once more every REMIND_SECONDS. Its text is built from fixed phrases and counts only,
+a state change (healthy -> needs attention, needs attention -> healthy), when a kind of issue
+nobody was told about joins an open problem and, while a problem lasts, once more every
+REMIND_SECONDS. Its text is built from fixed phrases and counts only,
 never a note title, path or project name: the corner of a shared screen is not a private place.
 The text reaches the notifier as an argument, never through a shell.
 """
@@ -33,8 +34,18 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
+try:
+    from beyin_v3_files import remove_file, replace_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 RECORD_FILE = 'scheduled-check.json'
 LOCK_FILE = 'scheduled-check.lock'
@@ -50,7 +61,7 @@ EXIT_CODES = {'ok': 0, 'error': 1, 'already_running': 3, 'needs_attention': 4}
 STATUSES = ('ok', 'needs_attention', 'error')
 ISSUE_LABELS = (('sync_conflict', 'sync cakismasi'), ('sync_degraded', 'sync uyarisi'),
                 ('hook', 'hook uyarisi'), ('skill_or_instruction', 'skill/talimat cakismasi'),
-                ('managed_files', 'yonetilen dosya farki'),
+                ('managed_files', 'yonetilen dosya farki'), ('damaged_files', 'bozuk dosya'),
                 ('task', 'gorev kaydi sorunu'), ('validity', 'gecerlilik sorunu'))
 ISSUE_KINDS = tuple(kind for kind, _ in ISSUE_LABELS)
 DELIVERIES = ('shown', 'failed', 'unavailable')
@@ -85,15 +96,7 @@ def _write(path, value):
     path = Path(path)
     if path.is_symlink():
         raise OSError(path.name + ' must be a regular file')
-    fd, temporary = tempfile.mkstemp(prefix='.scheduled-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(value, out, ensure_ascii=True, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_file(path, (json.dumps(value, ensure_ascii=True, indent=2) + '\n').encode('utf-8'))
 
 
 def _lock(handle):
@@ -128,6 +131,9 @@ def issues(sync_result, doctor_result):
     changes = (doctor_result.get('katman') or {}).get('degisen_yonetilen')
     if changes:
         found['managed_files'] = len(changes)
+    damaged = doctor_result.get('damaged_files')
+    if damaged:
+        found['damaged_files'] = len(damaged)
     for kind, key, value in (('task', 'task_completion', 'strict_issue_count'),
                              ('validity', 'validity', 'ignored_rejection_count')):
         report = doctor_result.get(key) or {}
@@ -251,15 +257,24 @@ def _due(last, now):
     return since is None or not 0 <= since < REMIND_SECONDS
 
 
-def decide(previous, status, now):
+def told_kinds(previous):
+    """The issue kinds the user was told about. An older release's record has no such list: its last run stands in."""
+    told = previous.get('told_issues', previous.get('issues'))
+    kinds = {kind for kind in ISSUE_KINDS if isinstance(told, (list, dict)) and kind in told}
+    # A conflict or a damaged index also fails the sync of the hooks, which leaves hook-error.json: one fault, said once.
+    return kinds | {'hook'} if kinds & {'sync_conflict', 'damaged_files'} else kinds
+
+
+def decide(previous, status, now, found=()):
     """(text or None, reminder): what to tell the user for this run, given the last record.
 
     The last status the user was told about starts as healthy, so a first run that finds a
     problem says so and a first healthy run stays quiet. A failed check changes nothing.
+    A kind that heals and comes back while another stays open is not new until the next reminder.
     """
     told = previous.get('told_status') if previous.get('told_status') in STATUSES else 'ok'
     if status == 'needs_attention':
-        if told != 'needs_attention':
+        if told != 'needs_attention' or set(found) - told_kinds(previous):
             return 'attention', False
         if _due(previous.get('told_at'), now):
             return 'attention', True
@@ -288,9 +303,12 @@ def run(vault, state, cli, notify=False, now=None, display=None):
                 ran = subprocess.run([sys.executable, str(cli), '--vault', str(vault), '--state', str(state), command],
                                      capture_output=True, text=True, encoding='utf-8', timeout=STEP_TIMEOUT,
                                      stdin=subprocess.DEVNULL)
-                if ran.returncode:
+                if ran.returncode and command == 'doctor':
                     raise RuntimeError(command + ' exited ' + str(ran.returncode))
-                outputs[command] = json.loads(ran.stdout)
+                # A damaged index stops sync; doctor still runs and names the file.
+                outputs[command] = {'status': 'error'} if ran.returncode else json.loads(ran.stdout)
+            if outputs['sync'].get('status') == 'error' and not outputs['doctor'].get('damaged_files'):
+                raise RuntimeError('sync failed')
             record['sync_status'] = outputs['sync'].get('status')
             record['doctor_status'] = outputs['doctor'].get('status')
             record['issues'] = issues(outputs['sync'], outputs['doctor'])
@@ -301,7 +319,7 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             # The type only: a child's message can quote a note path.
             record['error'] = type(exc).__name__
         record['finished_at'] = _utc(time.time() if now is None else now)
-        for key in ('told_status', 'told_at', 'threads_told_at'):
+        for key in ('told_status', 'told_at', 'told_issues', 'threads_told_at'):
             if key in previous:
                 record[key] = previous[key]
         record['notify'] = bool(notify)
@@ -315,11 +333,13 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
                 notice['threads'] = thread_message(counts)
                 record['threads_told_at'] = record['finished_at']
-        kind, reminder = decide(previous, record['status'], started)
+        kind, reminder = decide(previous, record['status'], started, record.get('issues', ()))
         if kind:
             text = message(record['status'], record.get('issues', {}), reminder)
             record['told_status'] = record['status']
             record['told_at'] = record['finished_at']
+            known = told_kinds(previous) if kind == 'attention' and not reminder else set()
+            record['told_issues'] = sorted(known | set(record['issues']))
             # The session line is the channel that always works; a recovery takes back an unsaid one.
             if kind == 'attention':
                 notice['text'] = text
@@ -332,7 +352,7 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             if 'text' in notice or 'threads' in notice:
                 _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
             else:
-                (state / NOTICE_FILE).unlink(missing_ok=True)
+                remove_file(state / NOTICE_FILE)
         _write(state / RECORD_FILE, record)
         # A timestamp rounded to a second cannot tell whether this run queued a
         # notice: repeated checks may finish in the same second, and a session
@@ -391,13 +411,13 @@ def session_notice(state):
     try:
         if path.is_symlink():
             return ''
-        os.replace(path, claimed)
+        replace_file(path, claimed)
     except OSError:
         return ''
     try:
         value = _read(claimed) or {}
     finally:
-        claimed.unlink(missing_ok=True)
+        remove_file(claimed)
     lines = ''
     for key, lead in (('text', 'Zamanlanmis denetim dikkat gerektiren bir sonuc buldu; kullaniciya soyle: '),
                       ('threads', 'Zamanlanmis denetim acik konulari saydi; kullaniciya soyle, sormadan konu kapatma: ')):

@@ -31,10 +31,20 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import tempfile
 import time
 import unicodedata
 import uuid
+try:
+    from beyin_v3_files import about, names_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from contextlib import nullcontext as about
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
+    def names_file(_name):
+        return lambda read: read
 
 MUTATION_QUEUE_FILE = "mutation-queue.jsonl"
 # The ids --clear-applied prunes, so a resend of a pruned mutation stays a no-op. Bounded: past
@@ -92,9 +102,8 @@ def _require_enabled(state):
 
 def _read_device(path):
     try:
-        from beyin_v3_notes import _unlinked
-        _unlinked(path)
-        data = json.loads(path.read_text(encoding="utf-8"))
+        from beyin_v3_notes import read_json
+        data = read_json(path)
     except (OSError, ValueError):
         return None
     dev = data.get("device") if isinstance(data, dict) else None
@@ -400,7 +409,7 @@ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
         return []
 
     mutations = []
-    with open(queue_file, 'r', encoding='utf-8') as f:
+    with about(queue_file), open(queue_file, 'r', encoding='utf-8-sig') as f:
         for number, line in enumerate(f, 1):
             if not line.strip():
                 continue
@@ -426,12 +435,14 @@ def _tombstone_path(state):
     return path
 
 
+@names_file(TOMBSTONE_FILE)
 def _read_tombstones(state):
+    from beyin_v3_notes import read_json
     path = _tombstone_path(state)
     if not path.is_file():
         return []
     try:
-        items = json.loads(path.read_text(encoding="utf-8"))
+        items = read_json(path)
     except ValueError as exc:
         raise ValueError("invalid " + TOMBSTONE_FILE + "; preserve and repair it") from exc
     if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("mutation_id"), str)
@@ -442,29 +453,11 @@ def _read_tombstones(state):
 
 def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
     """Atomically rewrite mutation-queue.jsonl with updated statuses."""
-    from beyin_v3_sync import _safe_replace
     state_dir = Path(state)
     state_dir.mkdir(parents=True, exist_ok=True)
     queue_file = _queue_path(state_dir)
 
-    fd, tmp = tempfile.mkstemp(prefix=".mqueue-", dir=state_dir)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            for item in mutations:
-                f.write(json.dumps(item, ensure_ascii=False) + "\n")
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                pass
-        # Retries a brief Windows sharing violation (a reader, an indexer) like other state writes.
-        _safe_replace(tmp, queue_file)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+    write_file(queue_file, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
 
 
 def _ack(state_dir, mutation):
@@ -601,12 +594,14 @@ def _kept_frontmatter(engine, raw, payload):
     """An update that carries no metadata changes the body only: the note's own frontmatter stays as
     written (comments, quoting, order, line ends) and a plain note gets no `{}` block. None: not such."""
     from beyin_v3_sync import parse
-    header = raw[:len(raw) - len(parse(raw)[1])]
-    text = engine._protect(payload.get('text', ''))[0].rstrip('\n') + '\n'
+    body = parse(raw)[1]
+    header = raw[:len(raw) - len(body)]
+    newline = '\r\n' if '\r\n' in (body or raw) else '\n'
+    text = engine._protect(payload.get('text', ''))[0].replace('\r\n', '\n').rstrip('\n') + '\n'
     # The reader takes `---` behind a BOM for frontmatter too: such a text must stay text.
     if payload.get('metadata') or not header and re.match(r'[\ufeff\s]*---', text):
         return None
-    return header + ('' if not header or header.endswith('\n') else '\n') + text
+    return header + ('' if not header or header.endswith('\n') else newline) + text.replace('\n', newline)
 
 
 def _updated_note(engine, raw, payload):
@@ -614,14 +609,17 @@ def _updated_note(engine, raw, payload):
     kept = _kept_frontmatter(engine, raw, payload)
     if kept is not None:
         return kept
-    from beyin_v3_sync import parse, render
-    meta, _ = parse(raw)
+    from beyin_v3_sync import parse, rewrite_header
+    meta, body = parse(raw)
     # Only what this update brings is masked. A secret the person wrote into the note stays theirs:
     # note_edit refuses the result, as it does for a direct edit, instead of rewriting their field.
     fields, _ = engine._protect_metadata(payload.get('metadata') or {})
     meta.update(fields)
     text, _ = engine._protect(payload.get('text', ''))
-    return render(meta, text.rstrip('\n') + '\n')
+    newline = '\r\n' if '\r\n' in (body or raw) else '\n'
+    text = (text.replace('\r\n', '\n').rstrip('\n') + '\n').replace('\n', newline)
+    header = rewrite_header(raw, body, meta)
+    return header + (newline if header and not header.endswith('\n') else '') + text
 
 
 def _refuse_kept_secret(engine, content, payload):

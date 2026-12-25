@@ -1,5 +1,6 @@
 """Explicit learning resolution reports IO errors without changing durable writes (#587)."""
 import importlib.util
+import errno
 import json
 import os
 import stat
@@ -38,9 +39,30 @@ class LearningResolutionErrorsTest(unittest.TestCase):
         self.ledger = self.state / learning.LEARNING_STATE_FILE
         self.original = self.ledger.read_bytes()
 
-    def block_resolution(self):
-        # Real filesystem failure without platform-specific permissions or mocked IO.
-        (self.state / (learning.LEARNING_STATE_FILE + '.tmp')).mkdir()
+    @staticmethod
+    def full_disk():
+        real = os.replace
+
+        def replace(source, target):
+            if Path(target).name == learning.LEARNING_STATE_FILE:
+                raise OSError(errno.ENOSPC, 'private synthetic error', str(target))
+            return real(source, target)
+        return patch.object(os, 'replace', replace)
+
+    def cli_with_full_disk(self, *args):
+        """The installed beyin.py, in a process where the ledger can no longer be replaced."""
+        script = self.root / 'full_disk.py'
+        script.write_text('''import errno, os, runpy, sys
+real = os.replace
+def replace(source, target):
+    if os.path.basename(target) == %r:
+        raise OSError(errno.ENOSPC, 'private synthetic error', str(target))
+    return real(source, target)
+os.replace = replace
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+''' % learning.LEARNING_STATE_FILE, encoding='utf-8')
+        return run_python(script, [str(self.vault / 'beyin.py'), *args], self.vault, self.env)
 
     def cli(self, *args):
         result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
@@ -48,18 +70,15 @@ class LearningResolutionErrorsTest(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_installed_cli_reports_failure_and_preserves_no_match_and_success(self):
-        self.block_resolution()
         for prefix in ([], ['--json']):
             with self.subTest(prefix=prefix):
-                result = run_python(self.vault / 'beyin.py',
-                                    prefix + ['learn', '--resolve', 'distilled', '--session', 'resolution-test'],
-                                    self.vault, self.env)
+                result = self.cli_with_full_disk(*prefix, 'learn', '--resolve', 'distilled',
+                                                 '--session', 'resolution-test')
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, b'')
                 self.assertEqual(json.loads(result.stderr),
                                  {'error': 'OSError', 'message': 'learning candidate resolution failed'})
                 self.assertEqual(self.ledger.read_bytes(), self.original)
-        (self.state / (learning.LEARNING_STATE_FILE + '.tmp')).rmdir()
         no_match = self.cli('learn', '--resolve', 'distilled', '--session', 'other-session')
         self.assertEqual(no_match['resolved_count'], 0)
         success = self.cli('learn', '--resolve', 'distilled', '--session', 'resolution-test')
@@ -87,9 +106,9 @@ class LearningResolutionErrorsTest(unittest.TestCase):
                 self.assertEqual(self.ledger.read_bytes(), self.original)
 
     def test_receipt_keeps_best_effort_and_replay_contract(self):
-        self.block_resolution()
         args = ('synthetic-event', 'Saved synthetic note', ['notes/synthetic.md'], 'claude')
-        result = self.engine.receipt(*args, session='resolution-test')
+        with self.full_disk():
+            result = self.engine.receipt(*args, session='resolution-test')
         self.assertEqual(result['status'], 'succeeded')
         self.assertNotIn('candidates_resolved', result)
         self.assertEqual(self.ledger.read_bytes(), self.original)
@@ -97,7 +116,6 @@ class LearningResolutionErrorsTest(unittest.TestCase):
         before = source.read_bytes()
         with self.engine.store._connect() as db:
             self.assertIsNotNone(db.execute('SELECT payload FROM receipts WHERE id=?', (args[0],)).fetchone())
-        (self.state / (learning.LEARNING_STATE_FILE + '.tmp')).rmdir()
         replay = self.engine.receipt(*args, session='resolution-test')
         self.assertEqual(replay['status'], 'succeeded')
         self.assertEqual(replay['source'], result['source'])
@@ -106,10 +124,10 @@ class LearningResolutionErrorsTest(unittest.TestCase):
         self.assertEqual(self.ledger.read_bytes(), self.original)
 
     def test_integer_api_stays_best_effort_and_missing_ledger_is_not_error(self):
-        self.block_resolution()
-        self.assertEqual(learning.resolve_candidates(self.state, 'resolution-test'), 0)
-        with self.assertRaisesRegex(OSError, '^learning candidate resolution failed$'):
-            learning.resolve_candidates(self.state, 'resolution-test', strict=True)
+        with self.full_disk():
+            self.assertEqual(learning.resolve_candidates(self.state, 'resolution-test'), 0)
+            with self.assertRaisesRegex(OSError, '^learning candidate resolution failed$'):
+                learning.resolve_candidates(self.state, 'resolution-test', strict=True)
         self.ledger.unlink()
         self.assertEqual(learning.resolve_candidates(self.state, 'resolution-test', strict=True), 0)
 
@@ -207,9 +225,8 @@ class LearningResolutionErrorsTest(unittest.TestCase):
         self.assertNotIn('candidates_resolved', receipt)
         for prefix in ([], ['--json']):
             with self.subTest(prefix=prefix):
-                result = run_python(self.vault / 'beyin.py',
-                                    prefix + ['learn', '--resolve', 'distilled', '--session', 'resolution-test'],
-                                    self.vault, self.env)
+                result = self.cli_with_full_disk(*prefix, 'learn', '--resolve', 'distilled',
+                                                 '--session', 'resolution-test')
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, b'')
                 self.assertEqual(json.loads(result.stderr),

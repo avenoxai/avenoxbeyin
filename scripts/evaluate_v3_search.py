@@ -38,10 +38,11 @@ def read_fixture(fixture_path: Optional[Path] = None) -> Tuple[Dict[str, Any], s
     digest = hashlib.sha256(content).hexdigest()
     digest_path = path.with_suffix(".sha256")
     if digest_path.is_file():
-        expected = digest_path.read_text(encoding="utf-8").strip()
+        expected_parts = digest_path.read_text(encoding="utf-8-sig").split()
+        expected = expected_parts[0] if expected_parts else ""
         if expected and digest != expected:
             raise ValueError(f"Fixture checksum mismatch for {path.name}: {digest} != {expected}")
-    data = json.loads(content.decode("utf-8"))
+    data = json.loads(content.decode("utf-8-sig"))
     return data, digest
 
 

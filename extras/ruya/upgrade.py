@@ -56,6 +56,7 @@ PUBLISHED = {
     "3.33.0": "3370ea5edf347b082cbd87dd3454db5be827493f5edc4a26e32d993bc35a7edd",
     "3.34.0": "dae4b4ef0ad689b8164849bd674dc5739bad48e0163c5a2ceadb7299d83aa868",
     "3.35.0": "bde45dacd23ef549e14edf051a360a35cb77e46831dae44d2db7f8d799f15ffb",
+    "3.36.0": "09462530853522b2df5093aa96064fdcd1c5adfda1dde1818731b22688f268fa",
 }
 SOURCE = Path(__file__).resolve().parent
 
@@ -65,6 +66,9 @@ def inside(folder, vault):
     return any(path.exists() and path.samefile(vault) for path in (folder, *folder.parents))
 
 
+ELLE = "Dosyalarınız olduğu gibi duruyor. ruya klasörünü kasanın dışına taşıyıp paketi yeniden kurun."
+
+
 def files(folder, *, normalize=True):
     if folder.resolve(strict=True) != folder or not folder.is_dir():
         raise ValueError("unsafe path")
@@ -72,13 +76,16 @@ def files(folder, *, normalize=True):
     for p in folder.iterdir():
         if p.is_dir() and p.resolve(strict=True) == p and not p.is_symlink():
             if folder.name in ("auto","research") or p.name not in ("auto","research"):
-                raise ValueError(f"unexpected directory: {p}")
+                raise ValueError(f"unexpected directory: {p} bir dosya değil, klasör. {ELLE}")
             for name, digest in files(p,normalize=normalize).items():
                 result[p.name+"/"+name] = digest
             continue
-        if p.resolve(strict=True) != p or not p.is_file() or p.stat().st_nlink != 1:
-            raise ValueError(f"unexpected entry: {p}")
-        data = p.read_bytes()
+        if not p.exists() or p.resolve(strict=True) != p or not p.is_file() or p.stat().st_nlink > 1:
+            raise ValueError(f"unexpected entry: {p} düz bir dosya değil. {ELLE}")
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"{p} okunamadı ({type(exc).__name__}). Dosyanın okuma iznini düzeltin.") from exc
         result[p.name] = sha256(data.replace(b"\r\n", b"\n") if normalize else data).hexdigest()
     return result
 
@@ -213,4 +220,7 @@ if __name__ == "__main__":
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--rollback", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(apply(args.vault,write=args.apply,rollback=args.rollback)))
+    try:
+        print(json.dumps(apply(args.vault,write=args.apply,rollback=args.rollback)))
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SystemExit(f"Yükseltme yapılmadı. {exc}")

@@ -383,12 +383,12 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         with self.assertRaises(subject.RevisionConflict):
             self.engine.update_task('calibration-task', 1, {'status': 'active'})
 
-    def test_view_warning_does_not_hide_duplicate_source_conflict(self):
+    def test_view_warning_does_not_hide_duplicate_source_warning(self):
         original = self.damage_view()
         self.write('notes/duplicate.md', (self.vault / 'notes/task.md').read_text(encoding='utf-8'))
         result = self.engine.sync()
-        self.assertEqual(result['status'], 'conflict')
-        self.assertTrue(any('duplicate source id' in c['reason'] for c in result['conflicts']))
+        self.assertEqual((result['status'], result['conflicts']), ('degraded', []))
+        self.assertTrue(any(w.get('kind') == 'duplicate_id' for w in result['warnings']))
         self.assertFalse(any(c.get('kind') == 'receipt_view' for c in result['conflicts']))
         self.assertTrue(any(w.get('kind') == 'receipt_view' for w in result['warnings']))
         with self.assertRaises(subject.ReceiptConflict):
@@ -524,7 +524,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                         'receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md']}))
                 flushed = set()
                 events = []
-                fsync, replace, unlink = os.fsync, os.replace, Path.unlink
+                fsync, replace, unlink = os.fsync, os.replace, os.unlink
                 def flush(fd):
                     if stat.S_ISDIR(os.fstat(fd).st_mode):
                         flushed.add(os.fstat(fd).st_ino)
@@ -546,10 +546,10 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                         before_destroy()
                     return replace(src, dst)
                 def removing(path, *args, **kwargs):
-                    if path.resolve() == self.view.resolve():
+                    if Path(path).resolve() == self.view.resolve():
                         before_destroy()
                     return unlink(path, *args, **kwargs)
-                with patch('os.fsync', flush), patch('os.replace', replacing), patch.object(Path, 'unlink', removing):
+                with patch('os.fsync', flush), patch('os.replace', replacing), patch('os.unlink', removing):
                     result = self.engine.sync(recover_views=True)
                 self.assertEqual(result['status'], 'succeeded', result)
                 self.assertIn(('destroy', None), events)
@@ -663,7 +663,8 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         receipt = self.engine.receipt('independent', 'Independent outcome.', ['notes/task.md'], 'codex')
         self.assertEqual((task['status'], task['revision'], receipt['status']), ('waiting', 2, 'succeeded'))
         for result in (task, receipt):
-            self.assertEqual([issue['id'] for issue in result['source_sync']['conflicts']], ['duplicate'])
+            self.assertEqual({issue['id'] for issue in result['source_sync']['warnings']}, {'duplicate'})
+            self.assertNotIn('conflicts', result['source_sync'])
 
     def test_unrelated_receipt_divergence_writes_keep_conflict_diagnostics(self):
         self.damage_view()

@@ -23,6 +23,14 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
+import time
+import unicodedata
+try:
+    from beyin_v3_files import remove_file, rename_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
+    rename_file = os.rename
 
 AUDIENCES = ('public', 'internal')
 LOG_DATABASE = 'writes.sqlite3'
@@ -74,17 +82,34 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
             return
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
     uri = path.resolve().as_uri() + ('?mode=rw' if write else '?mode=ro')
-    with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as db:
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
         if not write:
             db.execute('PRAGMA query_only=ON')
         with db:
-            if write:
-                db.execute('BEGIN IMMEDIATE')  # first writers must not race the binding check
+            # First writers must not race the binding check.
+            _first_lock(db, 'BEGIN IMMEDIATE' if write else 'SELECT 1 FROM sqlite_master LIMIT 1', timeout)
             # The index already proved its recorded spelling names this vault (one folder may
             # answer to several spellings); a log carries that same text, so it binds to it.
             root = str(store.vault_root)
             _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
             yield db
+
+
+def _first_lock(db, statement, timeout):
+    """Run the statement that takes the first lock, waiting at most `timeout` seconds by the clock.
+
+    SQLite's busy timeout adds up the sleeps it asked for, not the time that passed. Windows rounds
+    each 1 ms sleep up to about 15 ms, so half a second took 1.1 s there, and longer on a busy machine."""
+    until = time.monotonic() + timeout
+    while True:
+        try:
+            db.execute(statement).fetchone()
+            break
+        except sqlite3.OperationalError as exc:
+            if 'locked' not in str(exc) or time.monotonic() >= until:
+                raise
+            time.sleep(0.02)
+    db.execute('PRAGMA busy_timeout=' + str(int(timeout * 1000)))  # later statements and the commit
 
 
 def _bind(db, index_id, root, write, spelling=None):
@@ -512,6 +537,21 @@ def snapshot_status(store, event):
     return 'unknown'
 
 
+def _stored_form(indexed, vault, ref):
+    """The indexed source that `ref` names in another Unicode form, or None.
+
+    macOS opens a typed `ç` for a name Finder stored as c + cedilla. Letter case is not folded, and
+    where the two forms are two files the typed one is not this note."""
+    form = unicodedata.normalize('NFC', ref)
+    for source in () if ref.isascii() else indexed:
+        try:
+            if unicodedata.normalize('NFC', source) == form and os.path.samefile(Path(vault) / source, Path(vault) / ref):
+                return source
+        except OSError:
+            continue
+    return None
+
+
 def receipt_evidence(store, vault, event, audience='internal'):
     """`verified`, `partial`, `claim_only` or `unknown` for an accepted receipt event, with a state per ref."""
     result = {'status': 'unknown', 'limits': EVIDENCE_LIMITS}
@@ -541,8 +581,10 @@ def receipt_evidence(store, vault, event, audience='internal'):
         return {'status': 'external', 'reason': reason, 'limits': 'Agent-declared outside-vault work.'}
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
-    keys = {ref: source_key(ref) for ref in refs if ref in indexed}  # the exact stored spelling only
-    if len(keys) != len(set(refs)):
+    # Rows are kept under the stored spelling, so an exact name comes first.
+    stored_as = {ref: ref if ref in indexed else _stored_form(indexed, vault, ref) for ref in refs}
+    keys = {ref: source_key(source) for ref, source in stored_as.items() if source is not None}
+    if len(keys) != len(stored_as):
         return dict(result, reason='not available')
     with connect_log(store) as log:
         if not _has_log(log):
@@ -708,7 +750,7 @@ def _restore_inputs(engine, row):
     _refuse_tracked_view(engine, source)
     current = _checked_bytes(path, row['before'])
     _human(current.decode())
-    if path.stat().st_nlink != 1:
+    if path.stat().st_nlink > 1:
         raise ValueError('cannot safely restore a note with multiple hard links')
     if row['action'] == 'archive':
         return current, None
@@ -741,12 +783,19 @@ def _move_without_replace(source, destination, digest):
     if not destination.exists():
         if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
             raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
-        os.link(source, destination, follow_symlinks=False)
+        try:
+            os.link(source, destination, follow_symlinks=False)
+        except OSError:
+            if os.name != 'nt':
+                raise
+            rename_file(source, destination)  # Google Drive's disk has no hard links; Windows refuses a taken name
+            _checked_bytes(destination, digest)
+            return
         _fsync_parent(destination)
     if not source.samefile(destination):
         raise ValueError('archive destination occupied; existing files preserved')
     _checked_bytes(source, digest)
-    source.unlink()
+    remove_file(source, recheck=lambda: _checked_bytes(source, digest))
     _fsync_parent(source)
 
 
@@ -778,7 +827,7 @@ def _rollback_restore(engine, folder, saved):
                 if archive.exists():
                     if path.exists() and path.samefile(archive):
                         _checked_bytes(path, row['before'])
-                        archive.unlink()
+                        remove_file(archive)
                     else:
                         _move_without_replace(archive, path, row['before'])
                 else:

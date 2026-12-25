@@ -475,7 +475,7 @@ def apply_labels(report, repo=None, runner=subprocess.run):
 
 
 def load_input(path):
-    data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    data = json.loads(Path(path).expanduser().read_text(encoding='utf-8-sig'))
     if isinstance(data, list):
         return None, data
     if not isinstance(data, dict):
@@ -487,7 +487,7 @@ def load_input(path):
 
 
 def save_input(path, repo, pulls):
-    path = Path(path)
+    path = Path(path).expanduser()
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False, encoding='utf-8', newline='\n') as staged:
             json.dump({'repo': repo, 'pulls': pulls}, staged, ensure_ascii=False, indent=1)

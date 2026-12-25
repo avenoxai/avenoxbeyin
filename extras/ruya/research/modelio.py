@@ -62,7 +62,7 @@ def _command():
     with CLI.open('rb') as f:
         if hashlib.file_digest(f,'sha256').hexdigest()!=settings.SETTINGS.get('cli_sha256'):
             raise RuntimeError('Astra CLI digest changed')
-    cfg = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8'))
+    cfg = tomllib.loads((Path.home()/'.codex/config.toml').read_text('utf-8-sig'))
     args = [str(CLI),'app-server','--stdio']
     for feature in ('code_mode code_mode_only goals apps hooks shell_tool memories browser_use image_generation plugins '
                     'multi_agent multi_agent_v2 sleep_tool shell_snapshot').split():

@@ -89,23 +89,36 @@ def stop(olay, durum, mod):
         sonuc, ariza = karar(yargica_sor(metin))
     except (OSError, subprocess.SubprocessError) as hata:
         sonuc = type(hata).__name__
-    durum.mkdir(parents=True, exist_ok=True)
-    with open(durum / 'olaylar.jsonl', 'a', encoding='utf-8') as cikis:
-        cikis.write(json.dumps({'zaman': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                                'oturum': olay.get('session_id'), 'sonuc': sonuc, 'mod': mod,
-                                'sn': round(time.monotonic() - bas, 1)}) + '\n')
+    kayit = durum / 'olaylar.jsonl'
+    try:
+        durum.mkdir(parents=True, exist_ok=True)
+        with open(kayit, 'a', encoding='utf-8') as cikis:
+            cikis.write(json.dumps({'zaman': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                                    'oturum': olay.get('session_id'), 'sonuc': sonuc, 'mod': mod,
+                                    'sn': round(time.monotonic() - bas, 1)}) + '\n')
+    except OSError as hata:
+        neden = ('bir dosya değil, klasör. Klasörü başka yere taşı.' if os.path.isdir(kayit) else
+                 f'yok ve klasörüne yazma izni yok. Klasörün iznini düzelt: '
+                 f'{next(p for p in kayit.parents if os.path.exists(p))}'
+                 if isinstance(hata, PermissionError) and not os.path.exists(kayit) else
+                 'için yazma izni yok. Dosyanın iznini düzelt.' if isinstance(hata, PermissionError) else
+                 f'yazılamadı ({type(hata).__name__}). --durum yolunu ve diski denetle.')
+        raise RuntimeError(f'{kayit} {neden}') from None
     if sonuc == 'dur' and mod == 'engelle':
         print(json.dumps({'decision': 'block', 'reason': GEREKCE.format(ariza=ariza)}))
 
 
 def main():
+    for akis in (sys.stdout, sys.stderr):
+        if hasattr(akis, 'reconfigure'):
+            akis.reconfigure(encoding='utf-8', errors='replace')
     # Kancanın kendi arızası turu durdurmaz. SystemExit: argparse'ın 2 kodunu Claude Code "durdur" sayar.
     try:
         ayr = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
         ayr.add_argument('--durum', type=Path, required=True, help='olay kaydının klasörü')
         ayr.add_argument('--mod', choices=('rapor', 'engelle'), default='rapor')
         args = ayr.parse_args()
-        durum = args.durum.absolute()
+        durum = args.durum.expanduser().absolute()
         os.chdir(Path(__file__).resolve().parent)  # `claude` proje klasöründe aranmasın, orada çalışmasın
         stop(json.loads(sys.stdin.buffer.read()), durum, args.mod)
     except (Exception, SystemExit) as hata:

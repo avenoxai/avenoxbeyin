@@ -14,11 +14,22 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 import threading
 import time
 import unicodedata
 import uuid
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, *, before_replace=None, **_):
+        from beyin_v3_update import atomic
+        if before_replace is not None:
+            before_replace(path)
+        atomic(path, data)
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 LOCAL_DIRECTORY = '.beyin-note-write'
 _HELD_LOCKS = threading.local()
@@ -26,9 +37,9 @@ _HELD_LOCKS = threading.local()
 # retry then meets the ordinary expected-hash or source-exists check and cannot write twice.
 IDEMPOTENCY_MAX_RECORDS = 256
 IDEMPOTENCY_MAX_AGE = 7 * 24 * 3600
-_IDEMPOTENCY_KEY = re.compile(r'[A-Za-z0-9_-]{1,128}')
-_IDEMPOTENCY_RECORD = re.compile(r'[0-9a-f]{64}\.json')
-_IDEMPOTENCY_TEMPORARY = re.compile(r'\.idempotency-[^/\\]*\.tmp')
+_IDEMPOTENCY_KEY = _pattern(r'[A-Za-z0-9_-]{1,128}')
+_IDEMPOTENCY_RECORD = _pattern(r'[0-9a-f]{64}\.json')
+_IDEMPOTENCY_TEMPORARY = _pattern(r'\.beyin-[0-9a-f]{8}|\.idempotency-[^/\\]*\.tmp')  # the second: older releases
 
 
 class NoteConflict(Exception):
@@ -52,7 +63,7 @@ class Utf8InputError(UnicodeError):
     """
 
 
-_SURROGATE = re.compile('[\ud800-\udfff]')
+_SURROGATE = _pattern('[\ud800-\udfff]')
 
 
 def _encoded_surrogate(raw, at, first, last):
@@ -172,6 +183,12 @@ def _unlinked(path):
         raise ValueError('symlink or junction path rejected')
 
 
+def read_json(path):
+    """JSON from a file somebody may have saved with a BOM (Notepad, PowerShell 5.1); never through a link."""
+    _unlinked(path)
+    return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
 # A new note or task name must be one that Windows, macOS and Linux can all store, so the vault
 # stays movable between them. 255 UTF-8 bytes is the smallest common per-name limit (ext4);
 # the whole source stays under half of macOS' 1024-byte path limit, leaving room for the vault
@@ -190,8 +207,12 @@ def validate_source_name(source):
     _source_name(source, creating=True)
 
 
-def _source_name(source, *, creating):
-    """creating adds the portability checks. Read and edit keep main's set."""
+def _source_name(source, *, creating, root=None):
+    """creating adds the portability checks. Read and edit keep main's set.
+
+    A dot or space at the end of a name (`Örnek A.Ş./plan.md`) is refused unless that path is on
+    disk under root. Windows drops both, so there it could open another file and stays refused.
+    """
     if not isinstance(source, str) or not source or '\\' in source or (':' in source and not creating):
         raise ValueError('use a vault-relative Markdown path with / separators')
     # A surrogate would reach the filesystem as a CESU-8/raw-byte or UTF-16 name.
@@ -199,8 +220,9 @@ def _source_name(source, *, creating):
     parts = source.split('/')
     if creating:
         _portable_name(source, parts)
-    if any(not part or part in ('.', '..') or part.startswith('.') or
-           part.endswith((' ', '.')) for part in parts):
+    if any(not part or part in ('.', '..') or part.startswith('.') for part in parts) or (
+            any(part.endswith((' ', '.')) for part in parts) and
+            (os.name == 'nt' or root is None or not os.path.lexists(root / source))):
         raise ValueError('only visible vault-relative sources are supported')
     if not creating and any(re.fullmatch(r'(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?', part)
                             for part in parts):
@@ -284,7 +306,7 @@ def _managed_source(kind):
 
 def _checked_source(engine, source):
     from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
-    _source_name(source, creating=False)
+    _source_name(source, creating=False, root=engine.root)
     parts = source.split('/')
     folded = [part.casefold() for part in parts]
     if Path(source).suffix.lower() != '.md':
@@ -651,24 +673,14 @@ def _request_digest(request):
 
 
 def _save_idempotency(path, details, fingerprint):
-    from beyin_v3_sync import _safe_replace
     _unlinked(path.parent)
     _unlinked(path)
-    fd, temporary = tempfile.mkstemp(prefix='.idempotency-', suffix='.tmp', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(dict(details, request_sha256=fingerprint), out, ensure_ascii=False)
-            out.flush()
-            os.fsync(out.fileno())
+
+    def unlinked_still(_):
         _unlinked(path.parent)
         _unlinked(path)
-        _safe_replace(temporary, path)
-        _fsync_parent(path)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+    write_file(path, json.dumps(dict(details, request_sha256=fingerprint), ensure_ascii=False).encode('utf-8'),
+               before_replace=unlinked_still)
 
 
 def _prune_idempotency(directory, keep, now=None):
@@ -825,13 +837,14 @@ def _replace_anchor(text, start, end, new, crlf):
 
 
 def _rule_lines(text, *, body_only=False):
-    from beyin_v3_companion import FENCE, RULE
+    from beyin_v3_companion import FENCE, RULE, item_line_fence
     from beyin_v3_sync import parse
     if not body_only:
         _, text = parse(text.removeprefix('\ufeff'))
-    fence = None
-    for line in text.splitlines():
-        marker = FENCE.match(line)
+    fence, lines = None, text.splitlines()
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
+        marker = None if fence is None and in_item(index) else FENCE.match(line)
         if marker:
             delimiter = marker.group(1)
             if fence is None:

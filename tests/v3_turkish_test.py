@@ -522,6 +522,17 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
         # başka and baskı share a stem; only the first is an everyday word.
         self.assertEqual(self.context('Kitabın baskısını ne yaptık?'), ['baski'])
 
+    def test_konu_as_a_label_names_the_topic(self):
+        forms = ('Konu: kahvehaneler.', '- **Konu:** kahvehaneler.', '**KONU**: kahvehaneler.', '## Konu\nKahvehaneler.',
+                 '| Konu | kahvehaneler |\n|---|---|', '1. Konu: kahvehaneler.', '## Konu\r\nKahvehaneler.')
+        for number, form in enumerate(forms):
+            self.ingest(f'tez{number}', form, f'notes/Tez{number}.md')
+            for question in (f'tez{number} konusunu hatırlat', f'Tez{number} konusuna bakalım', f'tez{number} konusunu ne secmistim'):
+                with self.subTest(form, question=question):
+                    self.assertEqual(self.context(question), [f'tez{number}'])
+        self.ingest('gundem', 'Sunucu ekibi: üç konu: fiyat, yer, tarih.\nBu konu: açık kaldı.', 'knowledge/gundem.md')
+        self.assertEqual(self.context('Sunucu soğutması konusunu özetle'), [])
+
     def test_the_second_stem_never_counts_as_a_second_word(self):
         self.ingest('site', 'Site bakımı bitti.', 'knowledge/bakim.md')
         self.assertEqual(self.context('site sitesini'), [])

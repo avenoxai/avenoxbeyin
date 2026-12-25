@@ -33,10 +33,7 @@ def _read_payload(stream: Any = sys.stdin) -> dict[str, Any]:
     raw = stream.read()
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8-sig", errors="replace")
-    if isinstance(raw, str):
-        payload = json.loads(raw.lstrip("\ufeff").strip() or "{}")
-    else:
-        payload = json.load(stream)
+    payload = json.loads(raw.lstrip("\ufeff").strip() or "{}")
     if not isinstance(payload, dict):
         raise ValueError("hook-input-not-object")
     return payload
@@ -79,15 +76,14 @@ def _start_state_path(conversation_id: str) -> Path:
     return STATE_DIR / f"antigravity-start-{key}.json"
 
 
-def _sweep_stale_states(now: float | None = None) -> None:
-    cutoff = (now if now is not None else time.time()) - (7 * 24 * 60 * 60)
-    for pattern in ("antigravity-start-*.json", "antigravity-*.json"):
-        for candidate in STATE_DIR.glob(pattern):
-            try:
-                if not candidate.is_symlink() and candidate.stat().st_mtime < cutoff:
-                    candidate.unlink()
-            except (FileNotFoundError, OSError):
-                pass
+def _sweep_stale_states() -> None:
+    cutoff = time.time() - (7 * 24 * 60 * 60)
+    for candidate in STATE_DIR.glob("antigravity-*.json"):
+        try:
+            if not candidate.is_symlink() and candidate.stat().st_mtime < cutoff:
+                candidate.unlink()
+        except OSError:
+            pass
 
 
 def pre_invocation(
@@ -165,11 +161,6 @@ def _conversation_state_path(conversation_id: str) -> Path:
     return STATE_DIR / f"antigravity-{key}.json"
 
 
-def _flush_state_path(session_id: str) -> Path:
-    key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-    return STATE_DIR / f"flush-{key}.json"
-
-
 def _run_worker(payload: dict[str, Any]) -> None:
     conversation_id = payload.get("conversationId")
     transcript_value = payload.get("transcriptPath")
@@ -195,7 +186,7 @@ def _run_worker(payload: dict[str, Any]) -> None:
     with lock_path.open("a+b") as lock_file:
         with _portalock.exclusive(lock_file):
             try:
-                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state = json.loads(state_path.read_text(encoding="utf-8-sig"))
             except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
                 state = {}
             if isinstance(state, dict) and state.get("last_turn_digest") == digest:
@@ -251,7 +242,7 @@ def _run_worker(payload: dict[str, Any]) -> None:
                 )
                 try:
                     flush_state = json.loads(
-                        _flush_state_path(session_id).read_text(encoding="utf-8")
+                        flush._session_state_path(STATE_DIR, session_id).read_text(encoding="utf-8-sig")
                     )
                 except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
                     flush_state = {}
@@ -305,7 +296,7 @@ def stop(payload: dict[str, Any]) -> dict[str, str]:
 
 def _worker_from_path(path: Path) -> int:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
         if isinstance(payload, dict):
             _run_worker(payload)
     except (OSError, ValueError, json.JSONDecodeError):
@@ -332,6 +323,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         output = pre_invocation(payload) if args.action == "pre-invocation" else stop(payload)
     except (OSError, ValueError, RecursionError, json.JSONDecodeError):
         output = {} if args.action == "pre-invocation" else {"decision": "stop"}
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
     print(json.dumps(output, ensure_ascii=False))
     return 0
 

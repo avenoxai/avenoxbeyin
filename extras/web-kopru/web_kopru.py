@@ -18,6 +18,9 @@ import shutil
 import stat
 import sys
 import tempfile
+import textwrap
+import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -51,7 +54,7 @@ IO_REPARSE_TAG_SYMLINK = 0xA000000C
 
 # Çekirdeğin kapanış sözcükleri. Kod bloğuna bakılmaz: kapanmamış ya da listede açılmış bir çit başlığı gizler
 # ve kapanan konular dışarı çıkardı. Bloktaki örnek başlıkta erken kesmek zararsız yöndür.
-CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan|Kapalı)")
+CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan(?!ma\w|aca)|Kapalı)")
 PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Previous|Önceki|Onceki)")
 
 
@@ -147,6 +150,48 @@ def _read_regular_bounded(path: Path, max_bytes: int = MAX_NOTE_BYTES) -> bytes:
     return b"".join(chunks)
 
 
+# beyin_v3_files.py ile aynı kalır (tests/v3_file_writes_test.py denetler): bu dosya tek başına da çalışır.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
+    """
+    for attempt, wait in enumerate((*waits, None)):
+        looking = attempt > 0 and recheck is not None
+        try:
+            if looking:
+                recheck()
+                looking = False
+            return operation(*paths)
+        except PermissionError as exc:  # while looking: the file cannot even be read yet
+            if os.name != 'nt' or not looking and getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
 def _atomic_write_private(out_path: Path, content: str) -> None:
     if _is_out_symlink(out_path):
         raise ValueError("out_symlink")
@@ -165,8 +210,8 @@ def _atomic_write_private(out_path: Path, content: str) -> None:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
-        os.replace(tmp_path, out_path)
-    except Exception:
+        _patiently(os.replace, tmp_path, out_path)
+    except BaseException:
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
@@ -200,7 +245,7 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
         added = True
     try:
         mods: dict[str, ModuleType] = {}
-        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion"):
+        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion", "beyin_v3_index"):
             mod_path = scripts_dir / f"{name}.py"
             if _is_link_or_junction(mod_path):
                 return None, f"core_symlink:{name}"
@@ -250,7 +295,7 @@ def _pinned_state(vault: Path, core: dict[str, ModuleType]) -> tuple[Path | None
         return None, "runtime_pin_invalid"
     try:
         pin = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, "runtime_pin_invalid"
     saved = pin.get("state") if isinstance(pin, dict) else None
     if not isinstance(saved, str) or not saved.strip() or "\0" in saved:
@@ -324,7 +369,7 @@ def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state:
     if pin_err and pin_err != PIN_UNRESOLVED:
         return None, pin_err
     if explicit_state:
-        st_dir = Path(explicit_state)
+        st_dir = Path(os.path.expanduser(explicit_state))
         if _is_link_or_junction(st_dir):
             return None, "state_dir_symlink"
         if not st_dir.is_dir():
@@ -371,6 +416,60 @@ def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
     return candidate
 
 
+def _dosya_mesaji(path: Path, bicim: str) -> str:
+    """Kullanılamayan dosya için yol, neden ve tek sonraki adım. Dosyanın içeriği yazılmaz.
+
+    `bicim`: dosya okunabiliyor ama kabul edilmiyorsa ne yapılacağı. Dosya yeniden okunduğu için
+    neden, kararı veren çekirdek hatasına değil dosyanın kendisine dayanır.
+    """
+    if _is_link_or_junction(path):
+        return f"{path} bir bağlantı. Yerine dosyanın kendisini koy."
+    if os.path.isdir(path):
+        return f"{path} bir dosya değil, klasör. Klasörü başka yere taşı."
+    try:
+        text = _read_regular_bounded(path, max_bytes=MAX_CONFIG_BYTES).decode("utf-8-sig")
+    except FileNotFoundError:
+        return f"{path} bulunamadı. Yolu denetle."
+    except UnicodeDecodeError:
+        return f"{path} UTF-8 değil. Dosyayı UTF-8 olarak kaydet."
+    except ValueError as exc:
+        if str(exc) == "file_too_large":
+            return f"{path} çok büyük (en çok {MAX_CONFIG_BYTES // 1024} KB). Dosyayı küçült."
+        return f"{path} okunamıyor. Dosyanın okuma iznini düzelt."
+    if path.suffix == ".json":
+        if not text.strip():
+            return f"{path} boş. {bicim}"
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            return f"{path} geçerli JSON değil (satır {exc.lineno}). Dosyayı düzelt."
+        except (ValueError, RecursionError):
+            return f"{path} geçerli JSON değil. Dosyayı düzelt."
+    return f"{path} beklenen biçimde değil. {bicim}"
+
+
+PIN_BICIM = "Kurulumu bu kasa için yeniden çalıştır; içindeki 'state' alanını o yazar."
+POLICY_BICIM = "Yalnız 'local_only_folders' ve 'local_only_files' alanlarını, metin listesi olarak ve bir kez yaz."
+CONFIG_BICIM = "kopru-config.example.json dosyasındaki biçime getir; 'ek_notlar' metin listesi olmalı."
+SIR_BICIM = "Her satıra 4-1000 karakterlik tek bir değer yaz, en çok 100 değer."
+
+
+def _state_mesaji(code: str | None, vault: Path, core: dict[str, ModuleType], explicit_state: str | None) -> str | None:
+    if code == "runtime_pin_invalid":
+        return _dosya_mesaji(vault / ".beyin-runtime.json", PIN_BICIM)
+    if code and code.startswith("secret_patterns_"):
+        st_dir = Path(explicit_state) if explicit_state else _pinned_state(vault.resolve(), core)[0]
+        if st_dir is None:
+            st_dir = Path(core["beyin_v3"].default_state(vault.resolve()))
+        return _dosya_mesaji(st_dir / "secret-patterns.txt", SIR_BICIM)
+    return None
+
+
+def _hata(code: str | None, mesaj: str | None = None) -> int:
+    print(json.dumps({"status": "error", "error": code, **({"mesaj": mesaj} if mesaj else {})}, ensure_ascii=False))
+    return 1
+
+
 def _load_config(config_path: Path | None) -> tuple[dict[str, object], str | None]:
     if config_path is None:
         return {}, None
@@ -386,6 +485,8 @@ def _load_config(config_path: Path | None) -> tuple[dict[str, object], str | Non
         data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, ValueError) as exc:
         return {}, f"config_invalid_json:{exc}"
+    except RecursionError:
+        return {}, "config_invalid_json:too_deep"
     if not isinstance(data, dict):
         return {}, "config_not_object"
     if "ek_notlar" in data:
@@ -479,14 +580,33 @@ def _receipt_sources_allowed(
     state_dir: Path,
 ) -> bool:
     """A receipt tells what was done in the notes it cites and is never edited: when one of them is made
-    private, untrusted or local later, the receipt stays on this machine as well."""
+    private, untrusted or local later, the receipt stays on this machine as well. So it does when the note is
+    gone from its path: renamed, moved to another folder or deleted, it may be private by now (as in the core)."""
     refs = record.get("refs")
     for ref in refs if isinstance(refs, list) else []:
+        if ref == record.get("source"):  # work outside the vault cites the receipt itself
+            continue
         source = _safe_rel_md_path(vault, ref)
-        if source is not None and source.is_file() and _read_vault_note(
-                vault, source, policy, core, state_dir, [], [], [0])[1] is None:
+        if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
+            continue
+        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
             return False
     return True
+
+
+def _load_excluded_dirs(
+    vault: Path, state_dir: Path, core: dict[str, ModuleType]
+) -> tuple[tuple[frozenset[str], frozenset[str]], str | None]:
+    """The folders the user keeps out of the index, at any depth and only at the root, as sync reads them."""
+    index, nothing = core["beyin_v3_index"], (frozenset(), frozenset())
+    try:
+        keys, report = index.exclusions(state_dir, vault)
+    except (OSError, ValueError, RecursionError) as exc:
+        return nothing, f"index_exclusions_invalid: {exc}"
+    if report and report.get("error"):
+        return nothing, f"index_exclusions_invalid: {report['error']}"
+    skips = core["beyin_v3_sync"].EXCLUDED_DIRS
+    return (index.applied_keys(keys, skips), index.root_applied_keys(index.root_keys(report), skips)), None
 
 
 def _read_vault_note(
@@ -513,6 +633,13 @@ def _read_vault_note(
         return None, None
     if any(core["beyin_v3"].sensitive_source(r) for r in rels_to_check):
         skipped.append({"source": rel, "reason": "sensitive_source"})
+        return None, None
+    excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+    if excluded_err:
+        skipped.append({"source": rel, "reason": "index_exclusions_invalid"})
+        return None, None
+    if any(core["beyin_v3_index"].path_excluded(r, *excluded_dirs) for r in rels_to_check):
+        skipped.append({"source": rel, "reason": "excluded_dir"})
         return None, None
     if any(_is_local_only(r, policy, core["beyin_v3_jev"]) for r in rels_to_check):
         skipped.append({"source": rel, "reason": "remote_policy"})
@@ -570,7 +697,7 @@ def _read_vault_note(
 
     budget[0] += len(raw_bytes)
     included.append(rel)
-    return body.strip(), record
+    return unicodedata.normalize("NFC", body).strip(), record  # a decomposed "Önceki" would not end a section
 
 
 def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
@@ -667,7 +794,7 @@ def _collect_open_tasks(
 
 
 def cmd_ozet(args: argparse.Namespace) -> int:
-    vault = Path(args.vault)
+    vault = Path(os.path.expanduser(args.vault))
     if _is_link_or_junction(vault) or not vault.is_dir():
         print(json.dumps({"status": "error", "error": "invalid_vault"}, ensure_ascii=False))
         return 1
@@ -679,20 +806,22 @@ def cmd_ozet(args: argparse.Namespace) -> int:
 
     state_dir, state_err = _resolve_state_dir(vault, core, getattr(args, "state", None))
     if state_err or state_dir is None:
-        print(json.dumps({"status": "error", "error": state_err or "invalid_state_dir"}, ensure_ascii=False))
-        return 1
+        return _hata(state_err or "invalid_state_dir", _state_mesaji(state_err, vault, core, getattr(args, "state", None)))
 
     try:
         policy = core["beyin_v3_jev"].read_remote_policy(vault)
     except ValueError as exc:
-        print(json.dumps({"status": "error", "error": f"remote_policy_invalid: {exc}"}, ensure_ascii=False))
+        return _hata(f"remote_policy_invalid: {exc}", _dosya_mesaji(vault / ".beyin-remote.json", POLICY_BICIM))
+
+    _, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+    if excluded_err:
+        print(json.dumps({"status": "error", "error": excluded_err}, ensure_ascii=False))
         return 1
 
-    config_path = Path(args.config) if args.config else None
+    config_path = Path(os.path.expanduser(args.config)) if args.config else None
     config, cfg_err = _load_config(config_path)
     if cfg_err is not None:
-        print(json.dumps({"status": "error", "error": cfg_err}, ensure_ascii=False))
-        return 1
+        return _hata(cfg_err, _dosya_mesaji(config_path, CONFIG_BICIM))
 
     included: list[str] = []
     skipped: list[dict[str, str]] = []
@@ -794,14 +923,14 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             print(json.dumps({"status": "error", "error": "out_required"}, ensure_ascii=False))
             return 1
         try:
-            _atomic_write_private(Path(args.out), content)
+            _atomic_write_private(Path(os.path.expanduser(args.out)), content)
         except (ValueError, OSError) as exc:
             print(json.dumps({"status": "error", "error": f"write_failed:{exc}"}, ensure_ascii=False))
             return 1
 
     result = {
         "status": "dry_run" if args.dry_run else "written",
-        "out": str(Path(args.out).resolve()) if args.out and not args.dry_run else None,
+        "out": str(Path(os.path.expanduser(args.out)).resolve()) if args.out and not args.dry_run else None,
         "chars": len(content),
         "included_count": len(included),
         "included": included,
@@ -886,13 +1015,23 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     return None, "not_multiline"
 
 
-def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
+def _parse_singleline_docs_block(block: str, *, spelled: bool = False) -> dict[str, object] | None:
     """Google Docs'un tek satıra sıkıştırdığı [BEYIN-NOTU] çıktısı için sıkı uyumluluk yolu."""
-    field_re = re.compile(r"(?:^|\s)(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    field_re = re.compile(rf"(?:^|\s)({FIELD_SPELLINGS if spelled else '|'.join(NOTE_FIELDS)})\s*:", re.IGNORECASE)
     matches: list[tuple[str, int, int]] = []
     seen: set[str] = set()
-    for m in field_re.finditer(block):
-        key = m.group(1).lower()
+    found = list(field_re.finditer(block))
+    if spelled:
+        if not found or found[0].start():
+            return None
+        found = [m for m, field in zip(found, _in_place([_field_name(m.group(1)) for m in found])) if field]
+        # Who writes `baslik:` as asked writes `tur:` so too: a `tür:` between them is a word of the text.
+        if {m.group(1).lower() for m in found} & set(NOTE_FIELDS) - {"tarih", "proje", "kararlar"}:
+            return None
+        if all(m.group(1).lower() in NOTE_FIELDS for m in found):
+            return None
+    for m in found:
+        key = _field_name(m.group(1)) if spelled else m.group(1).lower()
         if key in seen:
             return None  # yinelenen alan reddedilir
         seen.add(key)
@@ -915,6 +1054,79 @@ def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
     return parsed
 
 
+# The field names as a Turkish-writing model spells them: `özet`, `Başlık`, `İlgili not`.
+FIELD_SPELLINGS = r"tarih|proje|t[uü]r|ba[sş]lik|[oö]zet|kararlar|sonraki(?:[ ]|\\?_)adim|ilgili(?:[ ]|\\?_)not"
+SPELLED_FIELD = re.compile(rf"([-*][ \t]+)?(\*\*)?({FIELD_SPELLINGS})(\*\*)?[ \t]*:(\*\*)?(.*)", re.IGNORECASE)
+NEEDED_FIELDS = frozenset(NOTE_FIELDS[:5])
+
+
+def _field_name(spelled: str) -> str:
+    return spelled.lower().replace("\u0307", "").translate(str.maketrans("ıüöş ", "iuos_", "\\"))
+
+
+def _in_place(names: list[str]) -> list[bool]:
+    """Which of these names are fields: each once, the first four before the lists, and no list is skipped over.
+
+    The others are words of the text: `Başlık: ...` in a summary, `Sonraki adım: ...` above the decisions."""
+    rank = {name: max(0, min(place, 6) - 3) for place, name in enumerate(NOTE_FIELDS)}
+    last = {name: place for place, name in enumerate(names)}
+    seen: set[str] = set()
+    reached, found = 0, []
+    for place, name in enumerate(names):
+        skips = any(0 < rank[other] < rank[name] and other not in seen and last[other] > place for other in last)
+        found.append(name not in seen and rank[name] >= reached and not skips)
+        if found[-1]:
+            seen.add(name)
+            reached = rank[name]
+    return found
+
+
+def _parse_spelled_lines(block: str) -> dict[str, object] | None:
+    """Fields such as `Özet:` or `**Tarih:**` on lines of their own, from the first line on."""
+    lines = [re.sub(r"^([ \t]*)• ", r"\1- ", line) for line in block.split("\n")]
+    found = [None if line.startswith(("  ", "\t")) else SPELLED_FIELD.match(line.strip()) for line in lines]
+    if not found[0]:
+        return None
+    # Written with the bullet of the first field, or without one like it; otherwise it is an item of a list.
+    fields = [number for number, m in enumerate(found) if m and bool(m[1]) == bool(found[0][1])]
+    names = [_field_name(found[number][3]) for number in fields]
+    if names.count("tarih") > 1 and names.count("ozet") > 1:
+        return None  # two notes in one block
+    taken = {number for number, field in zip(fields, _in_place(names)) if field}
+    if all(found[number][3].lower() in NOTE_FIELDS and not found[number][2] for number in taken):
+        return None  # spelled as asked: refused above for its own reason
+    for number, m in enumerate(found):
+        if number in taken:
+            value = m[6].replace("**", "", 1) if m[2] and not (m[4] or m[5]) else m[6]
+            lines[number] = f"{_field_name(m[3])}: {value.strip()}"
+        elif m:
+            lines[number] = "  " + lines[number]  # text of the field above
+    return _parse_multiline_block("\n".join(lines))[0]
+
+
+def _own_block(whole: str) -> str:
+    """The fields of a block that was given again after a cut-off answer, or that stands in a list step or a quote."""
+    # Only a mark alone on its line, or with a field after it, starts a block: `[BEYIN-NOTU] bloğu ...` is text.
+    text = re.split(rf"(?im)^[ \t>]*\\?\[BEYIN-NOTU\\?\](?=[ \t]*(?:$|(?:[-*][ \t]+)?(?:\*\*)?(?:{FIELD_SPELLINGS})(?:\*\*)?[ \t]*:))", whole[: whole.rindex("[/")])[-1]
+    text = text.removesuffix("\\")
+    first, _, rest = text.partition("\n")
+    if first.strip() or not rest:
+        return text
+    if all(line.lstrip().startswith(">") for line in rest.split("\n") if line.strip()):
+        rest = re.sub(r"(?m)^[ \t]*> ?", "", rest)
+    return textwrap.dedent(rest)
+
+
+def _parse_block(block: str) -> tuple[dict[str, object] | None, bool]:
+    """The note, and whether its fields stand on lines of their own."""
+    parsed, status = _parse_multiline_block(block)
+    if parsed is None and status != "duplicate_field":
+        parsed, status = _parse_singleline_docs_block(block), "single_line"
+    if parsed:  # `İlgili_not`.lower() keeps a combining dot
+        parsed = {key if _field_name(key) in parsed else _field_name(key): value for key, value in parsed.items()}
+    return parsed, status == "ok"
+
+
 def parse_beyin_notu_blocks(
     raw_text: str,
     source_name: str,
@@ -927,21 +1139,31 @@ def parse_beyin_notu_blocks(
     notes: list[dict[str, object]] = []
     redacted_total = 0
 
-    for match in block_re.finditer(norm):
-        raw_block = match.group(1).strip()
-        is_escaped = match.group(0).startswith(r"\[")
-        block = _unescape_docs_block(raw_block) if is_escaped else raw_block
-        if secrets_mod is not None:
-            block, c = secrets_mod.redact(block, state_dir or Path.cwd())
-            redacted_total += c
+    def plain(raw_block: str, is_escaped: bool) -> tuple[str, int]:
+        block = _unescape_docs_block(raw_block.strip()) if is_escaped else raw_block.strip()
+        return (block, 0) if secrets_mod is None else secrets_mod.redact(block, state_dir or Path.cwd())
 
-        parsed, status = _parse_multiline_block(block)
-        if status != "duplicate_field" and parsed is None:
-            parsed = _parse_singleline_docs_block(block)
+    for match in block_re.finditer(norm):
+        block, c = plain(match.group(1), match.group(0).startswith(r"\["))
+        parsed, own_lines = _parse_block(block)
+        apart = own_lines
+        if not own_lines or NEEDED_FIELDS - parsed.keys():
+            own, own_c = plain(_own_block(match.group(0)), match.group(0).rpartition("[/")[0].endswith("\\"))
+            own = unicodedata.normalize("NFC", own)
+            again, own_lines = _parse_block(own) if not own_lines and own != block else (None, False)
+            if again and (parsed is None or own_lines and parsed.keys() <= again.keys()):
+                parsed, c = again, own_c
+            # Other spellings count only where they give a field that is needed and was not found.
+            on_one_line = None if apart else _parse_singleline_docs_block(own, spelled=True)
+            for again in (_parse_spelled_lines(own), on_one_line):
+                have = parsed.keys() if parsed else set()
+                if again and have <= again.keys() and (not have or (again.keys() - have) & NEEDED_FIELDS):
+                    parsed, c = again, own_c
+        redacted_total += c
         if parsed is None:
-            if rejected is not None:
-                reason = status if status == "duplicate_field" else "unreadable_block"
-                rejected.append({"file": source_name, "reason": reason})
+            if rejected is not None:  # a note that is left out is named, never dropped in silence
+                twice = _parse_multiline_block(block)[1] == "duplicate_field"
+                rejected.append({"file": source_name, "reason": "duplicate_field" if twice else "unreadable_block"})
             continue
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
@@ -959,16 +1181,15 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
     skipped_files: list[dict[str, str]] = []
 
     if args.file:
-        p = Path(args.file)
+        p = Path(os.path.expanduser(args.file))
         if _is_link_or_junction(p):
-            print(json.dumps({"status": "error", "error": "file_symlink"}, ensure_ascii=False))
-            return 1
+            return _hata("file_symlink", f"{p} bir bağlantı. Dosyanın kendisinin yolunu ver.")
         if not p.is_file():
-            print(json.dumps({"status": "error", "error": "file_not_found"}, ensure_ascii=False))
-            return 1
+            return _hata("file_not_found", f"{p} bir dosya değil, klasör. Klasör için --dir kullan." if p.is_dir()
+                         else f"{p} bulunamadı. Yolu denetle.")
         targets.append(p)
     elif args.dir:
-        d = Path(args.dir)
+        d = Path(os.path.expanduser(args.dir))
         if _is_link_or_junction(d) or not d.is_dir():
             print(json.dumps({"status": "error", "error": "invalid_dir"}, ensure_ascii=False))
             return 1
@@ -983,7 +1204,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             elif child.suffix.lower() in (".md", ".txt"):
                 targets.append(child)
 
-    vault_hint = Path(args.vault) if getattr(args, "vault", None) else Path.cwd()
+    vault_hint = Path(os.path.expanduser(args.vault)) if getattr(args, "vault", None) else Path.cwd()
     core, core_err = _load_core_modules(vault_hint)
     if core_err or core is None:
         print(json.dumps({"status": "error", "error": core_err or "core_modules_not_found"}, ensure_ascii=False))
@@ -991,8 +1212,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
     secrets_mod = core["beyin_v3_secrets"]
     state_dir, state_err = _resolve_state_dir(vault_hint, core, getattr(args, "state", None))
     if state_err or state_dir is None:
-        print(json.dumps({"status": "error", "error": state_err or "invalid_state_dir"}, ensure_ascii=False))
-        return 1
+        return _hata(state_err or "invalid_state_dir", _state_mesaji(state_err, vault_hint, core, getattr(args, "state", None)))
 
     all_notes: list[dict[str, object]] = []
     redacted_total = 0
@@ -1042,13 +1262,14 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
 
 
 def cmd_kontrol(args: argparse.Namespace) -> int:
-    vault = Path(args.vault)
+    vault = Path(os.path.expanduser(args.vault))
     vault_ok = (not _is_link_or_junction(vault)) and vault.is_dir()
     core, core_err = _load_core_modules(vault) if vault_ok else (None, "invalid_vault")
     companion, comp_err = _find_companion_dir(vault) if vault_ok else (None, "invalid_vault")
 
     policy_status = "unknown"
     policy_ok = False
+    mesajlar: list[str] = []
     if vault_ok and core is not None:
         try:
             pol = core["beyin_v3_jev"].read_remote_policy(vault)
@@ -1056,14 +1277,17 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
             policy_ok = True
         except ValueError as exc:
             policy_status = f"invalid: {exc}"
+            mesajlar.append(_dosya_mesaji(vault / ".beyin-remote.json", POLICY_BICIM))
 
-    config_path = Path(args.config) if args.config else None
+    config_path = Path(os.path.expanduser(args.config)) if args.config else None
     cfg_status = "not_specified"
     cfg_ok = True
     if config_path is not None:
         _, cfg_err = _load_config(config_path)
         cfg_status = "valid" if cfg_err is None else cfg_err
         cfg_ok = cfg_err is None
+        if not cfg_ok:
+            mesajlar.append(_dosya_mesaji(config_path, CONFIG_BICIM))
 
     ok = vault_ok and core_err is None and comp_err is None and companion is not None and policy_ok and cfg_ok
     result = {
@@ -1078,10 +1302,14 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
             "rclone": shutil.which("rclone") is not None,
         },
     }
+    if mesajlar:
+        result["mesajlar"] = mesajlar
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"{result['status'].upper()}: kasa={vault_ok}, çekirdek={result['core_modules']}, politika={policy_status}, ayar={cfg_status}")
+        for mesaj in mesajlar:
+            print(mesaj)
     return 0 if ok else 1
 
 

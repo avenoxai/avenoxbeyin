@@ -38,6 +38,65 @@ class Flow(unittest.TestCase):
         # weekly, monthly and astra are allowed here; center is not.
         self.assertEqual(r.refresh(self.now), dict(status="disabled"))
 
+    def test_a_broken_status_file_is_named_beside_the_error_type(self):
+        import contextlib, io
+        folder=self.dest/"weekly-2026-12-20"
+        folder.mkdir()
+        status=folder/"status.json"
+        for data,error,reason in ((b"","JSONDecodeError","boş"),(b'{"status":\n"gizli-metin',"JSONDecodeError","(satır 2)"),
+                                  (b'["gizli-metin"]',"ValueError","beklenen biçimde değil"),
+                                  (b'{"a":'*100_000+b"1"+b"}"*100_000,"RecursionError","çok derin"),
+                                  (b'{"status":"failed"}',"ValueError","attempt")):
+            status.write_bytes(data)
+            out=io.StringIO()
+            with self.subTest(reason=reason), contextlib.redirect_stdout(out), \
+                 patch.object(sys,"argv",["runner.py","run","weekly"]), patch.object(r.ozet,"tam_suzgec",return_value=True), \
+                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
+                 patch.object(r,"datetime",MagicMock(now=lambda tz:self.now)), \
+                 patch.object(r,"run_review",side_effect=AssertionError("paid job")):
+                self.assertEqual(r.main(),2)
+            answer=json.loads(out.getvalue())
+            self.assertEqual((answer["status"],answer["error"]),("error",error))
+            self.assertTrue(answer["mesaj"].startswith(str(status)),answer)
+            self.assertIn(reason,answer["mesaj"])
+            self.assertNotIn("gizli-metin",out.getvalue())
+
+    def test_only_a_plain_broken_file_lets_the_weekly_run_go_on_without_the_chat(self):
+        def broken(cause):
+            error=r.ozet.DosyaHatasi("iz okunamadı")
+            error.__cause__=cause
+            return error
+        with patch.object(r,"snapshot",return_value=()), patch.object(r.notes_auto,"collect",return_value=([],{},{})):
+            for cause in (RecursionError(),OSError(5,"I/O")):
+                with patch.object(r.weekly,"preview",side_effect=broken(cause)), self.assertRaises(ValueError):
+                    r.inputs("weekly",self.now.date(),self.now)
+            for cause in (None,ValueError(),PermissionError(),FileNotFoundError()):
+                with patch.object(r.weekly,"preview",side_effect=broken(cause)):
+                    scope=r.inputs("weekly",self.now.date(),self.now)[-1]
+                self.assertEqual(scope["chat_status"],type(cause or ValueError()).__name__)
+
+    def test_a_too_deep_trace_keeps_its_cause(self):
+        project,state=self.dest/"p",self.dest/"h"
+        project.mkdir()
+        key="weekly-"+r.weekly._digest(r.os.path.normcase(str(project)))[:24]
+        trace=r.ozet.iz_yolu(state,key)
+        trace.parent.mkdir(parents=True)
+        for text,cause in (('{"a":'*100_000+"1"+"}"*100_000,RecursionError),("{",type(None))):
+            trace.write_text(text)
+            with self.assertRaises(r.ozet.DosyaHatasi) as raised:
+                r.weekly._read(state,key)
+            self.assertIsInstance(raised.exception.__cause__,cause)
+
+    def test_the_answer_is_ascii_for_any_console(self):
+        import contextlib, io
+        for effect in (dict(side_effect=r.ozet.DosyaHatasi("ş bozuk")),dict(return_value=dict(status="ok",mesaj="ş"))):
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out), patch.object(sys,"argv",["runner.py","status","weekly"]), \
+                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), patch.object(r,"execute",**effect):
+                r.main()
+            self.assertTrue(out.getvalue().isascii(),out.getvalue())
+            self.assertIn("ş",json.loads(out.getvalue())["mesaj"])
+
     def test_no_duplicate(self):
         with patch.object(r,"run_review",return_value={}) as fn:
             first=r.execute("weekly","run",self.now)
@@ -182,6 +241,71 @@ class Flow(unittest.TestCase):
                 file.write_text(json.dumps(dict(cfg,weekly=False)))
                 with self.assertRaises(PermissionError):self.example("weekly",real=True)
                 self.assertEqual(len(self.sent),1)
+
+    def test_only_a_change_in_the_scanned_chat_discards_a_paid_answer(self):
+        def row(text,**gap):
+            at=self.now+r.timedelta(**gap)
+            return json.dumps(dict(type="user",timestamp=at.isoformat(),message=dict(content=text)))+"\n"
+        later=row("Yarın hava nasıl?",minutes=6)
+        cases=(("quiet",None,None,True),("later message","ask",later,True),("message without text","ask",row("",minutes=6),True),
+               ("while scanning","scan",later,True),
+               ("during every scan","every",later,True),("while a transcript is read","read",later,True),("new session","new",later,True),
+               ("late arrival","ask",row("Vazgeçtim, cuma olsun.",hours=-3),False),("damaged row","ask","{\n",False))
+        for name,when,line,kept in cases:
+            with self.subTest(name),tempfile.TemporaryDirectory() as tmp:
+                project=Path(tmp).resolve()/"-Bahce"
+                project.mkdir()
+                file=project/"demo.jsonl"
+                file.write_text(row("Vana ölçümü her pazartesi yapılacak.",days=-2),encoding="utf8")
+                for old in ("REPORT.md","packet.json"):(self.dest/old).unlink(missing_ok=True)
+                def write():
+                    with (project/"next.jsonl" if when=="new" else file).open("a",encoding="utf8") as out:out.write(line)
+                real,scans=r.weekly.preview,[]
+                def preview(*args,**kwargs):
+                    found=real(*args,**kwargs)
+                    scans.append(1)
+                    if when=="every" or when=="scan" and len(scans)==1:write()
+                    if when=="read" and 1<len(scans)<4:raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
+                    return found
+                reader=MagicMock(stats=[dict(seconds=3)])
+                def ask(prompt,schema):
+                    if when in ("ask","new","read"):write()
+                    return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
+                                reason="Günü kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
+                reader.ask.side_effect=ask
+                with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
+                     patch.object(r.notes_auto,"collect",return_value=([],{},dict(eligible_passages=0,undated_documents=0,source_read_errors=0))), \
+                     patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:[dict(m) for m in rows]), \
+                     patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.weekly,"preview",side_effect=preview), \
+                     patch.object(r.modelio,"Session",return_value=reader),patch.object(r,"sleep",create=True):
+                    if kept:
+                        self.assertEqual(r.run_review("weekly",date(2026,12,20),self.now,self.dest)["selected_messages"],1)
+                    else:
+                        with self.assertRaises(PermissionError):r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+                    self.assertEqual((self.dest/"REPORT.md").exists(),kept)
+                    if kept:  # the packet can still be closed, and what came later is left for the next week
+                        saved=r.load(self.dest/"packet.json")
+                        self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now)["batch"],saved["batch"])
+
+    def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
+        # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.
+        with tempfile.TemporaryDirectory() as tmp:
+            file=Path(tmp)/"demo.jsonl"
+            file.write_text("{}\n",encoding="utf8")
+            views=iter([dict(batch="scanned",messages=[],project="p",skipped_private=0,skipped_links=0,sessions=1)])
+            answers=[]
+            def build(view,notes,ask,jev,**_):
+                file.write_text("{}\n{}\n",encoding="utf8")
+                answers.extend(jev.guard() for _ in range(3))
+                raise PermissionError("stop here")
+            with patch.object(r,"PROJECT",Path(tmp).resolve()),patch.object(r.notes_auto,"collect",return_value=([],{},{})), \
+                 patch.object(r.notes_auto,"filter_messages",return_value=[]),patch.object(r.notes_auto,"guard",return_value=True), \
+                 patch.object(r.weekly,"preview",side_effect=lambda *a,**k:next(views,dict(batch="changed"))), \
+                 patch.object(r.weekly_jev,"Meter",side_effect=lambda v,s,guard,**k:MagicMock(guard=guard)), \
+                 patch.object(r.config,"permitted",return_value=True),patch.object(r.config,"allowed",return_value=r.notes_auto.EXPANDED), \
+                 patch.object(r.weekly_auto,"build",side_effect=build),self.assertRaisesRegex(PermissionError,"stop here"):
+                r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+            self.assertEqual(answers,[False]*3)
 
     def test_no_report_is_written_when_the_last_look_at_the_sources_says_no(self):
         for mode in ("weekly","monthly"):

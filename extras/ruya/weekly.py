@@ -36,6 +36,8 @@ RISK = re.compile(
     r"(?:https?|file|ftp)://|[A-Za-z]:[/\\]|\\\\[\w.-]+\\|/(?:Users|home|root)/|"
     r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\[REDACTED\]|\[gizlendi\])")
 ID = re.compile(r"[0-9a-f]{64}")
+IZ_ADIMI = "İz ilerletilmedi. Dosyayı yedeğinden geri yükleyin."
+DOKUM_ADIMI = "İz ilerletilmedi. Satırı düzeltin ya da dosyayı proje klasöründen taşıyın."
 
 
 def _digest(*fields):
@@ -94,14 +96,19 @@ def _read(state, key):
         meta = path.lstat()
     except FileNotFoundError:
         return None, [], set()
-    if meta.st_nlink != 1 or not ozet._duz_dosya(path):
-        raise ValueError("Bağlantılı iz okunmadı.")
-    data = ozet.iz_oku(state, key)
+    if meta.st_nlink > 1 or not ozet._duz_dosya(path):
+        raise ozet.DosyaHatasi(f"{path} okunmadı: {ozet.dosya_nedeni(path)}. {IZ_ADIMI}")
+    try:
+        data = ozet.iz_oku(state, key)
+    except ozet.Hata as exc:
+        # Only an ordinary broken file lets the weekly run go on without the chat; see auto/runner.py.
+        cause = exc.__context__
+        raise ozet.DosyaHatasi(str(exc)) from (cause if isinstance(cause, (OSError, RecursionError)) else None)
     if not data or data.get("weekly_schema") != 1:
-        raise ValueError("Haftalık iz sürümü bozuk.")
+        raise ozet.DosyaHatasi(f"{path} haftalık izin beklenen sürümünde değil. {IZ_ADIMI}")
     saved = data.pop("checksum", None)
     if saved != _digest(data):
-        raise ValueError("Kapanış geçmişi değişmiş. İz ilerletilmedi.")
+        raise ozet.DosyaHatasi(f"{path} içindeki kapanış geçmişi değişmiş. {IZ_ADIMI}")
     return _timestamp(data["start"]), data["weeks"], set(data["seen"])
 
 
@@ -119,10 +126,14 @@ def reviewed(project, state, *, enabled=False):
 
 def _records(path):
     before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or getattr(before, "st_reparse_tag", 0) or before.st_nlink != 1:
+    if not stat.S_ISREG(before.st_mode) or getattr(before, "st_reparse_tag", 0) or before.st_nlink > 1:
         raise ValueError("Döküm dosyası değişti.")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    try:
+        opened = os.open(path, flags)
+    except OSError as exc:
+        raise ozet.dosya_hatasi(path, exc, "İz ilerletilmedi. Dosyanın okuma iznini düzeltin.") from exc
+    with os.fdopen(opened, "rb") as stream:
         if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ValueError("Döküm okuma sırasında değişti.")
         previous = None
@@ -159,7 +170,7 @@ def _records(path):
             except (KeyError, TypeError, ValueError, RecursionError):
                 if copy:
                     continue  # the queued row was read
-                raise ValueError(f"Eksik veya bozuk döküm satırı ({number}). İz ilerletilmedi.") from None
+                raise ozet.DosyaHatasi(f"{path} eksik veya bozuk döküm satırı ({number}) taşıyor. {DOKUM_ADIMI}") from None
             if text:
                 yield stamp, role, text, row.get("uuid") or number, bool(row.get("kuyruk")), copy
         after = path.lstat()
@@ -185,7 +196,7 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
     messages, chars, private = [], 0, 0
     fresh, retained = set(), {}
     for file in paths:
-        if file.lstat().st_nlink != 1:
+        if file.lstat().st_nlink > 1:
             links += 1
             continue
         session = _digest(key, file.name)[:20]
@@ -271,7 +282,7 @@ def _preview(project, state, key, now, allow_large):
     through = max([_timestamp(m["at"]) for m in messages] +
                   ([_timestamp(weeks[-1]["through"])] if weeks and weeks[-1]["through"] else []), default=None)
     batch = _digest(key, weeks, [m["id"] for m in messages], private, links, retained)
-    result = dict(project=key, batch=batch, since=start.isoformat(),
+    result = dict(project=key, batch=batch, at=now.isoformat(), since=start.isoformat(),
                   through=through.isoformat() if through else None,
                   messages=messages, sessions=len({m["session"] for m in messages}), chars=chars,
                   skipped_links=links, skipped_private=private, rejected=rejected,

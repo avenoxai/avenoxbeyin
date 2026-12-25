@@ -106,7 +106,8 @@ def _ruya3_inventory(vault):
                 if f.name.startswith('.') or f.name in ('node_modules','__pycache__'):continue
                 if not prefix and f.name.casefold() in ('🌙 860-ruya','860-ruya'):continue
                 info=f.stat(follow_symlinks=False)
-                if stat.S_ISLNK(info.st_mode) or getattr(info,'st_file_attributes',0)&1024:continue
+                # Links only: here a file that OneDrive manages has a tag too, without the link bit.
+                if stat.S_ISLNK(info.st_mode) or getattr(info,'st_reparse_tag',0)&0x20000000:continue
                 if stat.S_ISDIR(info.st_mode):
                     if not os.path.exists(os.path.join(f.path,'.git')):walk(f.path,prefix+f.name+'/')
                 elif f.name.lower().endswith(('.md','.markdown','.txt','.canvas')):
@@ -116,14 +117,13 @@ def _ruya3_inventory(vault):
 
 
 def _ruya3_read(vault,rel):
-    from pathlib import Path
     import re,stat
     if not isinstance(rel,str) or any(not x or x.startswith('.') or re.search(r'[:\\\x00-\x1f]',x) for x in rel.split('/')):
         raise ValueError('invalid path')
     p=vault/rel
     if p.resolve()!=p or vault not in p.parents:raise ValueError('unsafe path')
     info=p.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>32*1024**2:raise ValueError('unsafe file')
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink>1 or info.st_size>32*1024**2:raise ValueError('unsafe file')
     raw=p.read_bytes()
     if info.st_mtime_ns!=p.stat().st_mtime_ns or len(raw)!=info.st_size:raise ValueError('changed')
     return raw
@@ -170,21 +170,53 @@ def _ruya3_survey(c,vault,state):
 
 def _ruya3_words(s):
     import re
+    import unicodedata
+    s = unicodedata.normalize('NFC', s)
     return {w[:7] for w in re.findall(r'[^\W_]{4,}',s.lower().replace('ı','i').replace('\u0307',''))
             if w not in ('icin','olan','daha','gibi','eden','yeni','sonra','gore','bunu','kadar','olarak','burada','links','created','modified','active','status','tags','section','title','type','note','guncel','proje','projeler','plan','yontem','karar','taslak','diger','with','from','this','that','2026') and not w.isdigit()}
 
 
 
+def _ruya3_headings(lines):
+    """(index, level, title) of each heading. A `# comment` in the frontmatter or in fenced code is none, a #tag neither."""
+    import re
+    fence,column='',0
+    header=bool(lines) and lines[0].lstrip('\ufeff').strip()=='---' and any(line.strip()=='---' for line in lines[1:])
+    for number,line in enumerate(lines):
+        if header:
+            header=not number or line.strip()!='---'
+            continue
+        if fence:
+            # Closed by at least as many of its own marks and nothing after them.
+            if line.lstrip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence=''
+                continue
+            # A fence that opened on the line of a list mark (1. ```bash) ends with that item.
+            wide=line.expandtabs(4)
+            if not wide.strip() or len(wide)-len(wide.lstrip())>=column:continue
+            fence=''
+        # ```code``` on one line opens nothing: a backtick fence has no backtick after its marks. ~~~old~~~ is struck text.
+        opened=re.match(r'(\s*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(`{3,}(?=[^`]*$)|~{3,}(?!~|.*~~))',line)
+        if opened:
+            fence,column=opened[2],len(opened[1].expandtabs(4)) if opened[1].strip() else 0
+            continue
+        mark=re.match(r' {0,3}(#{1,6})(?=[ \t]|$)',line)
+        if mark:
+            title=line[mark.end():].strip()
+            plain=title.rstrip('#')
+            yield number,len(mark[1]),(title if plain[-1:].strip() else plain).strip()
+
+
 def _ruya3_parts(text):
     """Keep the heading context. A moved paragraph under an exception is new."""
-    import re
     headings=[]
-    for line in text.splitlines():
+    lines=text.splitlines()
+    marks={number:depth for number,depth,_ in _ruya3_headings(lines)}
+    for number,line in enumerate(lines):
         line=line.strip()
         if not line:continue
-        mark=re.match(r'^(#{1,6})\s+',line)
-        if mark:
-            depth=len(mark[1])
+        if number in marks:
+            depth=marks[number]
             while headings and headings[-1][0]>=depth:headings.pop()
             headings.append((depth,line))
         yield ' '.join(h[1] for h in headings),line
@@ -238,10 +270,11 @@ def _ruya3_changed(c,snap,path,text):
 
 def _ruya3_conflict(item,path,parts,sibling):
     import re
+    import unicodedata
     from pathlib import Path
-    name=Path(path).name.casefold()
+    name=unicodedata.normalize('NFC',Path(path).name).casefold()
     if sibling and name in ('kurallar.md','rules.md'):return True
-    aliases=item['names']
+    aliases=[unicodedata.normalize('NFC',n).casefold() for n in item['names']]
     words=set(item['terms'])
     subject=_ruya3_words(item['target'])
     action=_ruya3_words(item.get('action',''))-{'önce','kontrol','sonra','denetle','gereken','tekrar'}
@@ -250,6 +283,9 @@ def _ruya3_conflict(item,path,parts,sibling):
     mention=r'(?i)(?:istisna|except)'
     wide=r'(?i)(?:önceki karar|bu (?:proje|klasör|dizin)|tüm (?:eski|yöntem|karar)|hepsi|all previous|supersed)'
     for heading,line,nearby in parts:
+        heading=unicodedata.normalize('NFC',heading)
+        line=unicodedata.normalize('NFC',line)
+        nearby=unicodedata.normalize('NFC',nearby)
         # Avoid sharing incidental terms across unrelated entries, links and filenames.
         text=re.sub(r'\]\((?:file:|[a-zA-Z]:/|https?://)[^)]*\)',']',line)
 

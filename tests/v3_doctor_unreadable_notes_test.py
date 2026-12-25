@@ -1,9 +1,11 @@
 """Doctor human output and SessionStart notices for unreadable notes and missing companion files (#964)."""
+import contextlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import unittest
@@ -314,9 +316,9 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
             return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'sync', '--json'],
                                   cwd=self.vault, env=self.env, capture_output=True, timeout=60)
 
-        sync()  # exits 4 for a conflict
+        self.assertEqual(json.loads(sync().stdout)['conflicts'], [])  # the copies wait, the rest stays usable
         report = self.beyin_json('doctor')
-        self.assertEqual(report['sync_status'], 'conflict')
+        self.assertEqual(report['sync_status'], 'degraded')
         self.assertNotIn('gizli-kopya.md', json.dumps(report))
         human = self.beyin('doctor', '--human')
         self.assertIn('  - asil.md: başka bir notla aynı kimliği', human)
@@ -393,6 +395,20 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertNotIn('Okunamayan', clean_human)
         self.assertNotIn('Kaynak eşitlemesinde sorun var', clean_human)
 
+    def test_an_id_that_only_private_notes_share_stays_out_of_doctor(self):
+        # An id is often the title as a slug, and doctor output reaches agents. The user's own sync still says it.
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        for name in ('bir.md', 'iki.md'):
+            (tasks / name).write_text('---\nid: gizli-dava\nkind: note\nvisibility: private\n---\nDava.\n',
+                                      encoding='utf-8', newline='\n')
+        self.assertEqual([w['id'] for w in self.beyin_json('sync')['warnings'] if w.get('kind') == 'duplicate_id'],
+                         ['gizli-dava'] * 2)
+        self.assertNotIn('gizli-dava', json.dumps(self.beyin_json('doctor'), ensure_ascii=False))
+        human = self.beyin('doctor', '--human')
+        self.assertNotIn('gizli-dava', human)
+        self.assertIn('Adı ? görünen notun adını sync yazar', human)
+
     def test_prompt_turn_keeps_the_short_sync_line_without_filenames(self):
         # Names open the session only; every turn while a note stays broken keeps 3.18.0's line.
         notes = self.vault / 'notes'
@@ -417,8 +433,8 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertNotIn('kirik-not-', opening)
 
     def test_newer_cli_sync_keeps_homepage_degradation_reported_by_the_hook(self):
-        # sync() refreshes homepages after its row is committed: a newer CLI row must not hide
-        # the degraded status the hook recorded for them (3.18.0 doctor reports it).
+        # sync() refreshes homepages after its row is committed: a newer CLI row of a release that did not
+        # store what the refresh left open must not hide the degraded status the hook recorded for them.
         self.beyin_json('sync')
         health_path = self.state / 'hook-health.json'
         health_path.write_text(json.dumps({'at': 1.0, 'sync': {
@@ -427,11 +443,16 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         }}), encoding='utf-8', newline='\n')
         os.utime(health_path, (1.0, 1.0))
         self.assertEqual(self.beyin_json('sync')['status'], 'succeeded')
+        with contextlib.closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
+            db.execute("DELETE FROM metadata WHERE key='homepage_open_rows'")
         doc = self.beyin_json('doctor')
         self.assertEqual(doc['sync_warnings']['count'], 0)
         self.assertEqual(doc['status'], 'needs_attention')
         self.assertEqual(doc['sync_status'], 'degraded')
         self.assertIn('Kaynak eşitlemesinde sorun var', self.beyin('doctor', '--human'))
+        # This release stores it, so a refresh that found nothing open ends the report.
+        self.beyin_json('sync')
+        self.assertEqual(self.beyin_json('doctor')['sync_status'], 'succeeded')
 
     def session_start_output(self, harness):
         payload = {'hook_event_name': 'SessionStart', 'session_id': f'synthetic-unreadable-964-{harness}',

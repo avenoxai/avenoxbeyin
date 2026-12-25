@@ -70,6 +70,19 @@ class ReceiptForgetTest(unittest.TestCase):
         self.assertEqual(self.command('receipt-forget', '--hash', self.digest, '--apply', vault=other)['source_removed'], True)
         self.assertEqual((other / 'note.md').read_text(), 'Existing local note')
 
+    def test_the_kept_journal_of_a_receipt_goes_with_it(self):
+        journal = self.state / 'markdown-journal'
+        kept = {name: journal / (name + '.diverged') for name in ('forgotten', 'other', 'note', 'broken')}
+        for name, key in (('forgotten', self.key), ('other', 'another-id')):
+            kept[name].write_text(json.dumps({'kind': 'receipt', 'source': 'receipts/x.md', 'content': self.secret,
+                                              'event': {'event_id': key, 'summary': self.secret}}), encoding='utf-8')
+        kept['note'].write_text(json.dumps({'kind': 'note', 'source': 'note.md', 'content': 'x'}), encoding='utf-8')
+        kept['broken'].write_text('{', encoding='utf-8')
+        self.command('sync')
+        self.assertTrue(all(path.exists() for path in kept.values()))
+        self.command('receipt-forget', '--event-id', self.key, '--apply')
+        self.assertEqual([name for name, path in kept.items() if path.exists()], ['other', 'note', 'broken'])
+
     def test_missing_source_and_git_local_history(self):
         git = shutil.which('git')
         self.assertIsNotNone(git, 'Git is required for the local history fixture')
@@ -167,6 +180,14 @@ class ReceiptForgetTest(unittest.TestCase):
         self.assertFalse(self.source.with_suffix('.forgotten').exists())
         self.command('receipt-forget','--hash','0'*64,'--apply',failure=True)
         self.assertFalse((self.source.parent / ('0'*64+'.forgotten')).exists())
+
+    def test_record_local_preserves_previous_digests_with_utf8_bom(self):
+        previous = 'a' * 64
+        record = self.state / 'receipt-forget-local.json'
+        record.write_bytes(b'\xef\xbb\xbf' + json.dumps({'schema': 1, 'digests': [previous]}).encode('utf-8'))
+        self.assertEqual(self.command('receipt-forget', '--event-id', self.key, '--apply')['status'], 'forgotten')
+        saved = json.loads(record.read_text(encoding='utf-8'))
+        self.assertEqual(saved['digests'], [previous, self.digest])
 
 
 if __name__ == '__main__':

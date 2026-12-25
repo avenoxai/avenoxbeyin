@@ -1,9 +1,9 @@
 """Token kullanımı: Claude Code transkriptlerinden ham mesaj metinsiz kalıcı ambar ve özetler.
 
-Kaynak: ~/.claude/projects/<proje>/<oturum>.jsonl ve <oturum>/subagents/agent-*.jsonl
-(veya CLAUDE_CONFIG_DIR altındaki projects/). Eski transkriptler istemci tarafından
-silinse bile ölçülen sayaçlar state klasöründeki SQLite ambarında birikir; vault'a
-hiçbir şey yazılmaz.
+Kaynak: ~/.claude/projects/<proje>/<oturum>.jsonl, <oturum>/subagents/agent-*.jsonl ve workflow
+ajanları için <oturum>/subagents/workflows/<workflow>/agent-*.jsonl (veya CLAUDE_CONFIG_DIR
+altındaki projects/). Eski transkriptler istemci tarafından silinse bile ölçülen sayaçlar state
+klasöründeki SQLite ambarında birikir; vault'a hiçbir şey yazılmaz.
 
 Gizlilik sınırı: kullanıcı mesajlarının metni, oturum başlıkları/özetleri ve subagent
 görev açıklamaları hiçbir tabloda saklanmaz ve API çıktısında dönmez. Yalnız token
@@ -71,14 +71,14 @@ def projects_root(projects_dir=None):
 
 
 def db_path(state):
-    return Path(state) / DB_NAME
+    return Path(state).expanduser() / DB_NAME
 
 
 def prepare_state(state, owned=False):
     """State klasörünü ve eksik üst klasörlerini yalnız bu kullanıcıya açık (0700) oluşturur.
     Kullanıcının verdiği, zaten var olan bir klasörün iznine dokunmaz; owned yalnız panelin kendi
     varsayılan klasörü içindir ve eski sürümlerin açık bıraktığı izni de daraltır."""
-    state_dir = Path(state)
+    state_dir = Path(state).expanduser()
     missing = []
     current = state_dir
     while not current.exists() and current.parent != current:
@@ -116,6 +116,15 @@ def connect(state):
     _private_store(db_path(state_dir))
     con = sqlite3.connect(str(db_path(state_dir)), timeout=30)
     con.row_factory = sqlite3.Row
+    try:
+        _prepare_store(con)
+    except BaseException:
+        con.close()  # açık kalan bağlantı Windows'ta bozuk dosyanın taşınmasını engeller
+        raise
+    return con
+
+
+def _prepare_store(con):
     row = None
     try:
         row = con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
@@ -140,7 +149,6 @@ def connect(state):
         con.execute('UPDATE files SET mtime=-1')
         con.execute("UPDATE meta SET value=? WHERE key='schema'", (str(SCHEMA_VERSION),))
         con.commit()
-    return con
 
 
 def _project_name(folder):
@@ -284,7 +292,7 @@ def _instruction_chars(files):
     return total
 
 
-def parse_file(path, session, project, agent_type):
+def parse_file(path, agent_type):
     """Bir transkripti satır satır okuyup metinsiz metrikleri döndürür; hiçbir şey yazmaz.
 
     Bozuk, aşırı derin ya da beklenmeyen türde alan taşıyan satır yalnız kendisi atlanır."""
@@ -405,8 +413,10 @@ def _discover(root):
         project = _project_name(folder)
         for path in sorted(folder.glob('*.jsonl')):
             yield path, path.stem, project, None, None
-        for path in sorted(folder.glob('*/subagents/agent-*.jsonl')):
-            session = path.parent.parent.name
+        # Workflow klasörü başka oturumun klasörüne bağlantı olabilir; aynı kimlikleri görünümler teke indirir.
+        for path in sorted([*folder.glob('*/subagents/agent-*.jsonl'),
+                            *folder.glob('*/subagents/workflows/*/agent-*.jsonl')]):
+            session = path.relative_to(folder).parts[0]
             agent_id = path.stem[len('agent-'):]
             meta = path.with_name(path.stem + '.meta.json')
             agent_type = 'bilinmeyen'
@@ -444,7 +454,7 @@ def ingest(state, projects_dir=None):
             if known.get(f) == (st.st_mtime, st.st_size):
                 continue
             try:
-                data = parse_file(path, session, project, agent_type)
+                data = parse_file(path, agent_type)
             except Exception:
                 # Bir dosyanın okunamaması ya da beklenmeyen bozukluğu diğer transkriptleri durdurmaz;
                 # dosya kaydedilmediği için sonraki taramada yeniden denenir.

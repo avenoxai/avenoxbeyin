@@ -14,6 +14,13 @@ if _MODULE_DIR not in sys.path:
 import beyin_v3 as runtime
 from beyin_v3_notes import vault_locked
 try:
+    from beyin_v3_files import about, explain
+except ImportError:  # not beside this module: an interrupted update
+    from contextlib import nullcontext as about
+
+    def explain(_exc):
+        return {}
+try:
     from beyin_v3_preferences import read_context_share
 except ImportError:
     read_context_share = None
@@ -56,9 +63,10 @@ def add_question(vault, questions_path, query, source, sentence=None):
     with vault_locked(vault):
         data = {"questions": [], "controls": []}
         if resolved.is_file():
-            data = json.loads(resolved.read_text(encoding="utf-8-sig"))
-            if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
-                raise ValueError("invalid questions file")
+            with about(resolved):
+                data = json.loads(resolved.read_text(encoding="utf-8-sig"))
+                if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
+                    raise ValueError("invalid questions file")
 
         q_item = {"query": str(query), "source": rel_source}
         if sentence:
@@ -78,6 +86,11 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
+    def refused(message, exc=None):
+        exc = exc or ValueError(message)
+        exc.beyin_file = str(resolved_q)
+        return {"status": "error", "message": message, **explain(exc)}
+
     if not resolved_q.is_file():
         return {
             "status": "no_questions",
@@ -88,22 +101,34 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     try:
         data = json.loads(resolved_q.read_text(encoding="utf-8-sig"))
     except Exception as exc:
-        return {"status": "error", "message": f"failed to parse questions JSON: {exc}"}
+        return refused(f"failed to parse questions JSON: {exc}", exc)
 
     if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
-        return {"status": "error", "message": "invalid questions file"}
+        return refused("invalid questions file")
     for question in data["questions"]:
         if not isinstance(question, dict) or not isinstance(question.get("query"), str):
-            return {"status": "error", "message": "invalid question"}
+            return refused("invalid question")
         source = question.get("source")
         alternatives = question.get("sources", [])
         if (not isinstance(alternatives, list)
                 or not all(isinstance(item, str) and item for item in alternatives)
                 or (source is not None and not isinstance(source, str))
                 or not (source or alternatives)):
-            return {"status": "error", "message": "invalid question source"}
+            return refused("invalid question source")
     questions = data.get("questions", [])
     controls = data.get("controls", [])
+    control_list = []
+    if isinstance(controls, list):
+        if not all(isinstance(item, str) and item.strip() for item in controls):
+            return {"status": "error", "message": "invalid control query"}
+        control_list = controls
+    elif isinstance(controls, dict):
+        for group_items in controls.values():
+            if not isinstance(group_items, list) or not all(isinstance(item, str) and item.strip() for item in group_items):
+                return {"status": "error", "message": "invalid controls"}
+            control_list.extend(group_items)
+    else:
+        return {"status": "error", "message": "invalid controls"}
 
     try:
         store = runtime.MemoryStore(state, vault, read_only=True)
@@ -163,14 +188,6 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     ctrl_total = 0
     ctrl_passed = 0
     ctrl_missed = []
-
-    control_list = []
-    if isinstance(controls, list):
-        control_list = controls
-    elif isinstance(controls, dict):
-        for group_items in controls.values():
-            if isinstance(group_items, list):
-                control_list.extend(group_items)
 
     for ctrl_query in control_list:
         ctrl_total += 1

@@ -26,9 +26,9 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
     else:
         sys.path.append(_folder)
     del _guarded, _folder, _first
-import argparse
 import base64
 import contextlib
+import glob
 import hashlib
 import io
 import json
@@ -40,8 +40,29 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
+
+try:
+    from beyin_v3_files import about, explain, remove_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from contextlib import nullcontext as about
+
+    def explain(_exc):
+        return {}
+
+    def remove_file(path, **_):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 sys.dont_write_bytecode = True
+
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # Edit observation for the Stop receipt reminder (#500). It is not an --event choice: the
 # installed command line stays the one older bridges parse, and they answer {} for this event.
@@ -147,6 +168,32 @@ def working_directory(payload, harness):
         return None
 
 
+def _held_by(cwd, root):
+    """root as cwd spells it when cwd is that folder or lies inside it, else None.
+
+    A root is kept as it was typed at install, the client reports the folder as the disk spells it:
+    another letter case or Unicode form of one folder is still that folder (Finder stores decomposed
+    names). Only the disk decides that, by a file identity that Kapı trusts too, and only two names
+    that read alike are put to it: a volume without one (a network share) reports every folder as the
+    same, and a wrong match would open another folder to the bridge. The home folder and those above it
+    are never matched this way: an install from before refused_root() may hold one that served nothing.
+    """
+    if cwd.is_relative_to(root):
+        return root
+
+    def key(path):
+        return unicodedata.normalize('NFC', str(path)).casefold()
+    alike = next((folder for folder in (cwd, *cwd.parents) if key(folder) == key(root)), None)
+    if alike is None:
+        return None
+    from beyin_v3_kapi import fs_id
+    identity = fs_id(alike)
+    if identity is None or identity != fs_id(root):
+        return None
+    home = Path.home()
+    return None if any(fs_id(folder) == identity for folder in (home, *home.parents)) else alike
+
+
 def repo_root(cwd, roots):
     """The explicit --project-root that is one verified git repo and owns cwd, else None.
 
@@ -157,7 +204,7 @@ def repo_root(cwd, roots):
     """
     if cwd is None:
         return None
-    owners = [root for root in roots if cwd == root or cwd.is_relative_to(root)]
+    owners = [held for held in (_held_by(cwd, root) for root in roots) if held is not None]
     if not owners:
         return None
     owner = max(owners, key=lambda root: len(root.parts))
@@ -217,7 +264,8 @@ def origin(payload, harness, vault=None):
         from beyin_v3_projects import resolve_active_project
         name = resolve_active_project(vault, cwd)
     if not name:
-        name = ''.join(c for c in cwd.name if c.isalnum() or c in ' ._-')[:80] or 'project'
+        # Composed first, as Kapı names a folder: a separate mark is not alphanumeric and would be dropped.
+        name = ''.join(c for c in unicodedata.normalize('NFC', cwd.name) if c.isalnum() or c in ' ._-')[:80] or 'project'
     return dict(project=name, project_id=hashlib.sha256(str(cwd).encode()).hexdigest()[:24])
 
 
@@ -305,7 +353,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
     - Latest receipt of this project_id (receipt_checkpoints session match) by created_at;
       skipped when its source file is gone or it or any ref is private/untrusted. The gate is
       beyin_v3_projections.current_receipt, shared with the vault SessionStart hook.
-    - Due tasks (due_at <= local today, normalized active/waiting/inbox) of this project, after the retrieval
+    - Due tasks (due_at <= local today, an open status word) of this project, after the retrieval
       visibility/trust, supersession and source-freshness gates; sorted by due date, title.
     - Other due tasks: count only, never titles; none at all with other_count=False (a linked folder).
     - Whole lines only, within budget; no model call, no write.
@@ -346,14 +394,13 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                     continue
                 if isinstance(record, dict):
                     records.append(record)
-            from beyin_v3 import MemoryStore, _is_task, _status_word
+            from beyin_v3 import MemoryStore, _is_open_task
             # Every trusted record can retire a task, also one this project may not see (#201).
             store = MemoryStore(state, vault, read_only=True, busy_timeout=0.5)
             superseded = store._superseded_ids(records)
             check_link = store._link_check()
             for record in records:
-                if (not _is_task(record) or _status_word(record) not in ('active', 'waiting', 'inbox')
-                        or record.get('id') in superseded or not _visible(record)):
+                if not _is_open_task(record) or record.get('id') in superseded or not _visible(record):
                     continue
                 try:
                     due = date.fromisoformat(str(record.get('due_at') or '')[:10]).isoformat()
@@ -417,7 +464,7 @@ def vault_owned(path, vault):
 def eligible(cwd, vault, roots):
     if cwd is None or not cwd.is_dir() or vault_owned(cwd, vault):
         return False
-    return any(cwd.is_relative_to(root) for root in roots)
+    return any(_held_by(cwd, root) is not None for root in roots)
 
 
 # Print-config and ownership inspection can run with only this bridge module installed.
@@ -432,7 +479,9 @@ def _powershell_literal(value):
 # The fail-open guard of a global hook command (shell_command); hook_arguments strips it again.
 # POSIX: `test -f <script> && exec <argv> ; exit 0` (this shape also holds in csh-family shells).
 _POWERSHELL_GUARD = 'if (-not (Test-Path -LiteralPath {} -PathType Leaf)) {{ exit 0 }}; '
-_POWERSHELL_GUARD_RE = re.compile(r"if \(-not \(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)\) \{ exit 0 \}; ")
+# The hooks of the vault itself (install_v3.commands) ask .NET, without loading a module for Test-Path.
+_POWERSHELL_GUARD_RE = _pattern(r"if \(-not (?:\(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)"
+                                r"|\[IO\.File\]::Exists\('(?:[^']|'')*'\))\) \{ exit 0 \}; ")
 
 
 def _powershell_unescape(value):
@@ -505,14 +554,14 @@ def global_opencode_settings_path(home=None):
 # The markers count only on a line of their own: an earlier release wrote project roots inside
 # the block, and a folder name may hold the literal end marker. Install, uninstall and doctor
 # share this one matcher, so a replacement never leaves a root behind that doctor calls current.
-GEMINI_BLOCK = re.compile(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
+GEMINI_BLOCK = _pattern(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
                           re.S | re.M)
-_GEMINI_SPAN = re.compile(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
+_GEMINI_SPAN = _pattern(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
 # Every earlier writer opened its block with this line before the vault path (3.12: "Vault konumu:").
-_GEMINI_LEGACY_LINE = re.compile(r"^Vault konumu(?: \(veri\))?:", re.M)
+_GEMINI_LEGACY_LINE = _pattern(r"^Vault konumu(?: \(veri\))?:", re.M)
 # Left outside every complete block, a marker or the earlier vault line means an old install was cut
 # short (a root named with the end marker, installed twice): which lines are ours is unclear there.
-_GEMINI_STRAY = re.compile(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
+_GEMINI_STRAY = _pattern(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
 
 
 def _read_gemini_md(path):
@@ -555,11 +604,17 @@ def _write_gemini_md(path, text):
                 raise
         return
 
+    original = None if current is None else target.read_bytes()
+
     def prepare_replace(staged):
         if current is not None:
             _copy_global_json_metadata(target, staged, current)
 
-    atomic(target, text, prepare_replace=prepare_replace)
+    def unchanged():
+        if (target.read_bytes() if target.exists() else None) != original:
+            raise OSError('GEMINI.md changed before write')
+
+    atomic(target, text, prepare_replace=prepare_replace, before_replace=unchanged)
 
 
 def _gemini_eol(text):
@@ -660,7 +715,7 @@ def _backup_file(path, *, source=None):
                 out.flush()
                 os.fsync(out.fileno())
         except BaseException:
-            backup.unlink(missing_ok=True)
+            remove_file(backup)
             raise
         return backup
 
@@ -879,10 +934,13 @@ def _check_windows_replacement_metadata(source, staged):
         return
     handle = wintypes.HANDLE(found)
     try:
-        if info.name != '::$DATA' or kernel.FindNextStreamW(handle, ctypes.byref(info)):
-            raise OSError('Windows source has alternate data streams; preserved')
-        if ctypes.get_last_error() != 38:  # ERROR_HANDLE_EOF
-            raise ctypes.WinError(ctypes.get_last_error())
+        # Dropbox marks its files with a small stream and writes it again by itself.
+        while info.name.startswith(('::$DATA', ':com.dropbox.attr')):
+            if not kernel.FindNextStreamW(handle, ctypes.byref(info)):
+                if ctypes.get_last_error() != 38:  # ERROR_HANDLE_EOF
+                    raise ctypes.WinError(ctypes.get_last_error())
+                return
+        raise OSError('Windows source has alternate data streams; preserved')
     finally:
         kernel.FindClose(handle)
 
@@ -942,12 +1000,13 @@ def _global_json_snapshot(path):
     return resolved, _global_json_stamp(_global_json_stat(resolved))
 
 
-def _write_global_json(path, data, *, expected=None):
+def _write_global_json(path, data, *, expected=None, text=None):
     """Update global settings through symlinks and keep shared inodes intact."""
     from beyin_v3_sync import atomic
     path = Path(path)
     target = path.resolve()
-    text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+    if text is None:
+        text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
     current = _global_json_stat(target)
     stamp = _global_json_stamp(current)
 
@@ -993,9 +1052,6 @@ def _write_global_json(path, data, *, expected=None):
 
 def hook_arguments(command: str) -> list:
     """Arguments of one installed hook command: POSIX shell text or the Windows EncodedCommand."""
-    import base64
-    import re
-    import shlex
     match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", command, re.I)
     if match:
         try:
@@ -1081,6 +1137,21 @@ def _bridge_owner(harness, state, settings, vault=None):
     return {'state': status, 'owner_state': None, 'vault': None}
 
 
+def python_gone(python):
+    """True when an installed command names a Python by full path and nothing is there any more.
+
+    Any other failure to look (no permission, an unreachable drive) is not proof that it is gone."""
+    if not isinstance(python, str) or not os.path.isabs(python):
+        return False
+    try:
+        os.stat(python)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) -> dict | None:
     """Read only global bridge paths owned by this state, without executing commands.
 
@@ -1131,7 +1202,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                     except (OSError, ValueError, RuntimeError):
                         continue
                     checked += 1
-                    for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
+                    for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+                                         ('python_missing', not python_gone(arguments[0]))):
                         entry = {'harness': harness, 'event': event, 'reason': reason}
                         if not same and entry not in stale:
                             stale.append(entry)
@@ -1157,7 +1229,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                 same_vault = Path(values['--vault']).resolve() == here
                 same_script = (Path(script).resolve() == (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
                                 and Path(script).is_file())
-                for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
+                for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+                                     ('python_missing', not python_gone(data.get('python')))):
                     entry = {'harness': 'opencode', 'event': 'global', 'reason': reason}
                     if not same and entry not in stale:
                         stale.append(entry)
@@ -1167,7 +1240,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
     if stale:
         result['stale'] = stale
         result['hint'] = ('From this vault, reinstall each affected global bridge with the original '
-                          '--project-root, --event and --context-chars choices. Global settings were not changed.')
+                          '--project-root, --event and --context-chars choices, or run `kapi kur` when Kapı '
+                          'installed it. Global settings were not changed.')
     return result
 
 def _decoded_command(command):
@@ -1200,10 +1274,38 @@ def _check_snapshot(path, snapshot):
 
 
 def _settings_snapshot(path):
-    snapshot = _global_json_snapshot(path)
-    settings = _read_global_settings(snapshot[0])
+    with about(path):
+        snapshot = _global_json_snapshot(path)
+        settings = _read_global_settings(snapshot[0])
     _check_snapshot(path, snapshot)
     return snapshot, settings
+
+
+def _backup_text(path, matches):
+    """Text of a .bak this bridge made whose content is what uninstall leaves, so the user's own
+    formatting comes back; None when they edited the file since, or removed the backup."""
+    for backup in sorted(path.parent.glob(glob.escape(path.name) + '*.bak'),
+                         key=lambda item: item.lstat().st_mtime_ns, reverse=True):
+        try:
+            if backup.is_symlink() or not backup.is_file():
+                continue
+            text = backup.read_bytes().decode('utf-8')
+            if matches(text):
+                return text
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+    return None
+
+
+def _settings_value(data):
+    """What two settings files must share to say the same; an empty `hooks` or event says nothing."""
+    hooks = data.get('hooks') if isinstance(data, dict) else None
+    if isinstance(hooks, dict):
+        kept = {event: groups for event, groups in hooks.items() if groups != []}
+        data = {key: value for key, value in data.items() if key != 'hooks'}
+        if kept:
+            data['hooks'] = kept
+    return json.dumps(data, sort_keys=True)  # text, where true and 1 differ
 
 
 def _without_bridge(groups):
@@ -1257,13 +1359,17 @@ def remove_gemini_md(home=None):
     bom, original = _read_gemini_md(gemini_path)
     if not _GEMINI_SPAN.search(original):
         return 0
-    _backup_file(gemini_path)
     eol = _gemini_eol(original)
     new_content = _GEMINI_SPAN.sub(eol * 2, original).strip()
-    if new_content:
+    before = _backup_text(gemini_path, lambda raw: raw.startswith('\ufeff') == bool(bom)
+                          and raw.removeprefix('\ufeff').strip() == new_content)
+    _backup_file(gemini_path)
+    if before is not None:
+        _write_gemini_md(gemini_path, before)
+    elif new_content:
         _write_gemini_md(gemini_path, bom + new_content + eol)
     else:
-        gemini_path.unlink()
+        remove_file(gemini_path)
     return 1
 
 
@@ -1621,7 +1727,8 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     if harness != 'antigravity':
         hooks = data.get('hooks', {})
         if not isinstance(hooks, dict) or any(not isinstance(groups, list) for groups in hooks.values()):
-            raise ValueError('Invalid global hooks configuration; preserved')
+            with about(settings_file):
+                raise ValueError('Invalid global hooks configuration; preserved')
 
     if harness == 'antigravity':
         data['beyin-v3-bridge'] = antigravity_groups(command, events)
@@ -1693,13 +1800,13 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
         # Preserve foreign or linked files. Scoped removal requires proof from the settings
         # before removing the adapter even when its managed marker is present.
         if settings_managed and not settings_path.is_symlink():
-            settings_path.unlink()
+            remove_file(settings_path, recheck=lambda: _check_snapshot(settings_path, snapshot))
             removed_count += 1
             snapshot = (snapshot[0], None)
         if plugin_managed and not target.is_symlink() and (state is None or removed_count):
             _check_snapshot(settings_path, snapshot)
             _check_snapshot(target, plugin_snapshot)
-            target.unlink()
+            remove_file(target, recheck=lambda: _check_snapshot(target, plugin_snapshot))
             removed_count += 1
         return {
             'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': removed_count,
@@ -1731,7 +1838,14 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
                     if modified and not hooks_map:
                         del data['hooks']
             if modified:
-                _write_global_json(target, data, expected=snapshot)
+                text = _backup_text(target, lambda raw: _settings_value(json.loads(raw.removeprefix('\ufeff')))
+                                    == _settings_value(data))
+                if (text is None and not data and not target.is_symlink()
+                        and target.stat().st_nlink == 1 and os.access(target, os.W_OK)):
+                    _check_snapshot(target, snapshot)
+                    target.unlink()  # install made this file: an existing one has its backup
+                else:
+                    _write_global_json(target, data, expected=snapshot, text=text)
 
     if harness == 'antigravity':
         removed_count += remove_gemini_md(home=home)
@@ -1751,11 +1865,15 @@ class _ParserExit(SystemExit):
     """Only this bridge parser may ask the embedding entry point to return a code."""
 
 
-class _BridgeParser(argparse.ArgumentParser):
-    def exit(self, status=0, message=None):
-        if message:
-            self._print_message(message, sys.stderr)
-        raise _ParserExit(status)
+def _bridge_parser(**options):
+    import argparse  # every hook imports this module for its helpers, none for its command line
+
+    class BridgeParser(argparse.ArgumentParser):
+        def exit(self, status=0, message=None):
+            if message:
+                self._print_message(message, sys.stderr)
+            raise _ParserExit(status)
+    return BridgeParser(**options)
 
 
 RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
@@ -1822,8 +1940,8 @@ def main(argv=None):
 def _main(argv=None):
     # Python 3.14 argparse names `python -m <module>` as prog when __main__ came from -m;
     # pin the pre-3.14 script-name behaviour so embedders and the CLI print the same usage.
-    parser = _BridgeParser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
-                           description=__doc__)
+    parser = _bridge_parser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
+                            description=__doc__)
     parser.add_argument('--vault', type=Path, help='Path to vault root')
     parser.add_argument('--state', type=Path, help='Defaults to the installed vault runtime locator')
     parser.add_argument('--harness', choices=('claude', 'codex', 'antigravity', 'pi', 'opencode', 'openbot'), required=True)
@@ -1857,7 +1975,7 @@ def _main(argv=None):
                 result = uninstall_bridge(args.harness, vault=args.vault, roots=args.project_root)
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0
-            target_state = args.state
+            target_state = args.state.expanduser() if args.state else None
             vault_dir = args.vault.expanduser().resolve() if args.vault else None
             if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
@@ -1903,19 +2021,21 @@ def _main(argv=None):
         if not vault.is_dir() or not 0 <= args.context_chars <= 4000:
             raise ValueError('Invalid vault or context budget')
         if args.state:
-            state = args.state
+            state = args.state.expanduser()
         else:
-            # A file that does not parse names itself (#587); the exception type is kept.
-            try:
-                runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
-            except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
-                raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
-            except json.JSONDecodeError as exc:
-                raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
-            except UnicodeDecodeError as exc:
-                raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
-                                         exc.reason + ' (.beyin-runtime.json is not UTF-8)') from None
-            state = _resolve_runtime_state(vault, runtime['state'])
+            with about(vault / '.beyin-runtime.json'):
+                # A file that does not parse names itself (#587); the exception type is kept.
+                try:
+                    runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
+                except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
+                except json.JSONDecodeError as exc:
+                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+                except UnicodeDecodeError as exc:
+                    raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
+                                             exc.reason + ' (.beyin-runtime.json is not UTF-8)') from None
+                pinned = runtime['state']
+            state = _resolve_runtime_state(vault, pinned)
         if not state.is_absolute():
             raise ValueError('Runtime state must be absolute')
         state = state.resolve()
@@ -2128,7 +2248,7 @@ def _main(argv=None):
             if pending.is_file() and not is_synthetic_prompt(payload):
                 try:
                     reason = pending.read_text(encoding='utf-8').strip()
-                    pending.unlink()
+                    remove_file(pending, waits=())
                 except (OSError, UnicodeError):
                     reason = ''
                 if reason:
@@ -2148,7 +2268,7 @@ def _main(argv=None):
                 event in ('SessionEnd', 'PreCompact') or (event == 'SessionStart' and payload.get('source') == 'compact')):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
-            _prompt_marker(state, payload, '.pending-context-fill').unlink(missing_ok=True)  # the count is stale now
+            remove_file(_prompt_marker(state, payload, '.pending-context-fill'), waits=())  # the count is stale now
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
@@ -2160,7 +2280,8 @@ def _main(argv=None):
                         and _prompt_marker(state, payload, '.prompt').is_file()):
                     # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
                     try:
-                        _prompt_marker(state, payload, '.pending-context-fill').write_text(reminder['reason'], encoding='utf-8')
+                        write_file(_prompt_marker(state, payload, '.pending-context-fill'), reminder['reason'].encode('utf-8'),
+                                   durable=False, waits=())
                         reminder = None
                     except (OSError, KeyError, TypeError):
                         pass
@@ -2180,6 +2301,8 @@ def _main(argv=None):
             from beyin_v3_projects import resolve_active_project
             project = resolve_active_project(vault, owner or cwd)
             if project:
+                # Notes carry composed letters; a project folder made in Finder has a decomposed name.
+                project = unicodedata.normalize('NFC', project)
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
@@ -2245,7 +2368,8 @@ def _main(argv=None):
         return 0
     except Exception as exc:
         if args.print_config or args.install or args.uninstall:
-            print(f'Bridge error: {exc}', file=sys.stderr)
+            found = explain(exc)
+            print(f'Bridge error: {exc}' + ('\n' + found['hint'] + '\nDosya: ' + found['file'] if found else ''), file=sys.stderr)
             return 1
         print(quiet)  # Never block the host or expose a path/payload in an error.
         return 0

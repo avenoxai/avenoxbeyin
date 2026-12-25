@@ -1,4 +1,5 @@
 """Explicit Claude Code backfill into chat traces (#599): synthetic transcripts in a temp HOME."""
+import collections
 import contextlib
 from datetime import date, timedelta
 import hashlib
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -506,6 +508,46 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual([m['text'] for m in self.backfill.show(self.vault, self.state, sessions[1])['messages']],
                          ['Açık soru.'])
 
+    def test_an_opt_out_after_a_typed_reminder_word_counts(self):
+        note = '<system-reminder>bugün 23 Eylül</system-reminder>'
+        for text, kept in (('Neden <system-reminder> yazıyor? [kaydetme]\n' + note, 'Neden <system-reminder> yazıyor? [kaydetme]'),
+                           ('Soru ' + note + ' bir ' + note, 'Soru  bir'), ('Açık <system-reminder> kaldı', 'Açık <system-reminder> kaldı')):
+            with self.subTest(text=text):
+                self.assertEqual(self.backfill._clean(text), kept)
+        # A reminder that names the tag in its own text hides neither the message below it nor the opt-out.
+        content = '<system-reminder>İstemci <system-reminder> ekler.</system-reminder>\nKonum? [kaydetme]'
+        self.assertEqual(self.backfill._human({'message': {'content': content}}, collections.Counter()), ('Konum? [kaydetme]', True))
+        start = time.perf_counter()
+        self.backfill._clean('<system-reminder>x' * 40_000 + '</system-reminder>')
+        self.assertLess(time.perf_counter() - start, 5)
+
+    def test_editor_blocks_before_the_typed_text_are_not_the_persons_words(self):
+        # The VS Code extension puts the open file and the selected lines in front of the typed text.
+        opened = ('<ide_opened_file>The user opened the file /' + CANARY + '/teklif.md in the IDE. This may or may not '
+                  'be related to the current task.</ide_opened_file>')
+        selection = '<ide_selection>The user selected the lines 10 to 42 from teklif.md:\n%s\n</ide_selection>'
+        long = selection % ((CANARY + '\n') * 60)
+        self.assertGreater(len(long), self.backfill.USER_CHARS)
+        editor = Transcript('c3c3c3c3-aaaa-4aaa-8aaa-0000000000c3', self.vault, '2026-09-09')
+        editor.add('user', [{'type': 'text', 'text': opened}, {'type': 'text', 'text': 'Teklifler euro ile yazılsın.'}])
+        editor.add('user', [{'type': 'text', 'text': long}, {'type': 'text', 'text': 'Bu teklifi reddediyoruz.'}])
+        editor.user(long)  # nothing typed
+        # As in a reminder block, a marker that is only quoted in the selected lines is no opt-out; a typed one is.
+        quoted = Transcript('c4c4c4c4-aaaa-4aaa-8aaa-0000000000c4', self.vault, '2026-09-10')
+        quoted.user(selection % '[kaydetme] yazılırsa iz tutulmaz.' + '\nAçık soru.')
+        refused = Transcript('c5c5c5c5-aaaa-4aaa-8aaa-0000000000c5', self.vault, '2026-09-10')
+        refused.user(opened + '\n[kaydetme] gizli proje')
+        sessions = [h(chat.save(self.folder, self.base + 80 + n).stem) for n, chat in enumerate((editor, quoted, refused))]
+        self.enable()
+        for session, typed in ((sessions[0], ['Teklifler euro ile yazılsın.', 'Bu teklifi reddediyoruz.']),
+                               (sessions[1], ['Açık soru.'])):
+            with self.subTest(typed=typed):
+                shown = self.backfill.show(self.vault, self.state, session)
+                self.assertEqual([m['text'] for m in shown['messages']], typed)
+        self.assertEqual([(item['session'], item['human_turns']) for item in self.plan()['pending']],
+                         [(self.s1, 2), (sessions[0], 2), (sessions[1], 1), (self.s5, 1)])
+        self.assert_refused(sessions[2], 'kaydetme')
+
     def test_receipt_reminder_opt_out_blocks_backfill_while_chat_trace_was_off(self):
         from beyin_v3_hook import receipt_reminder
         # Older sessions ran with chat trace off; the receipt reminder hook still marked [kaydetme].
@@ -608,6 +650,24 @@ class BackfillTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not a link'):
             self.plan(projects_dir=link)
 
+    def test_printed_commands_keep_the_explicitly_chosen_folder(self):
+        # Without the option each of them looks in the vault's own folder and ends in "session not found".
+        folder = self.config / 'projects' / '-synthetic-code-repo'
+        repo = Transcript('77777777-aaaa-4aaa-8aaa-000000000007', self.root / 'code repo', '2026-08-30')
+        for n in range(40):
+            repo.user('Soru %02d ' % n + 'x' * 1490).assistant('y' * 690)
+        session = h(repo.save(folder, self.base).stem)
+        self.enable()
+        option = ' --projects-dir AYNI_KLASOR '
+        plan = self.plan(projects_dir=folder)
+        shown = self.backfill.show(self.vault, self.state, session, projects_dir=folder)
+        for command in (plan['next'], shown['write'], shown['skip'], shown['next_page']):
+            self.assertIn(option, command)
+        self.assertNotIn(str(folder), json.dumps([plan, shown]))
+        self.assertNotIn('--projects-dir', self.plan()['next'])
+        own = self.backfill.show(self.vault, self.state, self.s1)
+        self.assertNotIn('--projects-dir', own['write'] + own['skip'])
+
     def test_a_bridged_session_traced_while_it_ran_is_not_offered_by_project_backfill(self):
         # In an external project the bridge prints a receipt session scoped to that project, while
         # the transcript is named by the raw Claude Code session id.
@@ -697,6 +757,13 @@ class BackfillTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'ledger is invalid'):
                 self.backfill.skip(self.vault, self.state, self.s1)
             self.assertEqual(ledger.read_text(encoding='utf-8'), raw)
+
+    def test_ledger_with_utf8_bom_is_read(self):
+        self.enable()
+        ledger = self.state / self.backfill.LEDGER
+        ledger.write_bytes(b'\xef\xbb\xbf' + json.dumps({'schema': 1, 'sessions': {self.s1: 'skipped'}}).encode('utf-8'))
+        self.assertEqual(self.backfill._read_ledger(self.state), {self.s1: 'skipped'})
+        self.assertEqual(self.plan()['counts'].get('skipped'), 1)
 
     def test_trace_day_must_be_a_past_date(self):
         self.enable()

@@ -26,7 +26,7 @@ MAX_REQUESTS = 32
 
 def _client(vault):
     path = Path(vault).absolute() / ".claude/scripts/beyin_v3_jev_client.py"
-    if path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+    if path.resolve(strict=True) != path or path.stat().st_nlink > 1:
         raise ValueError("unsafe client path")
     spec = importlib.util.spec_from_file_location("ruya_weekly_client", path)
     module = importlib.util.module_from_spec(spec)

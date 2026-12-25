@@ -4,7 +4,7 @@ Offline: every server here is a fake laya-serve bound to 127.0.0.1:0 in a thread
 Laya-shaped answers (4 dp probabilities, entropy `confidence`, `answer_confidence`, `routing`),
 so these tests say nothing about model quality.
 """
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import math
@@ -19,6 +19,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from local_server import ThreadingHTTPServer
 from v3_package_helpers import unhurried_advisor, windows_runtime_env
 
 ROOT = Path(__file__).resolve().parents[1]
