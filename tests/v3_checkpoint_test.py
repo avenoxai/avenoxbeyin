@@ -371,6 +371,17 @@ class CheckpointTest(unittest.TestCase):
                         run_checkpoint(self.sync, self.vault, self.state, request, session=session, dry_run=dry_run)
                     self.assertEqual((card.read_bytes(), threads.read_bytes()), before)
 
+    def test_unknown_field_error_never_repeats_a_value(self):
+        token = "sk-" + "ant-api03-" + "Zq7Xw9Kt2Lm4Pv8Rb3Nc6Hd1"
+        request = {"card": {"body": "x"}, token: 1, "Ayşe ile özel konu": 1, "k" * 5000: 1, "receipts": {}}
+        with self.assertRaises(ValueError) as caught:
+            run_checkpoint(self.sync, self.vault, self.state, request, session="alan1234")
+        message = str(caught.exception)
+        self.assertIn("unknown field: receipts, 3 more (known: ", message)
+        self.assertNotIn("Zq7Xw9", message)
+        self.assertNotIn("Ayşe", message)
+        self.assertLess(len(message), 300)
+
     def test_card_heading_uses_local_wall_time(self):
         # Hand-written cards and the hook's now= use local time; a card stamped with an
         # aware time in another offset (or the UTC default) must not read hours behind them.

@@ -538,11 +538,15 @@ _CARD_FIELDS = ("label", "title", "body", "include_goal")
 _THREAD_FIELDS = ("heading", "old", "new", "next_step")
 
 
-def _known_fields(value, known, where):
+def _known_fields(value, known, where, state):
     # A misspelled field used to be skipped: `card.text` wrote an empty card over this
     # session's previous one and `receipts` recorded nothing, both reported as succeeded.
     unknown = sorted(str(key) for key in value if key not in known) if isinstance(value, dict) else []
     if unknown:
+        # A name that does not look like a field may be a value in the wrong place: only counted (#1741).
+        from beyin_v3_secrets import redact
+        shown = [key for key in unknown if re.fullmatch(r"[^\W\d][\w-]{0,39}", key) and not redact(key, state)[1]][:10]
+        unknown = shown + ([f"{len(unknown) - len(shown)} more"] if len(unknown) > len(shown) else [])
         raise ValueError(f"checkpoint {where} has unknown field: {', '.join(unknown)} "
                          f"(known: {', '.join(known)}); nothing was written")
 
@@ -562,10 +566,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     state = Path(state).resolve()
     if not isinstance(request, dict):
         raise ValueError("checkpoint request must be an object")
-    _known_fields(request, _REQUEST_FIELDS, "request")
-    _known_fields(request.get("card"), _CARD_FIELDS, "card")
+    _known_fields(request, _REQUEST_FIELDS, "request", state)
+    _known_fields(request.get("card"), _CARD_FIELDS, "card", state)
     for item in request.get("threads") if isinstance(request.get("threads"), list) else ():
-        _known_fields(item, _THREAD_FIELDS, "threads item")
+        _known_fields(item, _THREAD_FIELDS, "threads item", state)
 
     now_str = request.get("now")
     if now_str:
