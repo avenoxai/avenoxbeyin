@@ -485,6 +485,11 @@ class RecoveryExitsTest(unittest.TestCase):
         path = self.vault / target
         # git core.autocrlf or an editor on a synced device: line endings only, which is no edit.
         path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        # A second stop before writing must leave a journal that accepts the actual CRLF bytes.
+        with patch.object(self.module, '_apply', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.module.rollback(self.vault, self.state)
+        saved = next(item for item in self.journal()['operations'] if item['name'] == target)
+        self.assertEqual(base64.b64decode(saved['old']), path.read_bytes())
         result = run_python(self.vault / 'beyin.py', ['--json', 'rollback'], self.vault, self.env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = json.loads(result.stdout)

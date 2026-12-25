@@ -107,6 +107,31 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 self.assertEqual(self.records(), [])
                 self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
 
+    def test_history_of_refused_notes_and_their_filenames(self):
+        # A sync while typing can see an unfinished list beside the only privacy mark.
+        for text, shown in (('---\nkişiye özel:\n etiket: [ev,\n izin: yok\n---\n', False),
+                            ('---\nek:\n  kişiye özel: evet\n  tags: [ev,\n---\n', False),
+                            ('---\nkişiye özel:\n  - evet\n  - [\n---\n', False),
+                            (unicodedata.normalize('NFD', '---\nözet: x\nkilitli: evet\ntags: [ev,\n---\n'), False),
+                            ('---\ntags: [work\n---\n', True),
+                            ('---\nvisibility: public\nproject: [a, b]\n---\nZirkon.\n', True),
+                            ('<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n', True)):
+            with self.subTest(text=text):
+                self.write_note('notes/Dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY.\n')
+                self.engine.sync()
+                self.assertTrue(self.engine.store.history('dava'))
+                self.write_note('notes/Dava.md', text)
+                warnings = self.engine.sync()['warnings']
+                self.assertIn('notes/Dava.md', [w['source'] for w in warnings])
+                agent, _ = beyin_v3.agent_sync_warnings(warnings)
+                self.assertEqual('Dava.md' in json.dumps(agent), shown)
+                self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
+
+    def test_an_unfinished_header_at_the_read_limit_is_not_named(self):
+        self.write_note('notes/Dava.md', '---\n'.ljust(beyin_v3_sync.FRONT_LIMIT, '#'))
+        warnings, _ = beyin_v3.agent_sync_warnings(self.engine.sync()['warnings'])
+        self.assertEqual([w.get('source') for w in warnings], [None])
+
     def test_a_private_note_sync_reads_no_text_from_is_not_named_or_served(self):
         forms = {'utf-16': lambda text: text.encode('utf-16'),
                  'latin-5': lambda text: text.encode('iso-8859-9'), 'too large': lambda text: text.encode() + b'x' * (16 * 1024 * 1024)}
@@ -264,6 +289,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             ('notes/conflict-yaml.md', '---\nvisibility: internal\nVisibility: private\n---\nZirkon CONFLICT_YAML_CANARY.\n'),
             ('notes/conflict-pub-int.md', '---\nvisibility: public\nVISIBILITY: internal\n---\nZirkon CONFLICT_PI_CANARY.\n'),
             ('notes/conflict-invalid.md', '---\nvisibility: internal\nVisibility: secret\n---\nZirkon CONFLICT_INV_CANARY.\n'),
+            ('notes/conflict-alias.md', '---\nvisibility: internal\nVisibility: private\nözel: true\n---\nZirkon.\n'),
             ('notes/conflict-json-case.md', '---\n{"visibility": "internal", "Visibility": "private"}\n---\nZirkon CONFLICT_JC_CANARY.\n'),
             ('notes/conflict-json-dup.md', '---\n{"visibility": "private", "visibility": "internal"}\n---\nZirkon CONFLICT_JD_CANARY.\n'),
         ]
@@ -716,6 +742,15 @@ class PrivacyNormalizationInvariantTest(unittest.TestCase):
             self.assertEqual(beyin_v3_sync.render(metadata, body), text)
         metadata, _ = beyin_v3_sync.parse('---\ntitle: X\nVisibility: Private\nstatus: active\n---\nb\n')
         self.assertEqual(list(metadata.items()), [('title', 'X'), ('visibility', 'private'), ('status', 'active')])
+
+    def test_agreeing_visibility_keys_keep_the_value_and_first_position(self):
+        for value in ('private', 'public'):
+            text = f'---\ntitle: A\nVisibility: {value.upper()}\nproject: X\nvisibility: {value}\n---\nZirkon.\n'
+            metadata, _, warnings, conflict = beyin_v3_sync._parse_frontmatter(text)
+            self.assertFalse(conflict)
+            self.assertEqual(list(metadata.items()), [('title', 'A'), ('visibility', value), ('project', 'X')])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('duplicate visibility', warnings[0])
 
     def test_any_privacy_signal_makes_the_note_private_with_a_warning(self):
         count = 0

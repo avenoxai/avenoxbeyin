@@ -217,6 +217,14 @@ class SourceSyncTest(unittest.TestCase):
                 self.assertEqual([w['source'] for w in report['warnings']], ['notes/task.md'])
                 self.assertEqual(self.records(), [])
 
+    def test_oversized_receipt_is_rejected_before_reading_the_body(self):
+        source = 'receipts/' + self.module._hash('large') + '.md'
+        self.write(source, kind='receipt', event_id='large')
+        with patch.object(self.module, 'SOURCE_MAX_BYTES', 64), patch.object(Path, 'read_bytes') as read:
+            with self.assertRaisesRegex(ValueError, 'source too large'):
+                self.engine._receipt_event(source)
+            read.assert_not_called()
+
     def test_receipt_with_conflict_markers_is_not_indexed(self):
         # A device that first sees a receipt after an unresolved add/add merge must not index the markers.
         self.write()

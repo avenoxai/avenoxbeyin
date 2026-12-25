@@ -83,6 +83,66 @@ class SessionUndoRecoveryTest(unittest.TestCase):
                               cwd=self.vault, env=inherited_env(), capture_output=True, timeout=120)
         self.assertEqual(done.returncode, 71, done.stderr)
 
+    def interrupted_archive(self, *, linked=False):
+        """Stop after the undo journal is durable. Each test leaves the move at a different step."""
+        import beyin_v3_writelog as log
+        self.create('notes/new.md', 'günlük', 'cut')
+        token = self.ok('session-undo', '--session', 'cut')['plan_id']
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+
+        def apply():
+            return log.apply_restore(engine, session_key('cut'), 'claude', 'internal', None, token)
+
+        with patch.object(log, '_move_without_replace', side_effect=KeyboardInterrupt) as move:
+            with self.assertRaises(KeyboardInterrupt):
+                apply()
+        path, archive, _ = move.call_args.args
+        if linked:
+            try:
+                os.link(path, archive)
+            except (AttributeError, OSError) as exc:
+                self.skipTest(f'hard links unavailable on this volume: {exc}')
+        return path, archive, engine, apply
+
+    def test_archive_recovery_before_move_keeps_a_later_edit_pending(self):
+        path, archive, _, retry = self.interrupted_archive()
+        path.write_bytes(b'later edit')
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            retry()
+        self.assertEqual(path.read_bytes(), b'later edit')
+        self.assertFalse(archive.exists())
+
+    def test_archive_recovery_between_link_and_unlink_checks_both_names(self):
+        path, archive, _, retry = self.interrupted_archive(linked=True)
+        original = path.read_bytes()
+        path.write_bytes(b'later edit')
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            retry()
+        self.assertEqual(path.read_bytes(), b'later edit')
+        self.assertTrue(path.samefile(archive))
+        path.write_bytes(original)
+        self.assertEqual(retry()['status'], 'rolled_back')
+        self.assertFalse(archive.exists())
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_archive_recovery_after_move_publishes_only_verified_bytes_and_reindexes(self):
+        path, archive, engine, retry = self.interrupted_archive(linked=True)
+        original = path.read_bytes()
+        path.unlink()
+        engine.sync()
+        archive.write_bytes(b'changed archive')
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            retry()
+        self.assertFalse(path.exists())
+        self.assertEqual(archive.read_bytes(), b'changed archive')
+        archive.write_bytes(original)
+        self.assertEqual(retry()['status'], 'rolled_back')
+        self.assertFalse(archive.exists())
+        self.assertEqual(path.read_bytes(), original)
+        with engine.store._connect() as db:
+            self.assertEqual(db.execute('SELECT source FROM markdown_sources').fetchall(), [('notes/new.md',)])
+
     def test_the_documented_rerun_after_an_interrupted_apply_commits_the_reviewed_plan(self):
         notes = [f'notes/n{index}.md' for index in range(4)]
         for source in notes:

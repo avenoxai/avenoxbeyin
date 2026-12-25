@@ -349,6 +349,9 @@ class OwnershipTest(unittest.TestCase):
         package = build_package(self.base / 'next.zip', '9.9.9', self.env)
         self.cli('update', '--package', package, installed=True)
         self.assertEqual(self.cli('rollback', installed=True)['status'], 'rolled_back')
+        record = json.loads((self.state / 'v3-install.json').read_bytes())
+        self.assertNotIn(CODEX, record['files'])
+        self.assertIn(CODEX, record['retained_hooks'])
         self.assertTrue(product(self.vault / CODEX))
         self.switches('on', 'off')
         self.assertIn(CODEX, self.cli()['removed'])
@@ -460,9 +463,17 @@ class InterruptedOwnershipTest(unittest.TestCase):
             if phase == 'after_replace' and index == 0:
                 raise OSError('Synthetic interruption after the first restored file')
 
+        planned = {'hooks/codex': 'replaced'}
+        self.parts.write_bytes(json.dumps({'parts': planned}).encode())
         with mock.patch.object(updater, 'transaction_hook', side_effect=crash), self.assertRaises(OSError):
             updater.rollback(self.vault, self.state)
+        pending = self.state / 'update-journal.json'
+        self.assertEqual(json.loads(pending.read_bytes())['hook_ownership'], planned)
         self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': 'replaced'}}).encode())
+        # Another interruption before the first write must leave no plan to replace this file.
+        with mock.patch.object(updater, '_apply', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            updater.rollback(self.vault, self.state)
+        self.assertNotIn(CLAUDE, [op['name'] for op in json.loads(pending.read_bytes())['operations']])
         self.assertEqual(updater.rollback(self.vault, self.state)['status'], 'rolled_back')
         self.assertEqual(path.read_bytes(), updated)
 

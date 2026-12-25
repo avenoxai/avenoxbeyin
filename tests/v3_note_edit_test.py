@@ -1047,6 +1047,38 @@ class NoteEditTest(unittest.TestCase):
             record = json.loads(db.execute('SELECT payload FROM records').fetchone()[0])
         self.assertEqual(record['source_sha256'], result['sha256'])
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
+    def test_private_backup_directory_with_an_interactive_umask(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.write(raw=b'---\nvisibility: private\n---\nalpha\n')
+        result = self.engine.note_edit(self.request())
+        backup = self.vault / result['backup']
+        self.assertEqual(stat.S_IMODE(backup.parent.stat().st_mode) & 0o077, 0)
+
+    def test_staged_note_and_backup_are_flushed_before_replacement(self):
+        raw = 'ilk satır\r\n'.encode()
+        path = self.write('notes/karar.md', raw)
+        request = self.request('ilk', 'ikinci', 'notes/karar.md')
+        backups = self.vault / LOCAL_DIRECTORY / 'backups'
+        fsync, sizes = os.fsync, []
+
+        def full_at_backup(fd):
+            # A full disk can be reported only when the backup reaches the filesystem.
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                for backup in backups.iterdir() if backups.is_dir() else ():
+                    self.assertEqual(base64.b64decode(json.loads(backup.read_bytes())['bytes_base64']), raw)
+                    raise OSError(errno.ENOSPC, 'backup full')
+                sizes.append(info.st_size)
+            return fsync(fd)
+
+        with patch.object(os, 'fsync', side_effect=full_at_backup), self.assertRaises(OSError) as caught:
+            self.engine.note_edit(request)
+        self.assertEqual(caught.exception.errno, errno.ENOSPC)
+        self.assertIn(len('ikinci satır\r\n'.encode()), sizes)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_stale_hash_and_unique_anchor_leave_bytes_untouched(self):
         path = self.write(raw=b'alpha alpha\nbeta\n')
         request = self.request()
@@ -1134,6 +1166,10 @@ class NoteEditTest(unittest.TestCase):
                     self.engine.note_edit({'source': 'Threads.md',
                                           'expected_sha256': hashlib.sha256(raw).hexdigest(),
                                           'edits': [{'old': 'alpha', 'new': 'changed'}]})
+                # Removing the marker in the edit must not turn a managed file into a human note.
+                with self.assertRaises(ValueError):
+                    self.engine.note_edit({'source': 'Threads.md', 'expected_sha256': hashlib.sha256(raw).hexdigest(),
+                                           'edits': [{'old': header, 'new': 'title: Günlük'}]})
                 with self.assertRaises(ValueError):
                     self.engine.note_edit({'source': 'new.md', 'expected_sha256': None,
                                           'content': raw.decode('utf-8')})
