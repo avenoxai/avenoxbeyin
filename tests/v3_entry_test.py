@@ -114,7 +114,9 @@ class EntryPresentationTest(unittest.TestCase):
         for command, result, expected in cases:
             with self.subTest(command=command, expected=expected):
                 self.assertIn(expected, entry.human_result(result, command))
-        # A single staged candidate and an error keep their short lines.
+        # A finished workspace action, a single staged candidate and an error keep their short lines.
+        self.assertEqual(entry.human_result({'status': 'created', 'action': 'create', 'workspace': {'id': 'liman'}}, 'workspace'),
+                         'Islem sonucu: created')
         self.assertEqual(entry.human_result({'status': 'candidate', 'candidate': 'x'}, 'learn'), 'Islem sonucu: candidate')
         self.assertEqual(entry.human_result({'error': 'ValueError', 'message': 'yok'}, 'workspace'),
                          'Islem tamamlanamadi: yok')
