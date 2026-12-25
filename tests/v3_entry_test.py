@@ -82,7 +82,7 @@ class EntryPresentationTest(unittest.TestCase):
             # Verify entrypoint runs cleanly in human mode with zero stdout-capture overhead
             human = run_python(vault / 'beyin.py', ['sync', '--human'], vault, env)
             self.assertEqual(human.returncode, 0, human.stderr)
-            self.assertIn('succeeded', human.stdout.decode('utf-8').lower())
+            self.assertIn('Eşitleme bitti: ', human.stdout.decode('utf-8'))
 
     def test_human_mode_prints_unshaped_results_and_shows_usage_errors(self):
         with tempfile.TemporaryDirectory(prefix='v3-entry-shape-') as t:
@@ -1033,8 +1033,8 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         self.assertEqual(res_human.returncode, 0, res_human.stderr)
         self.assertEqual(res_human.stdout.decode('utf-8'), expected_human)
 
-        # --help with leading --vault must still show usage and exit 0.
-        helped = self.run_entry('--vault', str(self.vault), '--help')
+        # --help with leading --vault must still show the full usage and exit 0.
+        helped = self.run_entry('--vault', str(self.vault), '--help', '--tum')
         self.assertEqual(helped.returncode, 0, helped.stderr)
         self.assertIn('--vault VAULT', helped.stdout.decode('utf-8'))
 

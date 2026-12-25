@@ -233,7 +233,7 @@ ATTENTION_GRID = (
 INFORMATION_LINE = re.compile('|'.join((
     r'.*\(bilgi\)',
     r'Beyin \S', r'Henüz gerçek bir istemci oturumu gözlenmedi', r'Oturum olayları normal şekilde gözleniyor',
-    r'Sağlık kontrolü tamamlandı', r'Bekleyen iş: 0$',
+    r'Sağlık kontrolü tamamlandı', r'Bekleyen iş: 0$', r'İlk adım: bu klasörü ',
     r'Henüz oturum gözlenmeyen istemciler: ', r'[a-z]+: olay görüldü$',
     r'Akıllı bağlam desteği \(Jev\): ', r'Bağlam doluluk hatırlatması: (etkin|kapalı)',
     r'Son bilgi damıtması: (bugün|\d+ gün önce|henüz kavram notu)', r'Oturum kaydı kapsamı: ', r'Hermes: \d+ oturumda',
@@ -412,14 +412,14 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
 
     def test_every_counted_item_prints_its_own_line(self):
         baseline = self.entry.human_result(healthy_report(), 'doctor', '3.12.0').splitlines()
-        self.assertEqual(baseline[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
+        self.assertEqual(baseline[0], 'Her şey yolunda; sırada ilk oturumu açmak var.')
         for label, overrides, expected in ATTENTION_GRID:
             with self.subTest(label):
                 report = dict(healthy_report(), **overrides)
                 count = self.entry.doctor_attention_count(report)
                 self.assertEqual(count, expected)
                 lines = self.entry.human_result(report, 'doctor', '3.12.0').splitlines()
-                self.assertEqual(lines[0], 'Her şey yolunda; yapmanız gereken bir şey yok.' if expected == 0
+                self.assertEqual(lines[0], 'Her şey yolunda; sırada ilk oturumu açmak var.' if expected == 0
                                  else f'Bakmanız gereken {expected} şey var.')
                 new = [line for line in lines[1:] if line not in baseline and not line.startswith('Ajanınıza "beyin doktor"')]
                 if expected:
@@ -771,7 +771,7 @@ class DoctorHumanInstalledCliTest(unittest.TestCase):
             self.assertEqual(len(records), 1)
             cli('mutation-queue', '--dismiss', records[0]['mutation_id'])
             settled = cli('doctor', '--human')
-            self.assertEqual(settled.splitlines()[0], 'Her şey yolunda; yapmanız gereken bir şey yok.', settled)
+            self.assertEqual(settled.splitlines()[0], 'Her şey yolunda; sırada ilk oturumu açmak var.', settled)
 
 
 if __name__ == '__main__':
