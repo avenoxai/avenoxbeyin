@@ -147,56 +147,64 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
                     hidden.add(ref)
             except (OSError, RuntimeError, ValueError):
                 hidden.add(ref)
+    ref_keys = {ref: ref_key(ref) for ref in refs}
     # View provenance survives removal of its indexed privacy/trust metadata.
     # All claimed paths and proven aliases are withheld, including in fresh state.
     try:
         row = db.execute('SELECT value FROM metadata WHERE key=?', (RECEIPT_VIEW_SOURCES_ROW,)).fetchone()
         claimed = {ref_key(source) for source in (json.loads(row[0]) if row else [])}
-        hidden.update(ref for ref in refs if ref_key(ref) in claimed)
+        hidden.update(ref for ref in refs if ref_keys[ref] in claimed)
     except sqlite3.OperationalError:  # receipts-only reader
         pass
     # Folded like the record lookup below: another spelling of an unreadable source is withheld too.
     unreadable = {ref_key(name) for name in _stored_names(db, UNREADABLE_SOURCES_ROW)}
-    hidden.update(ref for ref in refs if ref_key(ref) in unreadable)
+    hidden.update(ref for ref in refs if ref_keys[ref] in unreadable)
     excluded = _excluded_dir_keys(db)
     root_excluded = _excluded_root_dir_keys(db)
     if excluded or root_excluded:
         from beyin_v3_index import path_excluded
         hidden.update(ref for ref in refs if path_excluded(ref, excluded, root_excluded))
     indexed = set()
+    rows = []
+    aliases = defaultdict(set)
+    has_source_index = True
     for start in range(0, len(refs), 500):
         chunk = refs[start:start + 500]
         try:
-            rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
-                              ','.join('?' * len(chunk)) + ')', chunk).fetchall()
+            chunk_rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
+                                    ','.join('?' * len(chunk)) + ')', chunk).fetchall()
         except sqlite3.OperationalError:  # a bare receipts-only database has no source index
+            has_source_index = False
             break
+        rows.extend(chunk_rows)
         # Old receipts may spell the same file differently. Keep exact matches on the
         # existing SQL path; only unresolved refs need the Unicode casefold lookup.
-        aliases = defaultdict(set)
-        for ref in set(chunk) - {source for source, _ in rows} - hidden:
-            aliases[ref_key(ref)].add(ref)
-        if aliases:
-            # Folded in Python, not with a registered SQL function: SQLite refuses to create
-            # one while a caller still has a statement open on this connection.
-            matched = [source for (source,) in db.execute('SELECT source FROM markdown_sources')
-                       if ref_key(source) in aliases]
-            for begin in range(0, len(matched), 500):
-                part = matched[begin:begin + 500]
-                folded = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
-                                    'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
-                rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
-        for source, payload in rows:
-            indexed.add(source)
-            record = json.loads(payload)
-            if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
-                hidden.add(source)
-                if private is not None:
-                    proof = _publication_identity(record)
-                    # Several private records matching one folded alias are not an identity.
-                    private[source] = proof if private.get(source, proof) == proof else '-'
-            elif indexed_hashes is not None:
-                indexed_hashes[source] = record.get('source_sha256')
+        matched_exact = {source for source, _ in chunk_rows}
+        for ref in chunk:
+            if ref not in matched_exact and ref not in hidden:
+                aliases[ref_keys[ref]].add(ref)
+    if has_source_index and aliases:
+        # Folded in Python, not with a registered SQL function: SQLite refuses to create
+        # one while a caller still has a statement open on this connection. Scan the
+        # source index at most once across all unresolved chunks.
+        matched = [source for (source,) in db.execute('SELECT source FROM markdown_sources')
+                   if ref_key(source) in aliases]
+        for begin in range(0, len(matched), 500):
+            part = matched[begin:begin + 500]
+            folded = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
+                                'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
+            rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
+    for source, payload in rows:
+        indexed.add(source)
+        record = json.loads(payload)
+        if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
+            hidden.add(source)
+            if private is not None:
+                proof = _publication_identity(record)
+                # Several private records matching one folded alias are not an identity.
+                private[source] = proof if private.get(source, proof) == proof else '-'
+        elif indexed_hashes is not None:
+            indexed_hashes[source] = record.get('source_sha256')
     if vault is not None:
         # Only refs the checks above let through; those already resolved inside the vault.
         gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing
