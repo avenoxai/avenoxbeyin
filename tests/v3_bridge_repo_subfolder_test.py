@@ -123,6 +123,18 @@ class RepoSubfolderTest(unittest.TestCase):
         if not tried:
             self.skipTest('this volume tells letter case and Unicode forms apart')
 
+    @unittest.skipIf(os.name == 'nt', 'Windows paths compare without letter case already')
+    def test_the_home_folder_in_another_spelling_is_not_served(self):
+        # An install from before the home folder was refused may hold it in a spelling that matched nothing.
+        home, typed = self.root / 'Ev', self.root / 'ev'
+        (home / 'gizli').mkdir(parents=True)
+        real = kapi.fs_id
+        with unittest.mock.patch.object(kapi, 'fs_id', lambda path: real(home if Path(path) == typed else path)):
+            self.assertTrue(bridge.eligible(home / 'gizli', self.vault, [typed]))
+            for where in (home, home / 'alt'):  # the root is the home folder, or holds it
+                with unittest.mock.patch.object(bridge.Path, 'home', return_value=where):
+                    self.assertFalse(bridge.eligible(home / 'gizli', self.vault, [typed]))
+
     def test_a_volume_without_file_identity_never_widens_a_root(self):
         # Two folders whose names differ are not even compared, whatever numbers the volume reports.
         with unittest.mock.patch.object(kapi, 'fs_id', return_value=[1, 1]):

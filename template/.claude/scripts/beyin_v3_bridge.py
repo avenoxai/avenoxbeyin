@@ -155,7 +155,8 @@ def _held_by(cwd, root):
     another letter case or Unicode form of one folder is still that folder (Finder stores decomposed
     names). Only the disk decides that, by a file identity that Kapı trusts too, and only two names
     that read alike are put to it: a volume without one (a network share) reports every folder as the
-    same, and a wrong match would open another folder to the bridge.
+    same, and a wrong match would open another folder to the bridge. The home folder and those above it
+    are never matched this way: an install from before refused_root() may hold one that served nothing.
     """
     if cwd.is_relative_to(root):
         return root
@@ -167,7 +168,10 @@ def _held_by(cwd, root):
         return None
     from beyin_v3_kapi import fs_id
     identity = fs_id(alike)
-    return alike if identity is not None and identity == fs_id(root) else None
+    if identity is None or identity != fs_id(root):
+        return None
+    home = Path.home()
+    return None if any(fs_id(folder) == identity for folder in (home, *home.parents)) else alike
 
 
 def repo_root(cwd, roots):
