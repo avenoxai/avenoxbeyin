@@ -72,7 +72,9 @@ _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
 # The name boundary is ASCII like the prefix. Unicode IGNORECASE lets [a-z] match
 # the Turkish İ and ı, which hid the whole value of KİŞİSEL_API_KEY=... while
 # MÜŞTERI_API_KEY=... was masked.
-_NAME_START = r"(?a:(?<![a-z0-9_]))"
+# An escaped line break before the name is a boundary as well: agents write "...\\nŞifre: V" inside
+# a shell argument, and the n of the break is no part of the label.
+_NAME_START = r"(?:(?a:(?<![a-z0-9_]))|(?-i:(?<=\\[nrt])))"
 # A value is masked whole or not at all: a mask that reports success but leaves
 # the tail of the value in the note is the worst outcome. _backtick_value builds
 # one branch per opening run of backticks.
@@ -305,8 +307,9 @@ _VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK
 # Every label starts with a Unicode word character, including Turkish
 # letters and an environment prefix's underscore. After a failed escaped
 # quote, reject punctuation before trying all label alternatives again.
+# The n of an escaped line break is no camelCase prefix: "\\nParola" starts at the P.
 _ASSIGNMENT = re.compile(
-    r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?P<name>""" + _SECRET_NAME +
+    r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?!(?<=\\)(?-i:[nrt](?=[A-Z_])))(?P<name>""" + _SECRET_NAME +
     r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
     + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
 
@@ -344,14 +347,15 @@ _MARKED_ASSIGNMENT = re.compile(
 # password: ahmet V"). The rules above take the first word behind it, the user name, or nothing
 # when that is short, and leave the password. Only the password is masked: this rule runs before
 # them, and _is_user_name() keeps the name beside the mask.
-_LOGIN_LABEL = (r"(?a:(?<![a-z0-9_]))(?:kullan[ıi]c[ıi]|user[ _-]?name|user|login|e-?(?:posta|mail)|mail|hesap)"
+_LOGIN_LABEL = (_NAME_START + r"(?:kullan[ıi]c[ıi]|user[ _-]?name|user|login|e-?(?:posta|mail)|mail|hesap)"
                 r"(?:[ ]ad(?:[ıi]|res[ıi]))?(?:" + _SPACE + "*[/&+,|\u2013-]" + _SPACE + "*|" + _SPACE
                 + "+(?:ve|and|ile)" + _SPACE + "+)")
 _LOGIN_GAP = ("(?:" + _SPACE + "*[,;|]" + _SPACE + "*|" + _SPACE + "+(?:(?:[/&\u2013\u2014-]|ve|and|ile)"
               + _SPACE + "+|/)?|/" + _SPACE + "+)")
+_LOGIN_SECRET = r"(?:(?:şifre|sifre|parola)(?:s[ıi]|n[ıi]z|m|n)?|pass(?:word|wd)?|pwd)"
 _LOGIN_PAIR = re.compile(
-    r"""(?i)""" + _LOGIN_LABEL + r"""(?:(?:şifre|sifre|parola)(?:s[ıi]|n[ıi]z|m|n)?|pass(?:word|wd)?|pwd)"""
-    r"""[*_~\x60"'\\]{0,6}(?:""" + _QUALIFIER + r""")?[*_~\x60"'\\]{0,6}""" + _SPACE + r"""*(?:::|:=|=>|:|=(?!=))"""
+    r"""(?i)""" + _LOGIN_LABEL + _LOGIN_SECRET
+    + r"""[*_~\x60"'\\]{0,6}(?:""" + _QUALIFIER + r""")?[*_~\x60"'\\]{0,6}""" + _SPACE + r"""*(?:::|:=|=>|:|=(?!=))"""
     r"""[*_~]{0,3}""" + _SPACE + r"""*(?:(?:\r\n?|\n)""" + _SPACE + r"""*)?"""
     r"""[*"'\x60\\]{0,4}(?P<user>[^\s"'\x60,;|]{1,80})"""
     r"""[*"'\x60\\]{0,4}(?P<gap>""" + _LOGIN_GAP + r""")(?P<redact>""" + _SECRET_VALUE + r""")""")
@@ -386,7 +390,7 @@ _APP_PASSWORD_LABEL = re.compile(
 # PASSWORD 'V'. Only the text between the quotes is masked, and one with a space is prose, as in a
 # quoted value elsewhere. Without CREATE or ALTER in the same statement the SQL words are prose too.
 _STATEMENT_PASSWORD = re.compile(
-    r"""(?i)(?a:(?<![a-z0-9_]))(?:define[ \t]*\([ \t]*(?P<mark>["'])""" + _SECRET_NAME
+    r"""(?i)""" + _NAME_START + r"""(?:define[ \t]*\([ \t]*(?P<mark>["'])""" + _SECRET_NAME
     + r"""(?P=mark)[ \t]*,[ \t]*|(?:create(?:\s+or\s+replace)?|alter)\s+(?:user|role|login)\s[^;]{0,200}?"""
     r"""(?<=\s)(?:identified\s+(?:with\s+\S{1,64}\s+)?by|password)\s+)"""
     r"""(?P<quote>["'])(?P<redact>(?:\\\S|(?P=quote){2}|(?!(?P=quote))[^\\\s]){8,256})(?P=quote)""")
@@ -444,28 +448,24 @@ _MASK_MARKS = "\\.,;:!?()[]{}<>*_~|\u2026\u2018\u2019\u201c\u201d" + _VALUE_MARK
 
 def _own_line(value):
     """The part of a value on the line of its label. The outside check and Jev read the JSON form
-    of a text too, where the next line follows the value behind an escaped line break. None when a
-    line behind it fills a secret field of its own: the value is then masked with that field."""
-    line, *rest = re.split(r"\\{1,8}[nrt]", value)
-    if any(not _is_prose_token(match) for text in rest for match in _ASSIGNMENT.finditer(text)):
-        return None
-    return line
+    of a text too, where the next line follows the value behind an escaped line break. What stands
+    there is read again as text of its own, see _secret_spans()."""
+    return _ESCAPED_BREAK.split(value, maxsplit=1)[0]
 
 
 def _is_masked(value):
     """True for a value this filter, or a writer it refused, already masked: `[REDACTED]` alone or
     with quotes, brackets or closing marks around it ("Şifre: [REDACTED].", "(şifre: [REDACTED])").
     Any other character glued to it may be the rest of the secret."""
-    line = _own_line(value) if '[REDACTED]' in value else None
-    return line is not None and '[REDACTED]' in line and line.strip(_MASK_MARKS) == 'REDACTED'
+    line = _own_line(value)
+    return '[REDACTED]' in line and line.strip(_MASK_MARKS) == 'REDACTED'
 
 
 def _is_token_count(name, value):
     """True when a bare token label counts tokens."""
     if not _BARE_TOKEN_NAME.match(name.strip()):
         return False
-    line = _own_line(value)
-    return line is not None and _DOTTED_COUNT.fullmatch(line.strip(_MASK_MARKS)) is not None
+    return _DOTTED_COUNT.fullmatch(_own_line(value).strip(_MASK_MARKS)) is not None
 
 
 def _is_prose_token(match):
@@ -474,6 +474,12 @@ def _is_prose_token(match):
     a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
     if _is_masked(match.group("value")) or _is_user_name(match, match.group("value")):
         return True
+    if match.string[max(0, match.start() - 2):match.start()] in ('\\n', '\\r', '\\t'):
+        # Behind an escaped line break the value ends at the next one, or at the end of the JSON string: the
+        # note line "şifre: gerekli" is as short there as it is in the note.
+        line = _own_line(match.group("value")).rstrip('"\'\\}])')
+        if len(line) < 8 and len(line) < len(match.group("value")):
+            return True
     if match.group("sep") != ":":
         return False
     if len(_composed(match.group("value"))) < 8:
@@ -1296,7 +1302,7 @@ def _is_marked_text(value):
         return _is_masked(value) or sum(map(str.isalnum, value.replace('[REDACTED]', ''))) < 8
     # Jev scans the JSON form too: the next line follows a word behind an escaped line break,
     # and the end of the string adds a quote and closing brackets.
-    line = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0]
+    line = _own_line(value)
     if len(line) < 8 and len(line) < len(value):
         return True
     text = line.strip(' .,;:!?()[]}*_~"\'\x60\\')
@@ -1317,7 +1323,7 @@ def _is_described(name, value):
     lower-case letters: "Şifre (en az 8 karakter): kullanıcı/yönetici belirler" stays text. A
     date, the app 1Password and a count beside a bare token label hold digits and stay text.
     """
-    text = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0].strip(_MASK_MARKS)
+    text = _own_line(value).strip(_MASK_MARKS)
     if not any(map(str.isdigit, text)):
         return re.fullmatch("[a-z]{16,}", text) is None
     return _DIGIT_TEXT.fullmatch(text) is not None or (
@@ -1330,7 +1336,7 @@ def _is_login_text(match):
     pair, so a password without a digit is one there when it looks generated; behind a blank or
     "ve" the sentence may simply go on ("ikisi de Bitwarden içinde")."""
     value, gap = match['redact'], match['gap'].strip()
-    text = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0].strip(_MASK_MARKS)
+    text = _own_line(value).strip(_MASK_MARKS)
     if _is_marked_text(value) or _EMAIL.fullmatch(text) and '@' not in match['user']:
         return True
     if not _is_described('', value):
@@ -1364,6 +1370,8 @@ def _is_table_text(value):
 
 
 def _match_span(pattern, text, match):
+    if pattern is _ASSIGNMENT:
+        return None if _is_prose_token(match) else match.span()
     if pattern is _LOGIN_PAIR:
         return None if _is_login_text(match) else match.span('redact')
     if pattern is _MARKED_ASSIGNMENT:
@@ -1429,26 +1437,50 @@ def _is_status_line(text, start, end):
     return _STATUS_WORD.fullmatch(word) is not None and _STATUS_LABEL.fullmatch(label) is not None
 
 
-def _keep_prose_token(kept):
-    """The replacement of an assignment match: a prose token label stays text."""
-    def replace(match):
-        if _is_prose_token(match):
-            kept.append(match)
-            return match.group(0)
-        return '[REDACTED]'
-    return replace
+# The value group of the rules that read a label and the word behind it. That word ends at a blank,
+# so behind an escaped line break, or behind an outer label ("Token (panel): **Şifre:** V"), it may
+# hold the label of the next secret, whose value stands after the blank.
+_VALUE_GROUPS = {_ASSIGNMENT: 'value', _MARKED_ASSIGNMENT: 'redact', _LOGIN_PAIR: 'redact'}
+_ESCAPED_BREAK = re.compile(r"\\{1,8}[nrt]")
+_NEXT_LABEL = re.compile(r"(?i)[^\w\s]{0,6}(?=\w)(?:" + _SECRET_NAME + "|" + _LOGIN_LABEL + _LOGIN_SECRET
+                         + r")[^\w\s]{0,6}(?:" + _QUALIFIER + r")?[^\w\s]{0,6}" + _SPACE + r"*[:=][^\w\s]{0,6}")
+# Every value given back to the scan is read once more for each label in it. Beyond this length it
+# is masked whole instead, so a long run of labels without a blank stays linear.
+_REREAD_LIMIT = 8192
+
+
+def _secret_spans(pattern, text):
+    """The spans of the secrets a pattern finds in a text, in order.
+
+    A value that turns out to be text is read again from its start, and a masked value ends before
+    an escaped line break that opens the next label: no label is lost inside the value of another.
+    """
+    group, position = _VALUE_GROUPS.get(pattern), 0
+    if group is None:
+        yield from filter(None, (_match_span(pattern, text, match) for match in pattern.finditer(text)))
+        return
+    while (match := pattern.search(text, position)) is not None:
+        span, position = _match_span(pattern, text, match), match.end()
+        start, stop = match.span(group)
+        if span is None:
+            if stop - start <= _REREAD_LIMIT:
+                position = start
+            elif pattern.search(text, start, stop):
+                span = match.span() if pattern is _ASSIGNMENT else (start, stop)
+        elif text[start] not in _VALUE_MARKS + '\\':
+            for line in _ESCAPED_BREAK.finditer(text, start, stop):
+                label = _NEXT_LABEL.match(text, line.end())
+                if label is not None and label.end() >= stop:
+                    span, position = (span[0], line.start()), line.start()
+                    break
+        if span is not None:
+            yield span
 
 
 def _sub_normalized(pattern, text, positions, status_source=None):
     parts, mapped, spans = [], [], []
     end, count = 0, 0
-    for match in pattern.finditer(text):
-        span = _match_span(pattern, text, match)
-        if span is None:
-            continue
-        if pattern is _ASSIGNMENT and _is_prose_token(match):
-            continue
-        mstart, mstop = span
+    for mstart, mstop in _secret_spans(pattern, text):
         start, stop = positions[mstart], positions[mstop - 1] + 1
         if status_source is not None and pattern is _ASSIGNMENT and _is_status_line(status_source, start, stop):
             continue
@@ -1514,21 +1546,9 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
                     pattern, result, range(len(result)), result if preserve_status else None)
                 if spans:
                     collect(spans)
-            elif preserve_status and pattern is _ASSIGNMENT:
-                spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
-                         if not _is_status_line(result, m.start(), m.end())
-                         and not _is_prose_token(m)]
-                result, matches = _restore_original(result, spans)
-            elif pattern is _ASSIGNMENT:
-                kept = []
-                result, matches = pattern.subn(_keep_prose_token(kept), result)
-                matches -= len(kept)
-            elif pattern in _CUSTOM_PATTERNS or pattern is _CURL_PROXY:
-                spans = []
-                for match in pattern.finditer(result):
-                    span = _match_span(pattern, result, match)
-                    if span is not None:
-                        spans.append((span[0], span[1], '[REDACTED]'))
+            elif pattern is _ASSIGNMENT or pattern in _CUSTOM_PATTERNS or pattern is _CURL_PROXY:
+                spans = [(start, stop, '[REDACTED]') for start, stop in _secret_spans(pattern, result)
+                         if not (preserve_status and pattern is _ASSIGNMENT and _is_status_line(result, start, stop))]
                 result, matches = _restore_original(result, spans)
             else:
                 result, matches = pattern.subn('[REDACTED]', result)

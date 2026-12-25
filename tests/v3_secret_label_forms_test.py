@@ -139,7 +139,9 @@ class SecretLabelFormsTest(unittest.TestCase):
     def test_a_qualifier_or_a_second_colon_does_not_hide_the_value(self):
         self.check(QUALIFIED, QUALIFIED_TEXT)
         for form, value in (('Wi-Fi şifresi (misafir): {v}', '12345678'), ('Şifre (panel): {v}', 'Misafir-2024!'),
-                            ('Uygulama şifresi (Gmail): {v}', 'qxzvkwptmbrdhjlf'), ('şifre:: {v}', '`' + V + '`')):
+                            ('Uygulama şifresi (Gmail): {v}', 'qxzvkwptmbrdhjlf'), ('şifre:: {v}', '`' + V + '`'),
+                            ('Token (panel): **Şifre:** {v}', V), ('API key 2: **password:** {v}', V),
+                            ('Şifre (panel): `password`: {v}', V), ('token:: **Şifre:** {v}', V)):
             with self.subTest(form=form, value=value):
                 self.assertEqual(redact(form.format(v=value), self.state), (form.format(v=MASK), 1))
         self.check_linear(('', 'password ('), ('', 'password (a) '), ('', 'password (a): '), ('', 'password:: '),
@@ -160,6 +162,35 @@ class SecretLabelFormsTest(unittest.TestCase):
         self.check_linear(('', 'password: qxzv '), ('', 'password: ' + APP + 'x '), ('password', ' '),
                           ('password:', ' '), ('password:\n', ' '), ('password: ', '`'), ('password', '\\'),
                           ('password: ' + APP, ' '), ('password: ', 'qxzv '))
+
+    def test_a_label_behind_an_escaped_line_break_keeps_its_secret(self):
+        # An agent writes "...\\n..." inside a shell argument: a backslash and an n, no line break. The value
+        # before it runs on to the next blank and held the label of the next secret.
+        first = ('token: 12.500.000', 'Şifre: ' + MASK, 'DB_PASSWORD=' + MASK, '**Şifre:** ' + MASK, '**Şifre:** gerekli',
+                 'Token (panel): kısa', 'Kullanıcı adı / şifre: admin / Aa1bb2cc3', 'Şifre: Aa1bb2cc3',
+                 '**Token:** Aa1bb2cc3', 'Kurulum bitti.')
+        second = ('Şifre: {v}', 'Parola: {v}', 'DB_PASS: {v}', 'API key: {v}', 'şifre={v}', '- **Şifre:** {v}', '**Parola:** {v}',
+                  'Şifre (panel): {v}', 'Kullanıcı adı / şifre: admin / {v}')
+        store = MemoryStore(self.state, self.vault)
+        self.addCleanup(store.close)
+        for line in first:
+            for label in second:
+                for gap in ('\\n', '\\r\\n', '\\n\\t'):
+                    text = line + gap + label.format(v=V)
+                    with self.subTest(text=text):
+                        shown, count = redact(text, self.state)
+                        self.assertEqual((V in shown, 'Aa1bb2cc3' in shown, count > 0), (False, False, True))
+                        self.assertEqual(redact(shown, self.state), (shown, 0))
+                        self.assertEqual(secret_field({'summary': text}, self.state, ''), 'summary')
+                        with self.assertRaisesRegex(ValueError, 'advisor_sensitive_input'):
+                            _safe(store, ['soru', [{'id': 'c', 'statement': text}]])
+        # The short lines of a note stay text in its JSON form too.
+        for text in ('Toplam token: 12.500.000\nŞifre: ' + MASK + '\nParola: gerekli\nson', 'not\nşifre: gerekli\nson'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+                self.assertIsNone(secret_field({'text': text}, self.state, ''))
+        self.check_linear(('', 'password:' + MASK + '\\n'), ('', '**password:** ' + MASK + '\\n'), ('', 'token:12.500\\n'),
+                          ('', 'Token (a): **şifre:** '), ('', 'password: ' + V + '\\nParola: '), ('password: ', '\\n'))
 
     def test_a_login_on_one_line_loses_the_password_and_keeps_the_user_name(self):
         self.check(LOGINS, LOGIN_TEXT)

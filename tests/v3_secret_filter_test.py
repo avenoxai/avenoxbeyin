@@ -1502,9 +1502,10 @@ class SecretFilterTest(unittest.TestCase):
                 shown, count = redact(text, self.state)
                 self.assertEqual(count, 1)
                 self.assertNotIn('Synth3ticValue99', shown)
-        chain = 'password:[REDACTED]\\n' * 10000
-        started = time.monotonic()
+        chain = 'password:[REDACTED]\\n' * 300
         self.assertEqual(redact(chain, self.state), (chain, 0))
+        started = time.monotonic()
+        redact(chain * 40, self.state)
         self.assertLess(time.monotonic() - started, 5)
 
     def test_completion_criterion_is_redacted_like_other_free_text_metadata(self):
