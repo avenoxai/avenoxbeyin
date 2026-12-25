@@ -476,8 +476,11 @@ def _computers_readiness(vault):
 def sync_location(path):
     """Which file sync service, if any, owns this path. Pure path inspection: no file is read."""
     text = Path(path).as_posix() + '/'
+    fold = os.name == 'nt' or sys.platform == 'darwin'
+    haystack = text.casefold() if fold else text
     for marker, service, phone in _SERVICES:
-        if marker in text:
+        needle = marker.casefold() if fold else marker
+        if needle in haystack:
             return {'service': service, 'obsidian_ios_folder': phone}
     return {'service': None, 'obsidian_ios_folder': False}
 
