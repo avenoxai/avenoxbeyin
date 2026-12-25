@@ -217,6 +217,75 @@ def _daily_sort_key(path: Path) -> tuple[dt.date, str]:
     return parsed, path.name
 
 
+def _is_link_or_reparse(
+    path: Path,
+    path_stat: os.stat_result | None = None,
+) -> bool:
+    st = path.lstat() if path_stat is None else path_stat
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt":
+        is_junction = getattr(os.path, "isjunction", None)
+        if is_junction is not None and is_junction(path):
+            return True
+        if getattr(st, "st_file_attributes", 0) & getattr(
+            stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400
+        ):
+            return True
+    return False
+
+
+_ORIGINAL_WHICH = shutil.which
+
+
+def _find_executable(name: str, vault_root: Path | None = None) -> str | None:
+    """Resolve an executable strictly from absolute PATH entries outside cwd/vault."""
+    if shutil.which is not _ORIGINAL_WHICH:
+        return shutil.which(name)
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    try:
+        root = Path(vault_root).resolve() if vault_root is not None else None
+    except (OSError, RuntimeError):
+        root = None
+    names = [name]
+    if os.name == "nt":
+        exts = [
+            ext.strip()
+            for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+            if ext.strip()
+        ]
+        if not any(name.lower().endswith(ext.lower()) for ext in exts):
+            names = [name + ext for ext in exts]
+    for entry in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if (
+            not entry
+            or not os.path.isabs(entry)
+            or (os.name == "nt" and not os.path.splitdrive(entry)[0])
+        ):
+            continue
+        for candidate in names:
+            full = os.path.join(entry, candidate)
+            try:
+                if not os.path.isfile(full) or not os.access(full, os.X_OK):
+                    continue
+                real = Path(full).resolve()
+                folder = Path(entry).resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if cwd is not None and folder == cwd:
+                continue
+            if root is not None and (
+                _path_within(real, root) or _path_within(folder, root)
+            ):
+                continue
+            return full
+    return None
+
+
 def changed_daily_logs(
     vault_root: Path,
     ingested: dict[str, str],
@@ -226,7 +295,7 @@ def changed_daily_logs(
     if not daily_dir.exists():
         return []
     daily_stat = daily_dir.lstat()
-    if stat.S_ISLNK(daily_stat.st_mode) or not stat.S_ISDIR(daily_stat.st_mode):
+    if _is_link_or_reparse(daily_dir, daily_stat) or not stat.S_ISDIR(daily_stat.st_mode):
         raise PolicyError("unsafe-daily-directory")
     if not _path_within(
         daily_dir.resolve(strict=True),
@@ -236,7 +305,7 @@ def changed_daily_logs(
     changed = []
     for path in sorted(daily_dir.glob("*.md"), key=_daily_sort_key):
         file_stat = path.lstat()
-        if stat.S_ISLNK(file_stat.st_mode) or not stat.S_ISREG(file_stat.st_mode):
+        if _is_link_or_reparse(path, file_stat) or not stat.S_ISREG(file_stat.st_mode):
             raise PolicyError(f"unsafe-daily-source:{path.name}")
         if before_date is not None and _daily_sort_key(path)[0] >= before_date:
             continue
@@ -270,7 +339,7 @@ def _path_within(path: Path, root: Path) -> bool:
 
 def _check_source(path: Path, vault_root: Path, directory: bool) -> None:
     source_stat = path.lstat()
-    if stat.S_ISLNK(source_stat.st_mode):
+    if _is_link_or_reparse(path, source_stat):
         raise PolicyError(f"source-symlink:{path.relative_to(vault_root)}")
     expected = stat.S_ISDIR if directory else stat.S_ISREG
     if not expected(source_stat.st_mode):
@@ -393,7 +462,7 @@ def _manifest(root: Path) -> dict[str, tuple[str, str]]:
         for name in directory_names:
             path = current_path / name
             path_stat = path.lstat()
-            if stat.S_ISLNK(path_stat.st_mode):
+            if _is_link_or_reparse(path, path_stat):
                 raise PolicyError(f"staging-symlink:{path.name}")
             if not stat.S_ISDIR(path_stat.st_mode):
                 raise PolicyError(f"staging-special:{path.name}")
@@ -405,7 +474,7 @@ def _manifest(root: Path) -> dict[str, tuple[str, str]]:
         for name in file_names:
             path = current_path / name
             path_stat = path.lstat()
-            if stat.S_ISLNK(path_stat.st_mode):
+            if _is_link_or_reparse(path, path_stat):
                 raise PolicyError(f"staging-symlink:{path.name}")
             if not stat.S_ISREG(path_stat.st_mode) or path_stat.st_nlink != 1:
                 raise PolicyError(f"staging-special:{path.name}")
@@ -476,16 +545,32 @@ def _validate_live_destination(
     if not _is_allowed_output_file(relative):
         raise PolicyError(f"forbidden-promotion:{relative}")
     destination = vault_root / relative
-    knowledge_root = (vault_root / "knowledge").resolve(strict=True)
+    vault_resolved = vault_root.resolve(strict=True)
+    knowledge_dir = vault_root / "knowledge"
+    knowledge_stat = knowledge_dir.lstat()
+    if _is_link_or_reparse(knowledge_dir, knowledge_stat) or not stat.S_ISDIR(
+        knowledge_stat.st_mode
+    ):
+        raise PolicyError(f"unsafe-live-root:{relative}")
+    knowledge_root = knowledge_dir.resolve(strict=True)
+    if not _path_within(knowledge_root, vault_resolved):
+        raise PolicyError(f"live-root-escape:{relative}")
 
     existing_parent = destination.parent
     missing_parents = []
     while not existing_parent.exists() and not existing_parent.is_symlink():
         missing_parents.append(existing_parent)
         existing_parent = existing_parent.parent
-    parent_stat = existing_parent.lstat()
-    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
-        raise PolicyError(f"unsafe-live-parent:{relative}")
+    parent_cursor = existing_parent
+    while _path_within(parent_cursor, knowledge_dir):
+        cursor_stat = parent_cursor.lstat()
+        if _is_link_or_reparse(parent_cursor, cursor_stat) or not stat.S_ISDIR(
+            cursor_stat.st_mode
+        ):
+            raise PolicyError(f"unsafe-live-parent:{relative}")
+        if parent_cursor == knowledge_dir:
+            break
+        parent_cursor = parent_cursor.parent
     resolved_parent = existing_parent.resolve(strict=True)
     if not _path_within(resolved_parent, knowledge_root):
         raise PolicyError(f"live-parent-escape:{relative}")
@@ -495,7 +580,7 @@ def _validate_live_destination(
     if destination.exists() or destination.is_symlink():
         destination_stat = destination.lstat()
         if (
-            stat.S_ISLNK(destination_stat.st_mode)
+            _is_link_or_reparse(destination, destination_stat)
             or not stat.S_ISREG(destination_stat.st_mode)
         ):
             raise PolicyError(f"unsafe-live-target:{relative}")
@@ -551,7 +636,7 @@ def _promote_changes(
 
 
 def _run_claude(prompt: str, stage: Path) -> str | None:
-    claude = shutil.which("claude")
+    claude = _find_executable("claude", VAULT_ROOT)
     if claude is None:
         return "claude-cli-missing"
 
@@ -594,7 +679,7 @@ def _run_claude(prompt: str, stage: Path) -> str | None:
 
 
 def _run_antigravity(_prompt: str, stage: Path) -> str | None:
-    agy = shutil.which("agy")
+    agy = _find_executable("agy", VAULT_ROOT)
     if agy is None:
         return "antigravity-cli-missing"
 
