@@ -410,8 +410,7 @@ sayılmaz). Diğer sayfalarda şema, `www.`/`m.` öneki, sondaki `/` ve bölüm 
 fark yaratmaz; varsayılan dışı port (`:8443`) ve yönlendirme işaretleri (`#/sayfa`, `#!sayfa`)
 ayrı sayfa sayılır. Bülten ve reklamların adrese eklediği izleme parametreleri (`utm_source`, `utm_medium`,
 `utm_campaign`, `utm_term`, `utm_content`, `utm_id`, `fbclid`, `gclid`) ile Türkçe harfin yüzde kodlu yazımı da fark yaratmaz; diğer parametreler
-sayfayı ayırır. Örneğin, `/urun;id=41` ve `/urun;id=42` ayrı kartlara kaydedilir.
-Kartta yazılı adres değişmez. Gmail'de açık mail adresin yalnız `#` kısmında durduğu için her mail kendi kartını alır;
+sayfayı ayırır. Kartta yazılı adres değişmez. Gmail'de açık mail adresin yalnız `#` kısmında durduğu için her mail kendi kartını alır;
 aynı mail gelen kutusundan da aramadan da yakalansa tek kartta kalır. Bir mail kartına sonradan metin
 seçerek yapılan yakalama, kart yeniden işlenince ilk seçimle birlikte okunur. Diğer mail adreslerinde ve Telegram Web'de
 `#` sonrasının tamamı açık iletiyi ya da sohbeti gösterir; her biri kendi kartını alır.
