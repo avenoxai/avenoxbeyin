@@ -1568,7 +1568,8 @@ def _fold(text):
     text = str(text)
     if text.isascii():
         return text.lower()
-    text = unicodedata.normalize("NFKD", text.casefold())
+    # In this order: 𝐏𝐋𝐀𝐍, the bold letters of social media posts, becomes PLAN first and plan then.
+    text = unicodedata.normalize("NFKD", text).casefold()
     if text.isascii():
         return text
     # A long body usually repeats a handful of combining marks. Remove

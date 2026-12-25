@@ -860,9 +860,9 @@ def _passages(record):
 # and the later active verb, devir and hyphenated name rules left the 3.12 probe alone.
 # No earlier probe word has the Azerbaijani ə, so its folding needs məktəb. An identifier with a
 # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
-# The rules for -ki and what follows it need kutudakini.
+# The rules for -ki and what follows it need kutudakini. Capitals that are no letters need 𝐏𝐋𝐀𝐍.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42")
+          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 𝐏𝐋𝐀𝐍")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
