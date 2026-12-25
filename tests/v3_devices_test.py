@@ -483,12 +483,34 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertEqual(code, 1)
                 self.assertIn("run: " + expected, err)
                 planned = devices.plan(vault, state, {"level": "computers"})["manual_steps"]
-                self.assertIn("Track your remote branch: " + expected, planned)
+                step = next(line for line in planned if line.startswith("Track your remote branch: " + expected))
+                self.assertEqual("private" in step, "push" in expected)  # only a push uploads the notes
                 needs = devices.detect(vault, state)["levels"]["computers"]["needs"]
-                self.assertIn("set an upstream tracking branch (%s)" % expected, needs)
+                self.assertTrue(any(("set an upstream tracking branch: " + expected) in need for need in needs))
                 git(vault, *expected.split()[1:])
                 code, _, err = self.run_cli(vault, state, "devices", "--sync-once")
                 self.assertEqual(code, 0, err)
+
+    def test_missing_upstream_never_chooses_between_remotes_for_a_push(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+
+        def command():
+            return devices.detect(vault, state)["computers"]["upstream_command"]
+        git(vault, "checkout", "-q", "-b", "yeni")
+        git(vault, "remote", "add", "ozel", str(self.tmp / "ozel.git"))
+        self.assertEqual(command(), "git push -u <remote> yeni")
+        git(vault, "config", "branch.yeni.remote", "ozel")
+        self.assertEqual(command(), "git push -u ozel yeni")
+        git(vault, "checkout", "-q", "main")
+        git(vault, "branch", "--unset-upstream")
+        self.assertEqual(command(), "git push -u <remote> main")  # origin has it, but may be the public one
+        git(vault, "checkout", "-q", "-b", "günlük")
+        self.assertEqual(command(), "git push -u <remote> günlük")
+        git(vault, "checkout", "-q", "-b", "a;b")
+        self.assertEqual(command(), "git push -u <remote> 'a;b'")
+        git(vault, "checkout", "-q", "--detach")
+        self.assertEqual(command(), "git checkout <branch>")
 
     def test_git_uses_the_selected_vault_even_when_called_from_another_git_process(self):
         _, (vault, _), (other, _) = self.setup_bare_pair()

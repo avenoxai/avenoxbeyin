@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import stat
 import subprocess
 import sys
@@ -480,7 +481,7 @@ def _computers_readiness(vault):
         'branch': branch,
         'remotes': remotes,
         'upstream': upstream,
-        'upstream_command': None if upstream else _upstream_command(vault, branch or 'main', remotes),
+        'upstream_command': None if upstream else _upstream_command(vault, branch, remotes),
         'gitattributes': attrs,
         'in_progress_conflict': _in_progress_conflict(vault),
     }
@@ -489,12 +490,25 @@ def _computers_readiness(vault):
 def _upstream_command(vault, branch, remotes):
     """The command that gives `branch` an upstream. --set-upstream-to fails for a branch the remote
     does not have yet (a first setup, a new local branch); that one has to be pushed."""
-    remote = 'origin' if 'origin' in remotes or not remotes else remotes[0]
-    tracked = _git(vault, 'rev-parse', '--verify', '--quiet', 'refs/remotes/%s/%s' % (remote, branch),
-                   local_only=True).returncode == 0
-    if tracked:
-        return 'git branch --set-upstream-to=%s/%s' % (remote, branch)
-    return 'git push -u %s %s' % (remote, branch)
+    if not branch:
+        return 'git checkout <branch>'  # a detached HEAD has nothing to track yet
+    configured = _git(vault, 'config', '--get', 'branch.%s.remote' % branch, local_only=True).stdout.strip()
+    remote = configured if configured in remotes else remotes[0] if len(remotes) == 1 else None
+    if remote and _git(vault, 'rev-parse', '--verify', '--quiet', 'refs/remotes/%s/%s' % (remote, branch),
+                       local_only=True).returncode == 0:
+        return 'git branch --set-upstream-to=' + _shell_word('%s/%s' % (remote, branch))
+    # The notes go where the upstream is, so with several remotes the user says which one is theirs.
+    return 'git push -u %s %s' % (_shell_word(remote) if remote else '<remote>' if remotes else 'origin', _shell_word(branch))
+
+
+def _shell_word(name):
+    return name if re.fullmatch(r'[\w./+-]+', name) else shlex.quote(name)
+
+
+def _upstream_step(command):
+    if not command.startswith('git push'):
+        return command
+    return command + ' (this uploads your notes: first check with `git remote -v` that the repository is private)'
 
 
 # ---------------------------------------------------------------- detection
@@ -565,7 +579,7 @@ def _eligibility(found):
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
         elif not comp.get('upstream'):
-            computers_needs.append('set an upstream tracking branch (%s)' % comp['upstream_command'])
+            computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
     return {
         'solo': {'needs': []},
         'phone': {'needs_per_option': phone},
@@ -638,7 +652,7 @@ def _plan_computers(vault, location, manual, warnings):
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
         if not comp['upstream']:
-            manual.append('Track your remote branch: ' + comp['upstream_command'])
+            manual.append('Track your remote branch: ' + _upstream_step(comp['upstream_command']))
     attrs = comp['gitattributes']
     scope = _archive_union_scope()
     if attrs['archive_union_conflict']:
@@ -887,7 +901,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     if not comp['branch']:
         raise DevicesError('HEAD is detached; checkout a branch before running devices --sync-once')
     if not comp['upstream']:
-        raise DevicesError('current branch has no upstream; run: ' + comp['upstream_command'])
+        raise DevicesError('current branch has no upstream; run: ' + _upstream_step(comp['upstream_command']))
 
     status_out = _git(vault, 'status', '--porcelain')
     if status_out.returncode != 0:
