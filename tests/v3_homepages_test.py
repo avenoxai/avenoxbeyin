@@ -242,7 +242,7 @@ class HomepageTest(unittest.TestCase):
         self.cli('homepage-create', '--file', str(request))
         self.home = self.vault/'notes/Tarifler.md'
         shown, minutes = '4', 30
-        for typed in ('4,5', 'dört', 'true', '"5"', ''):
+        for typed in ('4,5', 'dört', 'true', '"5"', '4.500', '-18.500', ''):
             with self.subTest(typed):
                 self.home_edit(f'-->{shown}<!--', f'-->{typed}<!--')
                 self.home_edit(f'-->{minutes} dk<!--', f'-->{minutes + 1} dk<!--')

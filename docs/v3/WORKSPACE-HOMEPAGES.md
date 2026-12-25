@@ -157,7 +157,7 @@ döndürür; diğer bilgiler ilerler. Kullanıcı seçtiği değeri yalnız bu h
 veya esas kayıttaki bilgiye yazar ve normal eşitleme çalıştırılır.
 
 Sayı, doğru/yanlış ya da boş (`null`) bir bilgiye okunamayan bir değer yazıldıysa
-(`4,5` gibi; ondalık `4.5` yazılır) `reason:invalid_value` yalnız o bilgi için
+(`4,5` gibi; ondalık `4.5`, binlik sayı noktasız `18500` yazılır) `reason:invalid_value` yalnız o bilgi için
 döner. Esas kayıt ve hücredeki yazı değişmez, sayfadaki diğer bilgiler ilerler.
 
 Salt okunur hücre elle değiştirildiyse `reason:read_only_field`, kaynak ve
