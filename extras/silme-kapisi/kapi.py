@@ -703,6 +703,83 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
 
 
+# --- ek komut denetimleri (cmd, redis-cli, mongosh, sqlcmd, sunucu SQL) ---
+CMD_SILME = {'del', 'erase', 'rd', 'rmdir'}
+REDIS_DEGERLI = {'-h', '-p', '-s', '-a', '-n', '-r', '-i', '-u', '-d', '--user', '--pass', '--pattern', '--eval', '--cluster'}
+REDIS_SILME = {'FLUSHALL', 'FLUSHDB', 'DEL', 'UNLINK'}
+MONGO_SILME = re.compile(r'\.(?:dropDatabase|drop|deleteMany|deleteOne|findOneAndDelete|remove)\s*\(', re.IGNORECASE)
+SUNUCU_SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)|DELETE\s+FROM|TRUNCATE(?:\s+ONLY)?\s+(?:TABLE\s+)?["`\[]?[A-Za-z_])', re.IGNORECASE)
+BITISIK_SUNUCU_SQL = re.compile(r'^-[A-Za-z\d]*?[ceQ](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)
+
+
+def cmd_komutu(args, d, giris):
+    """cmd /c ve cmd /k içindeki del/erase/rd/rmdir ve kabuk komutlarını denetler."""
+    i = 0
+    while i < len(args):
+        a = args[i].yazi
+        low = a.casefold()
+        if low in ('/c', '/k'):
+            kalan = args[i + 1:]
+            break
+        if low.startswith(('/c', '/k')) and len(a) > 2:
+            kalan = [Soz(a[2:], args[i].akis), *args[i + 1:]]
+            break
+        i += 1
+    else:
+        argumanlari_denetle(args, d)
+        return
+    if not kalan:
+        return
+    parca_metin = ' '.join(s.yazi for s in kalan)
+    metni_calistir(parca_metin, d.kopya(), giris)
+    for parca in re.split(r'\s*(?:&&|\|\||[&|])\s*', parca_metin):
+        try:
+            sozcukler = shlex.split(parca, posix=False)
+        except ValueError:
+            sozcukler = parca.split()
+        if not sozcukler:
+            continue
+        ilk = posixpath.basename(sozcukler[0].strip('"\'').replace('\\', '/')).removesuffix('.exe').casefold()
+        if ilk in CMD_SILME:
+            hedefler = [s.strip('"\'') for s in sozcukler[1:] if not s.startswith('/')]
+            if not hedefler or not all(silinebilir(h.replace('\\', '/'), d) for h in hedefler):
+                raise Durdu('cmd ile silme')
+
+
+def redis_cli(args, d, giris):
+    kalan = ayir(args, REDIS_DEGERLI)[1]
+    if kalan and kalan[0].yazi.upper() in REDIS_SILME:
+        raise Durdu('veritabanı silme')
+    argumanlari_denetle(args, d)
+    giris.calissin(d)
+
+
+def mongosh_cli(args, d, giris):
+    tum = '\n'.join([s.yazi for s in args] + giris.yazilar + giris.govdeler)
+    if MONGO_SILME.search(tum):
+        raise Durdu('veritabanı silme')
+    argumanlari_denetle(args, d)
+    giris.calissin(d)
+
+
+def sunucu_veritabani_genis(args, d, giris):
+    temiz_yazilar = ' '.join(BITISIK_SUNUCU_SQL.sub('', s.yazi) for s in args)
+    if SUNUCU_SQL.search(temiz_yazilar) or any(SUNUCU_SQL.search(y) for y in giris.yazilar + giris.govdeler):
+        raise Durdu('veritabanı silme')
+    argumanlari_denetle(args, d)
+    giris.calissin(d)
+
+
+KOMUTLAR.update({
+    'cmd': cmd_komutu,
+    'redis-cli': redis_cli,
+    'mongosh': mongosh_cli,
+    'mongo': mongosh_cli,
+    'sqlcmd': sunucu_veritabani_genis,
+    **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani_genis),
+})
+
+
 def neden(komut, cwd=None):
     """Kapıya takılan işlemin adı; komut serbestse None."""
     taban = str(cwd).replace('\\', '/') if cwd else '/bilinmiyor'
