@@ -38,7 +38,7 @@ from beyin_v3_notes import NoteConflict, vault_locked
 try:
     from beyin_v3_files import remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -1187,11 +1187,15 @@ def _undo(path, previous, written):
 
     #193: a concurrent writer that already replaced the file is never reverted.
     """
+    def ours():
+        if path.read_bytes() != written.encode('utf-8'):
+            raise ValueError('changed')
+
     if path.exists() and path.read_bytes() == written.encode('utf-8'):
         if previous is None:
             try:
-                remove_file(path)
-            except OSError:
+                remove_file(path, recheck=ours)
+            except (OSError, ValueError):
                 pass
         else:
             _write(path, previous.decode('utf-8'))

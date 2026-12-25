@@ -1,4 +1,5 @@
 """Verbatim beyin_v3_files.py: Rüya runs outside the vault too. tests/v3_file_writes_test.py compares them."""
+import errno
 import os
 import stat
 import time
@@ -18,11 +19,12 @@ def _read_only(path):
         return False
 
 
-def _patiently(operation, *paths, waits=WAITS):
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
     """Run a rename or a removal; wait only while Windows says that another program holds the file.
 
     A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
-    WinError 5 for a read-only target, which no wait will lift (#230).
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
     """
     for wait in (*waits, None):
         try:
@@ -37,19 +39,21 @@ def _patiently(operation, *paths, waits=WAITS):
                                 'bir düzenleyici); biraz sonra yeniden deneyin')
                 raise
         time.sleep(wait)
+        if recheck is not None:
+            recheck()
 
 
-def replace_file(source, destination, waits=WAITS):
-    _patiently(os.replace, source, destination, waits=waits)
+def replace_file(source, destination, waits=WAITS, recheck=None):
+    _patiently(os.replace, source, destination, waits=waits, recheck=recheck)
 
 
 def rename_file(source, destination):
     _patiently(os.rename, source, destination)
 
 
-def remove_file(path):
+def remove_file(path, waits=WAITS, recheck=None):
     try:
-        _patiently(os.unlink, path)
+        _patiently(os.unlink, path, waits=waits, recheck=recheck)
     except FileNotFoundError:
         pass
 
@@ -60,7 +64,8 @@ def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_repla
     The bytes go to a temporary file in the same folder, which then takes the name. The file keeps its
     permissions; a new one is private. `mode` sets them instead. A link at `path` is replaced, not
     followed: resolve the path first to keep it. durable=False skips the disk flush, for a cache or
-    marker that can be made again; waits=() gives up at once, where a prompt is waiting. before_replace(temporary) is the caller's last look; it may raise.
+    marker that can be made again; waits=() gives up at once, where a prompt is waiting.
+    before_replace(temporary) is the caller's last look, repeated after each wait; it may raise.
     """
     path = os.fspath(path)
     folder = os.path.dirname(path) or os.curdir
@@ -86,7 +91,11 @@ def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_repla
             out.write(data)
             if durable:
                 out.flush()
-                os.fsync(out.fileno())
+                try:
+                    os.fsync(out.fileno())
+                except OSError as exc:  # a volume that has no flush; a full disk is still an error
+                    if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                        raise
         if os.name != 'nt' and mode != 0o600:  # Windows would only mark the temporary file read-only
             try:
                 os.chmod(temporary, mode)
@@ -94,7 +103,7 @@ def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_repla
                 pass  # a volume without permissions; the file is private there or as open as every other
         if before_replace is not None:
             before_replace(temporary)
-        replace_file(temporary, path, waits)
+        replace_file(temporary, path, waits, before_replace and (lambda: before_replace(temporary)))
     except BaseException as exc:
         if created:
             try:

@@ -26,7 +26,7 @@ import stat
 try:
     from beyin_v3_files import remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
 AUDIENCES = ('public', 'internal')
@@ -751,7 +751,7 @@ def _move_without_replace(source, destination, digest):
     if not source.samefile(destination):
         raise ValueError('archive destination occupied; existing files preserved')
     _checked_bytes(source, digest)
-    remove_file(source)
+    remove_file(source, recheck=lambda: _checked_bytes(source, digest))
     _fsync_parent(source)
 
 

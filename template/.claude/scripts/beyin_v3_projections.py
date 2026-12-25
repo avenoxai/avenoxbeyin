@@ -27,7 +27,7 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
 try:
     from beyin_v3_files import remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
 
@@ -1966,15 +1966,24 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
             continue
         if old != desired_hash:
             # Recheck immediately before atomic replacement; remote writers still require reconciliation.
-            if (_hash(path.read_bytes()) if path.exists() else None) != old:
-                conflicts.append({'source': relative, 'reason': 'receipt view changed during projection'})
+            def unchanged():
+                if (_hash(path.read_bytes()) if path.exists() else None) != old:
+                    raise ValueError('receipt view changed during projection')
+            try:
+                atomic(path, content, before_replace=unchanged)
+            except ValueError as exc:
+                conflicts.append({'source': relative, 'reason': str(exc)})
                 continue
-            atomic(path, content)
         if tracked != desired_hash:
             db.execute(f'INSERT OR REPLACE INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, desired_hash))
     conflicts.extend(_retire_stale_views(engine, db, desired, _hash, recover_views=recover_views, recovered=recovered))
     refresh_gaps(engine, db)
     return conflicts
+
+
+def _still(path, digest, _hash):
+    if _hash(path.read_bytes()) != digest:
+        raise ValueError('receipt view changed during projection')
 
 
 def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recovered=None):
@@ -2004,7 +2013,7 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
             if recover_views:
                 try:
                     archive_path = _archive_receipt_view(engine, path, current, _hash)
-                    remove_file(path)
+                    remove_file(path, recheck=lambda: _still(path, current, _hash))
                 except (OSError, ValueError):
                     conflicts.append({'source': relative, 'reason': 'receipt view recovery failed; preserved'})
                     continue
@@ -2016,10 +2025,13 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
             conflicts.append({'source': relative, 'reason': 'manual receipt view edit preserved; view no longer generated'})
             continue
         try:
-            if _hash(path.read_bytes()) != current:
-                conflicts.append({'source': relative, 'reason': 'receipt view changed during projection'})
-                continue
-            remove_file(path)
+            _still(path, current, _hash)
+            remove_file(path, recheck=lambda: _still(path, current, _hash))
+        except FileNotFoundError:
+            pass
+        except ValueError as exc:
+            conflicts.append({'source': relative, 'reason': str(exc)})
+            continue
         except OSError:
             conflicts.append({'source': relative, 'reason': 'stale receipt view could not be removed'})
             continue

@@ -328,7 +328,7 @@ def parallel_settings(state, vault, busy):
     return state / module.SETTINGS_FILE
 
 
-@place()
+@place(waits=False)
 def parallel_marker(state, vault, busy):
     import beyin_v3_parallel as module
     module._write(state / 'marker.json', {'at': 1})
@@ -747,7 +747,7 @@ def gemini_rules(state, vault, busy):
     return module.global_gemini_md_path(home=home)
 
 
-@place(operation='unlink')
+@place(waits=False, operation='unlink')
 def ended_session(state, vault, busy):
     import beyin_v3_parallel as module
     module.save_settings(state, True)
@@ -822,6 +822,75 @@ class PlacesTest(Folder):
             assert Path(sys.modules['beyin_v3_sync'].__file__).parent == Path(sys.argv[2])
             """), str(ROOT / 'tests'), str(scripts)], capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(run.returncode, 0, run.stdout[-200:] + run.stderr)
+
+
+def _retired_view(state, vault, busy):
+    import beyin_v3_projections as module
+    path = vault / 'knowledge.md'
+    path.write_bytes(b'eski')
+    digest = lambda data: hashlib.sha256(data).hexdigest()
+    engine = SimpleNamespace(root=vault, _path=lambda relative: vault / relative)
+    with patch.object(module, 'receipt_view_rows', return_value=[('knowledge.md', digest(b'eski'))]), \
+            patch.object(module, 'is_receipt_view_source', return_value=True):
+        busy()
+        module._retire_stale_views(engine, SimpleNamespace(execute=lambda *_: None), {}, digest)
+
+
+def _openbot_workspace(state, vault, busy):
+    import beyin_v3_openbot as module
+    workspace = vault.parent / 'proje'
+    workspace.mkdir()
+    (vault / 'beyin.py').write_bytes(b'')
+    (workspace / 'AGENTS.md').write_bytes(b'# eski\n')
+    busy()
+    module.install_openbot_bridge(vault, state, [workspace], home=vault.parent)
+
+
+def _updated_file(state, vault, busy):
+    import beyin_v3_update as module
+    (vault / '.claude/scripts').mkdir(parents=True)
+    (vault / '.claude/scripts/beyin_v3.py').write_bytes(b'eski')
+    busy()
+    module._apply(vault, state, {'schema': 1, 'vault': str(vault), 'direction': 'uninstall', 'operations': [
+        {'scope': 'vault', 'name': '.claude/scripts/beyin_v3.py', 'old': module.encode(b'eski'),
+         'new': module.encode(b'yeni')}]})
+
+
+class EditDuringWaitTest(PlacesTest):
+    """The program that holds the file may be the editor that saves it: the new text stays."""
+    test_a_short_hold_costs_a_wait_and_a_long_one_keeps_the_old_file = None
+    test_an_interrupted_update_without_the_new_module_still_writes = None
+
+    def test_an_edit_saved_while_a_write_waits_is_kept(self):
+        import beyin_v3_update as update
+        places = {name: PLACES[name] for name in ('note_rewrite', 'lint_moc', 'undone_workspace', 'undone_compaction',
+                                                  'archived_note')}
+        places.update(retired_view=(_retired_view, True, 'unlink'), openbot=(_openbot_workspace, True, 'replace'),
+                      updated_file=(_updated_file, True, 'replace'))
+        for name, (function, _, operation) in places.items():
+            with self.subTest(name):
+                state, vault = self.folder / name / 'state', self.folder / name / 'vault'
+                state.mkdir(parents=True), vault.mkdir()
+                hold = held(1, operation, module=update if name == 'updated_file' else files)
+                edited = []
+
+                def busy():
+                    calls, _ = hold.__enter__()
+
+                    def save(_):
+                        edited.append(Path(calls[-1][-1]))
+                        edited[-1].write_bytes(b'kullanici')
+                    patches.append(patch.object(files.time, 'sleep', save))
+                    patches[-1].start()
+                patches = []
+                try:
+                    function(state, vault, busy)
+                except (OSError, ValueError, RuntimeError):
+                    pass  # refused, as an edit just before the write always was
+                finally:
+                    patches[-1].stop()
+                    hold.__exit__(None, None, None)
+                self.assertEqual(edited[0].read_bytes(), b'kullanici')
 
 
 @contextmanager
@@ -902,6 +971,19 @@ class AloneTest(Folder):
                 self.assertNotEqual(path.read_bytes(), b'{}')
                 self.assertEqual(self.names(folder), [name])
 
+    def test_the_embedding_worker_saves_although_it_runs_isolated(self):
+        cache = self.folder / 'cache.bin'
+        run = subprocess.run([sys.executable, '-I', '-B', '-c', textwrap.dedent('''
+            import runpy, sys, types
+            from pathlib import Path
+            sys.modules['win32crypt'] = types.SimpleNamespace(CryptProtectData=lambda data, *_: data)
+            worker = runpy.run_path(sys.argv[1])['_Worker']
+            matrix = types.SimpleNamespace(tobytes=lambda order: b'sentetik')
+            worker._save(types.SimpleNamespace(generation=1, path=Path(sys.argv[2])), [], [], matrix)
+            '''), str(ROOT / 'extras/ruya/research/embedding.py'), str(cache)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(cache.read_bytes().endswith(b'sentetik'))
+
     def test_the_client_settings_keep_their_permissions(self):
         path = self.folder / 'settings.json'
         path.write_text('{"model": "sentetik"}', encoding='utf-8')
@@ -962,7 +1044,7 @@ def _up(node):
 
 
 def _guarded(node):
-    """True inside `except ImportError:`, or in a `try:` that has one."""
+    """True in a `try:` with an `except ImportError:`, or inside that fallback."""
     return any(isinstance(up, ast.Try) and any(getattr(name, 'id', '') == 'ImportError' for handler in up.handlers
                                                if handler.type is not None for name in ast.walk(handler.type))
                for up in _up(node))
@@ -973,9 +1055,13 @@ def _function(node):
 
 
 def other_ways(source):
-    """(line, function, what) for each rename or replacement that does not go through the shared way."""
+    """(line, function, what) for each rename or replacement that does not go through the shared way.
+
+    A plain removal is not listed: many of them are best effort, and one that fails loses nothing."""
     for node in ast.walk(_tree(source)):
-        if isinstance(node, ast.ImportFrom) and node.module in ('os', 'shutil') and not _guarded(node):
+        if any(isinstance(up, ast.ExceptHandler) and getattr(up.type, 'id', '') == 'ImportError' for up in _up(node)):
+            continue  # the fallback for a missing beyin_v3_files.py
+        if isinstance(node, ast.ImportFrom) and node.module in ('os', 'shutil'):
             if {alias.name for alias in node.names} & {'replace', 'rename', 'renames', 'move'}:
                 yield node.lineno, _function(node), 'import'
         if not isinstance(node, ast.Attribute):
@@ -985,8 +1071,9 @@ def other_ways(source):
         if owner == 'os' and node.attr in ('replace', 'rename', 'renames') or owner == 'shutil' and node.attr == 'move':
             if not (call and call.func is not node and getattr(call.func, 'id', '') == '_patiently'):
                 yield node.lineno, _function(node), owner + '.' + node.attr
-        elif call and call.func is node and len(call.args) == 1 and not call.keywords and \
-                node.attr in ('replace', 'rename') and owner != 'dataclasses':
+        elif call and call.func is node and node.attr in ('replace', 'rename') and owner != 'dataclasses' and (
+                owner == 'Path' or any(word.arg == 'target' for word in call.keywords) or
+                len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred)):
             yield node.lineno, _function(node), 'Path.' + node.attr
 
 
@@ -1002,7 +1089,7 @@ def in_place(source):
         elif name == 'open':
             modes = [value.value for value in [*node.args, *(word.value for word in node.keywords if word.arg == 'mode')]
                      if isinstance(value, ast.Constant) and isinstance(value.value, str)]
-            if any(re.fullmatch(r'w[bt+]*', mode) for mode in modes):
+            if any(re.fullmatch(r'w[bt+]*', mode) for mode in modes) and 'devnull' not in ast.dump(node):
                 yield node.lineno, _function(node), 'open for writing'
             if any(isinstance(part, ast.Attribute) and part.attr == 'O_TRUNC' for part in ast.walk(node)):
                 yield node.lineno, _function(node), 'O_TRUNC'
@@ -1033,7 +1120,7 @@ class OneWayTest(unittest.TestCase):
     def test_nothing_in_the_installed_runtime_empties_a_file_before_it_writes(self):
         found, used = [], set()
         for name, source in self.sources():
-            if 'V2 engine' in OWN_WAY.get(name, '') or 'import_guard' in name or not name.startswith(('template/', 'scripts/beyin_v3.py', 'scripts/install_v3.py')):
+            if 'V2 engine' in OWN_WAY.get(name, '') or 'import_guard' in name or not name.startswith(('template/', 'scripts/beyin_v3.py', 'scripts/beyin_entry.py', 'scripts/install_v3.py')):
                 continue
             for line, function, what in in_place(source):
                 key = name.rpartition('/')[2] + ':' + function
@@ -1045,10 +1132,10 @@ class OneWayTest(unittest.TestCase):
 
     def test_the_check_sees_the_usual_ways(self):
         for code in ('os.replace(a, b)', 'os.rename(a, b)', 'shutil.move(a, b)', 'Path(a).replace(b)', 'a.rename(b)',
-                     'move = os.replace', 'from os import replace'):
+                     'move = os.replace', 'from os import replace', 'a.replace(target=b)', 'Path.replace(a, b)'):
             with self.subTest(code):
                 self.assertEqual(len(list(other_ways(code))), 1)
-        for code in ('text.replace("a", "b")', 'when.replace(hour=1)', '_patiently(os.replace, a, b)',
+        for code in ('text.replace("a", "b")', 'text.replace(*pair)', 'when.replace(hour=1)', '_patiently(os.replace, a, b)',
                      'try:\n import x\nexcept ImportError:\n from os import replace'):
             with self.subTest(code):
                 self.assertEqual(list(other_ways(code)), [])

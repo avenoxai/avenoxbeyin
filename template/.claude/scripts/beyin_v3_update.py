@@ -59,11 +59,12 @@ def _read_only(path):
         return False
 
 
-def _patiently(operation, *paths, waits=WAITS):
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
     """Run a rename or a removal; wait only while Windows says that another program holds the file.
 
     A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
-    WinError 5 for a read-only target, which no wait will lift (#230).
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
     """
     for wait in (*waits, None):
         try:
@@ -78,11 +79,13 @@ def _patiently(operation, *paths, waits=WAITS):
                                 'bir düzenleyici); biraz sonra yeniden deneyin')
                 raise
         time.sleep(wait)
+        if recheck is not None:
+            recheck()
 
 
-def remove_file(path):
+def remove_file(path, waits=WAITS, recheck=None):
     try:
-        _patiently(os.unlink, path)
+        _patiently(os.unlink, path, waits=waits, recheck=recheck)
     except FileNotFoundError:
         pass
 
@@ -94,7 +97,7 @@ def _forget(path):
         pass
 
 
-def atomic(path, data):
+def atomic(path, data, recheck=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.beyin-update-')
@@ -103,7 +106,7 @@ def atomic(path, data):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        _patiently(os.replace, temporary, path)
+        _patiently(os.replace, temporary, path, recheck=recheck)
         try:
             fd = os.open(path.parent, os.O_RDONLY)
             try: os.fsync(fd)
@@ -754,11 +757,13 @@ def _apply(vault, state, journal, migration=None):
         # A rollback restores the mode recorded before the update, as it restores the bytes.
         actual = path.read_bytes() if path.exists() else None
         if actual != after:
-            if actual != before:
-                # rollback can still cancel this journal: it leaves the changed file as it is.
-                raise ValueError('update conflict: managed target changed ' + operation['name'] +
-                                 ('' if journal['direction'] == 'uninstall' else
-                                  '; to cancel the stopped operation and keep this file, run beyin.py rollback'))
+            def unchanged():
+                if (path.read_bytes() if path.exists() else None) != before:
+                    # rollback can still cancel this journal: it leaves the changed file as it is.
+                    raise ValueError('update conflict: managed target changed ' + operation['name'] +
+                                     ('' if journal['direction'] == 'uninstall' else
+                                      '; to cancel the stopped operation and keep this file, run beyin.py rollback'))
+            unchanged()
             # Windows refuses to replace or delete a read-only file (WinError 5); POSIX does not.
             # Lift the flag for the replacement only and put it back below: a user who locked a
             # managed file keeps the lock, and rollback restores the recorded old mode anyway.
@@ -769,9 +774,9 @@ def _apply(vault, state, journal, migration=None):
                 except OSError:
                     pass
             if after is None:
-                remove_file(path)
+                remove_file(path, recheck=unchanged)
             else:
-                atomic(path, after)
+                atomic(path, after, unchanged)
                 if new_mode is not None: path.chmod(new_mode)
                 if read_only:
                     path.chmod(stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))

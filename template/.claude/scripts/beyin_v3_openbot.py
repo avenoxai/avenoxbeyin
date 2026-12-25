@@ -19,9 +19,10 @@ if _SCRIPTS_DIR not in sys.path:
 try:
     from beyin_v3_files import remove_file, replace_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    from os import replace as replace_file
+    def replace_file(source, destination, **_):
+        os.replace(source, destination)
 
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
 from beyin_v3_bridge import _copy_global_json_metadata, _global_json_stamp, _same_directory, refused_root
@@ -315,11 +316,11 @@ def _stage(change, payload, cleanup):
     return staged
 
 
-def _apply(path, staged):
+def _apply(path, staged, recheck=None):
     if staged is None:
-        remove_file(path)
+        remove_file(path, recheck=recheck)
     else:
-        replace_file(staged, path)
+        replace_file(staged, path, recheck=recheck)
 
 
 def _backup_paths(path):
@@ -376,14 +377,15 @@ def _commit(workspaces, changes, vault, home):
                         verify_original(c)
                         if c.needs_backup:
                             backups.append(_backup(c.path, c.original))
-                        _apply(c.path, new)
+                        _apply(c.path, new, lambda: verify_original(c))
                         applied.append((c, old))
                 except (OSError, ValueError):
                     for c, old in reversed(applied):
-                        raw, _ = _read_target(c.path, vault)
-                        if raw != c.desired:
-                            raise ValueError("Concurrent workspace edit; inspect backups before retrying")
-                        _apply(c.path, old)
+                        def verify_desired():
+                            if _read_target(c.path, vault)[0] != c.desired:
+                                raise ValueError("Concurrent workspace edit; inspect backups before retrying")
+                        verify_desired()
+                        _apply(c.path, old, verify_desired)
                     for backup in backups:
                         remove_file(backup)
                     raise

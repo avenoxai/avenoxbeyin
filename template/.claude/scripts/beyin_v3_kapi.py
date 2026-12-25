@@ -28,7 +28,7 @@ import unicodedata
 try:
     from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    def remove_file(path):
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
     def write_file(path, data, **_):
@@ -1125,15 +1125,18 @@ def uninstall(state, vault=None):
             try:
                 if not stat.S_ISREG(path.lstat().st_mode):
                     continue
-                if _sha(path.read_bytes()) != digest:
-                    results['kept'].append({'skill': key, 'reason': 'edited'})
-                    continue
-                remove_file(path)
+                def unedited():
+                    if _sha(path.read_bytes()) != digest:
+                        raise ValueError('edited')
+                unedited()
+                remove_file(path, recheck=unedited)
                 try:
                     path.parent.rmdir()  # only when nothing else is in the skill folder
                 except OSError:
                     pass
                 results['skills'].append(key)
+            except ValueError:
+                results['kept'].append({'skill': key, 'reason': 'edited'})
             except FileNotFoundError:
                 continue  # already gone
             except OSError:

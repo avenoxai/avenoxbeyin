@@ -959,7 +959,7 @@ def _replace_if_unchanged(path, data, expected):
 
     def last_look(_):
         nonlocal held
-        if os.name != "nt":  # Windows cannot rename over a file this process holds open.
+        if os.name != "nt" and held is None:  # Windows cannot rename over a file this process holds open.
             try:
                 held = os.open(path, os.O_RDONLY)
             except FileNotFoundError:

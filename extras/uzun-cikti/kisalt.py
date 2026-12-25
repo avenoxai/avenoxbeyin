@@ -145,11 +145,12 @@ def _read_only(path):
         return False
 
 
-def _patiently(operation, *paths, waits=WAITS):
+def _patiently(operation, *paths, waits=WAITS, recheck=None):
     """Run a rename or a removal; wait only while Windows says that another program holds the file.
 
     A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
-    WinError 5 for a read-only target, which no wait will lift (#230).
+    WinError 5 for a read-only target, which no wait will lift (#230). A caller that looked at the file
+    before it asked passes `recheck`: it looks again after each wait and raises when somebody saved meanwhile.
     """
     for wait in (*waits, None):
         try:
@@ -164,15 +165,18 @@ def _patiently(operation, *paths, waits=WAITS):
                                 'bir düzenleyici); biraz sonra yeniden deneyin')
                 raise
         time.sleep(wait)
+        if recheck is not None:
+            recheck()
 
 
 def ayarla(kur):
     """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
     yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
-    ayar = {}
+    ayar, onceki = {}, None
     if os.path.exists(yol):
-        with open(yol, encoding='utf-8-sig') as dosya:
-            ayar = json.load(dosya)
+        with open(yol, 'rb') as dosya:
+            onceki = dosya.read()
+        ayar = json.loads(onceki.decode('utf-8-sig'))
         if not kur and 'uzun-cikti/kisalt.py' not in json.dumps(ayar):
             return
     elif not kur:
@@ -194,6 +198,11 @@ def ayarla(kur):
         del ayar['hooks']
     os.makedirs(os.path.dirname(yol), exist_ok=True)
     gecici = f'{yol}.{os.getpid()}.tmp'
+
+    def degismedi():  # istemci ayarı beklerken kaydettiyse onunki kalır
+        with open(yol, 'rb') as dosya:
+            if dosya.read() != onceki:
+                raise OSError('settings.json bu sırada değişti; yeniden deneyin')
     tanitici = os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with open(tanitici, 'w', encoding='utf-8') as dosya:
@@ -202,7 +211,7 @@ def ayarla(kur):
             os.fsync(dosya.fileno())
         if os.name != 'nt' and os.path.exists(yol):
             os.chmod(gecici, stat.S_IMODE(os.stat(yol).st_mode))
-        _patiently(os.replace, gecici, yol)
+        _patiently(os.replace, gecici, yol, recheck=degismedi)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(gecici)

@@ -670,7 +670,12 @@ def _files():
         return beyin_v3_files
     except ImportError:
         from beyin_v3_update import atomic
-        return argparse.Namespace(write_file=lambda path, data, **_: atomic(path, data))
+
+        def write_file(path, data, *, before_replace=None, **_):
+            if before_replace is not None:
+                before_replace(path)
+            atomic(path, data)
+        return argparse.Namespace(write_file=write_file)
 
 
 def _ensure_scripts_path():
@@ -1423,6 +1428,13 @@ def _backup_hook_file(path, raw):
         return backup
 
 
+def _write_unchanged(path, original, data, message):
+    def look(_):
+        if path.read_bytes() != original:
+            raise RuntimeError(message)
+    _files().write_file(path, data, before_replace=look)
+
+
 def _write_hook_json(path, data):
     _files().write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
@@ -1717,9 +1729,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     raise RuntimeError("Runtime configuration changed during reconciliation; preserved")
                 backup_path = _backup_hook_file(runtime_path, original_bytes)
                 _local_hook_file(vault, runtime_path)
-                if runtime_path.read_bytes() != original_bytes:
-                    raise RuntimeError("Runtime configuration changed after backup; preserved")
-                _files().write_file(runtime_path, target_bytes)
+                _write_unchanged(runtime_path, original_bytes, target_bytes, "Runtime configuration changed after backup; preserved")
                 reconciled_originals[".beyin-runtime.json"] = original_bytes
                 reconciled_files.append({
                     "file": ".beyin-runtime.json",
@@ -1751,9 +1761,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     raise RuntimeError("Launcher changed during reconciliation; preserved")
                 backup_path = _backup_hook_file(lpath, original_bytes)
                 _local_hook_file(vault, lpath)
-                if lpath.read_bytes() != original_bytes:
-                    raise RuntimeError("Launcher changed after backup; preserved")
-                _files().write_file(lpath, expected_bytes)
+                _write_unchanged(lpath, original_bytes, expected_bytes, "Launcher changed after backup; preserved")
                 reconciled_originals[lname] = original_bytes
                 reconciled_files.append({
                     "file": lname,
@@ -1785,9 +1793,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     raise RuntimeError("Adapter changed during reconciliation; preserved")
                 backup_path = _backup_hook_file(apath, original_bytes)
                 _local_hook_file(vault, apath)
-                if apath.read_bytes() != original_bytes:
-                    raise RuntimeError("Adapter changed after backup; preserved")
-                _files().write_file(apath, expected_bytes)
+                _write_unchanged(apath, original_bytes, expected_bytes, "Adapter changed after backup; preserved")
                 reconciled_originals[aname] = original_bytes
                 reconciled_files.append({
                     "file": aname,

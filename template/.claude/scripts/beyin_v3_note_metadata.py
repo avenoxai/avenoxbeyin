@@ -10,9 +10,12 @@ import uuid
 try:
     from beyin_v3_files import remove_file, rename_file, replace_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-    from os import rename as rename_file, replace as replace_file
+    from os import rename as rename_file
 
-    def remove_file(path):
+    def replace_file(source, destination, **_):
+        os.replace(source, destination)
+
+    def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
 
@@ -391,7 +394,7 @@ def staged_note(path, data, *, expected_exists=None):
                     _prepare_posix(source, fd, info, api)
                 os.fsync(fd)
 
-            def publish():
+            def look():
                 try:
                     if _stamp(_snapshot(path)) != _stamp(info):
                         raise OSError('note or permissions changed before replacement')
@@ -407,8 +410,11 @@ def staged_note(path, data, *, expected_exists=None):
                             os.close(staged)
                 except OSError as exc:
                     raise NoteReplacementRefused(str(exc)) from exc
+
+            def publish():
+                look()
                 if info is not None:
-                    replace_file(name, path)
+                    replace_file(name, path, recheck=look)
                     return
                 try:
                     publish_new(name, path)

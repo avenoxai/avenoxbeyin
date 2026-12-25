@@ -384,8 +384,12 @@ def replace_invalid(vault, changes, profile):
             pass
     result = validate(dict(PROFILES[profile], **changes))  # a refused value changes nothing
     kept = []
+
+    def keep(_):
+        if not kept or kept[-1].read_bytes() != path.read_bytes():  # once, not after each wait
+            kept.append(_keep_beside(path))
     try:
-        write_file(path, _settings_bytes(result), before_replace=lambda _: kept.append(_keep_beside(path)))
+        write_file(path, _settings_bytes(result), before_replace=keep)
     except OSError:
         for extra in kept:
             remove_file(extra)  # the damaged file is still in place; drop the extra name
