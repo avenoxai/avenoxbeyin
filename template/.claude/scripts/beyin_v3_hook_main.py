@@ -2048,6 +2048,23 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
         if smaller is not None:
             limit = smaller
             text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+            if client_rebudget(harness, limit, notice + text) is not None:
+                # Re-rendering at a smaller budget can raise multi-byte density
+                # (Turkish letters, JSON escapes). Bisect integer budgets like
+                # render_opening so valid JSON fits without tail slicing.
+                low, high, fitting, fitting_delivered = 0, limit, '', {'records': []}
+                while high - low > 1 and (deadline is None or time.monotonic() < deadline):
+                    trial = (low + high) // 2
+                    candidate, candidate_delivered = render_context(
+                        context, max(0, trial - len(notice)), prefix=prefix, suffix=suffix)
+                    if client_rebudget(harness, trial, notice + candidate) is None:
+                        low, fitting, fitting_delivered = trial, candidate, candidate_delivered
+                    else:
+                        high = trial
+                if low:
+                    limit, text, delivered = low, fitting, fitting_delivered
+                else:
+                    text, delivered = '', {'records': []}
         again = []
         if dedupe_enabled and delivered.get("records"):
             try:
@@ -2080,7 +2097,8 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     # Every match was held back but the receipt is new to the session: it alone is the news,
     # without an empty envelope that would read as an abstained search.
     receipt_only = bool(duplicates and suffix and not context.get("records")
-                        and len(notice) + len(prefix) + len(suffix.lstrip("\n")) <= limit)
+                        and len(notice) + len(prefix) + len(suffix.lstrip("\n")) <= limit
+                        and client_rebudget(harness, limit, notice + prefix + suffix.lstrip("\n")) is None)
     if receipt_only:
         text = prefix + suffix.lstrip("\n")
     return PromptContext(notice, text, limit, delivered, duplicates, topic_evidence, inherited,
