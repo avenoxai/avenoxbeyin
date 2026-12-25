@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -284,6 +285,22 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
 
         self.assertEqual(install(self.vault, self.state, self.env).returncode, 0)
         self.assertTrue(hooks.is_file())
+        self.assertEqual(self.beyin_json('doctor')['katman']['degisen_yonetilen'], [])
+
+    def test_the_switch_named_for_a_deleted_hook_file_ends_the_report(self):
+        names = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json')
+        for name in names:
+            (self.vault / name).unlink()
+        rows = {row['path']: row['hint'] for row in self.beyin_json('doctor')['katman']['degisen_yonetilen']}
+        self.assertEqual(sorted(rows), sorted(names))
+        # Two of them share one file: the first is written as shown, the second added to its "parts".
+        parts = json.loads(re.search(r'şunu yazın: (\{.*\})$', rows[names[0]])[1])
+        part, value = re.search(r'bölümünde "(\S+)": "(\w+)" yazsın', rows[names[1]]).groups()
+        parts['parts'][part] = value
+        (self.vault / '.beyin-parts.json').write_text(json.dumps(parts), encoding='utf-8')
+        command = re.search(r'beyin\.py (preferences \S+ \S+) komutunu', rows[names[2]])[1]
+        done = run_python(self.vault / 'beyin.py', command.split(), self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.beyin_json('doctor')['katman']['degisen_yonetilen'], [])
 
     def test_hook_file_of_a_part_the_user_switched_off_is_not_reported_as_deleted(self):

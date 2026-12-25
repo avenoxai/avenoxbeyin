@@ -268,8 +268,15 @@ def changed_files(vault, files, excluded):
             row = {"reason": "unreadable"}
         if row:
             if deleted_hooks:
+                # Both switches travel with the vault to every computer that opens it.
+                part = "hooks/codex" if name == ".codex/hooks.json" else "hooks/claude"
+                choice = ("beyin.py preferences --exclude-component harnesses/antigravity komutunu çalıştırın."
+                          if name == ".agents/hooks.json" else
+                          f'.beyin-parts.json içindeki "parts" bölümünde "{part}": "off" yazsın; dosya yoksa '
+                          f'içine şunu yazın: {{"parts": {{"{part}": "off"}}}}')
                 row["hint"] = ("Bu istemcide Beyin kancası çalışmaz. Geri getirmek için resmi paketin kurucusunu "
-                               "(scripts/install_v3.py) aynı --vault ve --state ile çalıştırın.")
+                               "(scripts/install_v3.py) aynı --vault ve --state ile çalıştırın. Bu istemciyi hiçbir "
+                               "bilgisayarınızda kullanmıyorsanız " + choice)
             changes.append({"path": name, **row})
     return changes
 
