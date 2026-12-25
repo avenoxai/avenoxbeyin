@@ -1579,16 +1579,22 @@ class SecretFilterTest(unittest.TestCase):
                 # runner does not fail a linear scan; a quadratic one is thousands of times slower.
                 # Processor time, so other programs on a busy machine do not count.
                 plain = ('hello world abc ' * (len(text) // 16 + 1))[:len(text)]
-                started = time.process_time()
-                redact(plain, self.state)
-                plain_seconds = time.process_time() - started
+                # The same work costs over twice the processor time on a slow core of a busy hybrid
+                # processor, and the two measurements can land on different cores. Only a scan that is
+                # over the bound every time is slow; a quadratic one still is.
+                for attempt in range(3):
+                    started = time.process_time()
+                    redact(plain, self.state)
+                    plain_seconds = time.process_time() - started
+                    started = time.process_time()
+                    redact(text, self.state)
+                    seconds = time.process_time() - started
+                    if plain_seconds < 2.0 and seconds < max(2.0, 25 * plain_seconds):
+                        break
                 # A scan that turns quadratic on every input also slows the baseline: plain text
                 # keeps the absolute bound, so the relative one cannot follow it up.
                 self.assertLess(plain_seconds, 2.0)
-                budget = max(2.0, 25 * plain_seconds)
-                started = time.process_time()
-                redact(text, self.state)
-                self.assertLess(time.process_time() - started, budget)
+                self.assertLess(seconds, max(2.0, 25 * plain_seconds))
 
     def test_jev_safe_blocks_secret_on_a_later_line(self):
         """JSON escapes a newline as \\n, so a key at the start of line 2+ needs the raw-string scan."""
