@@ -659,6 +659,25 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(found, [('## 2026-09-24 · A', '**Karar:** same'),
                                  ('## 2026-09-25 · B', '**Karar:** same')])
 
+    def test_a_decision_is_copied_with_the_list_or_wrapped_lines_that_belong_to_it(self):
+        def found(text):
+            text = '## 2026-09-24 · A\n' + text
+            return [block for _, block in compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))]
+
+        for block in ('**Karar:**\n- Fiyat sabit\n- Teslim cuma', '**Karar:**\n\n- Fiyat sabit\n  iki yıl',
+                      '- **Karar:**\n  - Fiyat sabit', '**Karar:** Arşivi ayrı tut,\nyedeği haftalık al.',
+                      '- **Karar:** Arşivi ayrı tut\n  ve yedeği haftalık al.'):
+            # Text on the label's own line is written on one line, as an open item is; a list stays a list.
+            copied = block if block.split('\n')[0].endswith(':**') else ' '.join(map(str.strip, block.split('\n')))
+            for tail in ('', '\n', '\n**Dosyalar:** a.py', '\n## Sonuç\nbitti', '\n```\nkod\n```'):
+                with self.subTest(block=block, tail=tail):
+                    self.assertEqual(found(block + tail), [copied])
+        for line, after in (('**Karar:** Yerel kal.', 'Yapılan iş ayrı cümledir.'), ('**Karar:** Yerel kal.', '- Ayrı madde'),
+                            ('- **Karar:** Yerel kal.', '- **Açık:** iş'), ('- **Karar:**', '- Ayrı madde'),
+                            ('**Karar:**', '- **Dosyalar:** a.py'), ('**Karar:**', 'Düz paragraf')):
+            with self.subTest(line=line, after=after):
+                self.assertEqual(found(line + '\n' + after), [line])
+
     def checkpoint_decision_cards(self, newline='\n'):
         """Newest-first checkpoint cards whose equal decision sits under an equal level-2 body heading."""
         headings = [f'## 2026-09-{day:02d} 10:00 · proje {day} · {day:08x} '

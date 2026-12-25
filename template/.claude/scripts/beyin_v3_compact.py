@@ -904,12 +904,44 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
             yield index, heading, bare
 
 
+def _decision_block(lines, index, line, moved):
+    """A decision with the moved lines that belong to it.
+
+    Text on the label's own line wraps as an open item does (_open_text). Under a bare
+    `**Karar:**` the list below, or indented lines, are the decision and are kept verbatim."""
+    first = line
+    if first[DECISION.match(first).end():].strip():
+        return _open_text(lines, index, first, moved)
+    column = len(first) - len(first.lstrip(' \t'))
+    listed = ITEM.match(first.lstrip(' \t'))
+    block, blank = [first], []
+    for following in range(index + 1, len(lines)):
+        line = lines[following].rstrip('\r\n')
+        body = line.strip()
+        if following not in moved:
+            break
+        if not body:
+            blank.append(line)
+            continue
+        if (HEADING.match(body) or RULE.match(line) or _open_fence(body) or body.startswith('<!--')
+                or DECISION.match(line) or OPEN_ITEM.match(line)):
+            break
+        bullet = ITEM.match(body)
+        if len(line) - len(line.lstrip(' \t')) <= column and (
+                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip())):
+            break
+        block += blank + [line]
+        blank = []
+    return '\n'.join(block)
+
+
 def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
-    """(card heading, decision line) pairs among the moved lines, in file order, each decision whole."""
+    """(card heading, decision) pairs among the moved lines, in file order, each decision whole."""
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     rows = _moved_card_lines(lines, moved, checkpoint_cards)
-    return [(heading, _open_text(lines, index, line, moved)) for index, heading, line in rows if pattern.match(lines[index])]
+    return [(heading, _decision_block(lines, index, line, moved)) for index, heading, line in rows
+            if pattern.match(lines[index])]
 
 
 def _following_open_list(lines, start, moved):
@@ -1232,7 +1264,7 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
     for heading, group in groups:
         added.append(newline + ''.join('<!-- beyin-decision: ' + key + ' -->' + newline for _, key in group))
         added.append((heading if heading else '## (başlıksız)') + newline + 'Arşiv: `' + archive_relative + '`' + newline)
-        added.extend(line + newline for line, _ in group)
+        added.extend(line.replace('\n', newline) + newline for line, _ in group)
     text = existing + ''.join(added)
     _write(path, text)
     if written is not None:
