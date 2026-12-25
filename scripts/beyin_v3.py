@@ -1735,68 +1735,36 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except (OSError, ValueError, UnicodeError):
             pass
 
-    for lname, expected_bytes in planned_launchers.items():
-        lpath = vault / lname
-        if not lpath.is_file():
+    planned = [("launcher", *item) for item in planned_launchers.items()]
+    planned += [("adapter", *item) for item in planned_adapters.items()]
+    for kind, name, expected_bytes in planned:
+        path = vault / name
+        if not path.is_file():
             continue
         try:
-            original_bytes = lpath.read_bytes()
-            baseline = launcher_baselines.get(lname)
+            original_bytes = path.read_bytes()
+            baseline = launcher_baselines.get(name)
             if baseline is None or original_bytes.replace(b"\r\n", b"\n") != baseline.replace(b"\r\n", b"\n"):
-                continue  # A user-edited launcher remains user-owned, including with --force.
+                continue  # A user-edited launcher or adapter remains user-owned, including with --force.
             if original_bytes != expected_bytes or force:
-                if lpath.read_bytes() != original_bytes:
-                    raise RuntimeError("Launcher changed during reconciliation; preserved")
-                backup_path = _backup_hook_file(lpath, original_bytes)
-                _local_hook_file(vault, lpath)
-                if lpath.read_bytes() != original_bytes:
-                    raise RuntimeError("Launcher changed after backup; preserved")
-                lpath.write_bytes(expected_bytes)
-                reconciled_originals[lname] = original_bytes
+                if path.read_bytes() != original_bytes:
+                    raise RuntimeError(kind.capitalize() + " changed during reconciliation; preserved")
+                backup_path = _backup_hook_file(path, original_bytes)
+                _local_hook_file(vault, path)
+                if path.read_bytes() != original_bytes:
+                    raise RuntimeError(kind.capitalize() + " changed after backup; preserved")
+                path.write_bytes(expected_bytes)
+                reconciled_originals[name] = original_bytes
                 reconciled_files.append({
-                    "file": lname,
+                    "file": name,
                     "backup": str(backup_path.relative_to(vault).as_posix()),
                     "reconciled": 1,
                     "changes": [{
-                        "event": "launcher",
+                        "event": kind,
                         "old_command": "",
                         "new_command": "",
-                        "old_summary": lname,
-                        "new_summary": lname,
-                    }],
-                })
-                total_reconciled += 1
-        except OSError:
-            pass
-
-    for aname, expected_bytes in planned_adapters.items():
-        apath = vault / aname
-        if not apath.is_file():
-            continue
-        try:
-            original_bytes = apath.read_bytes()
-            baseline = launcher_baselines.get(aname)
-            if baseline is None or original_bytes.replace(b"\r\n", b"\n") != baseline.replace(b"\r\n", b"\n"):
-                continue  # A user-edited adapter remains user-owned, including with --force.
-            if original_bytes != expected_bytes or force:
-                if apath.read_bytes() != original_bytes:
-                    raise RuntimeError("Adapter changed during reconciliation; preserved")
-                backup_path = _backup_hook_file(apath, original_bytes)
-                _local_hook_file(vault, apath)
-                if apath.read_bytes() != original_bytes:
-                    raise RuntimeError("Adapter changed after backup; preserved")
-                apath.write_bytes(expected_bytes)
-                reconciled_originals[aname] = original_bytes
-                reconciled_files.append({
-                    "file": aname,
-                    "backup": str(backup_path.relative_to(vault).as_posix()),
-                    "reconciled": 1,
-                    "changes": [{
-                        "event": "adapter",
-                        "old_command": "",
-                        "new_command": "",
-                        "old_summary": aname,
-                        "new_summary": aname,
+                        "old_summary": name,
+                        "new_summary": name,
                     }],
                 })
                 total_reconciled += 1
