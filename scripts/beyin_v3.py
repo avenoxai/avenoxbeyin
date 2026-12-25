@@ -1449,11 +1449,13 @@ def _restore_hook_entries(vault: Path, state: Path) -> list:
         path = _local_hook_file(vault, vault / name)
         original = path.read_bytes() if path.is_file() else None
         data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
-        hooks = data.setdefault("hooks", {}) if isinstance(data, dict) else None
-        if not isinstance(hooks, dict) or not all(isinstance(hooks.get(event, []), list) for event in lost):
-            continue  # not a shape a client reads; doctor keeps naming it
+        if isinstance(data, dict) and not data.get("hooks"):
+            data["hooks"] = {}  # null or an empty list holds nothing of the user's
+        hooks = data["hooks"] if isinstance(data, dict) else None
+        if not isinstance(hooks, dict) or not all(isinstance(hooks.get(event) or [], list) for event in lost):
+            raise ValueError(f'{name}: "hooks" is not an object of event lists; correct or remove it, then run hook-reconcile again')
         for event, groups in lost.items():
-            hooks.setdefault(event, []).extend(groups)
+            hooks[event] = (hooks.get(event) or []) + groups
         path.parent.mkdir(exist_ok=True)
         backup = _backup_hook_file(path, original).relative_to(vault).as_posix() if original is not None else None
         if (path.read_bytes() if path.is_file() else None) != original:
@@ -3429,8 +3431,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     last_sync["privacy_open_count"] = sum(
                         "does not keep this note private" in str(w.get("reason")) for w in last_sync["warnings"]
                         if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")
-                    last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
+                last_sync["warnings"] = kept  # also without a count: a refused private note stays, without its path
             if not isinstance(last_sync, dict):
                 last_sync = {}
             # The other lists of that result follow the same rule. Without a readable index nobody can

@@ -54,6 +54,21 @@ class DoctorPrivateNamesTest(unittest.TestCase):
         import beyin_entry
         return beyin_entry.human_result(report, 'doctor', '3.4.0') + '\n'
 
+    def test_a_note_sync_refused_stays_unnamed_when_its_header_says_private(self):
+        # What the last hook sync could not read: doctor counts it, `sync` names it.
+        refused = {'gizli': '---\nvisibility: gizli\n---\nMetin.\n', 'yarim': '---\nvisibility: private\nbaslik'}
+        (self.vault / 'notes').mkdir()
+        for name, text in refused.items():
+            (self.vault / f'notes/{SECRET}-{name}.md').write_text(text, encoding='utf-8')
+        self.note('notes/acik.md', 'status: 5\n')
+        synced = self.cli('sync')
+        self.assertEqual(sum(SECRET in str(row['source']) for row in synced['warnings']), len(refused))
+        (self.state / 'hook-health.json').write_text(json.dumps({'sync': synced}), encoding='utf-8')
+        report = self.cli('doctor')
+        self.assertNotIn(SECRET, json.dumps(report) + self.human(report))
+        self.assertEqual(report['sync_warnings']['count'], len(refused) + 1)
+        self.assertIn('notes/acik.md', [row['source'] for row in report['sync_warnings']['warnings']])
+
     def test_every_report_counts_a_private_note_and_names_only_the_shared_one(self):
         self.pair('tasks', 'biten', 'kind: task\nstatus: done\n')
         self.pair('tasks', 'kati', 'kind: task\nstatus: done\ncompletion_contract: strict\n')

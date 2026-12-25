@@ -164,6 +164,23 @@ class HookReconcileTest(unittest.TestCase):
         self.assertEqual(self.doctor_report()["hook_paths"]["status"], "ok")
         self.install()
 
+    def test_reconcile_follows_doctor_when_hooks_has_another_shape(self):
+        self.install()
+        self.seen("claude")
+        path = self.vault / ".claude/settings.local.json"
+        full = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        for hooks, expected in ((None, full), ([], full), (dict(full, Stop=None), full)):
+            with self.subTest(hooks=hooks):
+                path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+                self.assertIn("missing", self.doctor_report()["hook_paths"])
+                self.cli("hook-reconcile")
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"hooks": expected})
+                self.assertEqual(self.doctor_report()["hook_paths"]["status"], "ok")
+        path.write_text('{"hooks": "kapalı"}', encoding="utf-8")  # the user's own text: say so, change nothing
+        with self.assertRaisesRegex(AssertionError, r"settings\.local\.json"):
+            self.cli("hook-reconcile")
+        self.assertEqual(path.read_text(encoding="utf-8"), '{"hooks": "kapalı"}')
+
     def test_entries_switched_off_or_kept_in_the_shared_settings_are_not_missing(self):
         self.install()
         self.seen("claude")
