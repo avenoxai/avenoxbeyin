@@ -576,8 +576,9 @@ def _threads_source(vault, state):
 def _unfenced_thread_lines(lines):
     """Yield thread source lines outside fenced examples and comments, as every other reader sees them."""
     from beyin_v3_passage import visible_lines
-    for line in visible_lines(list(lines)):
-        if line and '\0' in line:
+    lines = list(lines)
+    for raw, line in zip(lines, visible_lines(lines)):
+        if line and '\0' in line and '\0' not in raw:  # a file saved as UTF-16 holds NULs of its own: not text
             line = line.replace('\0', '').rstrip() or None
         if line is not None:
             yield line

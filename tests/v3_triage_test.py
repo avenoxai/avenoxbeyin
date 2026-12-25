@@ -902,6 +902,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotIn('Uretilen/guncellenen', human)
         self.assertFalse(any('uretildi/guncellendi' in item for item in report['recommendations']))
 
+    def test_the_heading_of_a_utf16_task_is_not_read(self):
+        # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        (self.vault / 'tasks/T2.md').write_text('---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')
+        self.assertNotIn('maas', json.dumps(triage_module.triage(self.vault, now=self.now), ensure_ascii=False))
+
 
 
 if __name__ == '__main__':
