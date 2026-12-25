@@ -479,18 +479,49 @@ def _windows_set_clipboard(text, tries=40):
     return 'windows'
 
 
+_HELPER_ENV_ALLOW = frozenset({
+    'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE',
+    'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP',
+    'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+    'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR',
+    'DBUS_SESSION_BUS_ADDRESS', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP',
+    'DESKTOP_SESSION', 'GNOME_DESKTOP_SESSION_ID', 'KDE_FULL_SESSION', 'KDE_SESSION_VERSION',
+})
+
+
+def _helper_env():
+    """Minimal environment for clipboard/dialog helpers; never leak secrets or loaders."""
+    env = {k: v for k, v in os.environ.items() if k.upper() in _HELPER_ENV_ALLOW}
+    if os.name == 'nt':
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return env
+
+
 def _which(*names):
     """The first of `names` found in an absolute PATH folder, as a full path; None without one.
 
     Hatırla may run with the vault as its working folder, so a program planted in the current
     folder or reachable only through an empty or relative PATH entry must never be chosen.
     """
-    import shutil
     windows = sys.platform == 'win32'
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
     folders = []
     for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
         folder = folder.strip().strip('"') if windows else folder
-        if folder and os.path.isabs(folder) and folder not in folders:
+        if not folder or not os.path.isabs(folder):
+            continue
+        if windows and not os.path.splitdrive(folder)[0]:
+            continue
+        try:
+            resolved = Path(folder).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if cwd is not None and resolved == cwd:
+            continue
+        if folder not in folders:
             folders.append(folder)
     suffixes = [ext for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext]
     for name in names:
@@ -500,9 +531,12 @@ def _which(*names):
             candidates = [name]
         for folder in folders:
             for candidate in candidates:
-                found = shutil.which(os.path.join(folder, candidate))
-                if found:
-                    return found
+                full = os.path.join(folder, candidate)
+                try:
+                    if os.path.isfile(full) and os.access(full, os.X_OK):
+                        return full
+                except OSError:
+                    continue
     return None
 
 
@@ -585,7 +619,8 @@ def set_clipboard(text):
     feed = {'input': data} if data is not None else {'stdin': subprocess.DEVNULL}
     try:
         # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
-        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              env=env if env is not None else _helper_env(),
                               timeout=CLIP_TIMEOUT, **feed)
     finally:
         if private:
@@ -655,11 +690,14 @@ def tell(message):
         elif sys.platform == 'darwin':
             subprocess.run([OSASCRIPT, '-e', 'on run argv', '-e',
                             'display dialog (item 1 of argv) with title "Hatırla" buttons {"Tamam"} default button 1',
-                            '-e', 'end run', message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+                            '-e', 'end run', message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env=_helper_env(), timeout=300)
         elif _which('kdialog'):
-            subprocess.run([_which('kdialog'), '--title', 'Hatırla', '--sorry', message], timeout=300)
+            subprocess.run([_which('kdialog'), '--title', 'Hatırla', '--sorry', message],
+                           env=_helper_env(), timeout=300)
         elif _which('zenity'):
-            subprocess.run([_which('zenity'), '--info', '--title', 'Hatırla', '--text', message], timeout=300)
+            subprocess.run([_which('zenity'), '--info', '--title', 'Hatırla', '--text', message],
+                           env=_helper_env(), timeout=300)
     except (OSError, subprocess.SubprocessError):
         pass
 
