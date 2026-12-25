@@ -541,6 +541,8 @@ The additive `threads` section reports stale and undated `###` topics in the
 configured/discovered companion `Threads.md`, alongside the existing task report.
 Topics under active sections (Active/Open/Aktif/Açık) or the top-level title are
 considered open; closed/other sections and fenced code examples are ignored.
+An emoji, a number or bold marks around the section name do not matter: `## 🟢 Aktif Konular`
+is an active section. `## Aktif olmayan konular` and a crossed out heading are closed ones.
 
 The Companion summary also ignores fenced examples when counting active threads,
 including legacy headingless `Status`/`Durum` entries. Existing counting behavior

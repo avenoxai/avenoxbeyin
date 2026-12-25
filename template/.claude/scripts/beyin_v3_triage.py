@@ -633,6 +633,16 @@ def _bullet_topics(lines):
         yield item_title, '\n'.join(item_body)
 
 
+def _heading_word(label):
+    """First word of a section heading, folded, without the emoji, number or bold marks around it."""
+    label = fold(label).strip()
+    word = re.search(r'[^\W\d_](?:\S*[^\W\d_])?', label)
+    # "Aktif olmayan konular" and a crossed out heading hold what is no longer open.
+    if label.startswith('~~') or word and re.match(r'(?:aktif|acik)\W+(?:olmayan|degil)', label[word.start():]):
+        return 'kapali'
+    return word[0] if word else ''
+
+
 def _thread_bullet_topics(lines):
     """Parse each active container separately so dates cannot cross headings."""
     active, section = True, []
@@ -642,8 +652,7 @@ def _thread_bullet_topics(lines):
             yield from _bullet_topics(section)
             section = []
             level, label = len(heading[1]), heading[2]
-            words = fold(label).split()
-            word = words[0] if words else ''
+            word = _heading_word(label)
             active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
                       else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
         elif not heading and active:
@@ -670,8 +679,7 @@ def _thread_topics(text):
             title, body = None, []
             level, label = len(heading[1]), heading[2]
             if level < 3:
-                words = fold(label).split()
-                word = words[0] if words else ''
+                word = _heading_word(label)
                 active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
                           else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
             elif active:
@@ -903,16 +911,17 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 text = without_parked(threads_file.read_text(encoding='utf-8-sig'))
                 lines = list(_unfenced_thread_lines(text.splitlines()))
                 text = '\n'.join(lines)
+                closed = ('closed', 'kapan', 'kapal', 'onceki', 'arsiv')
                 in_active = False
                 has_active_section = False
                 active_lines = []
                 for line in lines:
-                    sline = line.strip()
-                    if re.match(r'(?i)^##\s+(?:active|aktif|acik|açık)', sline):
+                    word = _heading_word(line.strip()[2:]) if re.match(r'\s*##\s', line) else ''
+                    if word == 'open' or word.startswith(('active', 'aktif', 'acik')):
                         in_active = True
                         has_active_section = True
                         continue
-                    elif in_active and re.match(r'(?i)^##\s+(?:closed|kapan|kapal|onceki|önceki|arsiv|arşiv)', sline):
+                    elif in_active and word.startswith(closed):
                         in_active = False
                         break
                     elif in_active:
@@ -920,8 +929,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
 
                 if not has_active_section:
                     for line in lines:
-                        sline = line.strip()
-                        if re.match(r'(?i)^##\s+(?:closed|kapan|kapal|onceki|önceki|arsiv|arşiv)', sline):
+                        if re.match(r'\s*##\s', line) and _heading_word(line.strip()[2:]).startswith(closed):
                             break
                         active_lines.append(line)
 
