@@ -880,8 +880,8 @@ def _windows_turkish(error):
     if not isinstance(error, UnicodeDecodeError):
         raise error
     text = error.object[error.start:error.end].decode('cp1254', 'replace')
-    # Only a Turkish letter is read; any other stray byte must not become part of the word beside it.
-    return ''.join(char if char in 'çğıöşüÇĞİÖŞÜ' else '\ufffd' for char in text), error.end
+    # Only a Turkish letter or a no-break space is read; any other stray byte must not become part of the word beside it.
+    return ''.join(char if char in 'çğıöşüÇĞİÖŞÜ\xa0' else '\ufffd' for char in text), error.end
 
 
 codecs.register_error('beyin-cp1254', _windows_turkish)

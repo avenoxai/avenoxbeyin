@@ -562,6 +562,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         glued = self.write_note('knowledge/concepts/x.md', '')
         glued.write_bytes(b'---\n\xffvisibility: private\n---\n' + body.encode())
         self.assertTrue(beyin_v3_sync.raw_header_hides(glued.read_bytes()))
+        self.assertTrue(beyin_v3_sync.raw_header_hides('---\ntags: [özel\xa0]\n---\nx\n'.encode('cp1254')))
 
     def test_remote_flags_in_any_letter_case_keep_a_note_local(self):
         paths = {f'notes/{name}.md': self.write_note(f'notes/{name}.md', f'---\n{header}---\nZirkon {name}.\n')
