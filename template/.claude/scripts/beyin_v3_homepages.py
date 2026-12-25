@@ -676,7 +676,8 @@ def reconcile(engine, *, on_write=None):
                     # A read-only projection: the page's own markers are not the user's selection.
                     unselected = True
                     continue
-                if local_changed and (binding.get('editable') is not True or allowed is False):
+                if local_changed and not _same(proposed, value) and (
+                        binding.get('editable') is not True or allowed is False):
                     result['conflicts'].append(dict(homepage=page, source=source, field=field,
                         reason='read_only_field', source_value=value, homepage_value=proposed))
                     continue

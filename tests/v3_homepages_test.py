@@ -228,6 +228,24 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(parse(recipe.read_text(encoding='utf-8'))[0]['facts']['porsiyon'], 6)
         self.assert_replay()
 
+    def test_a_readonly_cell_put_back_to_the_changed_source_value_is_repaired(self):
+        from beyin_v3_homepages import _cell
+        text = self.home.read_text(encoding='utf-8')
+        binding = json.loads(CELL.search(text)[1])
+        binding['editable'] = False
+        self.home.write_text(text.replace(CELL.search(text)[0], _cell(binding, '15 Kasım')), encoding='utf-8')
+        self.source_edit('gorusme', '20 Kasım')
+        conflict = self.cli('sync')['workspace_homepages']['conflicts'][0]
+        self.assertEqual((conflict['reason'], conflict['source_value']), ('read_only_field', '20 Kasım'))
+        # The documented repair: the cell gets the current source value.
+        self.home_edit('-->15 Kasım<!--', '-->20 Kasım<!--')
+        source = (self.vault/'notes/aksam.md').read_bytes()
+        self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
+        self.assertEqual(source, (self.vault/'notes/aksam.md').read_bytes())
+        self.source_edit('gorusme', '25 Kasım')  # the cell follows its source again
+        self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
+        self.assertIn('-->25 Kasım<!--', self.home.read_text(encoding='utf-8'))
+
     def test_empty_optional_fields_on_the_homepage_are_read_as_unset(self):
         metadata, body = parse(self.home.read_text(encoding='utf-8'))
         metadata.update(kind=None, status=None, updated_at=None)
