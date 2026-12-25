@@ -42,6 +42,14 @@ if ($Disable) { $opts.Python = "$HOME\missing.exe" }
 """
 
 
+class ScheduleReadme(unittest.TestCase):
+    def test_the_way_past_a_disabled_policy_follows_the_command_and_asks_nothing(self):
+        readme = (PACKAGE/"README.md").read_text(encoding="utf-8")
+        allow = re.search(r"`(Set-ExecutionPolicy -Scope Process [^`]+)`", readme)
+        self.assertGreater(allow.start(), readme.index(".\\schedule.ps1 -Apply\n~~~"))
+        self.assertIn(" -Force", allow[1])  # without it PowerShell asks a question first
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows Task Scheduler")
 class Schedule(unittest.TestCase):
     def setUp(self):

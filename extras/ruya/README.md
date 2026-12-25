@@ -45,8 +45,6 @@ py -3 -I -B -X utf8 auto/runner.py probe weekly
 py -3 -I -B -X utf8 auto/runner.py probe monthly
 ~~~
 
-PowerShell `schedule.ps1` için “running scripts is disabled on this system” derse aynı pencerede `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` çalıştırıp komutu yineleyin. Windows'un varsayılan ayarı yerel betikleri de durdurur. Bu izin yalnız o pencerede geçerlidir.
-
 Yalnız seçili dönemleri sınayın. check yerel E5 ile 768 boyutlu deneme yapar. probe özel yerel indeks oluşturabilir. Bunlar uzak modelin yanıt vereceğini kanıtlamaz.
 
 ~~~powershell
@@ -56,6 +54,8 @@ py -3 -I -B -X utf8 auto/runner.py view
 .\schedule.ps1
 .\schedule.ps1 -Apply
 ~~~
+
+PowerShell `schedule.ps1` için betik çalıştırmanın kapalı olduğunu söylerse (“running scripts is disabled on this system”) aynı pencerede `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force` çalıştırıp komutu yineleyin. Windows'un varsayılan ayarı yerel betikleri de durdurur. Bu izin yalnız o pencerede geçerlidir.
 
 **start yalnız yeni araştırmada, bir kez** çalıştırılır. İlk ücretli döngüyü hemen başlatır. Başarısızsa veritabanını sıfırlamayın. status ile sonuca bakın. Merkez için view, sürekli kullanım için zamanlama adımını uygulayın. İlk yedi gün rapor aralığıdır. Sürekli modda sonraki aralıklar 48 saatte bir devam eder. Görevler oturum açıkken çalışır. Haftalık pazar 12.00, aylık kontrol her gün 12.30. Aylık rapor ilk günden itibaren başarılı olduğu ayda tekrarlanmaz. Başarısız deneme bir kez yinelenebilir. `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Get-ScheduledTaskInfo` ile doğrulayın.
 
