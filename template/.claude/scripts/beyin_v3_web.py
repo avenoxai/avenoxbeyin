@@ -216,8 +216,8 @@ class Core:
 
     def version(self):
         try:
-            return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()[:40] or None
-        except OSError:
+            return (self.vault / '.beyin-version').read_text(encoding='utf-8-sig').strip()[:40] or None
+        except (OSError, UnicodeDecodeError):
             return None
 
     def runtime_changed(self):
