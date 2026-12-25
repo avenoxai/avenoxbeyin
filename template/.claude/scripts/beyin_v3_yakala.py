@@ -2397,6 +2397,8 @@ def _fetch_html(url, complete=False, budget=None):
                     return None
                 part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
                 if not part:
+                    if getattr(response, 'length', None):
+                        return None  # closed before the announced Content-Length: a cut page
                     break
                 parts.append(part)
                 size += len(part)
