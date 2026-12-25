@@ -170,8 +170,16 @@ def git_nedeni(argumanlar):
         kalan = kalan[:kalan.index('--')]
     # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
     kisa = ''.join(re.split('e' if alt == 'clean' else 'o', a[1:])[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
-    if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:
-        return None
+    if alt in ('push', 'clean', 'filter-repo'):
+        deneme = False
+        for a in kalan:
+            if a == '--dry-run' or (alt != 'filter-repo' and re.match(r'-[a-zA-Z]', a)
+                                    and 'n' in re.split('e' if alt == 'clean' else 'o', a[1:])[0]):
+                deneme = True
+            elif a == '--no-dry-run':
+                deneme = False
+        if deneme:
+            return None
     if alt == 'push' and ('f' in kisa or any(re.match(r'--force(?:-with-lease(?:=|$)|$)|--mirror$|\+.', a) for a in kalan)):
         return 'zorla push'
     if alt == 'reset' and '--hard' in kalan:
