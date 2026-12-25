@@ -508,6 +508,17 @@ class NoteEditTest(unittest.TestCase):
                                  [f'notes/{name}-moved.md'])
                 (self.vault / f'notes/{name}-moved.md').unlink()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows file attributes')
+    def test_a_read_only_note_is_refused_by_name(self):
+        path = self.write()
+        request = self.request()
+        path.chmod(stat.S_IREAD)
+        self.addCleanup(path.chmod, stat.S_IREAD | stat.S_IWRITE)
+        with self.assertRaisesRegex(OSError, 'note is read-only, nothing was written: .*Threads[.]md'):
+            self.engine.note_edit(request)
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual([p.name for p in self.vault.glob('.beyin-note-*.tmp')], [])
+
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX note metadata')
     def test_note_edit_preserves_sharing_and_keeps_new_notes_private(self):
         path = self.write()
