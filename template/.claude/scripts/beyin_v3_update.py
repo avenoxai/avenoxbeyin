@@ -246,21 +246,59 @@ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
     return filtered
 
 
+def _loads_strict_json(raw, message='invalid json'):
+    def no_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(message)
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=no_duplicates)
+
+
+def _safe_rel_path(name, message='unsafe transaction path'):
+    if not isinstance(name, str) or not name or '\x00' in name or '\\' in name:
+        raise ValueError(message)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError(message)
+    # Reject POSIX absolute paths, Windows drive prefixes (e.g. C:foo), and traversal segments.
+    if PurePosixPath(name).is_absolute() or (len(name) >= 2 and name[1] == ':' and name[0].isalpha()):
+        raise ValueError(message)
+    parts = name.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise ValueError(message)
+    return name
+
+
 def validate_package(package):
     with zipfile.ZipFile(package) as archive:
         infos = archive.infolist()
         names = [entry.filename for entry in infos]
-        if len(names) != len(set(names)) or sum(i.file_size for i in infos) > MAX_PACKAGE:
+        folded = [name.casefold() for name in names]
+        if len(names) != len(set(names)) or len(folded) != len(set(folded)) or sum(i.file_size for i in infos) > MAX_PACKAGE:
             raise ValueError('duplicate or oversized package')
         for entry in infos:
             name = entry.filename
+            if (not isinstance(name, str) or not name or '\x00' in name
+                    or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+                raise ValueError('unsafe archive entry')
+            mode = entry.external_attr >> 16
+            file_type = stat.S_IFMT(mode)
+            if (entry.flag_bits & 0x1) or file_type not in (0, stat.S_IFREG):
+                raise ValueError('unsafe archive entry')
+            if PurePosixPath(name).is_absolute() or '..' in PurePosixPath(name).parts or '\\' in name or (len(name) >= 2 and name[1] == ':' and name[0].isalpha()):
+                raise ValueError('unsafe archive entry')
             if name != 'manifest.json' and not allowed(name):
                 raise ValueError('package path outside allowlist')
-            if PurePosixPath(name).is_absolute() or '..' in PurePosixPath(name).parts or '\\' in name or stat.S_ISLNK(entry.external_attr >> 16):
-                raise ValueError('unsafe archive entry')
-        manifest = json.loads(archive.read('manifest.json'))
+        try:
+            manifest = _loads_strict_json(archive.read('manifest.json'), 'duplicate key in manifest.json')
+        except ValueError as exc:
+            raise ValueError('unsupported package schema') from exc
         if not isinstance(manifest, dict) or manifest.get('schema') != 1 or manifest.get('runtime_schema', 1) != 1 or not isinstance(manifest.get('files'), dict):
             raise ValueError('unsupported package schema')
+        if 'manifest.json' in manifest['files']:
+            raise ValueError('manifest/archive file mismatch')
         version(manifest.get('version'))
         if manifest.get('migrations', []) not in ([], ['v2-cutover']):
             raise ValueError('unsupported migration')
@@ -284,7 +322,7 @@ def validate_package(package):
         after_update_steps = None
         if 'after-update.json' in names:
             try:
-                raw_au = json.loads(archive.read('after-update.json'))
+                raw_au = _loads_strict_json(archive.read('after-update.json'), 'duplicate key in after-update.json')
                 if isinstance(raw_au, list):
                     after_update_steps = raw_au
                 elif isinstance(raw_au, dict) and isinstance(raw_au.get('steps'), list):
@@ -421,16 +459,19 @@ def _contained(root, path):
 
 
 def _destination(vault, state, operation):
-    root = vault if operation['scope'] == 'vault' else state
-    name = operation['name']
-    if name == '.beyin-version' and 'stamp_target' in operation:
+    scope = operation.get('scope')
+    if scope not in ('vault', 'state'):
+        raise ValueError('unsafe transaction scope')
+    root = vault if scope == 'vault' else state
+    name = _safe_rel_path(operation.get('name'))
+    if 'stamp_target' in operation:
+        if scope != 'vault' or name != '.beyin-version':
+            raise ValueError('unsafe transaction stamp_target')
         # Keep the logical name for final verification and rollback ordering. Replace the
         # planned file, never its symlink, and reject a redirected link on recovery too.
-        name = operation['stamp_target']
+        name = _safe_rel_path(operation['stamp_target'])
         if (root / '.beyin-version').resolve() != root / name:
             raise ValueError('update conflict: version stamp target changed')
-    if Path(name).is_absolute() or '..' in Path(name).parts:
-        raise ValueError('unsafe transaction path')
     path = root / name
     if not _contained(root, path):
         raise ValueError('transaction target escapes root')
