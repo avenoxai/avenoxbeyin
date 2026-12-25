@@ -1090,8 +1090,11 @@ class Permissions:
     def identities(self, folder):
         config = folder / "remote-identities.json"
         hard, aliases = [Path.home().name, os.environ.get("USERNAME", "")], []
-        if config.exists():
+        try:
             info = config.lstat()
+        except FileNotFoundError:
+            info = None
+        if info is not None:
             if is_alias(info) or info.st_size > 16384 or not stat.S_ISREG(info.st_mode):
                 raise ValueError("invalid_identity_policy")
             contents = json.loads(config.read_text(encoding="utf-8-sig"))
