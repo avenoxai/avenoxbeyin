@@ -45,7 +45,7 @@ RUNNER = '.claude/scripts/beyin_v3_hook.py'
 
 
 KIRO, ROUTER = '.kiro/hooks/beyin-v3.json', 'AGENTS.md'
-GUARD = re.compile(r"^if \(-not \(Test-Path -LiteralPath '.*?' -PathType Leaf\)\) \{ exit 0 \}; ")
+GUARD = re.compile(r"^if \(-not \[IO\.File\]::Exists\('.*?'\)\) \{ exit 0 \}; ")
 
 
 def without_later_changes(name, raw):

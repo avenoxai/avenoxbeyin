@@ -484,8 +484,10 @@ class RecoveryExitsTest(unittest.TestCase):
         self.installed()
         def new_command(files):
             name = 'scripts/install_v3.py'
-            changed = files[name].replace(b'" ; exit 0"', b'" ; exit 0 "')
-            self.assertNotEqual(changed, files[name])
+            changed = files[name]
+            for old, new in ((b'" ; exit 0"', b'" ; exit 0 "'), (b'"; exit $LASTEXITCODE"', b'"; exit $LASTEXITCODE "')):
+                self.assertIn(old, changed)
+                changed = changed.replace(old, new)
             files[name] = changed
             manifest = json.loads(files['manifest.json'])
             if name in manifest['files']:

@@ -479,7 +479,9 @@ def _powershell_literal(value):
 # The fail-open guard of a global hook command (shell_command); hook_arguments strips it again.
 # POSIX: `test -f <script> && exec <argv> ; exit 0` (this shape also holds in csh-family shells).
 _POWERSHELL_GUARD = 'if (-not (Test-Path -LiteralPath {} -PathType Leaf)) {{ exit 0 }}; '
-_POWERSHELL_GUARD_RE = _pattern(r"if \(-not \(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)\) \{ exit 0 \}; ")
+# The hooks of the vault itself (install_v3.commands) ask .NET, without loading a module for Test-Path.
+_POWERSHELL_GUARD_RE = _pattern(r"if \(-not (?:\(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)"
+                                r"|\[IO\.File\]::Exists\('(?:[^']|'')*'\))\) \{ exit 0 \}; ")
 
 
 def _powershell_unescape(value):

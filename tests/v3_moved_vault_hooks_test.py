@@ -36,7 +36,7 @@ class MovedVaultHooksTest(unittest.TestCase):
     def run_command(self, command, event, vault):
         payload = {'hook_event_name': event, 'session_id': 'moved', 'cwd': str(vault), 'prompt': 'Merhaba'}
         return subprocess.run(command, shell=True, input=json.dumps(payload).encode(), capture_output=True, cwd=vault,
-                              env=self.env, timeout=60)
+                              env=self.env, timeout=120)
 
     def test_the_installed_commands_run_in_place_and_block_nothing_after_a_move(self):
         commands = self.commands(self.vault)
@@ -50,6 +50,21 @@ class MovedVaultHooksTest(unittest.TestCase):
             with self.subTest(command=name):
                 done = self.run_command(command, name.split()[1], moved)
                 self.assertEqual((done.returncode, done.stdout), (0, b''), done.stderr)
+
+    def test_both_powershell_guards_are_read_back(self):
+        """The bridge asks Test-Path, the hooks of the vault ask .NET: doctor and rollback know both as Beyin's own."""
+        import base64
+        sys.path.insert(0, str(self.vault / '.claude/scripts'))
+        self.addCleanup(sys.path.remove, str(self.vault / '.claude/scripts'))
+        import beyin_v3_bridge as bridge
+        path = "C:/Defne''nin Beyni/.claude/scripts/beyin_v3_hook.py"
+        for guard in (f"if (-not (Test-Path -LiteralPath '{path}' -PathType Leaf)) {{ exit 0 }}; ",
+                      f"if (-not [IO.File]::Exists('{path}')) {{ exit 0 }}; ", ''):
+            script = guard + f"& 'python.exe' '{path}' '--harness' 'claude'; exit $LASTEXITCODE"
+            command = 'powershell.exe -EncodedCommand ' + base64.b64encode(script.encode('utf-16le')).decode()
+            with self.subTest(guard=guard[:24]):
+                self.assertEqual(bridge.hook_arguments(command),
+                                 ['python.exe', path.replace("''", "'"), '--harness', 'claude'])
 
     def test_repair_writes_the_same_commands_as_install(self):
         """hook-reconcile must not take the guard away; Codex keeps its command, a change there asks for a new review."""

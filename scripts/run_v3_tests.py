@@ -52,6 +52,17 @@ def profile_module(filename, report):
             json.dump(durations, report_file)
 
 
+def fast_temp():
+    """TEMP for the test modules of a GitHub Windows runner: a folder on the disk of the checkout.
+
+    The default one lies on the system disk C:, where every flush of a small file or database waits
+    for remote storage; a module that writes much took 20 times longer there than elsewhere."""
+    folder = os.environ.get('RUNNER_TEMP')
+    if os.name != 'nt' or not folder or Path(folder).drive.lower() == Path(tempfile.gettempdir()).drive.lower():
+        return {}
+    return {'TEMP': folder, 'TMP': folder}
+
+
 def run_tests(filename, report):
     if report is None:
         args = ['-m', 'unittest', 'discover', '-s', 'tests', '-p', filename]
@@ -60,7 +71,7 @@ def run_tests(filename, report):
     started = time.perf_counter()
     result = subprocess.run(
         [sys.executable, *args], cwd=ROOT,
-        env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
+        env={**os.environ, **fast_temp(), 'PYTHONDONTWRITEBYTECODE': '1'},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     return result, time.perf_counter() - started

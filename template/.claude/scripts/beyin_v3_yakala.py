@@ -860,7 +860,7 @@ def find_inbox(vault, state=None):
         for part in relative.split('/'):
             path = path / part
             try:
-                if path.is_symlink() or getattr(os.lstat(path), 'st_reparse_tag', 0) & 0x20000000 or \
+                if path.is_symlink() or (getattr(os.lstat(path), 'st_reparse_tag', 0) or 0) & 0x20000000 or \
                         not path.is_dir():
                     return False
             except OSError:
@@ -1240,7 +1240,7 @@ class _LinkedFolder(ValueError):
 
 def _is_link(info):
     """A symlink, or on Windows any name-surrogate reparse point (junction); cloud placeholders are not links."""
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+    return stat.S_ISLNK(info.st_mode) or bool((getattr(info, 'st_reparse_tag', 0) or 0) & 0x20000000)
 
 
 def _confined_folder(vault, folder):

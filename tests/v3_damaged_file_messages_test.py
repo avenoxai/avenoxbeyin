@@ -87,6 +87,22 @@ class InstalledVault(unittest.TestCase):
                 self.assertNotIn('Traceback', text)
 
 
+class FolderInPlaceOfAFileTest(unittest.TestCase):
+    def test_windows_refuses_a_folder_with_the_code_of_a_missing_permission(self):
+        import errno
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
+        import beyin_v3 as cli
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve() / 'state'
+            (state / 'jev.json').mkdir(parents=True)
+            refused = PermissionError(errno.EACCES, 'Permission denied', str(state / 'jev.json'))
+            self.assertFalse(cli.state_write_refused(refused, state))
+            self.assertIn('jev.json bir dosya değil, klasör', files.explain(refused, state)['hint'])
+            for name in (state, state / 'kapi.json'):  # the folder itself, a file that is not there: a permission
+                self.assertTrue(cli.state_write_refused(PermissionError(errno.EACCES, 'Permission denied', str(name)), state))
+
+
 class ExplainTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix='v3-explain-')

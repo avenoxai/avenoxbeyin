@@ -825,6 +825,8 @@ class PlacesTest(Folder):
 
     def test_a_short_hold_costs_a_wait_and_a_long_one_keeps_the_old_file(self):
         for name, (_, waits, _) in PLACES.items():
+            if name == 'recall_log' and os.name == 'nt':
+                continue  # written through MoveFileExW there, which this stand-in for os.replace does not see
             with self.subTest(name):
                 if waits:
                     seen, after, path = self.run_place(name, 2)

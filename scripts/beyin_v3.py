@@ -1229,8 +1229,10 @@ def state_write_refused(exc, state):
         return False
     if getattr(exc, "winerror", None) not in (5, 19) and exc.errno not in STATE_PERMISSION_REFUSALS:
         return False
-    return any(name is not None and _at_or_around(name, state)
-               for name in (exc.filename, getattr(exc, "filename2", None)))
+    names = [name for name in (exc.filename, getattr(exc, "filename2", None)) if name is not None]
+    if any(os.path.splitext(name)[1] and Path(name) != Path(state) and os.path.isdir(name) for name in names):
+        return False  # a folder where a file belongs: Windows refuses that with the same code, explain_file names it
+    return any(_at_or_around(name, state) for name in names)
 
 
 def jev_client():
@@ -1646,8 +1648,8 @@ def _hook_commands(argv, guard=False):
     script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
     script += "; exit $LASTEXITCODE"
     if guard:
-        script = ("if (-not (Test-Path -LiteralPath '" + str(argv[1]).translate(quote_map)
-                  + "' -PathType Leaf)) { exit 0 }; " + script)
+        # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
+        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
     encoded = base64.b64encode(script.encode("utf-16le")).decode()
     launcher = "powershell.exe"
     if os.name == "nt":

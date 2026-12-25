@@ -718,8 +718,8 @@ def commands(argv, guard=False):
     script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
     script += "; exit $LASTEXITCODE"
     if guard:
-        script = ("if (-not (Test-Path -LiteralPath '" + str(argv[1]).translate(quote_map)
-                  + "' -PathType Leaf)) { exit 0 }; " + script)
+        # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
+        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
     encoded = base64.b64encode(script.encode("utf-16le")).decode()
     launcher = "powershell.exe"
     if os.name == "nt":

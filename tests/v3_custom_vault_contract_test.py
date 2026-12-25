@@ -223,8 +223,8 @@ class CustomVaultContractTest(unittest.TestCase):
                     if os.name == 'nt':
                         script = base64.b64decode(command.split(' -EncodedCommand ')[1]).decode('utf-16le')
                         quoted = ' '.join("'" + arg.replace("'", "''") + "'" for arg in [sys.executable, *argv])
-                        guard = ("if (-not (Test-Path -LiteralPath '" + argv[0].replace("'", "''")
-                                 + "' -PathType Leaf)) { exit 0 }; ") if client == 'claude' else ''
+                        guard = ("if (-not [IO.File]::Exists('" + argv[0].replace("'", "''")
+                                 + "')) { exit 0 }; ") if client == 'claude' else ''
                         self.assertEqual(script, guard + '& ' + quoted + '; exit $LASTEXITCODE')
                     else:
                         words = [sys.executable, *argv]

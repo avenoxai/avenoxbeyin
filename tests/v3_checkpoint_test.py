@@ -665,7 +665,7 @@ class CheckpointTest(unittest.TestCase):
     def test_a_code_block_typed_open_into_the_card_does_not_take_the_cards_below(self):
         from beyin_v3_compact import LINE, _checkpoint_ranges
         path = self.comp / "Last-Session.md"
-        original = path.read_bytes()
+        original = path.read_bytes().replace(b"\r\n", b"\n")
         for newline in ("\n", "\r\n"):
             with self.subTest(newline=newline):
                 path.write_bytes(original.replace(b"\n", newline.encode()))

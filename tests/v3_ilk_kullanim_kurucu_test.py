@@ -145,11 +145,14 @@ class HookAfterRenameTest(Case):
         argv = [sys.executable, self.old / "o'nun kancas\u0131.py", '--vault', self.old]
         posix, windows = installer.commands(argv, guard=True)
         script = base64.b64decode(windows.split(' -EncodedCommand ')[1]).decode('utf-16le')
-        if os.name == 'nt':
-            self.assertEqual(windows, bridge.shell_command(argv))
+        name = bridge._powershell_literal(argv[1])
+        own, bridges = f'if (-not [IO.File]::Exists({name})) {{ exit 0 }}; ', bridge._POWERSHELL_GUARD.format(name)
+        self.assertTrue(script.startswith(own + '& '), script)
+        if os.name == 'nt':  # only the guard differs: this one loads no module before every message
+            other = base64.b64decode(bridge.shell_command(argv).split(' -EncodedCommand ')[1]).decode('utf-16le')
+            self.assertEqual(script, other.replace(bridges, own))
         else:
             self.assertEqual(posix, bridge.shell_command(argv))
-        self.assertTrue(script.startswith(bridge._POWERSHELL_GUARD.format(bridge._powershell_literal(argv[1])) + '& '), script)
         self.assertEqual(bridge.hook_arguments(posix), [str(value).replace('\\', '/') if os.name == 'nt' else str(value)
                                                         for value in argv])
         self.assertEqual(bridge.hook_arguments(windows), [str(value) for value in argv])
@@ -169,7 +172,7 @@ class HookAfterRenameTest(Case):
         commands = hook_commands(self.old)
         self.assertEqual(len(commands), 6 + 6 + 4 + 4)  # replaced in place, no second registration
         for name, event, command in commands:
-            self.assertEqual(('if (-not (Test-Path' if os.name == 'nt' else 'test -f ') in
+            self.assertEqual(('if (-not [IO.File]::Exists(' if os.name == 'nt' else 'test -f ') in
                              (installer.encoded_script(command) or command), name in (CLAUDE, KIRO), (name, event))
         paths = self.ok(CLI, '--vault', self.old, '--state', self.state, '--json', 'doctor')['hook_paths']
         self.assertEqual((paths['status'], paths['checked']), ('ok', 6 + 12 + 4 + 4 if os.name != 'nt' else paths['checked']))

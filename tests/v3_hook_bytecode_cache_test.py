@@ -150,6 +150,7 @@ class HookBytecodeCacheTest(unittest.TestCase):
                               encoding='utf-8', env=self.env, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    @unittest.skipIf(os.name == 'nt', 'Python on Windows looks for modules beside the link, not beside the file')
     def test_the_hook_starts_through_a_link_to_its_file(self):
         linked = self.root / 'link.py'
         try:

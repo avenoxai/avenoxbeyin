@@ -196,7 +196,7 @@ class HookGuardTest(unittest.TestCase):
         _, windows = cli._hook_commands(self.ARGV, guard=True)
         script = base64.b64decode(windows.rsplit(' ', 1)[1]).decode('utf-16le')
         quoted = "'/tmp/Ali''nin Kasası/.claude/scripts/beyin_v3_hook.py'"
-        self.assertTrue(script.startswith('if (-not (Test-Path -LiteralPath ' + quoted + ' -PathType Leaf)) { exit 0 }; & '), script)
+        self.assertTrue(script.startswith('if (-not [IO.File]::Exists(' + quoted + ')) { exit 0 }; & '), script)
         self.assertTrue(script.endswith('; exit $LASTEXITCODE'))
         self.assertEqual(self.bridge.hook_arguments(windows), self.ARGV)
 

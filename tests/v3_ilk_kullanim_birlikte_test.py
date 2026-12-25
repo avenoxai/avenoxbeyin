@@ -70,7 +70,7 @@ class TogetherTest(unittest.TestCase):
         self.assertIn(f'Kayitlar bu klasore baglandi: {old} -> {self.vault}', done)
         self.assertIn('kahve.md', self.beyin('context', 'kahve', '--human'))
         back = self.beyin('rollback', '--human', code=1)  # that backup would lead back to the old folder
-        self.assertIn(str(old), back)
+        self.assertIn(old.as_posix(), back.replace('\\', '/'))
         self.assertIn('kahve.md', self.beyin('context', 'kahve', '--human'))
 
     def test_restore_changed_names_the_copy_of_the_users_text(self):
