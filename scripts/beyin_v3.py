@@ -870,6 +870,22 @@ def python_command():
     return "py -3" if os.name == "nt" else "python3"
 
 
+def refuse_unscanned_copy(state, vault):
+    """Before the first scan only the install record names the vault, and the first command that opens the
+    index would bind it. A copy of the vault must not take these records over; a renamed vault has
+    `update --rebind-state`, or hook-reconcile, which this does not stop."""
+    if (Path(state) / "memory.sqlite3").exists() or not (Path(state) / "last-update.json").is_file():
+        return
+    try:
+        _ensure_scripts_path()
+        from beyin_v3_managed import installed_vault, same_spelling
+    except ImportError:
+        return  # deleted by hand: doctor names that, the notes stay readable
+    bound = installed_vault(Path(state), Path(vault))
+    if bound is not None and bound != str(vault) and not same_spelling(bound, vault):
+        raise ValueError("runtime belongs to another vault")
+
+
 def moved_vault_hint(state, vault):
     """The way out of "runtime belongs to another vault" (#593): both folders and one next step.
 
@@ -898,8 +914,6 @@ def moved_vault_hint(state, vault):
         pass
     old = old if isinstance(old, str) else None
     vault = Path(vault)
-    if old == str(vault):
-        return None  # the records are bound here: only an older backup names another folder
     lines = ["Beyin'in kayıtları başka bir klasör yoluna bağlı.",
              "Eski yol: " + (old or "okunamadı"), "Yeni yol: " + str(vault)]
     rebind = python_command() + " beyin.py update --rebind-state"
@@ -3084,6 +3098,10 @@ def main(argv=None, return_result=False, outside_check=True):
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
         sync = None
+        if args.command in ("recap", "history", "journey", "sync", "recover-views", "receipt", "task-update", "note-create",
+                            "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer",
+                            "jev-memory", "checkpoint", "observation"):  # these open the index before the rest does below
+            refuse_unscanned_copy(state, vault)
         if args.command in ("recap", "history", "journey"):
             # A busy index must never bypass the source refresh, even for read-only reports.
             sync = load_sync()(vault, state, busy_timeout=0 if args.no_wait else None)
@@ -3113,6 +3131,8 @@ def main(argv=None, return_result=False, outside_check=True):
             engine = load_engine() if not context_selftest and not skill_plan and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
+            if engine and not doctor_without_index and args.command != "hook-reconcile":
+                refuse_unscanned_copy(state, vault)
             if engine and not doctor_without_index:
                 # These only list or measure; they neither write the index nor wait for its lock (#1739).
                 read_only_list = (args.command == "audit" or (args.command == "observation" and args.action == "list")

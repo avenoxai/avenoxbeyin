@@ -2350,13 +2350,6 @@ class MemoryStore:
                 raise ValueError("runtime belongs to another vault")
             self.vault_binding = binding[0]
             return
-        if not self.database.is_file():
-            # Before the first scan only the install record names the vault. A copy of it must not take
-            # these records over; a renamed one has `update --rebind-state`.
-            from beyin_v3_managed import installed_vault
-            bound = installed_vault(self.state_dir, self.vault_root)
-            if bound is not None and not same_vault_spelling(bound, str(self.vault_root)):
-                raise ValueError("runtime belongs to another vault")
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state_dir.chmod(0o700)
         with self._connect() as db:

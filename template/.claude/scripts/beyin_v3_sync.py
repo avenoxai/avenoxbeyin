@@ -1873,10 +1873,14 @@ class SyncEngine:
         warnings. A file that cannot be read may be."""
         try:
             for name in names:
-                path, _ = self._scan_path((directory / name).relative_to(self.root).as_posix())
+                path = directory / name
+                if path.is_symlink():
+                    continue  # it is read nowhere; its target is not this vault's to look at
                 _check_source_size(path.stat().st_size)
                 if header_hides(path.read_text(encoding='utf-8', errors='replace')):
                     return True
+        except FileNotFoundError:
+            return False  # gone since the folder was listed
         except (OSError, ValueError):
             return True
         return False

@@ -2074,13 +2074,13 @@ On an empty local context search, use a configured note-language hint to retry w
         if any(c.startswith("Reinstall conflict") and c.endswith(" (deleted)") for c in conflicts):
             steps.append("run scripts/install_v3.py from the release package with this --vault and --state "
                          "to put deleted files back")
+        if any(c.startswith("Reinstall conflict") for c in conflicts):
+            steps.append("run scripts/install_v3.py from the release package with this --vault, --state and "
+                         "--restore-changed: it puts Beyin's own text back and keeps a copy of yours in the state folder")
         if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):
             steps.append("move text you added to a managed skill into "
                          ".agents/skills-local/<skill>.md so each listed file is back to its installed "
                          "content, then run the update again")
-        if any(c.startswith("Reinstall conflict") for c in conflicts):
-            steps.append("or run scripts/install_v3.py from the release package with this --vault, --state and "
-                         "--restore-changed: it puts Beyin's own text back and keeps a copy of yours in the state folder")
         if steps:
             message += ". Nothing was changed: " + "; ".join(steps)
         raise ValueError(message)
