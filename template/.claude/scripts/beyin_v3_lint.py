@@ -352,6 +352,9 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
         except _NoteTooLarge:
             # Present, so a link to it is not broken, but its body is never checked.
             return _WITHHELD_SENTINEL if include_withheld else None
+        except (UnicodeDecodeError, PermissionError):
+            # Not UTF-8 or held by another program: the note exists, so it is not a broken target.
+            return _UNPARSEABLE_FRONTMATTER if include_withheld else None
         if text is None:
             return None
         try:
