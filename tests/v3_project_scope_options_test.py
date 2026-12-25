@@ -1,6 +1,7 @@
 """Unsupported sharing options must not look successful or mutate project scopes (#607)."""
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from v3_package_helpers import install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3
 import beyin_v3_projects as projects
 
 FOLDER = 'Projeler/Deneme'
@@ -87,6 +89,20 @@ class InstalledProjectScopeOptionsTest(ProjectScopeFixture, unittest.TestCase):
         for required in ('--folder', '--project', '--shared-unscoped on|off'):
             self.assertIn(required, stderr)
         self.assertNotIn('Traceback', stderr)
+
+    def test_damaged_scope_file_error_names_the_file_and_keeps_it(self):
+        add = dict(folder=FOLDER, project='yeni')
+        for raw in (b'', b'{"folders": {', b'[]', b'{"folders": []}', b'{"other": 1}',
+                    ('{"folders": {"%s": "iş"}}' % FOLDER).encode('cp1254')):
+            self.scope_file.write_bytes(raw)
+            for call in (lambda: projects.manage(self.vault, 'add', **add),
+                         lambda: projects.manage(self.vault, 'remove', folder=FOLDER),
+                         lambda: projects.manage(self.vault, 'prune'),
+                         lambda: projects.read_project_scopes(self.vault),
+                         lambda: beyin_v3.read_project_scopes(self.vault)):
+                with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, re.escape(projects.PROJECT_SCOPES_FILE)):
+                    call()
+            self.assertEqual(self.scope_file.read_bytes(), raw)
 
     def test_default_and_list_reject_on_and_off_in_both_output_modes(self):
         for shared in (False, True):
