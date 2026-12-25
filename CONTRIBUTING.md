@@ -33,6 +33,7 @@ Teknik sözleşmeler: [Runtime](docs/v3/RUNTIME.md) · [Markdown](docs/v3/MARKDO
 - Refactor öncesinde korunacak davranışı ve kullanım noktalarını belirleyin. Kullanıcıya görünen davranış değişiyorsa testleri ve belgeleri güncelleyin.
 - Hata iddiasını sürüm/commit (`main@<sha>`), yeniden üretim adımları ve **gerçek çıktı** ile destekleyin. Statik analiz veya AI ajanı bulgusu tek başına doğrulama değildir.
 - Davranış düzeltmelerinde, düzeltme olmadan başarısız (`RED`), düzeltmeden sonra başarılı olan regresyon testi beklenir. Teknik olarak mümkün değilse nedenini ve alternatif doğrulamayı PR'da açıklayın; istisnanın kabulü maintainer değerlendirmesindedir.
+- Dosya yazarken, değiştirirken, taşırken veya silerken `beyin_v3_files.py` işlevlerini (`write_file`, `replace_file`, `rename_file`, `remove_file`) kullanın; `tests/v3_file_writes_test.py` başka bir yolu reddeder.
 - Semantik testlerde [sabit fixture ve holdout beklentilerini](docs/v3/SEMANTIC-TEST-CONTRACT.md) yalnızca puanı yükseltmek için değiştirmeyin. Gerçek kullanıcı vault'u yerine sentetik veriler ve geçici dizinler kullanın.
 
 ### Değişikliğin riskine göre inceleme
