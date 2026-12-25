@@ -728,6 +728,38 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
         code, info, text = self.ozet("--state", str(self.base / "missing-state"))
         self.assertEqual((code, info["error"], text), (1, "state_dir_not_found", None))
 
+    def test_broken_files_are_named_in_turkish_beside_the_stable_code(self):
+        config, policy = self.base / "kopru-config.json", self.vault / ".beyin-remote.json"
+        pin = self.vault / ".beyin-runtime.json"
+        cases = ((b"", "boş."), (b'{"a": 1,\n"gizli-metin', "geçerli JSON değil (satır 2)."),
+                 ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil."), (b'["gizli-metin"]', "beklenen biçimde değil."),
+                 (b"[" * 30_000 + b"]" * 30_000, "değil."), (None, "klasör."))
+        for path, code in ((config, "config_"), (policy, "remote_policy_invalid"), (pin, "runtime_pin_invalid")):
+            for data, reason in cases:
+                with self.subTest(path=path.name, reason=reason):
+                    if data is None:
+                        path.mkdir()
+                    else:
+                        path.write_bytes(data)
+                    status, info, text = self.ozet(*(("--config", str(config)) if path == config else ()))
+                    self.assertEqual((status, text), (1, None))
+                    self.assertTrue(info["error"].startswith(code), info)
+                    self.assertTrue(info["mesaj"].startswith(f"{path} "), info)
+                    self.assertIn(reason, info["mesaj"])
+                    self.assertNotIn("gizli-metin", json.dumps(info))
+                    if data is None:
+                        path.rmdir()
+                    else:
+                        path.unlink()
+
+    def test_kontrol_adds_a_line_for_each_broken_file(self):
+        policy = self.vault / ".beyin-remote.json"
+        policy.write_text("", encoding="utf-8")
+        command = [sys.executable, "-I", "-B", str(PACK / "web_kopru.py"), "kontrol", "--vault", str(self.vault)]
+        result = subprocess.run(command, capture_output=True, encoding="utf-8", env=self.env(), timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"\n{policy} boş. ", result.stdout)
+
     def test_unreadable_pin_fails_closed(self):
         state = self.secret_state(self.base / "custom-state")
         for body in ("{not json", '{"state": "a", "state": "b"}', '{"state": 5}', "[]"):
