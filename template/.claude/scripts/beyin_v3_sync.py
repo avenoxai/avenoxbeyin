@@ -1530,8 +1530,21 @@ class SyncEngine:
             # Every copy leaves the index, so none has a known visibility any more: like an
             # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
             # that copies a private note's id would open that note's receipts.
-            unreadable.update(source for source, id in source_ids.items() if id in duplicate)
+            copies = sorted(source for source, id in source_ids.items() if id in duplicate)
+            unreadable.update(copies)
+            # The conflict names only the id; name the files too, or nobody can find them to fix.
+            warnings.extend({'source': source, 'reason': 'duplicate source id'}
+                            for source in copies if not self._private_source(source))
         return records, warnings, conflicts
+
+    def _private_source(self, relative):
+        """True unless the file provably does not ask to stay private: its path is then not listed."""
+        try:
+            path, _ = self._scan_path(relative)
+            _, metadata, _, privacy = self._read_source(path, path.stat())
+        except (ValueError, OSError, UnicodeError, RecursionError):
+            return True
+        return bool(privacy) or metadata.get('visibility') not in (None, 'public', 'internal')
 
     def _copy_candidate(self, directory, name, original):
         """A numbered file beside its possible original, for the report; reads both only here."""

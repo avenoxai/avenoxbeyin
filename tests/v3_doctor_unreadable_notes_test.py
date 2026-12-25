@@ -265,6 +265,27 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertIn('Core.md (veya Soul.md)', human)
         self.assertLess(human.index('Eksik hafıza (companion) dosyaları'), human.index('Akıllı bağlam desteği (Jev): '))
 
+    def test_duplicate_note_ids_are_named_so_they_can_be_fixed(self):
+        for name, extra in (('asil.md', ''), ('kopya.md', ''), ('gizli-kopya.md', 'visibility: private\n')):
+            (self.vault / name).write_text(f'---\nid: ayni\n{extra}---\nMetin.\n', encoding='utf-8', newline='\n')
+        def sync():
+            return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'sync', '--json'],
+                                  cwd=self.vault, env=self.env, capture_output=True, timeout=60)
+
+        sync()  # exits 4 for a conflict
+        report = self.beyin_json('doctor')
+        self.assertEqual(report['sync_status'], 'conflict')
+        self.assertNotIn('gizli-kopya.md', json.dumps(report))
+        human = self.beyin('doctor', '--human')
+        self.assertIn('  - asil.md: başka bir notla aynı kimliği', human)
+        self.assertIn('  - kopya.md: başka bir notla aynı kimliği', human)
+        self.assertNotIn('gizli-kopya.md', human)
+
+        for name in ('kopya.md', 'gizli-kopya.md'):
+            (self.vault / name).write_text('Metin.\n', encoding='utf-8', newline='\n')
+        self.assertEqual(sync().returncode, 0)
+        self.assertNotIn('aynı kimliği', self.beyin('doctor', '--human'))
+
     def test_deleted_non_identity_companion_files_do_not_blame_core(self):
         (self.vault / '🔮 850-Companion/Kurallar.md').unlink()
         (self.vault / '🔮 850-Companion/Threads.md').unlink()
