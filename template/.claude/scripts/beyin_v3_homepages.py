@@ -619,8 +619,10 @@ def _edit(engine, snapshot, old, new):
 
 def _proposed(displayed, base, value):
     """The value typed into a cell, as the scalar its base is."""
-    if isinstance(base, str) or (base is None and displayed == value):
-        return displayed  # over an empty fact: the source note already holds the same text
+    if displayed == _shown(_display(value)) or (value is None and not displayed):
+        return value  # both sides show the same, whatever type the fact had before
+    if isinstance(base, str):
+        return displayed
     try:
         proposed = _binding(displayed)
     except json.JSONDecodeError:
@@ -635,7 +637,7 @@ def remember_open(store, outcome):
     rows = {key: outcome[key][:20] for key in ('conflicts', 'warnings') if outcome[key]}
     with store._connect() as db:
         stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
-        if rows if stored is None else json.loads(stored[0]) != rows:
+        if stored is None or json.loads(stored[0]) != rows:
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (OPEN_ROWS, json.dumps(rows)))
 
 

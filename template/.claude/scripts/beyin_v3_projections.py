@@ -634,7 +634,9 @@ def withhold_private_rows(sync, records):
         # The row stays, because doctor's status counts it, without the page, the field and its values.
         # A page and its sources share one visibility, so a source that moved away is named with its page.
         if isinstance(homepages.get(key), list):
-            homepages[key] = [{'reason': row.get('reason'), 'private': True} if isinstance(row, dict) and 'homepage' in row and (
+            # Only a code such as choose_value; a sentence may carry the path of a system error.
+            homepages[key] = [{'reason': row.get('reason') if re.fullmatch('[a-z_]+', str(row.get('reason'))) else 'see sync',
+                               'private': True} if isinstance(row, dict) and 'homepage' in row and (
                 row['homepage'] not in shown or row.get('source') in hidden) else row for row in homepages[key]]
 
 

@@ -131,6 +131,13 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
         self.assertEqual([item['source'] for item in full['warnings']], ['knowledge/v3/outcomes.md'], full)
         self.assertEqual(outcomes.read_bytes(), edited)
 
+    def test_a_link_to_a_folder_with_parentheses_is_still_a_link(self):
+        created = self.cli('receipt', '--harness', 'claude', payload={
+            'event_id': 'parentheses', 'summary': 'See [plan](Ornek/plan.md).', 'refs': ['notes/a.md']})
+        source = self.vault / created['source']
+        source.write_bytes(source.read_bytes().replace(b'(Ornek/', b'(Ornek (1)/'))
+        self.assertEqual(self.cli('sync', '--full')['conflicts'], [])
+
     def test_text_around_an_updated_link_still_diverges(self):
         summary = 'Seeds listed in [[a|the plan]], see [report](https://example.com/1)'
         created = self.cli('receipt', '--harness', 'claude', payload={

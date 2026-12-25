@@ -1093,7 +1093,7 @@ def _has_conflict_markers(text):
 
 
 # [[target]] up to its |alias, and [text](target) without a URL scheme.
-_NOTE_LINK_TARGET = re.compile(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)[^()\r\n]+(?=\))')
+_NOTE_LINK_TARGET = re.compile(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')
 
 
 def _without_link_targets(summary):

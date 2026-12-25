@@ -288,6 +288,26 @@ class HomepageTest(unittest.TestCase):
             self.home_edit('-->' + typed + '<!--', '-->15<!--')
         self.assert_settled()
 
+    def test_the_same_value_on_both_sides_settles_the_row_whatever_its_type(self):
+        # The readable line tells the person to write the value on the other side too; that has to end it.
+        cases = ((None, 'null', '5', 5), (None, 'null', 'true', True), (15, '15', '15.5', 15.5), (15, '15', '15,5', '15,5'),
+                 ('on beş', 'on beş', '15', 15), ('eski', 'eski', '', None))
+        for before, shown, typed, after in cases:
+            with self.subTest(before=before, typed=typed):
+                self.source_edit('adres', before)
+                self.cli('sync')
+                self.home_edit('-->' + shown + '<!--', '-->' + typed + '<!--')
+                self.source_edit('adres', after)
+                self.assert_settled()
+                self.assertEqual(self.source_address(), after)
+
+    def test_an_older_hook_result_does_not_outlive_a_clean_sync(self):
+        self.cli('sync')
+        self.state.joinpath('hook-health.json').write_text(json.dumps({'sync': {'status': 'conflict', 'workspace_homepages': {
+            'updated': 0, 'warnings': [], 'conflicts': [dict(homepage='notes/Ana Sayfa.md', source='notes/aksam.md',
+            field='facts.adres', reason='choose_value', base='a', source_value='b', homepage_value='c')]}}}), encoding='utf-8')
+        self.assertNotIn('workspace_homepages', self.human('doctor')[1])
+
     def test_doctor_does_not_name_a_private_homepage_or_its_values(self):
         for path in (self.home, self.vault/'notes/aksam.md', self.vault/'notes/gunduz.md'):
             metadata, body = parse(path.read_text(encoding='utf-8'))
