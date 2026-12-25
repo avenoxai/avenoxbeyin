@@ -438,7 +438,7 @@ Yaş notun `created` tarihinden, yoksa dosya zamanından alınır; klonlama ve e
 | `python3 beyin.py scheduled-check` | `sync`, sonra `doctor` çalıştırır |
 | `python3 beyin.py scheduled-check --notify` | Sonuç değişince masaüstü bildirimi de gösterir |
 
-Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz ve sorun onarmaz. `sync` olağan eşitlemesini yapar.
+Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz. `sync` olağan eşitlemesini yapar, bozuk bir arama dizinini de notlardan yeniden kurar; başka sorunu onarmaz.
 
 | Çıkış kodu | Anlamı |
 |---|---|
@@ -452,7 +452,7 @@ Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de 
 - Sorun bulununca bir sonraki ajan oturumunun başında bir kez söylenir, `--notify` olmasa da. Düzelirse söylenmemiş satır geri alınır.
 - `--notify` sorun çıkınca ve düzelince bir kez, sürerse 7 günde bir bildirir. Sorun sürerken yeni türde bir sorun eklenirse onu da bir kez söyler; sayının artması yeni sayılmaz. Metinde yalnız tür ve sayı vardır, not adı ve yol yoktur. Bildirimin görüldüğü bilinemez (Odak modu, tam ekran video); oturum satırı bu yüzden ayrıca çıkar.
 - 14 gündür yeni tarih almayan `Threads.md` konuları varsa haftada en çok bir kez sayısı söylenir. Bu çıkış kodunu değiştirmez ve masaüstü bildirimi göndermez; ayrıntı `beyin.py triage`.
-- Bozuk ayar dosyası ve bozuk yerel indeks de `4` verir; dosyanın adı ve onarım adımı `doctor` çıktısındadır.
+- Bozuk ayar dosyası da `4` verir; dosyanın adı ve onarım adımı `doctor` çıktısındadır. Arama dizini yeniden kurulduysa o denetim de bir kez `4` verir.
 - Kayıtlar runtime klasöründedir; her makine kendi sağlığını bildirir.
 
 Aşağıdaki örneklerde yolları değiştir. Beyin Python 3.11 ve üstünü ister. Bildirim yalnız kullanıcı oturumunda çalışan zamanlayıcıdan ekrana gelir.

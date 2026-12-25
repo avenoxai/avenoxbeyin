@@ -884,9 +884,7 @@ DAMAGED_REPAIRS = {
     'v2-migration.json': ('Dosyayi state klasorunun yedeginden geri yukleyin; duzelene kadar guncelleme durur ve daily '
                           'oturum ozeti gorunumleri oldugu gibi kalir, kayit ve arama calisir. Yedek yoksa ve kasa '
                           "V2'den gecmediyse dosyayi state klasorunden baska bir yere tasimak yeterlidir."),
-    'memory.sqlite3': ('Yerel indeks bozuk; Markdown notlarindan yeniden kurulur: state klasorundeki memory.sqlite3 '
-                       'dosyasini yedege tasiyin (ornegin memory.sqlite3.bozuk), sonra beyin.py sync ve '
-                       'beyin.py sync --recover-views calistirin.'),
+    'memory.sqlite3': 'Arama dizini bozuk, notlarınız sağlam. Dizini notlarınızdan yeniden kurmak için: beyin.py sync',
 }
 def python_command():
     """What a person types before beyin.py on this system."""
@@ -1203,6 +1201,16 @@ def damaged_index(state):
         return type(exc) is sqlite3.DatabaseError
     except (OSError, ValueError):
         return False
+
+
+def set_index_aside(state):
+    """Give a damaged index another name, so that the sync somebody asked for builds a new one from the notes."""
+    _ensure_scripts_path()
+    from beyin_v3_files import replace_file
+    for suffix in ('-journal', '-wal', '-shm', ''):  # the index last: a new one must never meet an old journal
+        path = Path(state) / ('memory.sqlite3' + suffix)
+        if path.exists():
+            replace_file(path, path.with_name('memory.sqlite3.bozuk' + suffix))
 
 
 def _at_or_around(path, root):
@@ -5279,6 +5287,18 @@ def main(argv=None, return_result=False, outside_check=True):
             print(json.dumps(result, ensure_ascii=True, indent=2))
         return exit_code
     except Exception as exc:
+        if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
+            try:
+                set_index_aside(state)
+            except OSError:
+                pass  # another program holds it: the error below names the file and the way out
+            else:
+                result, code = main(argv, return_result=True, outside_check=outside_check)
+                result["index_rebuilt"] = "memory.sqlite3.bozuk"
+                if return_result:
+                    return result, code
+                print(json.dumps(result, ensure_ascii=True, indent=2))
+                return code
         # No traceback or raw input dump: callers retain their local source files.
         error = {"error": type(exc).__name__, "message": str(exc)}
         if args.command in ("receipt-forget", "receipt-forget-preview"):

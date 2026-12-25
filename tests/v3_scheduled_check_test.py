@@ -94,11 +94,11 @@ class CliTest(unittest.TestCase):
                 self.assertEqual(ran.returncode, 4, ran.stdout + ran.stderr)
                 record = json.loads(ran.stdout)
                 self.assertEqual((record['status'], record['sync_status'], record['issues']),
-                                 ('needs_attention', 'error', {'damaged_files': 1}))
-                self.assertEqual(json.loads(self.cli('doctor').stdout)['scheduled_check']['issues'], {'damaged_files': 1})
-                self.assertEqual(index.read_bytes(), damaged, 'reported, not repaired')
-                self.assertIn('Beyin: bozuk dosya (1) - ayrinti: beyin.py doctor', scheduled.session_notice(self.state))
-                index.write_bytes(healthy)
+                                 ('needs_attention', 'succeeded', {'index_rebuilt': 1}))
+                self.assertEqual(json.loads(self.cli('doctor').stdout)['scheduled_check']['issues'], {'index_rebuilt': 1})
+                self.assertEqual((self.state / 'memory.sqlite3.bozuk').read_bytes(), damaged, 'the old file is kept')
+                self.assertIn('Beyin: yeniden kurulan arama dizini (1) - ayrinti: beyin.py doctor',
+                              scheduled.session_notice(self.state))
                 self.assertEqual(self.cli('scheduled-check').returncode, 0)
 
     def test_a_running_check_skips_and_a_dead_runs_lock_file_does_not(self):
@@ -270,12 +270,12 @@ class NotifyTest(RunCase):
         (self.cli.parent / 'outputs.json').write_text(json.dumps(TROUBLED), encoding='utf-8')
         entry = load('beyin_entry_notice_probe', ROOT / 'scripts/beyin_entry.py')
         first, _ = scheduled.run(self.vault, self.state, self.cli, now=self.now)
-        self.assertIn('oturumunun acilisinda', entry.human_result(first, 'scheduled-check'))
+        self.assertIn('oturumunun açılışında', entry.human_result(first, 'scheduled-check'))
         self.assertTrue(scheduled.session_notice(self.state))
         repeated, _ = scheduled.run(self.vault, self.state, self.cli, now=self.now)
         self.assertEqual(first['finished_at'], repeated['finished_at'])
         self.assertEqual(repeated['told_at'], repeated['finished_at'])
-        self.assertNotIn('oturumunun acilisinda', entry.human_result(repeated, 'scheduled-check'))
+        self.assertNotIn('oturumunun açılışında', entry.human_result(repeated, 'scheduled-check'))
         self.assertFalse(repeated['session_notice_pending'])
 
     def test_without_notify_nothing_is_shown_but_the_session_line_is_left(self):
@@ -517,13 +517,13 @@ class InstalledTest(unittest.TestCase):
         ran = self.scheduled_check()
         self.assertEqual(ran.returncode, 4, ran.stdout + ran.stderr)
         self.assertIn('kontrol gerektiren bir sorun var', ran.stdout + ran.stderr)
-        self.assertIn('oturumunun acilisinda da tek satir', ran.stdout + ran.stderr)
+        self.assertIn('oturumunun açılışında da tek satır', ran.stdout + ran.stderr)
         self.assertNotIn('tamamlanamadi', ran.stdout + ran.stderr)
         self.assertIn('kullaniciya soyle: Beyin: sync uyarisi (2)', self.session_start())
         self.assertNotIn('Zamanlanmis denetim', self.session_start())
         again = self.scheduled_check()
         self.assertEqual(again.returncode, 4)
-        self.assertNotIn('oturumunun acilisinda', again.stdout + again.stderr, 'an already said problem is not announced again')
+        self.assertNotIn('oturumunun açılışında', again.stdout + again.stderr, 'an already said problem is not announced again')
 
     def test_update_and_rollback_leave_doctor_and_session_start_working(self):
         # Everything scheduled-check keeps is in the state folder: the vault preference schema an

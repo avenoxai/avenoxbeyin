@@ -6,6 +6,7 @@ there by name with the way out, and the rest of doctor must still run. The hook 
 for vault context but says which file is at fault, and a damaged preferences file can be replaced
 with a profile without losing the old bytes.
 """
+from contextlib import closing
 import importlib.util
 import json
 import os
@@ -189,7 +190,7 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
 
         # The install record without a backup: set it aside, then the same release's installer.
         path, whole, message = stops('v3-install.json', b'{"files": ')
-        self.assertIn('baska bir yere tasiyin', self.damaged(self.doctor(), 'v3-install.json')['repair'])
+        self.assertIn('başka bir yere taşıyın', self.damaged(self.doctor(), 'v3-install.json')['repair'])
         os.replace(path, self.root / 'record.old')
         again = install(self.vault, self.state, self.env)
         self.assertEqual(again.returncode, 0, again.stderr.decode('utf-8', errors='replace'))
@@ -308,12 +309,45 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         report = self.doctor()
         item = self.damaged(report, 'memory.sqlite3')
         self.assertIn('sync', item['repair'])
-        code, out = self.beyin('--json', 'sync')
-        self.assertNotEqual(code, 0)
-        self.assertIn('memory.sqlite3', out)
         context = self.prompt_hook()
         self.assertIn('memory.sqlite3', context)
         self.assertNotIn('sync failed', context)
+
+    def test_sync_rebuilds_a_damaged_index_and_keeps_every_text(self):
+        receipt = self.root / 'receipt.json'
+        receipt.write_text(json.dumps({'event_id': 'ozet-1', 'summary': 'Kahve makinesi onarildi',
+                                       'refs': ['notes/coffee.md']}), encoding='utf-8')
+        self.assertEqual(self.beyin('--json', 'receipt', '--file', str(receipt))[0], 0)
+        (self.vault / 'notes/private.md').write_text('---\nvisibility: private\n---\n' + MARKER + ' gizli\n', encoding='utf-8')
+        self.assertEqual(self.beyin('--json', 'sync')[0], 0)
+
+        def texts():
+            return {path.relative_to(self.vault).as_posix(): path.read_bytes() for path in self.vault.rglob('*.md')}
+
+        before, database = texts(), self.state / 'memory.sqlite3'
+        healthy = database.read_bytes()
+        for damaged in (healthy[:len(healthy) // 2], b'not a database' * 40):
+            with self.subTest(size=len(damaged)):
+                database.write_bytes(damaged)
+                self.assertNotEqual(self.beyin('--json', 'context', MARKER, '--no-sync')[0], 0)
+                self.assertEqual(database.read_bytes(), damaged, 'only sync repairs')
+                code, out = self.beyin('--human', 'sync')
+                self.assertEqual(code, 0, out)
+                self.assertIn('memory.sqlite3.bozuk', out)
+                self.assertEqual((self.state / 'memory.sqlite3.bozuk').read_bytes(), damaged)
+                self.assertEqual(texts(), before)
+                found = json.loads(self.beyin('--json', 'context', MARKER, '--no-sync')[1])
+                self.assertEqual([record['source'] for record in found['records']], ['notes/coffee.md'])
+                self.assertEqual(self.doctor().get('damaged_files') or [], [])
+                self.assertNotIn('bozuk', self.beyin('--human', 'sync')[1])
+
+    def test_sync_leaves_a_busy_index_alone(self):
+        database = self.state / 'memory.sqlite3'
+        with closing(sqlite3.connect(database, timeout=0, isolation_level=None)) as db:
+            db.execute('BEGIN EXCLUSIVE')
+            self.assertNotEqual(self.beyin('--json', 'sync')[0], 0)
+            db.execute('ROLLBACK')
+        self.assertFalse((self.state / 'memory.sqlite3.bozuk').exists())
 
     def test_version_stamp_with_a_bad_byte_does_not_stop_commands(self):
         stamp = self.vault / '.beyin-version'

@@ -1505,6 +1505,9 @@ def sync_lines(result):
         lines.append('Son tarihi okunamayan görev: ' + ', '.join(plain_text(item.get('source')) for item in dates[:5]) +
                      (' ve ' + str(len(dates) - 5) + ' görev daha' if len(dates) > 5 else '') +
                      '. due_at alanını 2026-12-31 ya da 31.12.2026 gibi yazın.')
+    if result.get('index_rebuilt'):
+        lines.insert(0, 'Arama dizini bozulmuştu, notlarınızdan yeniden kuruldu. Eski dosya kayıt klasöründe duruyor: ' +
+                     result['index_rebuilt'])
     status, indexed = result.get('status'), result.get('indexed')
     if status not in (None, 'succeeded') and not lines:
         lines.append('Eşitleme bir uyarıyla bitti (' + plain_text(status) + '). Ayrıntı için: ' + sync + ' --json')
