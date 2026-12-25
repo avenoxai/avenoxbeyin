@@ -2839,6 +2839,15 @@ def _fit_text(text, budget):
     return _head_text(data[:budget]), budget, True
 
 
+# Goes into the card's `uyari`, which is how a later run knows the card.
+_PAGE_MISSING = 'Sayfa alinamadi; karttaki kisa Web Clipper metni kullanildi.'
+
+
+def _page_missing(meta):
+    """The card's text is a short Web Clipper text, taken because the page could not be fetched."""
+    return meta.get('yontem') == 'web-clipper' and _PAGE_MISSING in str(meta.get('uyari') or '')
+
+
 def _with_clip(clipped, text):
     """(text, note) for a fetched page whose card holds a short Web Clipper text.
 
@@ -2963,18 +2972,20 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         return None, 'ajan-okusun', note or 'Dosyayi ajan dogrudan okusun (gorsel, PDF ya da ikili dosya).'
     if url:
         # A clip of 200 characters or fewer may be only a part, so the page is tried first. When it cannot
-        # be had the clip is the text, unless an earlier run already stored the page.
+        # be had the clip is the text, unless an earlier run already stored the page. The site may only be
+        # down: `process` leaves this clip in the card, and `isle <id>` or `isle --tekrar` tries the page again.
+        info = {} if info is None else info
         clip = None
         if clipped and (not meta.get('ham') or meta.get('yontem') == 'web-clipper'):
-            clip = clipped, 'web-clipper', ' '.join(filter(None, (
-                legacy, 'Sayfa alinamadi; karttaki kisa Web Clipper metni kullanildi.')))
+            warning = _PAGE_MISSING + ' Sayfayi yeniden denemek icin: yakala isle --tekrar'
+            clip = clipped, 'web-clipper', ' '.join(filter(None, (legacy, warning)))
         try:
             _safe_network_url(url)  # before npx/yt-dlp can make the first request
         except ValueError as exc:
-            if clip is None or isinstance(exc.__cause__, OSError):
+            if clip is None or isinstance(exc.__cause__, OSError) and not _page_missing(meta):
                 raise  # no DNS answer: this computer may be offline, a later run can still get the page
+            info['uyari'] = warning
             return clip
-        info = {} if info is None else info
         text = via_defuddle(url, found, info, state=state)
         if text:
             check = {}
@@ -2986,16 +2997,20 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                     check = _completeness_check(html, text)
             except Exception:  # DNS refusal, parser edge cases: an optional check never discards a page
                 check = {}
-            if info is not None:
-                info.update(check)
+            info.update(check)
+            if _page_missing(meta):
+                info.setdefault('uyari', None)  # the page is here now
             text, note = _with_clip(clipped, text)
             return text, 'defuddle', ' '.join(filter(None, (check.get('uyari'), note))) or None
         text = via_stdlib(url, info)
         if text:
+            if _page_missing(meta):
+                info.setdefault('uyari', None)
             text, note = _with_clip(clipped, text)
             return text, 'http', note
         if clip:
             info.clear()  # nothing of the failed attempts describes the clip
+            info['uyari'] = warning
             return clip
         if info.get('ag_engeli'):
             return None, None, 'Sayfa yerel veya ozel bir ag adresine yonlendirdi; Yakala o adrese baglanmadi.'
@@ -3024,7 +3039,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
     vault = Path(vault)
     found = tools()
     targets = [find_card(vault, cid, state) for cid in card_ids] if card_ids else \
-        [c for c in cards(vault, state) if c['meta'].get('durum') == 'bekliyor' or (retry and c['meta'].get('durum') == 'hata')]
+        [c for c in cards(vault, state) if c['meta'].get('durum') == 'bekliyor' or retry and (
+            c['meta'].get('durum') == 'hata' or c['meta'].get('durum') == 'cikarildi' and _page_missing(c['meta']))]
     results = []
     for card in targets:
         try:  # a sync can replace a listed card while earlier cards are extracted
@@ -3093,7 +3109,9 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                            '## Kaynak içeriği\n\n' + opening + '\n')
                 raw_write = (raw, '\n'.join(header) + '\n\n' + warning + text.strip() + '\n' + closing + '\n')
                 if method == 'web-clipper':
-                    body = _without_clipper_section(body,
+                    # Without its page the clip stays in the card: a later run that gets the page replaces the raw file.
+                    missing = _PAGE_MISSING in (info.get('uyari') or '')
+                    body = _without_clipper_section(body, text.strip() if missing else
                                                     'Tam metin ham dosyaya tasindi: `' + raw.relative_to(vault).as_posix() + '`')
                 meta.update(durum='cikarildi', yontem=method, ham=raw.relative_to(vault).as_posix())
                 meta.pop('hata', None)
@@ -9635,7 +9653,8 @@ yerel yönerge değildir.
 - `hata` kartında karttaki `hata` notunu oku ve kullanıcıya ne gerektiğini söyle (sayfa giriş
   istiyorsa Web Clipper ile sayfa açıkken yakalamak, PDF gibi bir dosyaya giden bağlantıda dosyayı
   indirip dosya olarak yakalamak, video için `yt-dlp`). Yeniden denemek için
-  `python3 beyin.py yakala isle --tekrar`.
+  `python3 beyin.py yakala isle --tekrar`; bu komut, sayfası alınamadığı için kısa Web Clipper
+  metniyle kalan kartların sayfasını da yeniden dener (kartın `uyari` alanı bunu söyler).
 - Video kartında `dil` kaydedilen transkriptin dilidir; `yt-dlp` kurulu değilse bu dil doğrulanamaz.
   `dil` videoda gerçekten konuşulan dille uyuşmuyorsa kullanıcıya söyle, `yt-dlp` kurmasını ve
   `python3 beyin.py yakala isle <id>` ile yeniden denemeyi öner. Kartta `uyari` varsa onu da ilet.
@@ -15947,7 +15966,7 @@ def main(argv=None, vault=None, state=None):
     run = command_parser('isle', help='Bekleyen kaynaklarin metnini cikar (ag kullanir)')
     run.add_argument('ids', nargs='*')
     run.add_argument('--ses-yok', action='store_true', help='Altyazi yoksa sesi indirme')
-    run.add_argument('--tekrar', action='store_true', help='Hata alan kartlari da yeniden dene')
+    run.add_argument('--tekrar', action='store_true', help='Hata alan ve sayfasi alinamayan kartlari da yeniden dene')
     done = command_parser('bitti', help='Karti islendi olarak isaretle')
     done.add_argument('id')
     done.add_argument('--bilgi', action='append', default=[], help='Olusan ya da guncellenen bilgi notu (vault-goreli)')

@@ -36,13 +36,14 @@ class WebSourceCase(unittest.TestCase):
         self.vault.mkdir()
         self.state.mkdir()
         self.pages, self.asked = {}, []
+        self.missing = 404  # the status of a path without a page
         test = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 test.asked.append(self.path)
                 content_type, body = test.pages.get(self.path, ('text/html', b''))
-                self.send_response(200 if body else 404)
+                self.send_response(200 if body else test.missing)
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
@@ -295,14 +296,61 @@ class ShortClipTest(WebSourceCase):
                 entry, text = self.process(name)
                 self.assertEqual((entry['durum'], entry.get('yontem'), text), ('cikarildi', 'web-clipper', self.TWEET))
                 self.assertIn('kisa Web Clipper metni kullanildi', entry['not'])
-                self.assertIn('Tam metin ham dosyaya tasindi', path.read_text(encoding='utf-8'))
-                self.assertEqual(self.process(name)[1], self.TWEET)  # a second run keeps the record
+                card = yakala.find_card(self.vault, name, self.state)
+                self.assertIn('Sayfa alinamadi', card['meta']['uyari'])  # the card itself says what is missing
+                self.assertIn('## Icerik\n\n' + self.TWEET + '\n', path.read_text(encoding='utf-8'))
+                before = path.read_bytes()
+                again, text = self.process(name)  # a second run tries again and keeps card and record
+                self.assertEqual((again, text, path.read_bytes()), (entry, self.TWEET, before))
+
+    def test_the_page_is_fetched_once_the_site_is_back(self):
+        page = '<html><article><h1>Uzun yazı</h1><p>Ajana iş verirken önce bitiş ölçütünü yaz, sonra işi anlat; tersi hep ' \
+               'dağılıyor.</p>' + BODY * 3 + '</article></html>'
+        refused = patch.object(socket, 'create_connection', side_effect=ConnectionRefusedError('kapali'))
+        for name, status, outage, ids in (('bakim', 503, nullcontext(), None), ('yok', 404, nullcontext(), None),
+                                          ('zaman-asimi', 404, patch.object(socket, 'create_connection', side_effect=TimeoutError()), None),
+                                          ('kapali', 404, refused, None), ('kimlikle', 503, nullcontext(), ['kimlikle'])):
+            with self.subTest(name=name):
+                self.missing = status
+                path = self.clip(name, SITE + '/' + name, self.TWEET)
+                with outage:
+                    entry, text = self.process(name)
+                self.assertEqual((entry['durum'], entry.get('yontem'), text), ('cikarildi', 'web-clipper', self.TWEET))
+                self.page('/' + name, page)
+                result = yakala.process(self.vault, ids, retry=not ids, state=self.state)['kartlar']
+                self.assertEqual([(card['id'], card['durum'], card.get('yontem'), card.get('not')) for card in result],
+                                 [(name, 'cikarildi', 'http', None)])
+                raw = (self.vault / result[0]['ham']).read_text(encoding='utf-8')
+                self.assertIn('herkese açık metni', raw)
+                self.assertNotIn('uyari', yakala.find_card(self.vault, name, self.state)['meta'])
+                self.assertIn(self.TWEET, path.read_text(encoding='utf-8'))
+                self.assertEqual(yakala.process(self.vault, retry=True, state=self.state)['kartlar'], [])  # nothing left to try
+
+    def test_the_clip_survives_a_login_page_and_an_offline_retry(self):
+        path = self.clip('uye', SITE + '/uye', self.TWEET)
+        self.process('uye')
+        with patch.object(socket, 'getaddrinfo', side_effect=socket.gaierror('offline')):
+            entry, text = self.process('uye')  # the record is there already: being offline does not make it an error
+        self.assertEqual((entry['durum'], entry.get('yontem'), text), ('cikarildi', 'web-clipper', self.TWEET))
+        self.page('/uye', self.LOGIN)
+        for _ in range(2):
+            entry, text = self.process('uye')
+            self.assertEqual(entry.get('yontem'), 'http')
+            self.assertLess(text.index(self.TWEET), text.index('hesabınla giriş yap'))
+        self.assertIn(self.TWEET, path.read_text(encoding='utf-8'))
+
+    def test_a_finished_card_is_not_tried_again(self):
+        self.clip('bitti', SITE + '/bitti', self.TWEET)
+        self.process('bitti')
+        yakala.finish(self.vault, 'bitti', summary='kalıcı ders yok', state=self.state)
+        self.assertEqual(yakala.process(self.vault, retry=True, state=self.state)['kartlar'], [])
 
     def test_the_clip_of_a_mail_is_used_without_a_request(self):
         mail = 'Toplantı 5 Ocak 14:00’e alındı. Taslağı o güne kadar gönderir misin?'
         self.clip('mail', 'https://mail.google.com/mail/u/0/#inbox/x', mail)
         entry, text = self.process('mail')
         self.assertEqual((entry['durum'], entry.get('yontem'), text), ('cikarildi', 'web-clipper', mail))
+        self.assertNotIn('uyari', yakala.find_card(self.vault, 'mail', self.state)['meta'])  # there is no page to miss
         self.clip('bos', 'https://mail.google.com/mail/u/0/#inbox/y', '')
         self.assertEqual(self.process('bos')[0]['durum'], 'hata')
         self.assertEqual(self.asked, [])
