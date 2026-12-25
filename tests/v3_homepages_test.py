@@ -376,6 +376,40 @@ class HomepageTest(unittest.TestCase):
         self.assert_replay()
 
 
+    def test_a_write_back_never_deletes_the_comments_of_a_hand_written_header(self):
+        aksam = self.vault / 'notes/aksam.md'
+        written = ('---\nid: aksam\nkind: note\n# önce Ayşe\'ye sor\nproject: kariyer\n'
+                   'facts:\n  gorusme: 12 Kasım  # davette böyle yazıyor\n  adres: Eski adres\n'
+                   '---\nÖzgün davet.\n')
+        aksam.write_text(written, encoding='utf-8', newline='\n')
+        self.cli('sync')
+        self.home_edit('-->12 Kasım<!--', '-->19 Kasım<!--')
+        self.home_edit('-->12 Kasım<!--', '-->22 Kasım<!--')
+        report = self.cli('sync')['workspace_homepages']
+        self.assertEqual(aksam.read_bytes(), written.encode('utf-8'))
+        self.assertEqual(report['conflicts'], [dict(homepage='notes/Ana Sayfa.md', source='notes/aksam.md',
+            field='facts.gorusme', reason='header_comments', source_value='12 Kasım', homepage_value='19 Kasım')])
+        self.assertEqual(self.values('gunduz')['gorusme'], '22 Kasım')
+        aksam.write_text(written.replace("# önce Ayşe\'ye sor\n", '').replace('  # davette böyle yazıyor', ''),
+                         encoding='utf-8', newline='\n')
+        self.assertEqual(self.cli('sync')['workspace_homepages']['conflicts'], [])
+        self.assertEqual(self.values('aksam')['gorusme'], '19 Kasım')
+
+    def test_adding_selections_never_deletes_the_comments_of_an_existing_page(self):
+        page = self.vault / 'notes/elle.md'
+        written = b'---\ntitle: Elle\n# bu sayfay\xc4\xb1 elle tutuyorum\nproject: kariyer\n---\nKendi metnim.\n'
+        page.write_bytes(written)
+        self.cli('sync')
+        request = Path(self.tmp.name)/'elle.json'
+        request.write_text(json.dumps(dict(source='notes/elle.md',
+            expected_sha256=hashlib.sha256(written).hexdigest(), title='Elle', project='kariyer',
+            selections=[dict(source='notes/gunduz.md', fields=[dict(
+                field='facts.adres', label='Adres', editable=True)])])), encoding='utf-8')
+        with self.assertRaisesRegex(AssertionError, '# comments'):
+            self.cli('homepage-create', '--file', str(request))
+        self.assertEqual(page.read_bytes(), written)
+
+
 class InstalledHomepageTest(HomepageTest):
     installed = True
 

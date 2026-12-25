@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from beyin_v3 import BLOCKED_SCOPE, _trusted_record, _status_allowed, read_project_scopes, record_scope, resolve_supersedes
 from beyin_v3_notes import NoteConflict, locked, source_path, require_utf8_values
-from beyin_v3_sync import atomic, parse, render
+from beyin_v3_sync import _header_comments, atomic, parse, render
 try:
     from beyin_v3_preferences import read_settings_bytes
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
@@ -523,6 +523,9 @@ def _create_locked(engine, request):
             raise NoteConflict('homepage already has selections')
         if not _writable(home):
             raise ValueError('target must be a writable human note')
+        if _header_comments(target['content']):
+            raise ValueError('the header of this page has # comments and adding the selections would delete them; '
+                             'move them into the text below the header, run sync, note-read again and retry')
         if home.get('project') is None and 'project' not in request:
             raise ValueError('existing homepage without a project requires explicit project (or null)')
         if 'project' in request and home.get('project') not in (None, request['project']):
@@ -699,6 +702,11 @@ def reconcile(engine, *, on_write=None):
                         reason='choose_value', base=base, source_value=value, homepage_value=proposed))
                     continue
                 if local_changed and not _same(proposed, value):
+                    # The header is written again as JSON, which cannot hold comments.
+                    if _header_comments(current['content']):
+                        result['conflicts'].append(dict(homepage=page, source=source, field=field,
+                            reason='header_comments', source_value=value, homepage_value=proposed))
+                        continue
                     metadata['facts'][field[6:]] = proposed
                     # Keep body and unrelated facts; use the existing CAS writer and backup.
                     header = current['content'][:-len(body)] if body else current['content']
