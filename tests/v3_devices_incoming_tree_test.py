@@ -217,6 +217,7 @@ class IncomingTreeTest(unittest.TestCase):
         self.push_from_a()
         payload = self.assert_refused(["Rapor.md"])
         self.assertEqual(payload["unsafe_paths"], [{"path": "Rapor.md", "reason": "case_clash"}])
+        self.assertTrue(any("do not delete the note" in step for step in payload["recovery_steps"]))
         self.assertEqual((self.b / "rapor.md").read_text(encoding="utf-8"), "B\n")
         # Renaming here is not enough: the rebase replays the commit that still has the old name.
         git(self.b, "mv", "rapor.md", "rapor-b.md")

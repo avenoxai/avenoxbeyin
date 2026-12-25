@@ -910,7 +910,8 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'recovery_steps': [
                     'Inspect the incoming commits: git log --stat HEAD..@{u}',
                     'If the listed paths were not added on purpose, remove them on the device that pushed them.',
-                    'case_clash: rename the incoming note with git mv on the device that pushed it, commit and push.',
+                    ('case_clash: do not delete the note. On the device that pushed it (or another that has it), git mv '
+                     'it to a name that differs by more than letter case, commit and push.'),
                     ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
                      'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
                 ],
