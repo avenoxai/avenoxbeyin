@@ -224,6 +224,13 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertIsNone(self.bak('(cd ../kasa && ls); echo x > a.py', cwd=self.proje))
         self.assertEqual(self.bak('(cd ../proje && ls); echo x > a.py'), 'no-code-in-vault')
 
+    def test_tee_object_writes_like_tee(self):
+        self.hepsi('no-code-in-vault', ("'x' | Tee-Object a.py", "'x' | Tee-Object -FilePath notlar/a.ps1",
+                                        'Tee-Object -InputObject x -LiteralPath a.py', 'gc a.md | tee-object -Append a.py'),
+                   arac='PowerShell')
+        self.hepsi(None, ("'x' | Tee-Object a.md", "'x' | Tee-Object -Variable a.py", "'x' | Tee-Object -FilePath a.md"),
+                   arac='PowerShell')
+
     def test_file_tools(self):
         def yaz(yol, arac='Write', alan='file_path', serbest=()):
             olay = {'tool_name': arac, 'tool_input': {alan: str(yol)}, 'cwd': str(self.kasa)}

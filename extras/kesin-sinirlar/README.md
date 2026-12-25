@@ -14,7 +14,7 @@ Serbest metinden kural çıkarılmaz; yalnız aşağıdaki adlar tanınır. İş
 | İşaret | Neyi durdurur |
 | --- | --- |
 | `git-destructive` | `push --force` / `-f` / `--force-with-lease` / `--mirror` / `+dal`, `reset --hard`, `clean -f`, `filter-branch`, `filter-repo` |
-| `no-code-in-vault` | Kasaya kod dosyası yazma: dosya araçları, `>`, `tee`, `Out-File`, `Set-Content`, `Add-Content` |
+| `no-code-in-vault` | Kasaya kod dosyası yazma: dosya araçları, `>`, `tee`, `Tee-Object`, `Out-File`, `Set-Content`, `Add-Content` |
 
 `no-code-in-vault` noktayla başlayan klasörleri, `beyin.py`'yi ve kökteki `.cmd` dosyalarını serbest bırakır.
 Kasada kod tutan başka bir klasörünüz varsa `--serbest Klasor` ekleyin (birden çok kez yazılabilir).

@@ -1792,6 +1792,21 @@ def _resolve_runtime_state(vault, raw_state):
     return resolve_state(vault, pinned)
 
 
+def utf8_result():
+    """Let stdout take a management result, which names the project roots as typed. A redirected
+    Windows stdout uses the ANSI code page (cp1252 has no s-cedilla) and failed the report after the
+    hooks were written: a pipe or a file gets UTF-8, a terminal keeps its encoding. A character that
+    still does not fit (a Linux folder name that is not UTF-8) is escaped, not an error."""
+    if hasattr(sys.stdout, 'reconfigure'):
+        try:
+            if sys.stdout.isatty():
+                sys.stdout.reconfigure(errors='backslashreplace')
+            else:
+                sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+        except (OSError, ValueError):
+            pass  # the stream keeps its encoding
+
+
 def main(argv=None):
     """Return argument-error/help codes to embedders; unrelated runtime exits propagate.
 
@@ -1827,6 +1842,8 @@ def _main(argv=None):
 
     if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
         parser.error('--print-config, --install, and --uninstall are mutually exclusive')
+    if argv is None and (args.print_config or args.install or args.uninstall):
+        utf8_result()  # a call with arguments leaves the stream to its caller
 
     # Antigravity's Stop contract expects a decision; "stop" lets the agent finish as usual.
     quiet = '{"decision":"stop"}' if args.harness == 'antigravity' and args.native_event == 'Stop' else '{}'

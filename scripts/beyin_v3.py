@@ -2903,6 +2903,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 events = [e for e in events if e in bridge_mod.ANTIGRAVITY.values()]
                 if not events:
                     argument_parser.error("Antigravity offers only SessionStart and Stop")
+            if not return_result:  # an embedded call leaves the caller's streams as they are
+                bridge_mod.utf8_result()
             if args.uninstall:
                 if args.harness == "openbot":
                     if not args.project_root:
