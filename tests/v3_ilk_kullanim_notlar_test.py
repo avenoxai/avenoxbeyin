@@ -155,6 +155,8 @@ class CopiedNoteTest(NotesCase):
                     out = self.cli('context', 'zirkon')
                     self.assertNotIn('Terapi', out.stdout + out.stderr)
                     self.assertIn('privacy_refused', out.stdout)
+        self.write('notes/Terapi Notlari.md', header('visibility: private\nproject: [a, b]'))
+        self.assertNotIn('Terapi', self.cli('context', 'zirkon').stdout)
         self.write('notes/Terapi Notlari.md', header('özel: hayır\nliste: ['))
         self.assertIn('Terapi', self.cli('context', 'zirkon').stdout)
 

@@ -1491,13 +1491,13 @@ class SyncEngine:
             raise ValueError('unresolved git conflict markers; resolve the merge before sync')
         try:
             metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+            _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
+            SyncEngine._check_text_fields(text, metadata)
+            if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
+                raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         except (ValueError, RecursionError) as exc:
             exc.header_says_private = header_hides(text)  # `özel: true` above a line sync cannot read
             raise
-        _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
-        SyncEngine._check_text_fields(text, metadata)
-        if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
-            raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         return raw, metadata, body, privacy_warnings
 
     def _skipped_unindexed(self, path, relative, st):
