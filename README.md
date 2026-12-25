@@ -123,7 +123,7 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 
 - **Üretim:** [Video motoru](extras/video-motoru/README.md) · [Kapak üretimi](extras/kapak-uretimi/README.md) · [Görsel tasarım](extras/gorsel-tasarim/README.md) · [three.js motoru](extras/threejs-motoru/README.md) · [Kulak ve göz](extras/kulak-goz/README.md) (ses ve video inceletme)
 - **Ajanı sınırlama:** [Silme kapısı](extras/silme-kapisi/README.md) · [Kesin sınırlar](extras/kesin-sinirlar/README.md) · [Kanıt denetçisi](extras/kanit-denetcisi/README.md) · [Geçiştirme denetçisi](extras/gecistirme-denetcisi/README.md) · [Uzun çıktı](extras/uzun-cikti/README.md)
-- **Notlar ve bağlantılar:** [Rüya](extras/ruya/README.md) (notlarından öneri) · [Web AI köprüsü](extras/web-kopru/README.md) (Gemini, ChatGPT, Claude Web) · [Hivemind](extras/hivemind/README.md) (arkadaşının ajanıyla mesajlaşma)
+- **Notlar ve bağlantılar:** [Rüya](extras/ruya/README.md) (notlarından öneri) · [Web AI köprüsü](extras/web-kopru/README.md) (Gemini, ChatGPT, Claude Web) · [Hivemind](extras/hivemind/README.md) (arkadaşının ajanıyla mesajlaşma) · [MCP](extras/mcp/README.md) (Claude Desktop, Cursor, Gemini CLI aynı notları kullansın)
 
 </details>
 
