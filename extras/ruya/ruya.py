@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 
 if __name__ == "__main__":
@@ -55,11 +56,30 @@ def _unique(items):
     return obj
 
 
+def _stop_present(path):
+    """Fail-closed kill-switch check: dangling symlinks/reparse points still stop runs."""
+    try:
+        return bool(os.path.lexists(path))
+    except OSError:
+        return True
+
+
+def _plain_file_stat(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_reparse_tag", 0) or info.st_nlink != 1
+            or path.resolve(strict=True) != path):
+        raise ValueError("Unsafe input")
+    return info
+
+
 def load(path, *, expected=None):
     p = path.absolute()
     weekly._directory(p.parent)
-    if (p.suffix.lower() != ".json" or p.is_symlink() or p.resolve(strict=True) != p
-            or not p.is_file() or p.stat().st_nlink != 1 or p.stat().st_size > 4_000_000):
+    if p.suffix.lower() != ".json":
+        raise ValueError("Unsafe input")
+    info = _plain_file_stat(p)
+    if info.st_size > 4_000_000:
         raise ValueError("Unsafe input")
     raw = p.read_bytes()
     if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
@@ -77,8 +97,10 @@ def _adapter(cfg):
     auto = weekly._directory(cfg["auto_dir"])
     sys.path.append(str(research))
     path = auto / "notes_auto.py"
-    if not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
-        raise ValueError("Invalid note validator")
+    try:
+        _plain_file_stat(path)
+    except (OSError, ValueError):
+        raise ValueError("Invalid note validator") from None
     spec = spec_from_file_location("ruya_note_check", path)
     validator = module_from_spec(spec)
     spec.loader.exec_module(validator)
@@ -129,6 +151,7 @@ def _automatic(a, packet, view):
         raise PermissionError("Missing automation settings")
     cfg = load(config)
     private = weekly._directory(cfg["private"])
+    auto_dir = weekly._directory(cfg["auto_dir"])
     # Only these releases share the same packet and evidence contract.
     # Pin the reader too, so a subsequent release needs a fresh decision.
     release = meta["version"]
@@ -139,7 +162,7 @@ def _automatic(a, packet, view):
                 review.digest(dict(cfg, version=release))) != meta["settings"]
             or Path(cfg["skill"]) != Path(__file__).resolve().parent
             or a.state != private/"history" or a.project != Path(cfg["project"])
-            or (private/"DUR").exists() or (Path(cfg["auto_dir"])/"DUR").exists()
+            or _stop_present(private/"DUR") or _stop_present(auto_dir/"DUR")
             or path.name != "packet.json" or path.parent.parent != private):
         raise PermissionError("Automation permission or scope changed")
     status = load(path.with_name("status.json"))
