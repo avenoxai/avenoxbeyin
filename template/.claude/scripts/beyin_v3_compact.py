@@ -983,14 +983,14 @@ def _following_open_list(lines, start, moved):
         if in_item(line):
             nested = True
             continue
-        column = len(line[:len(line) - len(body)].expandtabs(4))
+        column = _column(line)
         if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
             fence, child = _open_fence(body), ITEM.match(body)
             if fence:
                 nested = True
             elif child:
-                text = body[child.end():].strip()
-                nested = not (text.startswith('[ ]') and CHECKED_BOX.match(items[-1]))
+                text = _open_box_below(items[-1], body)
+                nested = text is None
                 if not nested:
                     items[-1] += ' ' + text
             elif not nested and not OPEN_ITEM.match(body):  # an open-work line carries itself
@@ -1005,6 +1005,18 @@ def _following_open_list(lines, start, moved):
         indent, nested = column, False
         items.append(item)
     return items
+
+
+def _column(line):
+    """Width of the indentation; a tab counts as four."""
+    return len(line[:len(line) - len(line.lstrip(' \t'))].expandtabs(4))
+
+
+def _open_box_below(parent, body):
+    """The text of an open box that _following_open_list joins to the checked item `parent` above it, else None."""
+    child = ITEM.match(body)
+    text = body[child.end():].strip() if child else ''
+    return text if text.startswith('[ ]') and CHECKED_BOX.match(parent) else None
 
 
 def _wraps(above, line):
@@ -1040,14 +1052,15 @@ def _held_text(section):
     single, values, items, indent, last = [], [], [], 0, None
     for index, _, line in _moved_card_lines(lines, range(len(lines)), False):
         line, body = line.rstrip(), line.strip()
-        column = len(line) - len(line.lstrip(' '))
+        column = _column(line)
         follows = last == index - 1  # no heading or code between them
         if follows and _wraps(single[-1], line):
             values[-1].append(body)
         else:
             values.append([line])
-        if body and follows and column > indent and not ITEM.match(body):
-            items[-1].append(body)
+        below = follows and column > indent and _open_box_below(ITEM.sub('', items[-1][0].lstrip(), count=1), body)
+        if below or body and follows and column > indent and not ITEM.match(body):
+            items[-1].append(below or body)
         elif body or not follows:
             items.append([line])
             indent = column
@@ -1075,7 +1088,10 @@ def open_items(text, moved_lines, now):
                 item = _open_text(lines, index, item, moved)
                 found.append((heading, item))
                 if _done(item) and re.match(r' {0,3}\*\*', line):  # the list below a finished value can still be open
-                    found.extend((heading, below) for below in _following_open_list(lines, index + 1, moved) if '[ ]' in below)
+                    start = index + 1
+                    while start < len(lines) and _wraps(lines[start - 1], lines[start].rstrip('\r\n')):
+                        start += 1
+                    found.extend((heading, below) for below in _following_open_list(lines, start, moved) if '[ ]' in below)
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     found = [(heading, _one_line(item)) for heading, item in found]
