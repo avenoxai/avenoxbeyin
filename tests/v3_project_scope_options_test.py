@@ -187,8 +187,8 @@ class InstalledProjectScopeOptionsTest(ProjectScopeFixture, unittest.TestCase):
     def test_human_add_reports_the_saved_sharing_choice(self):
         # The documented way to change the setting must confirm it on a terminal too.
         self.scopes(False)
-        for flag, expected in ((['--shared-unscoped', 'on'], 'acik'), ([], 'acik'),
-                               (['--shared-unscoped', 'off'], 'kapali')):
+        for flag, expected in ((['--shared-unscoped', 'on'], 'açık'), ([], 'açık'),
+                               (['--shared-unscoped', 'off'], 'kapalı')):
             with self.subTest(flag=flag):
                 done = self.cli('add', '--folder', FOLDER, '--project', PROJECT, *flag, '--human')
                 self.assertEqual(done.returncode, 0, done.stderr)
@@ -197,7 +197,7 @@ class InstalledProjectScopeOptionsTest(ProjectScopeFixture, unittest.TestCase):
                 self.assertEqual(lines, ['Klasör proje kapsamına eklendi: ' + FOLDER + ' -> ' + PROJECT,
                                          '  shared_unscoped: ' + expected])
                 saved = json.loads(self.scope_file.read_text(encoding='utf-8'))
-                self.assertIs(saved['shared_unscoped'], expected == 'acik')
+                self.assertIs(saved['shared_unscoped'], expected == 'açık')
 
     def test_help_identifies_the_add_only_flag(self):
         done = self.cli('--help')
