@@ -139,7 +139,7 @@ def _read_journal(path):
     """A journal or backup from the state folder. A damaged one is named: the decoder's message
     ("Expecting value: line 1") says neither which file nor what to do."""
     try:
-        journal = json.loads(path.read_bytes().decode('utf-8'))
+        journal = json.loads(path.read_bytes())  # as bytes: a file saved with a BOM is not damaged
         if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
             raise ValueError('not a journal')
     except (ValueError, RecursionError) as exc:
@@ -1267,6 +1267,6 @@ def _same_backup(state, journal):
     An update stopped after writing it but before removing its journal: cancelling the update
     consumes that backup, as a rollback of the finished update would."""
     try:
-        return json.loads((state / 'last-update.json').read_text(encoding='utf-8')) == journal
+        return json.loads((state / 'last-update.json').read_bytes()) == journal
     except (OSError, ValueError, UnicodeError):
         return False

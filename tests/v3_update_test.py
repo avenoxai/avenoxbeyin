@@ -71,6 +71,8 @@ class OfflineUpdateTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
+        backup = self.state / 'last-update.json'
+        backup.write_bytes(b'\xef\xbb\xbf' + backup.read_bytes())  # saved again by a Windows editor
         before = snapshot(self.vault), snapshot(self.state)
         plan = reinstall('--plan')
         self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
