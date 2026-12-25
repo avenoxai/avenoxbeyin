@@ -931,6 +931,20 @@ def parse_beyin_notu_blocks(
             parsed = _parse_singleline_docs_block(block)
         if parsed is None:
             continue
+        if secrets_mod is not None:
+            state = state_dir or Path.cwd()
+            for field, val in list(parsed.items()):
+                if isinstance(val, str):
+                    parsed[field], c = secrets_mod.redact(val, state)
+                    redacted_total += c
+                elif isinstance(val, list):
+                    cleaned = []
+                    for item in val:
+                        if isinstance(item, str):
+                            item, c = secrets_mod.redact(item, state)
+                            redacted_total += c
+                        cleaned.append(item)
+                    parsed[field] = cleaned
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
         notes.append(parsed)
