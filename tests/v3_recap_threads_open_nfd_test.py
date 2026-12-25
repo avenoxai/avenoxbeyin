@@ -15,8 +15,8 @@ import beyin_v3_recap as recap
 
 class RecapThreadsOpenNfdTest(unittest.TestCase):
     def _make_vault(self, tmpdir: str, text: str) -> tuple[Path, Path]:
-        vault = Path(tmpdir) / 'kasa-Şule'
-        state = Path(tmpdir) / 'state'
+        vault = Path(tmpdir).resolve() / 'kasa-Şule'
+        state = Path(tmpdir).resolve() / 'state'
         comp = vault / 'Companion'
         comp.mkdir(parents=True)
         state.mkdir(parents=True)

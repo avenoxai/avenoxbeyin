@@ -16,10 +16,10 @@ import beyin_v3_web_inventory as web_inventory
 class ClientRootTildeTest(unittest.TestCase):
     def test_expands_tilde_in_claude_config_dir(self):
         with tempfile.TemporaryDirectory(prefix="avx-inv-") as tmp:
-            fake_home = Path(tmp) / "home"
+            fake_home = Path(tmp).resolve() / "home"
             custom = fake_home / ".claude-alt"
             custom.mkdir(parents=True)
-            cwd_dir = Path(tmp) / "cwd"
+            cwd_dir = Path(tmp).resolve() / "cwd"
             cwd_dir.mkdir(parents=True)
             old_cwd = os.getcwd()
             env = {

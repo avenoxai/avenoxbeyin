@@ -13,7 +13,7 @@ import beyin_v3_compact as cmp
 class CompactKararlarEolTest(unittest.TestCase):
     def test_preserves_existing_crlf_when_source_is_lf(self):
         with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
+            vault = Path(tmp).resolve()
             target = vault / "companion"
             target.mkdir()
             ledger = target / "Kararlar.md"
@@ -35,7 +35,7 @@ class CompactKararlarEolTest(unittest.TestCase):
 
     def test_preserves_existing_lf_when_source_is_crlf(self):
         with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
+            vault = Path(tmp).resolve()
             target = vault / "companion"
             target.mkdir()
             ledger = target / "Kararlar.md"

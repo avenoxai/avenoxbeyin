@@ -16,7 +16,7 @@ MONTHLY_EXAMPLE = ROOT / "extras" / "ruya" / "monthly-example.json"
 class RuyaCliUtf8PipeTest(unittest.TestCase):
     def test_monthly_text_output_survives_cp1252_pipe(self) -> None:
         with tempfile.TemporaryDirectory(prefix="avx-swarm-lane-wave6-a-ruya-cli-utf8-") as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve()
             fake_home = base / "home"
             fake_home.mkdir()
             trial_home = base / "trial"

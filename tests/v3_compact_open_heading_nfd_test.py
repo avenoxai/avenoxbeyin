@@ -29,7 +29,7 @@ class CompactOpenHeadingNfdTest(unittest.TestCase):
             "- Açık: eski iş (kart: Önceki; arşiv: `Companion/Arşiv/Last-Session-2026-12.md`)\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
-            vault, companion = self._make_vault(Path(tmp), initial)
+            vault, companion = self._make_vault(Path(tmp).resolve(), initial)
             added = compact._carry_open_items(
                 companion,
                 vault,
@@ -50,7 +50,7 @@ class CompactOpenHeadingNfdTest(unittest.TestCase):
         self.assertNotEqual(nfd_placeholder, "Henüz açık bir konu kaydedilmedi.")
         initial = f"# Threads\n\n## Active Threads\n\n{nfd_placeholder}\n"
         with tempfile.TemporaryDirectory() as tmp:
-            vault, companion = self._make_vault(Path(tmp), initial)
+            vault, companion = self._make_vault(Path(tmp).resolve(), initial)
             added = compact._carry_open_items(
                 companion,
                 vault,

@@ -16,7 +16,7 @@ RUNNER = ROOT / "extras" / "ruya" / "auto" / "runner.py"
 class RuyaRunnerUtf8PipeTest(unittest.TestCase):
     def test_status_with_turkish_result_survives_cp1252_pipe(self) -> None:
         with tempfile.TemporaryDirectory(prefix="avx-swarm-lane-wave6-a-ruya-runner-utf8-") as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve()
             fake_home = base / "home"
             fake_home.mkdir()
             vault = base / "kasa-Şule"
