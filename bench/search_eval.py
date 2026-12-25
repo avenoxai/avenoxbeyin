@@ -113,9 +113,10 @@ class Vault:
             records = json.loads(out).get("records", []) if out.strip().startswith("{") else []
             return records, sum(len(r.get("text", "")) for r in records), ms
         session = f"{run}-{question['id']}"
-        if question.get("previous"):
-            self.hook(question["previous"], session)
-        return self.hook(question["prompt"], session, question.get("project"))
+        earlier = self.hook(question["previous"], session)[0] if question.get("previous") else []
+        records, chars, ms = self.hook(question["prompt"], session, question.get("project"))
+        # What the first question of a pair brought is still in the conversation.
+        return records + [r for r in earlier if r["id"] not in {n["id"] for n in records}], chars, ms
 
 
 def score(question, records, private):
