@@ -1036,7 +1036,7 @@ class SourceSyncTest(unittest.TestCase):
 
     def test_comments_that_cannot_stay_refuse_the_change(self):
         for lines, changes in (('Visibility: private  # aile\ntitle: Kira', {'visibility': 'internal'}),
-                               ('status: active # bekle\ntags: [a, b]', {'status': None})):
+                               ('title: Kira\ntags: ev  # tek etiket', {'tags': ['ev', 'iş']})):
             text = '---\n' + lines + '\n---\nmetin\n'
             metadata, body = self.module.parse(text)
             with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, '# comments'):
