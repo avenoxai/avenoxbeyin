@@ -172,7 +172,7 @@ export default function (pi) {
   })
 
   pi.on("tool_result", async (event, ctx) => {
-    if (!WRITE_TOOLS.has(String(event?.toolName ?? ""))) return
+    if (event?.isError || !WRITE_TOOLS.has(String(event?.toolName ?? ""))) return
     const session = inVaultOf(ctx)
     if (session) await send(state, "PostToolUse", { session_id: session })
   })

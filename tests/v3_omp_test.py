@@ -34,6 +34,7 @@ if (result.keys.length) {
   const second = await handlers.before_agent_start({ prompt: "klima kargo DHL" }, ctx)
   result.second = second?.message?.content ?? null
   await handlers.tool_result({ toolName: "edit" }, ctx)
+  await handlers.tool_result({ toolName: "edit", isError: true }, ctx)
   await handlers.tool_result({ toolName: "read" }, ctx)
   await handlers.session_before_compact({}, ctx)
   await handlers.session_stop({}, ctx)
@@ -265,7 +266,7 @@ class OMPHarnessTest(unittest.TestCase):
                          sorted(['SessionStart', 'UserPromptSubmit', 'UserPromptSubmit', 'PostToolUse',
                                  'PreCompact', 'Stop', 'SessionEnd']),
                          'One event per mapped hook; the first prompt is both SessionStart and a real turn, '
-                         'read tools, the outside session and sub-agents queue nothing')
+                         'read tools, a failed edit, the outside session and sub-agents queue nothing')
         for event in done:
             self.assertNotIn('prompt', event, 'Hook metadata must never persist transcript text')
 
