@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import stat
+from types import SimpleNamespace
 
 # Never add a name here without a rollback plan: the vault-local .beyin-exclusions.json is read by
 # every installed version (rollback, another device on the same vault), and released 3.12.0 and
@@ -79,8 +80,8 @@ def read_exclusions(vault):
     return validate_exclusions(items)
 
 
-def write_file(path, data, **options):
-    """beyin_v3_files.write_file. This module is also loaded by its path, without its folder on sys.path."""
+def _files():
+    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
     def load(name):
         try:
             return importlib.import_module(name)
@@ -90,10 +91,10 @@ def write_file(path, data, **options):
             spec.loader.exec_module(module)
             return module
     try:
-        write = load('beyin_v3_files').write_file
+        return load('beyin_v3_files')
     except FileNotFoundError:  # interrupted update, rollback
-        return load('beyin_v3_update').atomic(Path(path), data)
-    write(path, data, **options)
+        return SimpleNamespace(write_file=lambda path, data, **_: load('beyin_v3_update').atomic(path, data),
+                               remove_file=lambda path: Path(path).unlink(missing_ok=True))
 
 
 def save_exclusions(vault, items):
@@ -101,5 +102,5 @@ def save_exclusions(vault, items):
     valid = validate_exclusions(items)
     path.parent.mkdir(parents=True, exist_ok=True)
     content = (json.dumps({'excluded_components': valid}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    write_file(path, content)
+    _files().write_file(path, content)
     return valid

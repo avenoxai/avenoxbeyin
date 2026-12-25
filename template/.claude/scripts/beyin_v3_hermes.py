@@ -40,6 +40,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 HOOK_TIMEOUT = 20 if os.name == "nt" else 6
 HOOK_TIMEOUT_ENV = "BEYIN_HERMES_HOOK_TIMEOUT"
@@ -125,8 +126,8 @@ def resolve_unattended_platforms(vault=None, state=None):
     return frozenset(effective)
 
 
-def write_file(path, data, **options):
-    """beyin_v3_files.write_file. This module is also loaded by its path, without its folder on sys.path."""
+def _files():
+    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
     def load(name):
         try:
             return importlib.import_module(name)
@@ -136,10 +137,10 @@ def write_file(path, data, **options):
             spec.loader.exec_module(module)
             return module
     try:
-        write = load('beyin_v3_files').write_file
+        return load('beyin_v3_files')
     except FileNotFoundError:  # interrupted update, rollback
-        return load('beyin_v3_update').atomic(Path(path), data)
-    write(path, data, **options)
+        return SimpleNamespace(write_file=lambda path, data, **_: load('beyin_v3_update').atomic(path, data),
+                               remove_file=lambda path: Path(path).unlink(missing_ok=True))
 
 
 def save_platforms(state, attended=None, unattended=None, reset=False):
@@ -151,11 +152,7 @@ def save_platforms(state, attended=None, unattended=None, reset=False):
     state.mkdir(parents=True, exist_ok=True)
     path = state / SETTINGS_FILE
     if reset:
-        if path.exists():
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+        _files().remove_file(path)
         return {"attended": [], "unattended": [], "effective_unattended": sorted(DEFAULT_UNATTENDED_PLATFORMS)}
 
     current, _ = read_platforms(state=state)
@@ -177,7 +174,7 @@ def save_platforms(state, attended=None, unattended=None, reset=False):
         "unattended": sorted(new_unattended),
     }
 
-    write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    _files().write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
     effective = (set(DEFAULT_UNATTENDED_PLATFORMS) - new_attended) | new_unattended
     return {
@@ -290,7 +287,7 @@ def save_turns(state, sessions):
     state = Path(state)
     if (state / TURNS_FILE).is_symlink():
         raise OSError("turn state must not be a symlink")
-    write_file(state / TURNS_FILE, (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
+    _files().write_file(state / TURNS_FILE, (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def _update_turns(state, sessions, session_id, platform=None, first=False, finalize=False):
@@ -424,7 +421,7 @@ def record_local_context(state, enabled):
     """
     try:
         value = {"enabled": bool(enabled), "at": time.time(), "module_sha256": LOADED_SHA256}
-        write_file(Path(state) / LOCAL_CONTEXT_FILE, json.dumps(value).encode("utf-8"), durable=False)
+        _files().write_file(Path(state) / LOCAL_CONTEXT_FILE, json.dumps(value).encode("utf-8"), durable=False)
     except OSError:
         pass
 
