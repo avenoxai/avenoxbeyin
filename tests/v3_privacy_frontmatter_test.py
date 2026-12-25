@@ -969,6 +969,28 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         self.assertEqual([w['source'] for w in shown['warnings'] if 'source' in w], [*named])
         self.assertEqual(shown['warning_count'], 5)
 
+    def test_only_sync_names_a_file_sync_copy_of_a_private_note(self):
+        private = '---\nvisibility: private\n---\nZirkon seans.\n'
+        held = {
+            'notes/Doktor Randevusu 2.md': private,  # iCloud
+            'notes/Doktor Randevusu (1).md': '\ufeff---\r\ntitle: Seans\r\nGizli: evet\r\n---\r\nZirkon seans.\r\n',
+            'notes/Doktor Randevusu (Ali-PC conflicted copy 2026-11-04).md': private,  # Dropbox
+            'notes/Doktor Randevusu.sync-conflict-20261104-101010-ABCDEF1.md': '---\n{"visibility": "private"}\n---\nZirkon.\n',
+        }
+        named = {'notes/open 2.md': 'Zirkon acik not.\n',
+                 'notes/open (Ali-PC conflicted copy 2026-11-04).md': '# Not\nvisibility: private\n'}
+        for name, text in {**named, **held, 'notes/Doktor Randevusu.md': private}.items():
+            (self.vault / name).write_text(text, encoding='utf-8', newline='')
+        synced = json.loads(self.cli('sync').stdout)
+        self.assertLessEqual({*named, *held}, {w['source'] for w in synced['warnings']})
+        for args in (('context', 'Zirkon'), ('recap',), ('history', 'yok')):
+            with self.subTest(command=args[0]):
+                proc = self.cli(*args)
+                self.assertNotIn('Doktor Randevusu', proc.stdout + proc.stderr)
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*named})
+        self.assertEqual(shown['warning_count'], 7)
+
     def test_only_sync_names_alias_private_notes(self):
         synced = json.loads(self.cli('sync').stdout)
         self.assertEqual(synced['status'], 'degraded')
