@@ -1,0 +1,109 @@
+"""Everyday ways to write a login that the label rule read past.
+
+The rule expects the separator right behind the label and one value behind it. A qualifier
+between them ("Wi-Fi şifresi (misafir): V") and an Obsidian Dataview field ("şifre:: V") hid the
+whole value: the note was written with it and Jev's check let it through. Only made-up values here.
+"""
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unicodedata
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+from beyin_v3 import MemoryStore
+from beyin_v3_jev import _safe
+from beyin_v3_preferences import save
+from beyin_v3_secrets import redact, secret_field
+from beyin_v3_sync import SyncEngine
+
+V = 'Kx7mQ2vLp9'
+MASK = '[REDACTED]'
+
+QUALIFIED = (
+    'Wi-Fi şifresi (misafir): {v}', 'Şifre (yeni): {v}', '**Şifre (panel):** {v}', '**Şifre (panel)**: {v}',
+    '**Şifre** (panel): {v}', '- `api_key` (prod): {v}', 'API key (prod): {v}', 'Client Secret (değer) = {v}',
+    'Şifre 2: {v}', 'Şifre #2: {v}', 'AWS Secret Access Key [None]: {v}', '"şifre (panel)": {v}',
+    'Şifre (yeni): {v}, eskisi silindi', 'Şifre (yeni):\n{v}', 'şifre:: {v}', 'API key:: {v}', '**şifre**:: {v}',
+    '- [ ] modem [şifre:: {v}', 'Şifre (panel):: {v}',
+)
+QUALIFIED_TEXT = (
+    'Şifre (yeni): ' + MASK, 'Şifre (en az 8 karakter): kullanıcı belirler', 'Şifre (yeni): değiştirildi.',
+    'Şifre (yeni): 24.12.2026 tarihinde değişti', "API key (prod): 2026-12-01'de yenilenecek",
+    "Şifre (panel): 1Password'de duruyor", "Şifre (panel): Bitwarden'da, adı panel",
+    'API key (docs): https://example.com/api-keys2', 'Token (GitHub): `GITHUB_TOKEN`', 'Şifre (panel): ${PANEL_PASS2}',
+    'Token (toplam): 12.500.000', 'Token (giriş): 48213907', 'Token 1: 48213907', 'token (kısa): 1.250',
+    'Şifre (yeni) ' + V, 'Şifreler (yeni): ' + V, 'API key count (prod): ' + V,
+    # Code: a call, a type and an index.
+    'def create_token(user_id):\n    x509_cert = load(path)', 'def token(self): return2value',
+    'apiKey :: ByteString32', 'Enter the token::\n\n    curl8080 --help', 'password[0] = form.password2',
+)
+
+
+class SecretLabelFormsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-secret-forms-')
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.vault = root / 'vault'
+        self.vault.mkdir()
+        self.state = root / 'state'
+
+    def check(self, masked, text, value=V):
+        """Every form loses its value and nothing else, in each place that reads the detector."""
+        store = MemoryStore(self.state, self.vault)
+        self.addCleanup(store.close)
+        for form in masked:
+            written, expected = form.format(v=value), form.format(v=MASK)
+            for preserve in (False, True):
+                with self.subTest(form=form, preserve=preserve):
+                    self.assertEqual(redact(written, self.state, preserve_status=preserve), (expected, 1))
+                    # A masked note can be edited: the second pass finds nothing.
+                    self.assertEqual(redact(expected, self.state, preserve_status=preserve), (expected, 0))
+            with self.subTest(form=form, check='request, Jev, NFD'):
+                self.assertEqual(secret_field({'text': written + '\nson\n'}, self.state, ''), 'text')
+                self.assertIsNone(secret_field({'text': expected + '\nson\n'}, self.state, ''))
+                with self.assertRaisesRegex(ValueError, 'advisor_sensitive_input'):
+                    _safe(store, ['soru', [{'id': 'c', 'statement': written}]])
+                decomposed = redact(unicodedata.normalize('NFD', written), self.state)
+                self.assertEqual((unicodedata.normalize('NFC', decomposed[0]), decomposed[1]), (expected, 1))
+        for line in text:
+            with self.subTest(text=line):
+                self.assertEqual(redact(line, self.state), (line, 0))
+                self.assertIsNone(secret_field({'text': line + '\nson\n'}, self.state, ''))
+
+    def check_linear(self, *cases):
+        # Relative to plain text of the same length, so a slow runner does not fail a linear scan.
+        def seconds(text):
+            started = time.monotonic()
+            redact(text, self.state)
+            return time.monotonic() - started
+        size = 100000
+        plain = seconds('hello world abc ' * (size // 16))
+        for head, unit in cases:
+            with self.subTest(head=head, unit=unit):
+                self.assertLess(seconds(head + unit * (size // len(unit)) + 'x'), max(2.0, 25 * plain))
+
+    def test_a_qualifier_or_a_second_colon_does_not_hide_the_value(self):
+        self.check(QUALIFIED, QUALIFIED_TEXT)
+        for form, value in (('Wi-Fi şifresi (misafir): {v}', '12345678'), ('Şifre (panel): {v}', 'Misafir-2024!'),
+                            ('Uygulama şifresi (Gmail): {v}', 'qxzvkwptmbrdhjlf'), ('şifre:: {v}', '`' + V + '`')):
+            with self.subTest(form=form, value=value):
+                self.assertEqual(redact(form.format(v=value), self.state), (form.format(v=MASK), 1))
+        self.check_linear(('', 'password ('), ('', 'password (a) '), ('', 'password (a): '), ('', 'password:: '),
+                          ('', '**password** [a'), ('password', ' '), ('password (', 'a'), ('password (a)', ' '),
+                          ('password (a):', '\n'), ('password (a)', '*'), ('password (a)', '\\'), ('password::', ' '))
+
+    def test_the_note_writer_masks_a_qualified_label(self):
+        save(self.vault, {'secret_filter': True})
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        result = engine.note_create('notes/ev.md', '\n\n'.join(form.format(v=V) for form in QUALIFIED) + '\n')
+        self.assertEqual(result['redacted'], len(QUALIFIED))
+        self.assertNotIn(V, (self.vault / 'notes/ev.md').read_text(encoding='utf-8'))
+
+
+if __name__ == '__main__':
+    unittest.main()

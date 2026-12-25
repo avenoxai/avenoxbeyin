@@ -326,10 +326,20 @@ _EMPHASIS_MARKS = r"(?:[*_~]{1,3}(?:==(?!=))?|==(?!=)[*_~]{0,3})"
 _MARKS_END = r"(?=\s|(?-i:\\{1,8}[nrt]))"
 _SEPARATOR_MARKS = (r"(?:(?(tick):" + _LABEL_MARKS + "|:" + _EMPHASIS_MARKS + ")|=(?!=)" + _EMPHASIS_MARKS
                     + ")" + _MARKS_END)
+# A short qualifier may stand between the label and the separator ("Wi-Fi şifresi (misafir): V",
+# "AWS Secret Access Key [None]: V", "Şifre 2: V"), and an Obsidian Dataview field has two colons
+# ("şifre:: V"). name(args): and Token::Name are code, so a space stands before the qualifier and
+# after the two colons. Such a label describes its field more often, see _is_described().
+_QUALIFIER = _SPACE + r"+(?:\([^()\r\n]{1,40}\)|\[[^\[\]\r\n]{1,40}\]|#?[0-9]{1,2})"
+_FIELD_COLONS = "::(?=" + _SPACE + ")"
+_QUALIFIED_LABEL = ("(?P<qualified>(?:" + _LABEL_MARKS + ")?(?:" + _FIELD_COLONS + "|" + _QUALIFIER
+                    + r"""(?:""" + _LABEL_MARKS + r"""|\\{0,8}["'])?""" + _SPACE + "*(?:" + _SEPARATOR_MARKS
+                    + "|" + _FIELD_COLONS + "|:=|=>|[:=])))")
 _MARKED_ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?P<tick>(?<=\x60))?(?=\w)(?P<name>""" + _SECRET_NAME
     + r""")(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
-    + _SPACE + "*" + _SEPARATOR_MARKS + ")" + _VALUE_GAP + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
+    + _SPACE + "*" + _SEPARATOR_MARKS + "|" + _QUALIFIED_LABEL + ")" + _VALUE_GAP
+    + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
 # A Markdown table row: a cell that is only a label, then a cell that is only a value
 # (| api_key | V |, | **şifre** | `V` |). The label needs its leading pipe. A table often
 # explains its fields instead of filling them, so the value cell has to look like a
@@ -1242,6 +1252,24 @@ def _is_marked_text(value):
             or _is_template(line.strip('*_~"\'\x60\\')))
 
 
+_DIGIT_TEXT = re.compile(
+    r"(?i)(?:1password|[0-9]{1,4}([-./])[0-9]{1,2}\1[0-9]{1,4})(?:['\u2019t].{0,20})?")
+
+
+def _is_described(name, value):
+    """True when what follows a label with a qualifier is not a credential.
+
+    Beside the test of _is_marked_text() the value needs a digit, or is a run of 16 or more
+    lower-case letters: "Şifre (en az 8 karakter): kullanıcı/yönetici belirler" stays text. A
+    date, the app 1Password and a count beside a bare token label hold digits and stay text.
+    """
+    text = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0].strip(_MASK_MARKS)
+    if not any(map(str.isdigit, text)):
+        return re.fullmatch("[a-z]{16,}", text) is None
+    return _DIGIT_TEXT.fullmatch(text) is not None or (
+        text.isdigit() and _BARE_TOKEN_NAME.match(name.strip()) is not None)
+
+
 def _is_table_text(value):
     """True when a table cell beside a label explains the field instead of holding its value.
 
@@ -1270,7 +1298,10 @@ def _match_span(pattern, text, match):
     if pattern is _MARKED_ASSIGNMENT:
         start, stop = match.span('redact')
         value = text[start:stop]
-        return None if _is_marked_text(value) or _is_token_count(match['name'], value) else (start, stop)
+        if (_is_marked_text(value) or _is_token_count(match['name'], value)
+                or match['qualified'] is not None and _is_described(match['name'], value)):
+            return None
+        return start, stop
     if pattern is _TABLE_ROW:
         start, stop = match.span('redact')
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
