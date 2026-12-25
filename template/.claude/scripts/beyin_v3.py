@@ -1418,8 +1418,8 @@ def _s_roots(query):
 
 # A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
 # where the text spells the whole number.
-# A year is not grouped; 2000 may also be a price.
-_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+# A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
+_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9]|[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))")
 
 
 def _grouped_numbers(query):

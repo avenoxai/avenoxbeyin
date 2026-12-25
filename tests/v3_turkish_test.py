@@ -558,6 +558,13 @@ class GroupedNumberTest(VaultTestCase):
         self.ingest('klima', 'Klima teklifi 24.750,00 TL.', 'knowledge/klima.md')
         self.assertEqual(self.context('teklif 24750 müydü'), ['klima'])
 
+    def test_the_year_2000_is_no_price(self):
+        self.ingest('kaporta', 'Arabaya 2.000 TL kaporta masrafı.', 'knowledge/kaporta.md')
+        self.ingest('aidat', 'Site aidatı 2.000 TL.', 'knowledge/aidat.md')
+        self.assertEqual(self.context('2000 model araba'), [])
+        self.assertEqual(self.context('site 2000 yılında mı yapıldı'), [])
+        self.assertEqual(self.context('aidat 2000 miydi'), ['aidat'])
+
     def test_coverage_needs_the_whole_number(self):
         runtime = evaluator.load_runtime()
         for text, missing in (('Kombi teklifi 18.500 TL', []), ('Kombi teklifi 18.500,00 TL', []),
