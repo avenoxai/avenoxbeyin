@@ -395,27 +395,72 @@ def parse_file(path, session, project, agent_type):
     }
 
 
+def _is_plain_dir(path):
+    """Bağlantı ya da Windows reparse noktası değil, gerçek klasör mü (lstat)."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not getattr(st, 'st_reparse_tag', 0)
+
+
+def _is_plain_file(path):
+    """Bağlantı ya da Windows reparse noktası değil, düz dosya mı (lstat)."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not getattr(st, 'st_reparse_tag', 0)
+
+
+MAX_META_BYTES = 64 * 1024  # agent-*.meta.json için üst boyut sınırı
+
+
+def _read_agent_meta(path):
+    """Yalnız düz ve küçük bir agent-*.meta.json dosyasından agentType okur."""
+    if not _is_plain_file(path):
+        return 'bilinmeyen'
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+             | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    try:
+        fd = os.open(path, flags)
+        with os.fdopen(fd, 'rb') as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                return 'bilinmeyen'
+            raw = stream.read(MAX_META_BYTES + 1)
+        if len(raw) > MAX_META_BYTES:
+            return 'bilinmeyen'
+        data = json.loads(raw.decode('utf-8'))
+        if isinstance(data, dict):
+            return _str(data.get('agentType')) or 'bilinmeyen'
+    except (OSError, ValueError, RecursionError, UnicodeDecodeError):
+        pass
+    return 'bilinmeyen'
+
+
 def _discover(root):
     if not root.is_dir():
         return
     for folder in sorted(root.iterdir()):
-        if not folder.is_dir():
+        if not _is_plain_dir(folder):
             continue
         project = _project_name(folder)
-        for path in sorted(folder.glob('*.jsonl')):
-            yield path, path.stem, project, None, None
-        for path in sorted(folder.glob('*/subagents/agent-*.jsonl')):
-            session = path.parent.parent.name
-            agent_id = path.stem[len('agent-'):]
-            meta = path.with_name(path.stem + '.meta.json')
-            agent_type = 'bilinmeyen'
-            try:
-                data = json.loads(meta.read_text(encoding='utf-8'))
-                if isinstance(data, dict):
-                    agent_type = _str(data.get('agentType')) or agent_type
-            except (OSError, ValueError, RecursionError):
-                pass
-            yield path, session, project, agent_id, agent_type
+        for entry in sorted(folder.iterdir()):
+            if entry.suffix == '.jsonl':
+                if _is_plain_file(entry):
+                    yield entry, entry.stem, project, None, None
+                continue
+            if not _is_plain_dir(entry):
+                continue
+            subagents = entry / 'subagents'
+            if not _is_plain_dir(subagents):
+                continue
+            for path in sorted(subagents.iterdir()):
+                if not (path.name.startswith('agent-') and path.suffix == '.jsonl' and _is_plain_file(path)):
+                    continue
+                agent_type = _read_agent_meta(path.with_name(path.stem + '.meta.json'))
+                yield path, entry.name, project, path.stem[len('agent-'):], agent_type
 
 
 def ingest(state, projects_dir=None):
@@ -434,11 +479,11 @@ def ingest(state, projects_dir=None):
             session, project = _str(session), _str(project)
             agent_id = None if agent_id is None else _str(agent_id)
             try:
-                st = path.stat()
+                st = path.lstat()
             except OSError:
                 continue
-            if not stat.S_ISREG(st.st_mode):
-                continue  # klasör, FIFO ya da aygıt transkript değildir; açmak taramayı kilitleyebilir
+            if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                continue  # bağlantı, klasör, FIFO ya da aygıt transkript değildir; açmak sınırı aşabilir ya da kilitleyebilir
             f = _str(str(path))
             if known.get(f) == (st.st_mtime, st.st_size):
                 continue
