@@ -3,7 +3,7 @@
 Only synthetic files are used. These tests call the production command's compact
 implementation with real files; no transcript or model call is involved.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sys
@@ -61,6 +61,22 @@ class ArchiveReuseTest(unittest.TestCase):
                 self.assertEqual(self.october.read_bytes(), stored)
                 self.assertEqual(self.live.read_bytes(), raw)
                 self.assertFalse(self.november.exists())
+
+    def test_archive_month_follows_the_local_day_across_new_year(self):
+        class Istanbul(datetime):  # UTC+3 whatever zone the test machine is in
+            def astimezone(self, tz=None):
+                return super().astimezone(tz or timezone(timedelta(hours=3)))
+
+        report = self.compact(now=Istanbul(2026, 12, 31, 22, tzinfo=timezone.utc))
+        self.assertEqual(report['archive'], '850-Companion/Arşiv/Threads-2027-01.md')
+        archived = (self.vault / report['archive']).read_text(encoding='utf-8')
+        self.assertIn('# Threads.md arşivi: 2027-01', archived)
+        self.assertIn('## 2026-12-31 22:00 UTC, Threads.md, ', archived)  # the stamp that says UTC stays UTC
+        # A checkpoint retried in the same night asks with the UTC time: it finds that archive too.
+        locations = {}
+        compact_module._archive_history(self.target, 'Threads.md', self.vault, backup=BODY, locations=locations,
+                                        now=datetime(2026, 12, 31, 22, 30, tzinfo=timezone.utc))
+        self.assertEqual(list(locations.values()), ['850-Companion/Arşiv/Threads-2027-01.md'])
 
     def test_renamed_archive_folder_is_used_instead_of_a_second_one(self):
         # #1269: a vault with ASCII folder names keeps its archive in Arsiv/ or Archive/.

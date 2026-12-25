@@ -1,8 +1,10 @@
 """Tests for context-fill reminder (issue #685)."""
+import hashlib
 import json
 import unittest
 from pathlib import Path
 import sys
+import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 import beyin_v3_context_fill as cf
 from v3_package_helpers import ScratchDirectory, clean_environ
@@ -376,6 +378,30 @@ class ContextFillTest(unittest.TestCase):
         self.assertEqual(third['decision'], 'continue')
         self.assertIn('155.000', third['reason'])
         self.assertIn('150.000', third['reason'])
+
+    def test_kaydetme_of_an_earlier_turn_silences_the_reminder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / 'context-fill.json').write_text(json.dumps({'enabled': True}), encoding='utf-8')
+            payload = {'usage': {'input_tokens': 160000}}
+            marks = state / 'receipt-reminders'
+            marks.mkdir()
+            (marks / (hashlib.sha256(b'quiet').hexdigest() + '.optout')).touch()
+            for session, reminded in (('quiet', False), ('other', True)):
+                result = cf.context_fill_reminder(dict(payload, session_id=session), state, 'claude', 'Stop')
+                self.assertEqual(result is not None, reminded)
+
+    def test_kaydetme_drops_a_waiting_reminder(self):
+        from beyin_v3_hook import receipt_reminder
+        for gate in (True, False):
+            for prompt, waiting in (('[kaydetme] devam', False), ('devam', True)):
+                with self.subTest(gate=gate, prompt=prompt):
+                    pending = self.state / 'receipt-reminders' / (hashlib.sha256(b's').hexdigest() + '.pending-context-fill')
+                    pending.parent.mkdir(exist_ok=True)
+                    pending.write_text('x', encoding='utf-8')
+                    receipt_reminder({'session_id': 's', 'prompt': prompt}, self.state, 'claude', 'UserPromptSubmit',
+                                     vault=self.state, bridge_cli='beyin', gate=gate)
+                    self.assertEqual(pending.exists(), waiting)
 
     def test_antigravity_kaydetme_opt_out_suppresses_reminder(self):
         cf.save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))

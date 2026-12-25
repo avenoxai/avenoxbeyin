@@ -67,6 +67,28 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn(secret, updated)
         self.assertEqual(session_goal(self.sync.store, 'claude', key, history=True), [goal, updated])
 
+    def test_wrong_json_types_are_refused_before_anything_is_written(self):
+        before = (self.comp / "Last-Session.md").read_bytes(), (self.comp / "Threads.md").read_bytes()
+        card = {"label": "tur", "body": "yazilmamali"}
+        cases = (({"card": "duz metin"}, "card must be an object"),
+                 ({"card": card, "threads": {"heading": "Kira", "next_step": "ara"}}, "threads must be a list"),
+                 ({"card": card, "threads": ["Kira: ara"]}, "threads must be a list"),
+                 ({"card": card, "learn": {"candidate": "ders"}}, "learn must be a list"),
+                 ({"card": card, "receipt": "ozet"}, "receipt must be an object"),
+                 ({"card": card, "chat_trace": 5}, "chat_trace must be a text"))
+        for request, expected in cases:
+            for dry_run in (False, True):
+                with self.subTest(expected=expected, dry_run=dry_run):
+                    with self.assertRaisesRegex(ValueError, expected):
+                        run_checkpoint(None if dry_run else self.sync, self.vault, self.state, request,
+                                       dry_run=dry_run)
+        self.assertEqual(((self.comp / "Last-Session.md").read_bytes(), (self.comp / "Threads.md").read_bytes()), before)
+        # An empty value still means "no such step", but a request of nothing else saved nothing.
+        empty = {"card": None, "threads": [], "learn": "", "receipt": {}, "chat_trace": None}
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, empty)["status"], "failed")
+        result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": card})
+        self.assertEqual(result["status"], "succeeded")
+
     def test_single_checkpoint_creates_and_updates(self):
         beyin_v3_chat_trace.configure(self.state, True)
         session_id = "123456789012345678901234"
@@ -98,6 +120,48 @@ class CheckpointTest(unittest.TestCase):
         threads_text = (self.comp / "Threads.md").read_text(encoding="utf-8")
         self.assertIn("yeni adım", threads_text)
 
+    def test_a_checkpoint_that_saves_nothing_does_not_say_it_succeeded(self):
+        session = "123456789012345678901234"
+        run_checkpoint(self.sync, self.vault, self.state,
+                       {"card": {"label": "asıl", "body": "KORUNACAK gövde."}}, harness="claude", session=session)
+        before = {path.name: path.read_bytes() for path in self.comp.glob("*.md")}
+        for request in (
+                {},
+                {"card": {}, "learn": []},
+                {"card": {"label": "  "}},
+                {"card": {"title": "", "body": "\n"}},
+                {"card": {"include_goal": True}},
+                {"threads": [{"heading": "Aktif İşler", "next_step": " "}]},
+                {"threads": [{"heading": "Aktif İşler"}]},
+                {"learn": [{"candidate": "  "}]},
+                {"learn": [{"text": "ders"}]}):
+            for dry_run in (True, False):
+                with self.subTest(request=request, dry_run=dry_run):
+                    result = run_checkpoint(self.sync, self.vault, self.state, request, harness="claude",
+                                            session=session, dry_run=dry_run)
+                    self.assertEqual(result["status"], "failed", result)
+                    self.assertIn("Nothing of this session was saved", result["message"])
+                    self.assertEqual({path.name: path.read_bytes() for path in self.comp.glob("*.md")}, before)
+
+        # What can be saved still is.
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            "card": {"title": "başlık", "body": "gövde"},
+            "threads": [{"heading": "Aktif İşler", "next_step": "gerçek adım"}, {"heading": "eksik"}]},
+            harness="claude", session=session)
+        self.assertEqual((result["status"], result["steps"]["card"], result["steps"]["threads"]),
+                         ("succeeded", "written", "written"))
+        self.assertNotIn("message", result)
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            "card": {"label": "yalnız etiket"}, "learn": [{"text": "ders"}]}, harness="claude", session=session)
+        self.assertEqual((result["status"], result["steps"]["card"], result["steps"]["learn"]["status"]),
+                         ("partial", "written", "needs_attention"))
+
+        result = run_checkpoint(self.sync, self.vault, self.state, {})
+        with patch.object(sys, "dont_write_bytecode", True):
+            entry = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/beyin_entry.py"))
+        human = entry["human_result"](result, "checkpoint")
+        self.assertIn("hiçbir şey kaydedilmedi", human)
+
     def test_second_checkpoint_replaces_sibling_card(self):
         session_id = "123456789012345678901234"
         req1 = {
@@ -115,6 +179,98 @@ class CheckpointTest(unittest.TestCase):
         self.assertIn("Güncellenmiş gövde.", last_session_text)
         self.assertNotIn("İlk gövde.", last_session_text)
         self.assertIn("12345678", last_session_text)
+
+    def test_a_card_interleaved_by_a_union_merge_is_not_overwritten(self):
+        path = self.comp / "Last-Session.md"
+
+        def checkpoint(session, body, now):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": session, "body": body}, "now": now}, session=session)
+            self.assertEqual(result["steps"]["card"], "written")
+            return path.read_text(encoding="utf-8")
+
+        def card(text, label):
+            start = text.rindex("## ", 0, text.index(f"· {label} ·"))
+            return text[start:text.index("\n", text.index("<!-- /beyin-checkpoint:", start)) + 1]
+
+        shared = "\n\n**Açık kalan**\n- yok\n\n**Kaynaklar**\n- knowledge/index.md\n\n"
+        for session, other in (("is-pc", "ev-pc"), ("ev-pc", "is-pc")):
+            with self.subTest(refreshed=session):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                text = checkpoint("is-pc", f"Rapor taslağı.{shared}Raporu gönder.", "2026-12-25T12:00:00")
+                first = card(text, "is-pc")
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                second = card(checkpoint("ev-pc", f"Fatura kesildi.{shared}Faturayı öde.", "2026-12-25T13:00:00"), "ev-pc")
+                # What `git merge-file --union` writes: the shared lines appear once, inside both cards.
+                a, b = first.splitlines(True), second.splitlines(True)
+                merged = "# Last-Session\n\n" + "".join(a[:2] + b[:-2] + a[-2:] + b[-2:])
+                path.write_text(merged, encoding="utf-8")
+                text = checkpoint(session, "Bitti.", "2026-12-25T14:00:00")
+                self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
+                self.assertLess(text.index("Bitti."), text.index("Rapor taslağı."))
+                # The new card is whole, so the next save replaces it in place.
+                text = checkpoint(session, "Yayınlandı.", "2026-12-25T15:00:00")
+                self.assertNotIn("Bitti.", text)
+                self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
+                # Compaction can archive the half that holds the end marker; the session still saves its card.
+                rest = "".join((a if session == "is-pc" else b)[:3])
+                path.write_text("# Last-Session\n\n" + rest, encoding="utf-8")
+                self.assertIn(rest, checkpoint(session, "Sonraki iş.", "2026-12-25T16:00:00"))
+
+    def test_only_a_card_that_changed_since_its_save_is_kept_beside_the_new_one(self):
+        path = self.comp / "Last-Session.md"
+
+        def checkpoint(body, now):
+            run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": "is-pc", "body": body}, "now": now}, session="is-pc")
+            return path.read_text(encoding="utf-8")
+
+        other = "a" * 64
+        quoted = (f"Örnek kart:\n\n```\n## 2026-12-24 10:00 · ev · 12345678 <!-- beyin-checkpoint:{other}:{other} -->\n"
+                  f"metin\n<!-- /beyin-checkpoint:{other} -->\n```\n\n## Sonuç\n")
+        path.write_text("# Last-Session\n", encoding="utf-8")
+        for hour in range(12, 16):  # its own headings and a quoted marker add no copy
+            text = checkpoint(quoted + f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
+            self.assertEqual(text.count("Örnek kart:"), 1)
+        self.assertIn("Tur 15.", text)
+        path.write_text(text.replace("Tur 15.", "Tur 15, elle düzeltildi."), encoding="utf-8")
+        text = checkpoint("## Yapılan\n- bir\n\nTur 15.", "2026-12-25T15:20:00")  # an edited card is still replaced
+        path.write_text(text.replace("- bir", "- [x] bir"), encoding="utf-8")
+        text = checkpoint("## Yapılan\n- iki\n\nTur 15.", "2026-12-25T15:25:00")
+        self.assertEqual(text.count("## Yapılan"), 1)
+        # A union merge can leave a hand-written card inside this one; it has no marker.
+        merged = text.replace("Tur 15.", "Tur 15.\n\n## 2026-12-25 15:30 · elle\nElle yazılan not.")
+        path.write_text(merged, encoding="utf-8")
+        text = checkpoint("Bitti.", "2026-12-25T16:00:00")
+        self.assertIn("Elle yazılan not.", text)
+        self.assertLess(text.index("Bitti."), text.index("Elle yazılan not."))
+        text = checkpoint("Yayınlandı.", "2026-12-25T17:00:00")
+        self.assertNotIn("Bitti.", text)
+        # It can also leave two opening lines of this session around somebody's text.
+        opening = next(line for line in text.splitlines(True) if line.startswith("## "))
+        path.write_text(text.replace(opening, opening + "\n## Fikir\nElle yazılan fikir.\n\n" + opening, 1), encoding="utf-8")
+        for hour in (18, 19):
+            text = checkpoint(f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
+            self.assertIn("Elle yazılan fikir.", text)
+        self.assertNotIn("Tur 18.", text)
+
+    def test_a_card_whose_closing_line_is_gone_stays_and_the_new_one_is_saved(self):
+        path = self.comp / "Last-Session.md"
+        path.write_text("# Last-Session\n", encoding="utf-8")
+
+        def checkpoint(body, now):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": "is-pc", "body": body}, "now": now}, session="is-pc")
+            self.assertEqual(result["steps"]["card"], "written")
+            return path.read_text(encoding="utf-8")
+
+        text = checkpoint("Eski metin.", "2026-12-25T12:00:00")
+        end = next(line for line in text.splitlines(True) if line.startswith("<!-- /beyin-checkpoint:"))
+        path.write_text(text.replace(end, ""), encoding="utf-8")
+        checkpoint("Tur 13.", "2026-12-25T13:00:00")
+        text = checkpoint("Tur 14.", "2026-12-25T14:00:00")
+        self.assertNotIn("Tur 13.", text)
+        self.assertLess(text.index("Tur 14."), text.index("Eski metin."))
 
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"

@@ -614,21 +614,22 @@ def ozet_yaz(a):
         for ts, rol, t in parca:
             if aday is None or _zaman(ts) > _zaman(aday["zaman"]):
                 aday = {"oturum": f.stem, "zaman": ts}
+            saat = _zaman(ts).astimezone().isoformat()[:16]  # dökümdeki zaman UTC; notlar yerel güne yazılır
             if rol == "KULLANICI":
                 kesik = " [...]" if len(t) > a.mesaj_sinir else ""
                 gorunen = t[:a.mesaj_sinir]
-                out.append(f"[{ts[:16]}] KULLANICI: {gorunen}{kesik}")
+                out.append(f"[{saat}] KULLANICI: {gorunen}{kesik}")
                 # Karar kesilmemiş metne göre verilir: bir kesim maske işaretini düşürüp arkasında
                 # kalan değeri tutabilir (çekirdek Jev kuralı, beyin_v3_jev._holds_secret).
                 # Jev'e yalnız özette görünen metin gider (--mesaj-sinir, --cevap-sinir); README, "Jev'e giden".
-                satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], ts[:16], gorunen[:1500], onceki)
+                satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], saat, gorunen[:1500], onceki)
                 if satir:
                     jev_kayitlari.append(satir)
                 else:
                     jev_atlanan += 1
             elif a.cevap_sinir > 0:
                 gorunen = t[:a.cevap_sinir]
-                out.append(f"[{ts[:16]}] ASISTAN: {gorunen}")
+                out.append(f"[{saat}] ASISTAN: {gorunen}")
                 onceki = "" if CEKIRDEK_ISARETI in t else gorunen[-300:]
         oturum_say += 1
         satirlar.append(f"\n## Oturum {f.stem[:8]}\n" + "\n".join(out))

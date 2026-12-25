@@ -1,4 +1,5 @@
 """Tests for Issue #1489: read-only doctor diagnosis for project-rule matching and budgets."""
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -213,6 +214,27 @@ runpy.run_path({str(CLI)!r}, run_name='__main__')
         self.assertNotEqual(plain['companion_rules_opening']['status'], 'unavailable')
         for key in ('companion_rules_opening', 'companion_opening'):
             self.assertEqual(data[key], plain[key])
+
+    def test_before_the_first_sync_the_opening_is_not_synced_instead_of_an_error(self):
+        state = Path(self.tmp.name) / 'fresh-state'
+        for existing in (False, True):  # no index file, and one that was never initialized
+            if existing:
+                state.mkdir()
+                (state / 'memory.sqlite3').touch()
+            args = ['--vault', self.vault, '--state', state]
+            res = run_python(CLI, [*args, '--json', 'doctor', '--query', 'Atlas'], self.vault, self.env)
+            self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+            data = json.loads(res.stdout.decode('utf-8'))
+            for key in ('companion_rules_opening', 'companion_opening'):
+                self.assertEqual(data[key], {'status': 'not_synced'})
+            self.assertEqual(data['project_rule_diagnosis'], {
+                'status': 'not_synced', 'harness': 'claude', 'measurement': 'reference_only'})
+        entry = ROOT / 'scripts/beyin_entry.py'
+        spec = importlib.util.spec_from_file_location('v3_not_synced_entry', entry)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        [line] = module.project_rule_diagnosis_lines(data['project_rule_diagnosis'])
+        self.assertIn('beyin.py sync', line)
 
     def test_clipping_detected_in_turn_and_tight_opening(self):
         long_rules = '---\n{"tetikler": ["Atlas"]}\n---\n# Atlas\n' + '\n'.join(

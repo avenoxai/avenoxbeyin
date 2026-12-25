@@ -93,6 +93,26 @@ class InstalledTest(unittest.TestCase):
         self.assertIn('REPEATED_BODY_CANARY', text)
         self.assertNotIn('front matter is broken', text)
 
+    def test_a_file_that_cannot_be_read_is_not_called_broken_front_matter(self):
+        self.write(BODY)
+        # A sync service holding the file, or a cloud file not downloaded yet: every read fails.
+        launcher = patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')
+        locked = ('import builtins, io\n'
+                  'real = io.open\n'
+                  'def held(file, *args, **kwargs):\n'
+                  "    if str(file).endswith('Threads.md'):\n"
+                  "        raise PermissionError(13, 'Permission denied', str(file))\n"
+                  '    return real(file, *args, **kwargs)\n'
+                  'io.open = builtins.open = held\n')
+        launcher.write_text(locked + launcher.read_text(encoding='utf-8'), encoding='utf-8')
+        output = self.run_ok(launcher, '--vault', self.vault, '--state', self.state, '--harness', 'claude', payload={
+            'hook_event_name': 'SessionStart', 'session_id': 'held', 'event_id': 'held', 'cwd': str(self.vault)})
+        text = json.loads(output)['hookSpecificOutput']['additionalContext']
+        self.assertIn('Missing/unavailable companion sources: Threads.md.', text)
+        self.assertIn('Threads.md exists, but the file could not be read just now', text)
+        self.assertNotIn('read it again', text)  # it may be private: the opening cannot know
+        self.assertNotIn('front matter is broken', text)
+
     def test_other_faults_point_to_doctor_and_a_hidden_file_gets_no_explanation(self):
         for header, said in (('---\ntitle: x\n', 'it cannot be read; `beyin.py doctor --human` says why'),
                              ('---\ntitle: [a\n---\n', 'it cannot be read; `beyin.py doctor --human` says why'),

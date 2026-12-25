@@ -4,11 +4,12 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 import unittest
 
-from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -409,6 +410,25 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         text = self.entry.human_result(bare, 'doctor', '3.12.0')
         self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 1 şey var.')
 
+    def test_an_over_limit_file_with_open_conflict_markers_is_one_item(self):
+        # companion-compact refuses such a file, so its advice would not work before the merge is resolved.
+        root, project = 'Hafiza', 'Projeler/Ev/Hafiza'
+        size = {'chars': 9000, 'limit': 8000}
+        reason = 'unresolved git conflict markers; resolve the merge before sync'
+        report = dict(healthy_report(), status='needs_attention',
+                      companion_hygiene={'status': 'over_limit', 'directory': root,
+                                         'over_limit': ['Threads.md', 'Journal.md', project + '/Threads.md'],
+                                         'files': {'Threads.md': size, 'Journal.md': size},
+                                         'projects': [{'directory': project, 'files': {'Threads.md': size}}]},
+                      sync_warnings={'count': 2, 'warnings': [{'source': root + '/Threads.md', 'reason': reason},
+                                                              {'source': project + '/Threads.md', 'reason': reason}]})
+        text = self.entry.human_result(report, 'doctor', '3.12.0')
+        self.assertEqual([line.split(' ')[2] for line in text.splitlines() if line.startswith('Hafıza hijyeni: ')],
+                         ['Journal.md'])
+        self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 2 şey var.')
+        report['sync_warnings']['warnings'][0]['source'] = [root + '/Threads.md']  # a damaged record
+        self.assertIn('Hafıza hijyeni: ', self.entry.human_result(report, 'doctor', '3.12.0'))
+
     def test_every_counted_item_prints_its_own_line(self):
         baseline = self.entry.human_result(healthy_report(), 'doctor', '3.12.0').splitlines()
         self.assertEqual(baseline[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
@@ -771,6 +791,16 @@ class DoctorHumanInstalledCliTest(unittest.TestCase):
             cli('mutation-queue', '--dismiss', records[0]['mutation_id'])
             settled = cli('doctor', '--human')
             self.assertEqual(settled.splitlines()[0], 'Her şey yolunda; yapmanız gereken bir şey yok.', settled)
+
+
+class LastCheckTimeTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(time, 'tzset'), 'TZ selects the process zone on POSIX only')
+    def test_the_last_update_check_is_shown_in_local_time(self):
+        code = ("import runpy, sys; entry = runpy.run_path(sys.argv[1]); "
+                "print(entry['update_lines']({'status': 'disabled', 'checked_at': 1798754400})[-1])")
+        shown = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT / 'scripts/beyin_entry.py')], text=True,
+                               capture_output=True, encoding='utf-8', env=inherited_env(TZ='Etc/GMT-3'), timeout=60)
+        self.assertEqual(shown.stdout.strip(), 'Son kontrol: 2027-01-01 01:00', shown.stderr)  # 22:00 UTC
 
 
 if __name__ == '__main__':

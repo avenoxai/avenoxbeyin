@@ -7,6 +7,7 @@ Usage:
 """
 import importlib.util
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "template/.claude/scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+from v3_package_helpers import inherited_env
 
 spec = importlib.util.spec_from_file_location("evaluate_v3_search", ROOT / "scripts/evaluate_v3_search.py")
 evaluator = importlib.util.module_from_spec(spec)
@@ -35,6 +40,13 @@ class SearchBenchmarkTest(unittest.TestCase):
             self.assertIn(case["target_id"], record_ids, f"Target {case['target_id']} missing in records")
             self.assertIn("category", case)
             self.assertIn("query", case)
+
+    def test_an_unknown_mode_is_a_usage_error_that_lists_the_modes(self):
+        done = subprocess.run([sys.executable, str(ROOT / "scripts/evaluate_v3_search.py"), "--modes", "foo"],
+                              capture_output=True, text=True, encoding="utf-8", env=inherited_env(), timeout=60)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn("non_strict_no_daily", done.stderr)
 
     def topic_fixture(self, name, expected):
         data, digest = evaluator.read_fixture(ROOT / "tests/fixtures/v3" / name)

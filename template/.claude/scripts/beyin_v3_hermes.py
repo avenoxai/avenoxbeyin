@@ -186,6 +186,11 @@ def _session_key(session_id):
     return hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
+def _opted_out(state, session_id):
+    """[kaydetme] in this session: the marker beyin_v3_hook.receipt_reminder keeps; it is never swept."""
+    return os.path.exists(Path(state) / "receipt-reminders" / (_session_key(session_id) + ".optout"))
+
+
 def _touch_turn(sessions, key, info):
     # Dict order (also preserved by JSON) breaks equal wall-clock ties by last touch.
     sessions.pop(key, None)
@@ -507,7 +512,8 @@ def run_hook(vault, state, payload, python=None, timeout=None):
     specific = output.get("hookSpecificOutput") if isinstance(output, dict) else None
     text = specific.get("additionalContext") if isinstance(specific, dict) else None
     text = text if isinstance(text, str) else ""
-    if reminder_turn and isinstance(output, dict) and output.get('receipt_gate') is True:
+    if (reminder_turn and isinstance(output, dict) and output.get('receipt_gate') is True
+            and not _opted_out(state, payload["session_id"])):
         return (text + "\n\n" if text else "") + REMINDER.format(n=reminder_turn)
     return text
 
@@ -606,7 +612,7 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
                 configured = True
         text = run_prompt(kw, selected_cwd, turns if configured else None)
         parts = [text] if text else []
-        if due and not configured:
+        if due and not configured and not _opted_out(state, session_id):  # after the hook read this message
             parts.append(REMINDER.format(n=turns))
         return {"context": "\n\n".join(parts)} if parts else None
 

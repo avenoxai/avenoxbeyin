@@ -1,5 +1,6 @@
 """Learning hot paths keep privacy and failure semantics on large local ledgers."""
 from contextlib import closing
+from datetime import timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from v3_package_helpers import ScratchDirectory, clean_environ, install, isolate
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_learning as learning
+import beyin_v3_projections as projections
 from beyin_v3_sync import SyncEngine
 
 
@@ -307,6 +309,12 @@ class LearningStreamTest(unittest.TestCase):
         self.ledger.write_text(''.join(json.dumps(item) + '\n' for item in rows), encoding='utf-8')
         self.assertEqual(learning.list_candidates(self.state, vault=vault), [rows[-1]])
         self.assertEqual(learning.open_candidates_summary(self.state, vault=vault), (1, '2026-12-01'))
+
+    def test_opening_oldest_candidate_date_is_the_local_day(self):
+        row = learning.stage_candidate(self.state, 'old', 'Test')
+        self.ledger.write_text(json.dumps(dict(row, created_at='2026-12-31T22:00:00+00:00')) + '\n', encoding='utf-8')
+        with patch.object(projections, '_local_zone', return_value=timezone(timedelta(hours=3))):
+            self.assertEqual(learning.open_candidates_summary(self.state), (1, '2027-01-01'))
 
     def test_opening_never_walks_the_index_for_candidate_sources(self):
         vault = self.root / 'vault'

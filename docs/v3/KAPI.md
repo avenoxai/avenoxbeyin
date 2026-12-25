@@ -115,6 +115,7 @@ alt klasöründeyken ajana “bu projenin son özetini göster” diyebilirsin. 
 yazılmadıysa veya paylaşım kapalıysa bunu bildirir. Kaynak kodunu taramaz.
 Başka projenin bağını etkilemeden çıkmak için `python3 beyin.py ayir "../kod/ödeme"` çalıştır.
 Bağlı deponun git worktree'si yeni bir bağ istemez (3.33.0'dan önceki bağlar için yukarıya bak).
+Orada `bagla` çalıştırmak bir şey değiştirmez; bağlı deponun worktree'si ayrı bir proje yapılamaz.
 Beyin bunu Git'in iki yönlü kaydından okur: klasörün `.git` dosyası depoyu, deponun `.git/worktrees`
 kaydı da klasörü göstermelidir. Aynı adlı klasör, aynı uzak adres, ayrı klon ya da kopyalanmış klasör
 yetmez. Worktree'de çalıştırılan

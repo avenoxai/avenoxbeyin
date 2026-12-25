@@ -575,6 +575,59 @@ class LateSaveTest(Base):
         self.assertEqual(self.last.read_text(encoding='utf-8'), edited)
 
 
+class ConflictedSourceTest(Base):
+    HUNK = ('<<<<<<< HEAD\n### 2026-09-24 A kapattı\nfatura onaylandı\n=======\n'
+            '### 2026-09-24 B kapattı\nfatura reddedildi\n>>>>>>> b\n')
+
+    def test_a_conflicted_file_is_not_moved_into_the_archive(self):
+        text = THREADS + ('### 2026-09-01 eski\n' + FILLER * 20 + '\n') * 8 + self.HUNK
+        self.write(self.threads, text)
+        report = self.compact()
+        self.assertEqual(report['status'], 'needs_attention', report)
+        self.assertIn('conflict markers', report['files']['Threads.md']['reason'])
+        self.assertEqual(self.threads.read_bytes(), text.encode('utf-8'))
+        self.assertFalse((self.directory / 'Arşiv' / 'Threads-2026-09.md').exists())
+
+    def test_nothing_moves_into_an_archive_that_is_in_conflict(self):
+        self.write(self.last, cards())
+        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+        archive = self.archive.read_text(encoding='utf-8')
+        start = archive.index('## ', archive.index('---', 4))
+        conflicted = (archive[:start] + '<<<<<<< HEAD\n' + archive[start:] + '=======\n' +
+                      archive[start:].replace('b0000002', 'e0000005') + '>>>>>>> b\n')
+        self.write(self.archive, conflicted)
+        live = cards().replace('PRIVATE_MOVED', 'LATER')
+        self.write(self.last, live)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'needs_attention', report)
+        self.assertIn('conflict markers in the archive', report['reason'])
+        self.assertEqual(self.last.read_bytes(), live.encode('utf-8'))
+        self.assertEqual(self.archive.read_bytes(), conflicted.encode('utf-8'))
+        self.write(self.archive, archive)  # resolved
+        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+
+    def test_a_retry_does_not_count_on_a_copy_in_a_conflicted_archive(self):
+        # The archive was written, the live file was not; before the retry a pull left that archive in conflict.
+        self.write(self.last, cards())
+        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+        archive = self.archive.read_text(encoding='utf-8')
+        start = archive.index('## ', archive.index('---', 4))
+        for quoted in ('', '<<<<<<< alıntı\n'):  # also when the last record quotes a marker of its own
+            with self.subTest(quoted=quoted):
+                body = archive[start:].rstrip('\n') + '\n' + quoted
+                self.write(self.archive, archive[:start] + '<<<<<<< HEAD\nöbür bilgisayar\n=======\n' + body + '>>>>>>> b\n')
+                self.write(self.last, cards())
+                later = self.archive.with_name('Last-Session-2026-10.md')
+                self.write(later, PRIVATE + '# Arşiv\n')
+                self.assertEqual(self.compact(now=NEXT_MONTH)['files']['Last-Session.md']['status'], 'compacted')
+                self.assertNotIn('PRIVATE_MOVED_D', self.last.read_text(encoding='utf-8'))
+                self.assertIn('PRIVATE_MOVED_D', later.read_text(encoding='utf-8'))
+
+    def test_a_lone_separator_line_does_not_stop_the_move(self):
+        self.write(self.threads, THREADS + ('### 2026-09-01 eski\n' + FILLER * 20 + '\n') * 8 + 'Başlık\n=======\n')
+        self.assertEqual(self.compact()['files']['Threads.md']['status'], 'compacted')
+
+
 class CarryPathPolicyTest(Base):
     """`.beyin-remote.json` keeps a file local by path; the open-item carry must see that too."""
 

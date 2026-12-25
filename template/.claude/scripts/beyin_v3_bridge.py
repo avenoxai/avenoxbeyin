@@ -1991,8 +1991,9 @@ def _main(argv=None):
             payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
             if not isinstance(payload, dict):
                 raise ValueError('Invalid hook payload')
+        opt_out = opened = False
         if args.harness == 'antigravity':
-            from beyin_v3_hook import (antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
+            from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
                                        antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
             native = args.native_event or payload.get('hookEventName')
             if native == 'Stop':
@@ -2007,7 +2008,9 @@ def _main(argv=None):
             if native == 'SessionStart':
                 first = not _antigravity_nonhuman_start(payload)
             elif native == 'PreInvocation':
-                first = (payload.get('invocationNum') == 0 and not (marker is not None and marker.exists())
+                opened = marker is not None and marker.exists()
+                opt_out = has_opt_out(payload.get('lastUserInput'))
+                first = (payload.get('invocationNum') == 0 and (opt_out or not opened)
                          and not _antigravity_nonhuman_turn(payload, native))
             elif native == 'PostToolUse':
                 payload['tool_input'] = antigravity_tool_input(payload)
@@ -2052,9 +2055,10 @@ def _main(argv=None):
             print(quiet); return 0
         from beyin_v3_preferences import read
         settings = read(vault)
-        if not settings['auto_sync']:
+        if not settings['auto_sync'] and not opt_out and event != NEXT_PROMPT_EVENT:
             print(quiet); return 0
-        if args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation') and marker is not None:
+        if (settings['auto_sync'] and args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation')
+                and marker is not None):
             # Only now, once this conversation is one the bridge serves (an allowed project, no
             # skip or no-memory, sync on), does it leave the once-per-conversation marker.
             try:
@@ -2079,6 +2083,13 @@ def _main(argv=None):
                 grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
+        if not settings['auto_sync']:
+            # As in the vault's own hook: nothing runs, but [kaydetme] is still kept for chat trace.
+            from beyin_v3_hook import receipt_reminder
+            if opt_out:
+                payload.update(prompt=payload['lastUserInput'])
+            receipt_reminder(payload, state, args.harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
+            print(quiet); return 0
         if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
             from beyin_v3_writelog import remember_bridged
             remember_bridged(state, args.harness, original_session, payload['session_id'])
@@ -2095,6 +2106,13 @@ def _main(argv=None):
         from beyin_v3_hook import main as hook_main, output_context, receipt_reminder
         from beyin_v3_preferences import receipt_gate_enabled
         gate = receipt_gate_enabled(vault)
+        if opt_out:
+            # Antigravity has no UserPromptSubmit: its PreInvocation carries the person's [kaydetme].
+            receipt_reminder(dict(payload, hook_event_name='UserPromptSubmit', prompt=payload['lastUserInput']),
+                             state, args.harness, 'UserPromptSubmit', vault=vault, bridge_cli=command,
+                             grant_origin=grant_origin, gate=gate)
+            if opened:
+                print(quiet); return 0  # the conversation already had its opening
         if event == EDIT_EVENT:
             # Opens this session's receipt edit window, like the vault's own PostToolUse hook, but
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.

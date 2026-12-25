@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import stat
 import subprocess
 import sys
@@ -417,6 +418,25 @@ def _in_progress_conflict(vault):
     return bool(_unmerged_files(vault))
 
 
+_CONTINUE_REBASE = ('Run: git add <resolved-files> && git rebase --continue (a note saved since the stop has to be '
+                    'added too, if git asks for it)')
+_ABORT_REBASE = ('git rebase --abort to cancel the interrupted rebase. It also erases what was written since it stopped: '
+                 'first copy the changed files that `git status` lists to another folder.')
+
+
+def _conflict_steps(vault):
+    """How to finish what is open. A merge (a plain `git pull`) has no rebase to continue."""
+    done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
+    git_dir = Path(done.stdout.strip())
+    if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply')):
+        return [_CONTINUE_REBASE, 'Or run ' + _ABORT_REBASE]
+    if (git_dir / 'MERGE_HEAD').exists():
+        return ['Run: git add <resolved-files> && git commit --no-edit',
+                'Or run git merge --abort to cancel the interrupted merge.']
+    # Unmerged paths without either, for example after `git stash pop`.
+    return ['Run: git add <resolved-files> && git commit -m "Resolve conflict" (there is no rebase or merge to continue).']
+
+
 def _stash_warning(count):
     return (f'Git stash holds {count} pending entry(ies) (for example from an automatic pull stash). '
             'Check `git stash list` before syncing or compacting so local notes are not left behind.')
@@ -460,15 +480,42 @@ def _computers_readiness(vault):
     remotes = [line.strip() for line in remote_out.stdout.splitlines() if line.strip()] if remote_out.returncode == 0 else []
     upstream_out = _git(vault, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}', local_only=True)
     upstream = upstream_out.stdout.strip() if upstream_out.returncode == 0 and upstream_out.stdout.strip() else None
+    in_progress = _in_progress_conflict(vault)
     return {
         'git_available': git_available,
         'repository': True,
         'branch': branch,
         'remotes': remotes,
         'upstream': upstream,
+        # A stopped rebase detaches HEAD: a checkout now would leave the resolved text behind.
+        'upstream_command': None if upstream or in_progress else _upstream_command(vault, branch, remotes),
         'gitattributes': attrs,
-        'in_progress_conflict': _in_progress_conflict(vault),
+        'in_progress_conflict': in_progress,
     }
+
+
+def _upstream_command(vault, branch, remotes):
+    """The command that gives `branch` an upstream. --set-upstream-to fails for a branch the remote
+    does not have yet (a first setup, a new local branch); that one has to be pushed."""
+    if not branch:
+        return 'git checkout <branch>'  # a detached HEAD has nothing to track yet
+    configured = _git(vault, 'config', '--get', 'branch.%s.remote' % branch, local_only=True).stdout.strip()
+    remote = configured if configured in remotes else remotes[0] if len(remotes) == 1 else None
+    if remote and _git(vault, 'rev-parse', '--verify', '--quiet', 'refs/remotes/%s/%s' % (remote, branch),
+                       local_only=True).returncode == 0:
+        return 'git branch --set-upstream-to=' + _shell_word('%s/%s' % (remote, branch))
+    # The notes go where the upstream is, so with several remotes the user says which one is theirs.
+    return 'git push -u %s %s' % (_shell_word(remote) if remote else '<remote>' if remotes else 'origin', _shell_word(branch))
+
+
+def _shell_word(name):
+    return name if re.fullmatch(r'[\w./+-]+', name) else shlex.quote(name)
+
+
+def _upstream_step(command):
+    if not command.startswith('git push'):
+        return command
+    return command + ' (this uploads your notes: first check with `git remote -v` that the repository is private)'
 
 
 # ---------------------------------------------------------------- detection
@@ -538,8 +585,10 @@ def _eligibility(found):
     else:
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
+        elif comp.get('in_progress_conflict'):
+            computers_needs.append('resolve the open git conflict first (devices --sync-once says how)')
         elif not comp.get('upstream'):
-            computers_needs.append('set an upstream tracking branch (e.g. git branch --set-upstream-to=origin/main)')
+            computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
     return {
         'solo': {'needs': []},
         'phone': {'needs_per_option': phone},
@@ -611,8 +660,8 @@ def _plan_computers(vault, location, manual, warnings):
     else:
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
-        if not comp['upstream']:
-            manual.append('Track your remote branch: git branch --set-upstream-to=origin/' + (comp['branch'] or 'main'))
+        if not comp['upstream'] and not comp['in_progress_conflict']:
+            manual.append('Track your remote branch: ' + _upstream_step(comp['upstream_command']))
     attrs = comp['gitattributes']
     scope = _archive_union_scope()
     if attrs['archive_union_conflict']:
@@ -772,19 +821,37 @@ def _incoming_unsafe(vault, target):
     if diff.returncode != 0:
         raise DevicesError('cannot inspect incoming changes: ' + _short_err(diff))
     fields = diff.stdout.split('\0')
-    unsafe, landing = {}, []
+    unsafe, landing, added, removed = {}, [], [], set()
     for header, path in zip(fields[0::2], fields[1::2]):
         meta = header.lstrip(':').split()
         if len(meta) < 5 or not path:
             raise DevicesError('git returned an unexpected incoming change list')
         mode, change = meta[1], meta[4][:1]
         if change == 'D':
+            removed.add(path)
             continue
+        if change == 'A':
+            added.append(path)
         reason = _ENTRY_MODES.get(mode) or _incoming_reason(path, change == 'A')
         if reason:
             unsafe[path] = reason
         else:
             landing.append(path)
+    if added and _git(vault, 'config', '--bool', 'core.ignorecase').stdout.strip() == 'true':
+        # Two names that differ only in letter case are one file on this disk: the rebase would
+        # write one note over the other and leave the work tree dirty.
+        # Local commits count too: the rebase replays each one, also a name renamed away later.
+        tracked = _git(vault, 'ls-files', '-z', timeout=SYNC_TIMEOUT)
+        replayed = _git(vault, 'log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--',
+                        timeout=SYNC_TIMEOUT)
+        for listed in (tracked, replayed):
+            if listed.returncode != 0:
+                raise DevicesError('cannot inspect incoming changes: ' + _short_err(listed))
+        names = (tracked.stdout + '\0' + replayed.stdout).split('\0')
+        spelled = {name.lower(): name for name in (item.lstrip('\n') for item in names) if name not in removed}
+        for path in added:
+            if spelled.setdefault(path.lower(), path) != path:
+                unsafe.setdefault(path, 'case_clash')
     if landing:
         # A path this machine ignores and does not track (check-ignore skips tracked paths) would
         # replace or remove a local-only file, for example this machine's installation or its local
@@ -835,8 +902,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             'rebased': False,
             'recovery_steps': [
                 'Resolve the in-progress merge or rebase conflicts before running devices --sync-once.',
-                'Run: git add <resolved-files> && git rebase --continue',
-                'Or run git rebase --abort / git merge --abort to cancel the interrupted operation.',
+                *_conflict_steps(vault),
             ],
         }
         _write_last_sync(state, result)
@@ -844,7 +910,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     if not comp['branch']:
         raise DevicesError('HEAD is detached; checkout a branch before running devices --sync-once')
     if not comp['upstream']:
-        raise DevicesError('current branch has no upstream; run: git branch --set-upstream-to=origin/' + comp['branch'])
+        raise DevicesError('current branch has no upstream; run: ' + _upstream_step(comp['upstream_command']))
 
     status_out = _git(vault, 'status', '--porcelain')
     if status_out.returncode != 0:
@@ -887,11 +953,13 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'unsafe_count': len(unsafe),
                 'pushed': False,
                 'rebased': False,
-                'message': ('The remote brings links, submodules, launch files or paths this machine keeps '
-                            'out of Git; nothing was changed.'),
+                'message': ('The remote brings links, submodules, launch files, paths this machine keeps out of '
+                            'Git or names that differ only in letter case; nothing was changed.'),
                 'recovery_steps': [
                     'Inspect the incoming commits: git log --stat HEAD..@{u}',
                     'If the listed paths were not added on purpose, remove them on the device that pushed them.',
+                    ('case_clash: do not delete the note. On the device that pushed it (or another that has it), git mv '
+                     'it to a name that differs by more than letter case, commit and push.'),
                     ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
                      'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
                 ],
@@ -901,6 +969,29 @@ def _run_sync_once(vault, state, *, push, sync_callback):
         rebased_proc = _git(vault, 'rebase', target, timeout=SYNC_TIMEOUT)
         if rebased_proc.returncode != 0:
             conflicts = _unmerged_files(vault)
+            if not conflicts and not _in_progress_conflict(vault):
+                # Git never started the rebase (a leftover index.lock, a file it cannot replace):
+                # there is nothing to resolve or continue, so give Git's own reason.
+                lines = [line.strip() for line in rebased_proc.stderr.splitlines()]
+                reason = next((line[:400] for line in lines if line.startswith(('error:', 'fatal:'))),
+                              _short_err(rebased_proc))
+                try:
+                    _write_last_sync(state, {'status': 'rebase_failed'})
+                except OSError:
+                    pass  # a full disk must not hide the reason below
+                if (re.search(r'error: unable to (?:unlink|create|write)', rebased_proc.stderr)
+                        and _git(vault, 'status', '--porcelain', local_only=True).stdout.strip()):
+                    # Git replaced some files, then met one that is in use. A commit now would delete notes
+                    # on every device. (A note edited during the fetch is refused before anything changes.)
+                    raise DevicesError(
+                        'git stopped halfway and left files half changed. Do not commit them: that would delete '
+                        'notes on your other devices. Close the program that uses the file, or free some disk space if the disk is full. Copy any note you '
+                        'edited in the last minutes to another folder. Then run `git reset --hard` to put your '
+                        'last commit back. New files listed by `git status` after that came from the other '
+                        'device: commit them and try again. Git said: ' + reason)
+                if 'index.lock' in reason:
+                    reason += ' Close other Git programs; if none is running, delete that file.'
+                raise DevicesError('git rebase did not start: ' + reason)
             result = {
                 'status': 'conflict',
                 'phase': 'rebase',
@@ -911,8 +1002,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'rebased': False,
                 'recovery_steps': [
                     'Resolve the listed conflict files manually without discarding either device record.',
-                    'Run: git add <resolved-files> && git rebase --continue',
-                    'Re-run: beyin.py devices --sync-once (or run git rebase --abort to cancel).',
+                    _CONTINUE_REBASE,
+                    'Re-run: beyin.py devices --sync-once',
+                    'Or run ' + _ABORT_REBASE,
                 ],
             }
             _write_last_sync(state, result)

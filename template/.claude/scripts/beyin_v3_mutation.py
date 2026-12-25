@@ -538,7 +538,7 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
                         return previous
         except FileNotFoundError:
             continue  # the person deleted that copy
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')
+    stamp = datetime.datetime.now(datetime.timezone.utc).astimezone().strftime('%Y%m%d-%H%M%S')
     # An exclusive create plus a fresh suffix prevents same-second overwrites.
     from beyin_v3_note_metadata import create_note
     with locked(engine):

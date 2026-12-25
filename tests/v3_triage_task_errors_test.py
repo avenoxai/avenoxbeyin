@@ -97,6 +97,48 @@ class TaskScanErrorsTest(unittest.TestCase):
         self.assert_partial(report)
         self.assertEqual(report['undated_count'], 0)
 
+    def test_an_unreadable_knowledge_note_does_not_look_like_an_empty_digest(self):
+        def digest():
+            return triage.scan_knowledge_digest(self.vault, self.now, digest_days=100_000, state=self.state)
+        self.note('knowledge/readable.md')
+        blocked = self.note('knowledge/SECRET-PATH.md')
+        generated = self.note('knowledge/v3/outcomes.md')
+        excluded = self.note('knowledge/ara/taslak.md')
+        self.assertEqual(digest()['count'], 3)
+        self.assertNotIn('status', digest())  # a missing outcomes.md is no error
+        original = Path.open
+
+        def read(refused):
+            def opened(path, *args, **kwargs):
+                if path in refused:
+                    raise PermissionError('SECRET-PATH')
+                return original(path, *args, **kwargs)
+            return patch.object(Path, 'open', opened)
+        with read([blocked]):
+            report = digest()
+        self.assertEqual((report['count'], report['status'], report['reason'], report['errors']),
+                         (2, 'partial', 'digest_scan_incomplete', ['PermissionError']))
+        self.assertNotIn('SECRET-PATH', json.dumps(report))
+        self.assertIn('Bilgi notu taramasi eksik', triage.format_human({'digest': report}))
+        recs = ' '.join(triage.generate_recommendations({}, {}, dict(report, count=0), {}))
+        self.assertIn('Bilgi notu taramasi eksik', recs)
+        self.assertNotIn('uretilmedi', recs)
+        # Sources the digest never lists cannot make it incomplete.
+        (self.state / 'index.json').write_text('{"excluded_dirs": ["ara"]}', encoding='utf-8')
+        with read([generated, excluded]):
+            report = digest()
+        self.assertEqual(report['count'], 2)
+        self.assertNotIn('status', report)
+
+        def walk(top, *args, onerror=None, **kwargs):
+            if onerror:
+                onerror(PermissionError('SECRET-PATH'))
+            return iter(())
+        with patch.object(triage.os, 'walk', walk):
+            self.assertEqual(digest()['status'], 'partial')
+            (self.state / 'index.json').write_text('{"excluded_dirs": ["knowledge"]}', encoding='utf-8')
+            self.assertNotIn('status', digest())
+
     def test_root_discovery_failure_is_visible(self):
         original = Path.iterdir
         def entries(path):

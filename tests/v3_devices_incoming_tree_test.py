@@ -207,6 +207,37 @@ class IncomingTreeTest(unittest.TestCase):
         self.assert_refused([rel])
         self.assertEqual((self.b / rel).read_text(encoding="utf-8"), "yerel kurulum\n")
 
+    def test_a_name_that_differs_only_in_letter_case_is_refused(self):
+        # core.ignorecase is what Git sets on the default Windows and macOS disks.
+        git(self.b, "config", "core.ignorecase", "true")
+        (self.b / "rapor.md").write_text("B\n", encoding="utf-8")
+        self.commit(self.b, "note on B")
+        (self.a / "Rapor.md").write_text("A\n", encoding="utf-8")
+        git(self.a, "add", "Rapor.md")
+        self.push_from_a()
+        payload = self.assert_refused(["Rapor.md"])
+        self.assertEqual(payload["unsafe_paths"], [{"path": "Rapor.md", "reason": "case_clash"}])
+        self.assertTrue(any("do not delete the note" in step for step in payload["recovery_steps"]))
+        self.assertEqual((self.b / "rapor.md").read_text(encoding="utf-8"), "B\n")
+        # Renaming here is not enough: the rebase replays the commit that still has the old name.
+        git(self.b, "mv", "rapor.md", "rapor-b.md")
+        self.commit(self.b, "rename")
+        self.assert_refused(["Rapor.md"])
+        git(self.a, "mv", "-f", "Rapor.md", "rapor-a.md")
+        self.push_from_a("rename on A")
+        code, payload = self.sync_b()
+        self.assertEqual((code, payload["status"]), (0, "synced"), payload)
+        self.assertEqual((self.b / "rapor-a.md").read_text(encoding="utf-8"), "A\n")
+        self.assertEqual((self.b / "rapor-b.md").read_text(encoding="utf-8"), "B\n")
+
+    def test_a_rename_that_only_changes_letter_case_still_syncs(self):
+        git(self.b, "config", "core.ignorecase", "true")
+        git(self.a, "rm", "-q", "--cached", "shared.md")
+        self.add_entry("100644", "Shared.md", "# Shared\n")
+        self.push_from_a()
+        code, payload = self.sync_b()
+        self.assertEqual((code, payload["status"]), (0, "synced"), payload)
+
     def test_unrelated_history_counts_the_whole_upstream_as_incoming(self):
         git(self.b, "checkout", "-q", "--orphan", "own")
         git(self.b, "rm", "-rq", "--cached", ".")

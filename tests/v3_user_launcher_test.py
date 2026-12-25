@@ -114,6 +114,30 @@ class ProfileRemovalTest(unittest.TestCase):
         self.run_ok(*install, '--uninstall')
         self.assertEqual(profile.read_bytes(), b'alias ll="ls -l"\nexport EDITOR=vim\n')
 
+    def test_rolling_back_the_first_install_removes_the_command(self):
+        profile, command = self.home / '.zshrc', self.home / '.local/bin/beyin'
+        profile.write_bytes(b'alias ll="ls -l"\n')
+        self.run_ok(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.home / 'state',
+                    '--launcher-default', 'codex', '--launcher-add-path')
+        content = command.read_bytes()
+        command.write_bytes(content + b'# user edit\n')
+        rollback = [sys.executable, self.vault / 'beyin.py', 'rollback', '--json']
+        refused = subprocess.run(rollback, env=self.env, cwd=self.home, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('Bu dosyayı başka yere taşıyıp yeniden deneyin.', json.loads(refused.stderr)['message'])
+        self.assertTrue((self.vault / 'beyin.py').exists())
+        launcher = [sys.executable, self.vault / 'beyin.py', 'launcher']
+        kept = self.home / 'eski-beyin'
+        command.rename(kept)  # the step it names works for repair, and for the rollback below
+        self.run_ok(*launcher, 'repair')
+        self.assertEqual(command.read_bytes(), content)
+        command.unlink()
+        self.assertEqual(json.loads(self.run_ok(*rollback).stdout)['status'], 'uninstalled')
+        self.assertEqual(kept.read_bytes(), content + b'# user edit\n')
+        self.assertFalse(command.exists())
+        self.assertFalse((self.home / '.local/beyin-launcher.json').exists())
+        self.assertEqual(profile.read_bytes(), b'alias ll="ls -l"\n')
+
     def test_removal_keeps_a_profile_link_whose_target_was_missing(self):
         self.run_ok(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.home / 'state')
         (self.home / 'dotfiles').mkdir()

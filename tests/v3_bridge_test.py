@@ -1486,6 +1486,43 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('--harness antigravity', reminder['reason'])
         self.assertEqual(self.agy_run(stop_command, stop), {'decision': 'stop'})
 
+    def test_antigravity_kaydetme_closes_the_receipt_reminder(self):
+        config = self.agy_config()
+        run = {name: config[name][0]['command'] for name in ('SessionStart', 'PreInvocation', 'Stop')}
+        edit = config['PostToolUse'][0]['hooks'][0]['command']
+        tool = {'name': 'write_file', 'args': {'Path': str(self.project / 'app.py')}}
+        for name, native, prompts, decision in (('open', False, ['[kaydetme] fix'], 'stop'),
+                                                ('native', True, ['[kaydetme] fix'], 'stop'),
+                                                ('later', True, ['fix', '[nosave] go on'], 'stop'),
+                                                ('plain', True, ['fix', 'go on'], 'continue')):
+            with self.subTest(name=name):
+                base = dict(conversationId='agy-optout-' + name, workspacePaths=[str(self.project)])
+                if native:
+                    self.agy_run(run['SessionStart'], dict(base, hookEventName='SessionStart', lastUserInput=prompts[0]))
+                for number, prompt in enumerate(prompts):
+                    answer = self.agy_run(run['PreInvocation'], dict(base, hookEventName='PreInvocation', invocationNum=0,
+                                                                     lastUserInput=prompt))
+                    self.assertEqual('injectSteps' in answer, not native and number == 0)
+                self.agy_run(edit, dict(base, hookEventName='PostToolUse', error='', toolCall=tool))
+                stop = dict(base, hookEventName='Stop', fullyIdle=True, lastUserInput=prompts[-1])
+                self.assertEqual(self.agy_run(run['Stop'], stop)['decision'], decision)
+
+    def test_kaydetme_is_kept_while_auto_sync_is_off(self):
+        (self.vault / '.beyin-preferences.json').write_text('{"auto_sync": false}')
+        folder = self.state / 'receipt-reminders'
+        optional = ['--event', 'Stop', '--event', 'UserPromptSubmit']
+        for number, text in enumerate(('fix it', '[kaydetme] fix it')):
+            self.assertEqual(self.agy('PreInvocation', [self.project], invocationNum=0, lastUserInput=text), {})
+            self.assertEqual(self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', prompt=text),
+                                         harness='claude', extra=optional), {})
+            self.assertEqual(len(list(folder.glob('*.optout'))), 2 * number)
+        key = json.dumps([str(self.project.resolve()), self.payload['session_id']])
+        self.assertTrue((folder / (hashlib.sha256(key.encode()).hexdigest() + '.optout')).is_file())
+        self.assertEqual(self.queued(), [])
+        # Nothing was opened meanwhile: with auto sync on again the conversation still gets its opening.
+        (self.vault / '.beyin-preferences.json').write_text('{"auto_sync": true}')
+        self.assertIn('injectSteps', self.agy('PreInvocation', [self.project], invocationNum=0, lastUserInput='next'))
+
     def test_antigravity_abnormal_stop_respects_termination_reason_and_error(self):
         # Abnormal/terminal Stop reasons and non-empty errors must stop immediately without
         # queuing, spawning a worker, or clearing the external-project .edited marker.

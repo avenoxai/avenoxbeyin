@@ -56,9 +56,9 @@ LOCK_SECONDS = 30  # Allow concurrent windows to finish durable log replacements
 RESERVED, COPIED, FAILED = 'kopyalaniyor', 'panoya_kopyalandi', 'kopyalanamadi'
 CLIP_TIMEOUT = 5
 NO_TK = ('Hatirla penceresi icin bu Python\'da tkinter gerekli; burada pencere acilamiyor. '
-         'Terminalden aramak icin: beyin.py context --no-sync "iki kelime"')
+         'Terminalden aramak icin: beyin.py context "iki kelime"')
 NO_TK_START = ('Hatirla penceresi acilamadi: tkinter var ama Tk baslatilamadi. '
-               'Terminalden aramak icin: beyin.py context --no-sync "iki kelime"')
+               'Terminalden aramak icin: beyin.py context "iki kelime"')
 NO_CLIPBOARD_TOOL = 'Panoya kopyalamak icin wl-copy, xclip ya da xsel gerekli.'
 
 

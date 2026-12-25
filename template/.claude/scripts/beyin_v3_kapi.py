@@ -706,10 +706,30 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     for existing in links:
         if _same_place(existing['root'], root) and _same_identity(root, existing, identity):
             return {'status': 'already', 'root': root, 'project': existing['project']}
+    # A worktree the grant already serves is that project: a second grant would split its memory.
+    served, _ = match(root, links)
+    main = _worktree_main(root) if served else None
+    if main and _same_place(main, served['root']):
+        return {'status': 'already', 'root': served['root'], 'project': served['project'], 'worktree': root}
     for other in links:
         if _same_place(other['root'], root):
             continue
         if _covers(other['root'], root):
+            unlink_first = command_hint(vault, 'ayir', other['root'])
+            main = _worktree_main(root)
+            unserved = ''
+            if not _same_identity(other['root'], other, fs_id(other['root'])):
+                unserved = ('içinde, ama o yolda artık başka bir klasör var; bu bağdan bir şey almaz. Önce eski bağı '
+                            'kaldır:\n  ')
+            elif main and _same_place(main, other['root']):
+                unserved = ('git worktree\'si, ama bağ onaylanırken worktree\'ler yoktu; bu bağdan bir şey almaz. '
+                            'Onları da kapsaması için projeyi ayır, sonra projenin klasöründe bagla çalıştır:\n  ')
+            elif match(root, links)[1] != 'linked':
+                unserved = ('içinde ama ayrı bir git deposu; o projeye sayılmaz, bu bağdan bir şey almaz. Bağlar iç '
+                            'içe olmaz: bunu bağlamak için önce üst klasörü ayır:\n  ')
+            if unserved:
+                raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') ' +
+                                unserved + unlink_first)
             raise KapiError('nested', 'Bu klasör zaten bağlı "' + other['project'] + '" projesinin içinde (' +
                             other['root'] + '); alt klasörleri de o projeye sayılır.')
         if _covers(root, other['root']):
@@ -1174,6 +1194,9 @@ def _lines(command, result):
         if status_ == 'linked':
             return ['Bağlandı: ' + result['root'], 'Beyin\'deki proje adı: ' + result['project'],
                     'Bu klasörde yeni bir oturum aç; Beyin orada etkin olur. Geri almak için: beyin.py ayir']
+        if status_ == 'already' and result.get('worktree'):
+            return ['Bu klasör, bağlı "' + result['project'] + '" projesinin (' + result['root'] + ') git worktree\'si; '
+                    'zaten o projeye sayılır, yeni bağ ya da ad almaz. Hiçbir şey değişmedi.']
         if status_ == 'already':
             return ['Bu klasör zaten bağlı (proje: ' + result['project'] + ').']
         return ['Vazgeçildi; hiçbir şey değişmedi.']
@@ -1283,6 +1306,11 @@ def _print(text, stream):
 
 
 def main(argv, vault, state, as_json=False):
+    # A pipe on Windows takes the ANSI code page: an agent reading `kapi baglam` or `durum` got
+    # mojibake, or "?" for ı and ş. Redirected output is UTF-8, as for other commands (#594).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure') and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(prog='beyin.py', description='Kapı: proje klasörünü Beyin\'e bağla')
     sub = parser.add_subparsers(dest='command', required=True)
     add = sub.add_parser('bagla', help='Bu klasörü (ya da içinde olduğu git deposunu) bağla; onay penceresi açar')

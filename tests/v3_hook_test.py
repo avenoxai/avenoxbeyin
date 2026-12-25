@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 from v3_package_helpers import (HANG_GUARD, ScratchDirectory, clean_environ, inherited_env, isolated_path,
                                     patient_hook, run_installer, without_hook_client, without_hook_clock)
 
@@ -500,6 +501,43 @@ class HookInstallerTest(unittest.TestCase):
         drained = self.invoke({}, 'claude', extra=['--drain-queue'])
         self.assertEqual(drained['processed'], 1)
         self.assertEqual(drained['pending'], 0)
+
+    def test_explicit_cli_sync_takes_the_queued_events_doctor_sends_there(self):
+        self.seed()
+
+        def cli(command):
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                   '--state', str(self.state), command], capture_output=True, text=True,
+                                  encoding='utf-8', cwd=self.vault, env=self.env, timeout=HANG_GUARD)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+
+        cli('sync')
+        self.assertFalse((self.state / 'hook-health.json').exists())  # nothing queued: a plain sync as before
+        self.invoke(dict(self.payload, hook_event_name='Stop'), 'claude')
+        self.assertEqual(cli('doctor')['pending_events'], 1)
+        self.assertEqual(cli('sync')['status'], 'succeeded')
+        report = cli('doctor')
+        self.assertEqual(report['pending_events'], 0)
+        self.assertEqual(report['acknowledged_events'], 1)
+
+        # A queue that cannot be finished does not turn a finished sync into a failed one.
+        self.invoke(dict(self.payload, hook_event_name='Stop', event_id='blocked'), 'claude')
+        shutil.rmtree(self.state / 'hook-done', ignore_errors=True)
+        (self.state / 'hook-done').write_text('', encoding='utf-8')
+        self.assertEqual(cli('sync')['status'], 'succeeded')
+        self.assertTrue((self.state / 'hook-error.json').is_file())
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX modes')
+    def test_explicit_cli_sync_keeps_the_hook_state_owner_only(self):
+        # The hook's own run sets a private umask; the queue is taken here under the person's.
+        self.seed()
+        self.invoke(dict(self.payload, hook_event_name='Stop'), 'claude')
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'sync'], capture_output=True, text=True, umask=0o022,
+                              encoding='utf-8', cwd=self.vault, env=self.env, timeout=HANG_GUARD)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.state / 'hook-health.json').stat().st_mode & 0o777, 0o600)
 
     def test_opt_in_stop_notice_only_accompanies_a_missing_receipt(self):
         from beyin_v3_preferences import receipt_notice
@@ -1323,6 +1361,44 @@ class HookInstallerTest(unittest.TestCase):
                 self.assertFalse(continued({'executionNum': value, 'continuationActive': False}))
         self.assertTrue(continued({'executionNum': 2}))
         self.assertTrue(continued({'executionNum': 0, 'continuationActive': True}))
+
+    def test_antigravity_opening_pre_invocation_keeps_the_kaydetme_opt_out(self):
+        # A conversation without a start marker (no native SessionStart, or one swept after a day)
+        # opens at its first PreInvocation, so no UserPromptSubmit carries that message's opt-out.
+        self.seed()
+        note = str((self.vault / 'notes/task.md').resolve())
+        for session, prompt, decision in (('agy-opening-optout', '[kaydetme] fix the note', 'stop'),
+                                          ('agy-opening-plain', 'fix the note', 'continue')):
+            with self.subTest(prompt=prompt):
+                self.invoke({'hookEventName': 'PreInvocation', 'conversationId': session, 'invocationNum': 0,
+                             'lastUserInput': prompt}, 'antigravity', extra=['--event', 'PreInvocation'])
+                self.assertEqual(self.agy_tool(session, 'write_file', {'Path': note, 'Content': 'x'}), {})
+                stop = {'hookEventName': 'Stop', 'conversationId': session, 'fullyIdle': True, 'lastUserInput': prompt}
+                self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop'])['decision'], decision)
+
+    def test_kaydetme_is_kept_while_the_reminder_or_the_sync_is_off(self):
+        self.seed()
+        preferences = self.vault / '.beyin-preferences.json'
+        saved = preferences.read_bytes() if preferences.exists() else None
+        for harness, event in (('antigravity', 'PreInvocation'), ('claude', 'UserPromptSubmit'), ('codex', 'UserPromptSubmit')):
+            for off in ('reminder', 'sync'):
+                for prompt, kept in (('[KAYDETME] fix the note', True), ('fix the note', False)):
+                    with self.subTest(harness=harness, off=off, prompt=prompt):
+                        session = f'optout-{harness}-{off}-{kept}'
+                        if off == 'reminder':
+                            self.env['BEYIN_V3_NO_RECEIPT_REMINDER'] = '1'
+                        else:
+                            value = json.loads(saved) if saved else {}
+                            preferences.write_text(json.dumps(dict(value, auto_sync=False)), encoding='utf-8')
+                        try:
+                            self.invoke({'hook_event_name': event, 'session_id': session, 'conversationId': session,
+                                         'invocationNum': 0, 'cwd': str(self.vault), 'prompt': prompt,
+                                         'lastUserInput': prompt}, harness, extra=['--event', event])
+                        finally:
+                            self.env.pop('BEYIN_V3_NO_RECEIPT_REMINDER', None)
+                            preferences.unlink(missing_ok=True) if saved is None else preferences.write_bytes(saved)
+                        marker = self.state / 'receipt-reminders' / (hashlib.sha256(session.encode()).hexdigest() + '.optout')
+                        self.assertEqual(marker.exists(), kept)
 
     def test_antigravity_abnormal_stop_respects_termination_reason_and_error(self):
         # Antigravity Stop payloads carry terminationReason and error; abnormal/terminal stops
@@ -3340,7 +3416,8 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.seed()
         response = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
         context = response['hookSpecificOutput']['additionalContext']
-        self.assertIn('Open learning candidates: 2; oldest 2020-03-04. '
+        oldest = datetime.fromisoformat(rows[0]['created_at']).astimezone().date()  # the local day (#2073)
+        self.assertIn(f'Open learning candidates: 2; oldest {oldest}. '
                       'List them with beyin.py learn --list --all.', context)
         self.assertNotIn('CANDIDATE_TEXT_CANARY', context)
         turn = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', prompt='nebula calibration'))

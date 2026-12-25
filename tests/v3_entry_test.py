@@ -101,6 +101,26 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertEqual(usage.returncode, 2)
             self.assertIn('--summary or --summary-file is required', usage.stderr.decode('utf-8'))
 
+    def test_human_mode_keeps_the_lists_and_settings_that_were_asked_for(self):
+        spec = importlib.util.spec_from_file_location('v3_entry_listings', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        cases = (('learn', {'candidates': [{'id': 'a1', 'candidate': 'Kira vadesi hatırlansın'}]}, 'Kira vadesi hatırlansın'),
+                 ('workspace', {'status': 'ok', 'action': 'list', 'workspaces': [{'id': 'liman'}], 'count': 1}, 'liman'),
+                 ('workspace', {'id': 'liman', 'rules_file': 'projects/liman/Kurallar.md'}, 'projects/liman/Kurallar.md'),
+                 ('workspace', {'id': 'liman', 'status': 'archived', 'sources': ['notes/kira.md']}, 'notes/kira.md'),
+                 ('chat-trace', {'enabled': False, 'config_valid': True}, '"enabled": false'),
+                 ('chat-trace', {'status': 'dry_run', 'pending': [{'session': 'abc123'}]}, 'abc123'))
+        for command, result, expected in cases:
+            with self.subTest(command=command, expected=expected):
+                self.assertIn(expected, entry.human_result(result, command))
+        # A finished workspace action, a single staged candidate and an error keep their short lines.
+        self.assertEqual(entry.human_result({'status': 'created', 'action': 'create', 'workspace': {'id': 'liman'}}, 'workspace'),
+                         'Islem sonucu: created')
+        self.assertEqual(entry.human_result({'status': 'candidate', 'candidate': 'x'}, 'learn'), 'Islem sonucu: candidate')
+        self.assertEqual(entry.human_result({'error': 'ValueError', 'message': 'yok'}, 'workspace'),
+                         'Islem tamamlanamadi: yok')
+
     def test_trust_review_names_only_the_clients_whose_hooks_changed(self):
         spec = importlib.util.spec_from_file_location('v3_entry_trust_review', ROOT / 'scripts/beyin_entry.py')
         entry = importlib.util.module_from_spec(spec)

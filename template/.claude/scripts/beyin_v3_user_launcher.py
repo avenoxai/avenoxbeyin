@@ -325,7 +325,7 @@ def manage_locked(vault, opt, directory, config, report):
         raise ValueError('--default gerekli')
     if command.is_symlink() or (command.exists() and (not exists or
             hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256'))):
-        raise ValueError('Mevcut komut korundu: ' + str(command))
+        raise ValueError('Mevcut komut korundu: ' + str(command) + '. Bu dosyayı başka yere taşıyıp yeniden deneyin.')
     if opt.action == 'uninstall':
         try:
             command.unlink(missing_ok=True)

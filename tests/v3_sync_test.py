@@ -603,6 +603,53 @@ class SourceSyncTest(unittest.TestCase):
         self.engine.sync()
         self.assertEqual(self.records()[0]['revision'], 3)
 
+    def test_task_update_accepts_a_hand_written_note_without_revision_or_id(self):
+        body = 'Nebula calibration by hand.\n'
+        for name, front in (('no-revision', 'id: hand-task\nkind: task\nstatus: active\n'),
+                            ('no-id', 'kind: task\nstatus: active\n')):
+            with self.subTest(name=name):
+                path = self.vault / 'tasks' / (name + '.md')
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('---\n' + front + '---\n' + body, encoding='utf-8', newline='\n')
+                self.engine.sync()
+                with self.engine.store._connect() as db:
+                    record = next(item for item in (json.loads(row[0]) for row in db.execute('SELECT payload FROM records'))
+                                  if item['source'] == 'tasks/' + name + '.md')
+                self.assertEqual(record['revision'], 1)
+                updated = self.engine.update_task(record['id'], 1, {'status': 'waiting'})
+                self.assertEqual((updated['id'], updated['revision'], updated['status']), (record['id'], 2, 'waiting'))
+                text = path.read_text(encoding='utf-8')
+                self.assertTrue(text.endswith('---\n' + body))
+                with self.assertRaises(self.module.RevisionConflict):
+                    self.engine.update_task(record['id'], 1, {'status': 'done'})
+                self.assertEqual(path.read_text(encoding='utf-8'), text)
+                # A hand edit is still protected: the old revision no longer fits.
+                path.write_text(text + 'Bir satır daha.\n', encoding='utf-8', newline='\n')
+                self.engine.sync()
+                with self.assertRaises(self.module.RevisionConflict):
+                    self.engine.update_task(record['id'], 2, {'status': 'done'})
+                self.assertEqual(self.engine.update_task(record['id'], 3, {'status': 'done'})['revision'], 4)
+
+    def test_task_update_never_deletes_the_comments_of_a_hand_written_header(self):
+        path = self.vault / 'tasks' / 'elle.md'
+        path.parent.mkdir(exist_ok=True)
+        for line, kept in (('# önce teklifi bitir', True), ('owner: ben  # Ayşe cuma arayacak', True),
+                           ("owner: 'ben'  # yarın", True), ('owner: \u00a0[A # yarın]', True), ('owner: "ben # sen"', False), ('owner: C#', False),
+                           ('tags: ["a # b", c]', False), ('tags:\n  - "a # b"', False)):
+            with self.subTest(line=line):
+                path.write_text('---\nid: elle\nkind: task\nstatus: active\n' + line + '\n---\nGövde\n',
+                                encoding='utf-8', newline='\n')
+                self.engine.sync()
+                with self.engine.store._connect() as db:
+                    record = json.loads(db.execute("SELECT payload FROM records WHERE id='elle'").fetchone()[0])
+                before = path.read_bytes()
+                if kept:
+                    with self.assertRaisesRegex(ValueError, 'comments'):
+                        self.engine.update_task('elle', record['revision'], {'status': 'waiting'})
+                    self.assertEqual(path.read_bytes(), before)
+                else:
+                    self.assertEqual(self.engine.update_task('elle', record['revision'], {'status': 'waiting'})['status'], 'waiting')
+
     def test_unsupported_metadata_reports_degraded_not_succeeded(self):
         source = self.vault / 'unsupported.md'
         source.write_text('---\nid: unsupported\nfacts:\n  owner:\n    name: Synthetic Reviewer\n---\nNebula calibration metadata fixture.\n', encoding='utf-8')
@@ -947,7 +994,8 @@ class SourceSyncTest(unittest.TestCase):
         expected = dict(original, status='waiting', revision=revision + 1)
         rendered = source.read_bytes().decode('utf-8')
         self.assertEqual(json.loads(rendered.split('---', 2)[1]), expected)
-        self.assertEqual(source.read_bytes(), self.module.render(expected, body).encode('utf-8'))
+        header = self.module.render(expected, '').replace('\n', newline)
+        self.assertEqual(source.read_bytes(), (header + body).encode('utf-8'))
         self.assertEqual(self.module.parse(rendered), (expected, body))
         for key, value in expected.items():
             self.assertEqual(updated[key], value)

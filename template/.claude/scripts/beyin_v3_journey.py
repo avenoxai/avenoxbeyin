@@ -28,6 +28,7 @@ from beyin_v3_projections import (
     _local_zone,
     _receipt_instant,
     _withheld_view_receipts,
+    external_work_reason,
     is_distilled_note,
     is_receipt_view_source,
 )
@@ -591,6 +592,8 @@ def collect_journey(
             refs = event.get('refs', [])
             if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
                 continue
+            if external_work_reason(event):
+                refs = []  # The compatibility self-reference is not a cited source; recap drops it too.
             candidates.append((filename, source, event, refs))
         hidden = _hidden_ref_sources(db, [ref for _, source, _, refs in candidates for ref in [source, *refs]])
         import beyin_v3_projections as projections

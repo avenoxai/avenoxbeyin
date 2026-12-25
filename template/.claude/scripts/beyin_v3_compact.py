@@ -81,13 +81,14 @@ BACKUP_LOOKBACK_BYTES = 8 * 1024 * 1024
 POINTER_LINE = re.compile(r'Arşivlenen metin: `[^`\n]+`[ \t]*\r?\n?$')
 LOCK_NAME = '.beyin-compact.lock'
 DECISIONS = 'Kararlar.md'
-DECISION = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:Karar(?:[ \t]+\d+)?(?:[ \t]+\([^*\n)]{1,40}\))?|Decision):[ \t]*\*\*', re.I)
+DECISION = re.compile(r'[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?)?\*\*(?:Karar(?:[ \t]+\d+)?(?:[ \t]+\([^*\n)]{1,40}\))?|Decision):[ \t]*\*\*', re.I)
 DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 # A card's open-work line: `**Açık:**`, `**Açık iş:**`, `**Open:**` (colon inside or after the bold).
 # The label ends at a word boundary, so `**Açıklama:**` and `**Opening:**` are not open work, and
 # only these words extend it: `**Açık kaynak:**` is a license, not open work.
 OPEN_WORDS = r'iş|işler|is|isler|kalan|items?|work|tasks?|görevler|gorevler|maddeler'
-OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
+# A task item may carry the label: an unticked box is open work, a ticked one is finished.
+OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
                        r'(?![^\W\d_])'
                        r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
 OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
@@ -322,8 +323,8 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     """(path, text) of the monthly archives a lookup may read, nearest month first.
 
     Compaction holds the shared note-writer lock, so with `now` this is the current
-    month (the file the run appends to; pass its text as `current` when already read)
-    plus at most BACKUP_LOOKBACK_MONTHS earlier months within BACKUP_LOOKBACK_BYTES,
+    month (the file the run appends to; pass its text as `current` when already read),
+    the next one (see below) and at most BACKUP_LOOKBACK_MONTHS earlier months within BACKUP_LOOKBACK_BYTES,
     the bound #460 set. Anything outside is a cache miss: the run writes one more
     copy and never loses text. now=None reads every month; only the offline,
     read-only recovery tool uses that.
@@ -335,7 +336,8 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     else:
         month_number = now.year * 12 + now.month - 1
         paths = []
-        for offset in range(BACKUP_LOOKBACK_MONTHS + 1):
+        # The archive is named by the local month, `now` may be UTC: at a month's edge that is one month ahead.
+        for offset in (0, -1, *range(1, BACKUP_LOOKBACK_MONTHS + 1)):
             year, month = divmod(month_number - offset, 12)
             paths.append(archives / f'{stem}-{year:04d}-{month + 1:02d}.md')
     remaining, found = BACKUP_LOOKBACK_BYTES, []
@@ -381,6 +383,8 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
     restore = None if now is None else () if backup is None else (_hash(backup),)
     moves, versions = {}, {}
     for path, content in _archive_files(target, name, vault, now, current):
+        if now is not None and _archive_in_conflict(content):
+            continue  # one side of that merge may be dropped yet: a copy there is not counted on
         relative = path.relative_to(vault).as_posix()
         found_moves, found_versions, _, gaps = _records(content, source, restore)
         for identity, payload in found_moves.items():
@@ -976,8 +980,8 @@ def _following_open_list(lines, start, moved):
     line joins that item's text, a nested item or code block stays with its parent in the archive, and
     the next sibling is still read, so no item is carried cut short and none after it is silently left
     behind. An open box under a checked parent joins that parent's text: a finished parent alone would
-    not be carried."""
-    items, indent, nested, fence, in_item = [], None, False, None, item_line_fence()
+    not be carried. A boxed item with its own label (`- [ ] **Açık:** ...`) carries itself: it is stepped over."""
+    items, indent, nested, labelled, fence, in_item = [], None, False, False, None, item_line_fence()
     for index in range(start, len(lines)):
         if index not in moved:
             break
@@ -995,10 +999,13 @@ def _following_open_list(lines, start, moved):
         column = _column(line)
         if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
             fence, child = _open_fence(body), ITEM.match(body)
+            if labelled:
+                continue
             if fence:
                 nested = True
             elif child:
-                text = _open_box_below(items[-1], body)
+                own = OPEN_ITEM.match(body)
+                text = None if own and own[1] else _open_box_below(items[-1], body)
                 nested = text is None
                 if not nested:
                     items[-1] += ' ' + text
@@ -1009,6 +1016,10 @@ def _following_open_list(lines, start, moved):
         if not bullet or column > 3 or (indent is not None and indent != column) or RULE.match(line):
             break
         item = body[bullet.end():].strip()
+        labelled = item.startswith('[ ]') and OPEN_ITEM.match(body) is not None
+        if labelled:
+            indent = column
+            continue
         if not item or _open_fence(item) or OPEN_ITEM.match(body) or CARD_FIELD.match(item):
             break
         indent, nested = column, False
@@ -1175,7 +1186,7 @@ def _known_open_item(known, item):
     carried line's `(kart:` suffix; a word inside another sentence is not the same item."""
     if item not in known:
         return False
-    return re.search(r'(?m)(?:^[ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?(?:\*\*[^*\n]{1,48}\*\*:?[ \t]*)?|[.!?:][ \t]+)'
+    return re.search(r'(?m)(?:^[ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+(?:\[ \][ \t]+)?)?(?:\*\*[^*\n]{1,48}\*\*:?[ \t]*)?|[.!?:][ \t]+)'
                      + re.escape(item) + r'(?=[ \t]*(?:\(kart:|$))', known) is not None
 
 
@@ -1286,6 +1297,23 @@ def _archive_private(text):
     except (ValueError, TypeError, RecursionError):
         return False
     return effective_visibility(metadata) == 'private'
+
+
+def _archive_in_conflict(text):
+    """True when a merge stopped in this archive: two computers' records stand between git's markers.
+
+    A merge example quoted in moved text holds no record, so it does not count."""
+    inside = record = False
+    for line in text.splitlines():
+        if line.startswith('<<<<<<<'):
+            inside, record = True, inside and record  # one quoted inside a record closes nothing
+        elif inside and line.startswith(RECORD_START):
+            record = True
+        elif inside and line.startswith('>>>>>>>'):
+            if record:
+                return True
+            inside = False
+    return False
 
 
 def _archive_text(vault, relative):
@@ -1508,6 +1536,8 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
 def _compact_files(vault, target, configured, dry_run=False, now=None, state=None,
                    protected_owners=None, overrides=None):
     now = now or datetime.now(timezone.utc)
+    # The archive month and the open-item window follow the local day, like the card headings and daily/v3 (#149).
+    now = now.astimezone() if now.tzinfo else now
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     archive_folder = archive_directory(target)
@@ -1547,6 +1577,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         report = {'chars': chars, 'limit': limit}
         if not limit or chars <= limit:
             files[name] = dict(report, status='within_limit' if limit else 'limit_off')
+            continue
+        from beyin_v3_sync import _has_conflict_markers
+        if _has_conflict_markers(text):
+            # Moving part of a conflicted file would carry the markers into the private archive: the
+            # live file looks resolved, neither side stays live, and editing the archive record
+            # breaks its checksum.
+            files[name] = dict(report, status='needs_attention',
+                               reason='unresolved git conflict markers; nothing moved, resolve the merge first')
             continue
         if sessions_unknown and name == 'Last-Session.md':
             # A running session's card must not move on a guess (#759).
@@ -1625,6 +1663,10 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             existing = previous.decode('utf-8') if previous is not None else None
         except UnicodeDecodeError:
             files[name] = dict(report, status='needs_attention', reason='existing archive is not UTF-8; nothing moved')
+            continue
+        if existing and _archive_in_conflict(existing):
+            files[name] = dict(report, status='needs_attention',
+                               reason='unresolved git conflict markers in the archive; nothing moved, resolve the merge first')
             continue
         newline = result['newline'] if result else '\r\n' if '\r\n' in text else '\n'
         utc_now = now.astimezone(timezone.utc) if now.tzinfo else now

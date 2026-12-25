@@ -129,6 +129,9 @@ def rerank_candidates(query: str, candidates: List[Dict[str, Any]], runtime: Any
     return [x[3] for x in scored]
 
 
+MODES = ("explicit", "non_strict", "non_strict_no_daily", "strict", "reranked", "context")
+
+
 def evaluate_mode(store, cases: List[Dict[str, Any]], mode: str, limit: int = 10, runtime: Any = None) -> Dict[str, Any]:
     """Evaluate a set of benchmark cases under a specific retrieval mode."""
     runtime = runtime or load_runtime()
@@ -375,7 +378,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE, help="Path to benchmark fixture JSON")
     parser.add_argument("--limit", type=int, default=10, help="Retrieval candidate limit")
-    parser.add_argument("--modes", nargs="+", default=["non_strict", "non_strict_no_daily", "strict", "reranked", "context"], help="Modes to evaluate")
+    parser.add_argument("--modes", nargs="+", choices=MODES, default=["non_strict", "non_strict_no_daily", "strict", "reranked", "context"], help="Modes to evaluate")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     args = parser.parse_args()
 

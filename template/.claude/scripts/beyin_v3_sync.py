@@ -503,6 +503,24 @@ def _parse_frontmatter(text):
     return normalized, body, warnings, conflict
 
 
+def _header_comments(text):
+    """True when a note's YAML header holds a # comment, which render() cannot write back."""
+    lines = text.splitlines()
+    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), 0)
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---' or ''.join(lines[1:end]).lstrip().startswith('{'):
+        return False
+    for line in map(str.strip, lines[1:end]):
+        if line.startswith('#'):
+            return True
+        value = line.partition(':')[2].strip(' \t')  # as the reader does: a no-break space starts plain text
+        if line.startswith('- ') or value.startswith(('[', '{')):
+            continue  # a comment is refused there, so a # is text
+        quoted = re.match(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value)
+        if re.search(r'\s#', value[quoted.end():] if quoted else value):
+            return True
+    return False
+
+
 def parse(text):
     """Parse source text, rejecting an unresolved Git merge before ingest.
 
@@ -1556,8 +1574,21 @@ class SyncEngine:
             # Every copy leaves the index, so none has a known visibility any more: like an
             # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
             # that copies a private note's id would open that note's receipts.
-            unreadable.update(source for source, id in source_ids.items() if id in duplicate)
+            copies = sorted(source for source, id in source_ids.items() if id in duplicate)
+            unreadable.update(copies)
+            # The conflict names only the id; name the files too, or nobody can find them to fix.
+            warnings.extend({'source': source, 'reason': 'duplicate source id'}
+                            for source in copies if not self._private_source(source))
         return records, warnings, conflicts
+
+    def _private_source(self, relative):
+        """True unless the file provably does not ask to stay private: its path is then not listed."""
+        try:
+            path, _ = self._scan_path(relative)
+            _, metadata, _, privacy = self._read_source(path, path.stat())
+        except (ValueError, OSError, UnicodeError, RecursionError):
+            return True
+        return bool(privacy) or metadata.get('visibility') not in (None, 'public', 'internal')
 
     def _copy_candidate(self, directory, name, original):
         """A numbered file beside its possible original, for the report; reads both only here."""
@@ -2307,9 +2338,15 @@ class SyncEngine:
             raw = path.read_bytes()
             if _hash(raw) != record['source_sha256']:
                 raise RevisionConflict('source changed; sync and reread')
-            metadata, body = parse(raw.decode('utf-8'))
-            if metadata.get('id') != id or type(metadata.get('revision')) is not int or metadata['revision'] > expected_revision:
+            text = raw.decode('utf-8')
+            metadata, body = parse(text)
+            # A hand-written note may leave out both: sync indexes it with an id made from its path and revision 1.
+            revision = metadata.get('revision', 1)
+            if metadata.get('id', record['id']) != id or type(revision) is not int or revision > expected_revision:
                 raise RevisionConflict('source revision conflict')
+            if _header_comments(text):
+                raise ValueError('the header of this task has # comments and an update would delete them; '
+                                 'move them into the text below the header, run sync and try again')
             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
             # Evidence is judged when it is linked: every ref when this update closes a strict task
             # (or opts a closed one in), only added refs on a strict task that was already done.
@@ -2343,12 +2380,18 @@ class SyncEngine:
                                      'omit it or pass the stored value, or change it in a separate update first')
             # A task that never opted in keeps unrelated updates, even with a same-named legacy field.
             if metadata.get('completion_contract') is not None or COMPLETION_FIELDS & set(changes):
-                issue = self._completion_issue(metadata, record['source'], linked)
+                issue = self._completion_issue(dict(metadata, id=id), record['source'], linked)
                 if issue:
                     raise ValueError(issue)
                 self._canonical_refs(metadata)
-            self.store._validate(dict(metadata, source=record['source'], text=body))
-            intended = render(metadata, body)
+            self.store._validate(dict(metadata, id=id, source=record['source'], text=body))
+            header = render(metadata, '')
+            # The body keeps its bytes; the rewritten header keeps the file's BOM and CRLF endings.
+            if text.partition('\n')[0].endswith('\r'):
+                header = header.replace('\n', '\r\n')
+            if text.startswith('\ufeff'):
+                header = '\ufeff' + header
+            intended = header + body
             self._intent(record['source'], record['source_sha256'], intended, 'task')
         result = self.sync()
         if self._write_blockers(result, record['source'], (id,)):

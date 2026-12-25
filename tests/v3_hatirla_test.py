@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -135,6 +136,14 @@ class SearchTest(IndexedVault):
         path = self.vault / '300-Projects/Festival/Kararlar.md'
         path.write_text(path.read_text(encoding='utf-8') + '\nSonradan eklenen satır.\n', encoding='utf-8', newline='\n')
         self.assertNotIn('festival-karar', [r['id'] for r in self.found()])
+
+    def test_the_terminal_search_it_suggests_works_on_a_vault_never_synced(self):
+        for number, message in enumerate((hatirla.NO_TK, hatirla.NO_TK_START)):
+            arguments = shlex.split(message.split('beyin.py ', 1)[1])
+            self.assertEqual(arguments.pop(), 'iki kelime')
+            answer = cli(self.vault, self.state.with_name('new-state-%d' % number), *arguments, QUERY)
+            self.assertEqual(answer.returncode, 0, answer.stdout + answer.stderr)
+            self.assertIn('festival-karar', answer.stdout)
 
     def test_empty_query_and_missing_index(self):
         self.assertEqual(hatirla.search(self.vault, self.state, '   \n '), {'status': 'bos', 'sonuclar': []})
