@@ -1022,6 +1022,33 @@ class SourceSyncTest(unittest.TestCase):
                     expected = expected.replace(old, new)
                 self.assertEqual(source.read_bytes().decode('utf-8'), (bom + expected + body).replace('\n', newline))
 
+    def test_a_blank_line_or_comment_inside_a_header_list_does_not_keep_the_note_out(self):
+        """Obsidian reads these headers, and the same line between two properties was already fine."""
+        plain = self.module.parse('---\naliases:\n  - Kira\n  - Ev sahibi\nfacts:\n  kira: 5\n  yer: Ankara\ntitle: a\n---\nm\n')
+        for gap in ('\n', '  \n', '# eski\n', '  # eski\n', '\n# eski\n\n'):
+            for text in (f'aliases:\n{gap}  - Kira\n  - Ev sahibi\nfacts:\n  kira: 5\n  yer: Ankara\ntitle: a',
+                         f'aliases:\n  - Kira\n{gap}  - Ev sahibi\nfacts:\n  kira: 5\n{gap}  yer: Ankara\ntitle: a',
+                         f'aliases:\n- Kira\n{gap}- Ev sahibi\n{gap}facts:\n{gap}  kira: 5\n  yer: Ankara\n{gap}title: a'):
+                with self.subTest(text=text):
+                    self.assertEqual(self.module.parse(f'---\n{text}\n---\nm\n'), plain)
+        self.assertEqual(self.module.parse('---\nproje:\n\n# yok\ntitle: a\n---\nm\n')[0], {'proje': None, 'title': 'a'})
+        # The gap opens no way around the other rules, and the reported line is the wrong one.
+        for text, line in (('tags:\n  - a\n\n    - b', 5), ('facts:\n  a: 1\n  # x\n  - b', 5), ('tags:\n  # x\n\t- a', 4),
+                           ('kişisel:\n  # x\n  - yalnız ben', 2)):
+            with self.subTest(refused=text), self.assertRaisesRegex(ValueError, f'line {line}\\b'):
+                self.module.parse(f'---\n{text}\n---\nm\n')
+
+    def test_a_change_keeps_the_comments_and_blank_lines_inside_a_header_list(self):
+        text = ('---\ntags:\n  - iş\n\n  # eski\n  - teklif\nfacts:\n  # Drive\n  kira: 5  # aylık\n\n  yer: Ankara\n'
+                'status: active\n---\nm\n')
+        metadata, body = self.module.parse(text)
+        rewrite = lambda **changes: self.module.rewrite_header(text, body, dict(metadata, **changes)) + body
+        self.assertEqual(rewrite(status='waiting'), text.replace('active', '"waiting"'))
+        self.assertEqual(rewrite(facts={'kira': 6, 'yer': 'Ankara', 'kat': 2}),
+                         text.replace('kira: 5', 'kira: 6').replace('Ankara\n', 'Ankara\n  kat: 2\n'))
+        self.assertEqual(rewrite(tags=['yeni']),
+                         text.replace('tags:\n  - iş\n\n  # eski\n  - teklif\n', 'tags: ["yeni"]\n  # eski\n'))
+
     def test_a_rewritten_header_never_reads_more_open(self):
         for lines, changes in (('Visibility: private\ntitle: Kira', {'visibility': 'internal'}),
                                ('gizli: evet\ntitle: Kira', {'title': 'Yeni'}),
