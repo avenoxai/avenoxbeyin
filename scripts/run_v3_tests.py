@@ -24,6 +24,8 @@ PATTERN = 'v3_*test.py'
 SECONDS = Path(__file__).resolve().with_name('v3_test_seconds.json')
 SYSTEM = 'windows' if os.name == 'nt' else 'posix'
 UNRECORDED = 5
+# On Windows every Python of the suite loads the sitecustomize.py in here: no wait for the physical disk.
+QUICK_DISK = ROOT / 'tests/quick_disk'
 
 
 def profile_module(filename, report):
@@ -57,10 +59,12 @@ def run_tests(filename, report):
         args = ['-m', 'unittest', 'discover', '-s', 'tests', '-p', filename]
     else:
         args = [__file__, '--profile-module', filename, str(report)]
+    env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
+    if SYSTEM == 'windows':
+        env['PYTHONPATH'] = os.pathsep.join(filter(None, (str(QUICK_DISK), env.get('PYTHONPATH'))))
     started = time.perf_counter()
     result = subprocess.run(
-        [sys.executable, *args], cwd=ROOT,
-        env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
+        [sys.executable, *args], cwd=ROOT, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     return result, time.perf_counter() - started
@@ -112,7 +116,8 @@ def main():
 
     # CLI and hook tests start thousands of interpreters with bytecode writes
     # disabled. They can still read these source-validated, checkout-local caches.
-    for directory in (ROOT / 'scripts', ROOT / 'template/.claude/scripts'):
+    for directory in (ROOT / 'scripts', ROOT / 'template/.claude/scripts',
+                      *filter(Path.is_dir, [QUICK_DISK])):
         if not compileall.compile_dir(directory, quiet=1, maxlevels=0, force=True,
                                       invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
             return 1
