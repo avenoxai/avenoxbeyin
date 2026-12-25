@@ -413,10 +413,11 @@ def mesajlar(since, proje, kok=None, sayac=None):
     dosyalar, atlanan = dokumler(proje_klasoru(proje, kok))
     if sayac is not None:
         sayac["atlanan"] = atlanan
+    verilen = set()  # çatallanan oturum geçmişi aynı kimlik ve zamanla kopyalar; mesaj ilk oturumunda kalır
     for f in sorted(dosyalar, key=lambda p: p.stat().st_mtime):
         if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
             continue
-        parca = []
+        parca, kimlikler = [], set()
         kullanici_var = isaretli = False
         previous = None
         try:
@@ -458,9 +459,12 @@ def mesajlar(since, proje, kok=None, sayac=None):
                     if not d.get("kuyruk"):  # cevap sürerken eklenen mesaj aynı turdadır, işareti kaldırmaz
                         isaretli = isaret
                     kullanici_var |= not isaretli
-                if yeni and not isaretli:
+                kimlik = (d["uuid"], ts, tur, t) if isinstance(d.get("uuid"), str) else None
+                if yeni and not isaretli and kimlik not in verilen:
+                    kimlikler.add(kimlik)
                     parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
         if kullanici_var and parca:
+            verilen |= kimlikler - {None}
             yield f, parca
 
 
