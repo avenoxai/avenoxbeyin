@@ -313,6 +313,14 @@ class NoteEditTest(unittest.TestCase):
                 self.engine.note_edit({'source': f'notes/{name}.md', 'expected_sha256': None,
                                        'content': '---\n' + fields + '---\nmetin\n'})
             self.assertFalse((self.vault / f'notes/{name}.md').exists())
+        # Eleven words are no phrase; the twelfth completes one although the header held that word already.
+        short = 'facts:\n' + ''.join(f'  kelime{n}: abandon\n' for n in range(1, 11)) + '  kelime12: about\n'
+        self.write('notes/on-bir.md', ('---\n' + short + '---\nalpha\n').encode())
+        with self.assertRaisesRegex(ValueError, 'secret_filter rejected'):
+            self.engine.note_edit(self.request('  kelime12', '  kelime11: abandon\n  kelime12', 'notes/on-bir.md'))
+        # Text that shares a line with an old word of the phrase can change.
+        self.write('notes/yer.md', ('---\n' + phrase.replace('accident', 'accident - Istanbul') + '---\nalpha\n').encode())
+        self.assertEqual(self.engine.note_edit(self.request('Istanbul', 'Ankara', 'notes/yer.md'))['status'], 'written')
         # The person wrote one by hand: the rest of that note stays editable, also from outside the
         # vault with the filter off, and one of two old secrets can go. A new one is still refused.
         path = self.write('notes/elle.md', ('---\ndurum: eski\n' + phrase + '  renk: mavi\n' + listed + '---\nalpha\n').encode())

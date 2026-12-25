@@ -96,6 +96,8 @@ class CheckpointTest(unittest.TestCase):
         result = run_checkpoint(self.sync, self.vault, self.state, {
             **empty, "card": {**card, "title": 2026}, "learn": [{"candidate": 1984, "source": "notes/A.md"}]})
         self.assertNotIn("error", str(result["steps"]["learn"]))
+        result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": {"label": "bos", "body": None}})
+        self.assertEqual((result["status"], result["steps"]["card"]), ("succeeded", "written"))
         result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": card})
         self.assertEqual(result["status"], "succeeded")
 

@@ -269,7 +269,7 @@ def _prepare_card(content, card, session, now):
     label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
     if label.splitlines() != [label]:
         raise ValueError("checkpoint card label must be one line")
-    body = _closed_fence(card.get("body", "").strip().replace("\r\n", "\n").replace("\r", "\n"))
+    body = _closed_fence((card.get("body") or "").strip().replace("\r\n", "\n").replace("\r", "\n"))
     revision = _step_key(session, "card", label, body)
     # An anonymous handoff can replay its own text but has no session whose card it can replace.
     owner = _step_key(session, "card-owner") if session else revision

@@ -11,6 +11,7 @@ import subprocess
 import time
 import unittest
 
+from v3_in_process import beyin_here, install_here, run_here
 from v3_package_helpers import (ROOT, ScratchDirectory, build_package, inherited_env, isolated_env,
                                  run_installer, run_python, snapshot)
 
@@ -130,8 +131,11 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def cli(self, *args):
-        return run_installer(self.vault, self.state, self.env, *args, timeout=120)
+    def cli(self, *args, process=False):
+        """The installer in this process, unless `process` asks for a real one."""
+        if process:
+            return run_installer(self.vault, self.state, self.env, *args, timeout=120)
+        return install_here(self.vault, self.state, self.env, *args, repeated=False)
 
     def test_released_starter_skills_at_both_roots_install_without_a_manifest(self):
         for tag in TAGS:
@@ -175,8 +179,9 @@ class InstallLegacyExemptionTest(unittest.TestCase):
                     for root in ROOTS:
                         relative = root + '/skills/' + name + '/SKILL.md'
                         seeded[relative] = self.seed(relative, data)
-                result = run_python(extracted / 'scripts/install_v3.py',
-                                    ['--vault', self.vault, '--state', self.state], extracted, self.env)
+                run = run_python if tag == TAGS[-1] else run_here  # one real process for the package
+                result = run(extracted / 'scripts/install_v3.py',
+                             ['--vault', self.vault, '--state', self.state], extracted, self.env)
                 self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
                 for relative, path in seeded.items():
                     self.assertEqual(path.read_bytes(),
@@ -245,7 +250,7 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         paths = [self.seed(root + '/skills/beyin-doktor/SKILL.md', doctor) for root in ROOTS]
         note = self.seed('daily/2026-01-02.md', b'# Gun\n')
         for flags in (('--plan',), ()):
-            result = self.cli(*flags)
+            result = self.cli(*flags, process=True)
             self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
         for path in paths:
             self.assertEqual(path.read_bytes(), (ROOT / 'template/.agents/skills/beyin-doktor/SKILL.md').read_bytes())
@@ -275,7 +280,7 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         files = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files']
         for name, source in OLDER_V2_FILES.items():
             self.assertEqual(base64.b64decode(files[name]['original']), source.read_bytes(), name)
-        uninstall = self.cli('--uninstall')
+        uninstall = self.cli('--uninstall', process=True)
         self.assertEqual(uninstall.returncode, 0, uninstall.stderr.decode('utf-8', errors='replace'))
         for name, source in OLDER_V2_FILES.items():
             self.assertEqual(seeded[name].read_bytes(), source.read_bytes(), name)
@@ -425,7 +430,7 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         sentinel = self.seed('.claude/scripts/.state/flush-example.json', record)
         self.seed('.claude/scripts/.state/flush-example.lock', b'')
         before = snapshot(self.vault)
-        result = self.cli('--keep-customized-legacy', '.claude/scripts/flush.py')
+        result = self.cli('--keep-customized-legacy', '.claude/scripts/flush.py', process=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b'')
         error = json.loads(result.stderr)
@@ -544,10 +549,10 @@ class InstallLegacyExemptionTest(unittest.TestCase):
 
     def test_update_without_the_flag_honours_the_kept_runner_from_the_manifest(self):
         runner = self.seed('.claude/scripts/flush.py', CUSTOM_RUNNER)
-        result = self.cli('--keep-customized-legacy', '.claude/scripts/flush.py')
+        result = self.cli('--keep-customized-legacy', '.claude/scripts/flush.py', process=True)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
         package = build_package(self.base / 'upgrade.zip', UPGRADE_VERSION, self.env)
-        update = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault, self.env)
+        update = beyin_here(self.vault, self.env, 'update', '--package', package)
         self.assertEqual(update.returncode, 0, update.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(runner.read_bytes(), CUSTOM_RUNNER)
         self.assertEqual((self.vault / '.beyin-version').read_text(encoding='utf-8').strip(), UPGRADE_VERSION)
@@ -578,7 +583,7 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         self.new_vault('plain')
         plain = self.cli()
         self.assertEqual(plain.returncode, 0, plain.stderr.decode('utf-8', errors='replace'))
-        plain_doctor = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
+        plain_doctor = beyin_here(self.vault, self.env, 'doctor')
         self.assertEqual(plain_doctor.returncode, 0, plain_doctor.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(plain_doctor.stdout)['kept_legacy_runners'], [])
 
@@ -601,7 +606,7 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         self.assertIn('"timeout": 30', settings.read_text(encoding='utf-8'))
         edit(lambda group: group['hooks'].clear() if kept(group) else None)
         package = build_package(self.base / 'upgrade.zip', UPGRADE_VERSION, self.env)
-        update = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault, self.env)
+        update = beyin_here(self.vault, self.env, 'update', '--package', package)
         self.assertEqual(update.returncode, 0, update.stderr.decode('utf-8', errors='replace'))
         self.assertNotIn('session-end.sh', settings.read_text(encoding='utf-8'))
         # V3's own entries; on Windows the command is an encoded PowerShell launcher, so select by exclusion.

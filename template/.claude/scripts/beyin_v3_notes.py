@@ -1047,7 +1047,7 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
 
 def _header_secret(engine, raw, text):
     """True when this request writes a secret the text scan cannot see: a list under `parola`, or a
-    recovery phrase with one word per key. A value the header held before is no reason to refuse."""
+    recovery phrase with one word per key. A secret the header held before is no reason to refuse."""
     from beyin_v3_sync import parse
 
     def header(content):
@@ -1060,6 +1060,12 @@ def _header_secret(engine, raw, text):
         items = field.values() if isinstance(field, dict) else field if isinstance(field, list) else None
         return [field] if items is None else [value for item in items for value in values(item)]
 
+    def hidden(fields):
+        """The words the filter takes out of these fields, not the text that shares a line with them."""
+        masked = engine._protect_metadata(fields)[0]
+        return {word for value, shown in zip(values(fields), values(masked)) if value != shown
+                for word in set(str(value).split()) - set(str(shown).split()) or {value}}
+
     before, fields = header(decode_utf8(raw or b'')), header(text)
     if fields == before:
         return False
@@ -1067,11 +1073,9 @@ def _header_secret(engine, raw, text):
     try:
         if policy == 'refuse':
             engine.secret_policy = 'mask'  # it would refuse an old secret too, before the comparison
-        masked = engine._protect_metadata(fields)[0]
+        return bool(hidden(fields) - hidden(before))
     finally:
         engine.secret_policy = policy
-    old = values(before)
-    return any(value != shown and value not in old for value, shown in zip(values(fields), values(masked)))
 
 
 def _apply(engine, request, committed, finalize=None):

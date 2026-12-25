@@ -44,7 +44,7 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t�
 | Alan | Değer | Ne yapar |
 | --- | --- | --- |
 | `id` | boş olmayan metin | Notun kalıcı kimliği. Yoksa dosya yolundan üretilir; dosyayı taşırsan kimlik değişir. |
-| `title`, `aliases` | metin; liste (`[ad, diğer ad]`) | `context` aramasına katılır. Tek ad liste olmadan da yazılabilir: `aliases: ad`. |
+| `title`, `aliases` | metin; metin (`ad`) veya liste (`[ad, diğer ad]`) | `context` aramasına katılır. |
 | `kind` | metin, varsayılan `note` | `task`, `inference` ve `preference` aşağıda anlatılır. `receipt` indekslenmez. |
 | `project` | metin | `--project AD` yalnız bu projenin notlarını getirir. |
 | `status` (veya `durum`) | metin | Emekli sayılan bir durum notu bağlamdan çıkarır (aşağıda). Başka kelimeler çıkarmaz. |
@@ -58,8 +58,8 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t�
 | `revision` | 1 veya büyük tam sayı | Görev güncellemesinde çakışmayı yakalar. |
 | `generated` | `true` | Dosya indekslenmez. |
 
-- `updated_at` yoksa `updated`, `modified`, `last_modified` veya `date_modified` okunur. Beşinde de
-  `2026-12-20`, `2026/12/20` ve `20.12.2026` biçimleri geçer.
+- `updated_at` yoksa `updated`, `modified`, `last_modified` veya `date_modified` okunur. Bu beş
+  alanda da `2026-12-20`, `2026/12/20` ve `20.12.2026` biçimleri geçer.
 - Boş `project`, `kind`, `status` ve `updated_at` yok sayılır (`project: []` de boştur). Tek öğeli liste (`status: [aktif]`)
   o değer olarak okunur. Uzun liste veya sayı yazılırsa not indekse girmez.
 - `id` ve `supersedes` içindeki tam sayı metin sayılır: `id: 202300005` ile `id: "202300005"` aynıdır.
