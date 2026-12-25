@@ -807,6 +807,19 @@ class WebAssetTest(unittest.TestCase):
         self.assertIn("$('yeni-gorev').hidden = SALT_OKUNUR;", ui.APP_JS)
         self.assertIn('[hidden] { display: none !important; }', ui.APP_CSS)
 
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_a_date_without_a_time_is_shown_as_that_day(self):
+        function = re.search(r'  function zaman\(value\).*?\n  }\n', ui.APP_JS, re.S).group(0)
+        values = ['2026-12-24', '2026-12-24T12:30:00+00:00', 'bir ara', '']
+        for zone, clock in (('Europe/Istanbul', '15:30'), ('America/New_York', '07:30')):
+            with self.subTest(zone=zone):
+                # Set inside the script: Windows shells do not all pass TZ through to Node.
+                script = (f'process.env.TZ = {zone!r};\n' + function
+                          + f'console.log(JSON.stringify({json.dumps(values)}.map(zaman)));')
+                completed = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=60)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(json.loads(completed.stdout), ['24 Ara 2026', f'24 Ara 2026 {clock}', 'bir ara', ''])
+
 
 class WebLifecycleTest(unittest.TestCase):
     def setUp(self):

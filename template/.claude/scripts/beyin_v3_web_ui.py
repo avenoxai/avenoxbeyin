@@ -127,7 +127,10 @@ APP_JS = r"""
   function zaman(value) {
     if (!value) { return ''; }
     const date = new Date(value);
-    return isNaN(date) ? String(value) : date.toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
+    if (isNaN(date)) { return String(value); }
+    // A value without a time is a calendar day. Date reads it as UTC midnight: show that day, no clock.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) { return date.toLocaleDateString('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' }); }
+    return date.toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
   }
   function bildir(text, hata) {
     const item = el('div', { class: hata ? 'hata' : '', role: hata ? 'alert' : 'status', text: text });
