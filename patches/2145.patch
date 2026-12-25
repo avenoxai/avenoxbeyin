@@ -3,7 +3,7 @@ Fix: an unknown name counts as a missing one (page fetch and agent bridge); a pa
 Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), a real site.
 
 diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
-index 1e9d64f..c09823c 100644
+index 1e9d64f..7d10808 100644
 --- a/template/.claude/scripts/beyin_v3_yakala.py
 +++ b/template/.claude/scripts/beyin_v3_yakala.py
 @@ -2406,8 +2406,7 @@ def _fetch_html(url, complete=False, budget=None):
@@ -16,24 +16,38 @@ index 1e9d64f..c09823c 100644
  
      def run():
          try:
-@@ -2644,8 +2643,14 @@ def via_stdlib(url):
+@@ -2605,8 +2604,11 @@ def via_stdlib(url):
+             super().__init__()
+             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
+             self.row_open = False
++            self.password = False  # a real box, not one in a comment or a script
+ 
+         def handle_starttag(self, tag, attrs):
++            if tag == 'input' and (dict(attrs).get('type') or '').strip().lower() == 'password':
++                self.password = True
+             if tag in self.skip:
+                 self.depth += 1
+             if tag == 'svg':
+@@ -2644,9 +2646,16 @@ def via_stdlib(url):
      if html is None:
          return None
      parser = Text()
 -    if re.search(r'<input\b[^>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I):
 -        parser.skip = Text.skip - {'form'}  # ASP.NET Web Forms wraps the whole page in one <form>
-+    if (re.search(r'<input\b[^<>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I)
-+            and not re.search(r'<input\b[^<>]*\btype\s*=\s*["\']?password\b', html, re.I)):
-+        # ASP.NET Web Forms wraps the whole page in one <form>. A page that asks for a password stays
-+        # out: its menu and labels are no article, and the user is told to open it in the browser.
++    web_forms = re.search(r'<input\b[^<>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I)
++    if web_forms:
++        # ASP.NET Web Forms wraps the whole page in one <form>.
 +        # An unclosed list or box would swallow the rest of the article, so only closed ones are skipped.
 +        low = html.lower()
 +        parser.skip = (Text.skip - {'form'}) | {tag for tag in ('select', 'textarea')
 +                                                if low.count('<' + tag) == low.count('</' + tag)}
      parser.feed(html)
++    if web_forms and parser.password:
++        return None  # a login page is no article; the user is told to open it in the browser
      text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
      title = ' '.join(parser.title.split())  # a heading is one line
-@@ -13614,6 +13619,17 @@ def _web_charset(name):
+     return (('# ' + title + '\n\n') if title else '') + text if len(text) > 200 else None
+@@ -13614,6 +13623,17 @@ def _web_charset(name):
      return 'utf-8'
  
  
@@ -51,7 +65,7 @@ index 1e9d64f..c09823c 100644
  def _meta_charset(raw):
      """The codec of an HTML body whose response header names none: utf-8 when the bytes are valid
      utf-8, else the one its <meta> declares near the top, as older Turkish sites do (windows-1254).
-@@ -13641,10 +13657,11 @@ def _agent_fetch_source(url):
+@@ -13641,10 +13661,11 @@ def _agent_fetch_source(url):
      if mime and not (mime.startswith('text/') or mime in ('application/xhtml+xml', 'application/json', 'application/xml')):
          raise ValueError('This source is not text; use download for a media file.')
      charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
@@ -67,10 +81,10 @@ index 1e9d64f..c09823c 100644
      if '\0' in text:
          raise ValueError('The source body is not plain text.')
 diff --git a/tests/v3_yakala_agent_fetch_test.py b/tests/v3_yakala_agent_fetch_test.py
-index c490ba8..b87c280 100644
+index c490ba8..1297a05 100644
 --- a/tests/v3_yakala_agent_fetch_test.py
 +++ b/tests/v3_yakala_agent_fetch_test.py
-@@ -356,6 +356,17 @@ class TableTextTest(unittest.TestCase):
+@@ -356,6 +356,20 @@ class TableTextTest(unittest.TestCase):
          self.assertNotIn('gizli', text)
          with patch.object(yakala, '_fetch_html', return_value=page % ('', body)):
              self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # another form stays out
@@ -85,10 +99,13 @@ index c490ba8..b87c280 100644
 +        login = '<label>Parola</label><input id="p" type="password" />'
 +        with patch.object(yakala, '_fetch_html', return_value=page % (state, login + body)):
 +            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # a login page is no article
++        for unseen in ('<!-- ' + login + ' -->', '<script>var box = \'<input type="password">\';</script>'):
++            with patch.object(yakala, '_fetch_html', return_value=page % (state, unseen + body)):
++                self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')
  
      def test_cells_and_rows_stay_apart_for_the_agent_bridge(self):
          fetched = {'url': 'https://kaynak.example/sayfa', 'body': self.PAGE.encode('utf-8'), 'bytes': len(self.PAGE),
-@@ -415,6 +426,17 @@ class SourceCharsetTest(unittest.TestCase):
+@@ -415,6 +429,17 @@ class SourceCharsetTest(unittest.TestCase):
                  opener.return_value.open.return_value = response
                  self.assertIn(line.strip(), yakala.via_stdlib('https://kaynak.example/sayfa') or '')
  

@@ -3,45 +3,31 @@ Fix: the line no longer asks the agent to read it; a later opening shows it if i
 Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), a real Windows lock.
 
 diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
-index 51bf401..a33134d 100644
+index 51bf401..e8f40f7 100644
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
-@@ -2750,6 +2750,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
-         # Core.md and Soul.md are alternatives: setup creates Core.md, a V2 vault keeps Soul.md.
-         # Drop only the one the vault does not keep; a kept one that is excluded stays listed.
-         missing = [name for name in missing if name in kept or name not in IDENTITY]
-+    locked = 0
-     if missing:
-         notice += 'Missing/unavailable companion sources: ' + ', '.join(missing) + '.\n'
-         for name in missing:
-@@ -2757,12 +2758,15 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2757,9 +2757,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              path = target / name if target is not None else None
              fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
              if fault and not _can_be_read(path):
 -                # A lock or a cloud file that is not downloaded says nothing about the front matter.
 +                # A lock or a cloud file that is not downloaded says nothing about the front matter. It may
 +                # also be a file the user marked private, so the agent is never told to open it itself.
-+                locked += 1
                  notice += (f'{name} exists, but the file could not be read just now (another program, such as a '
 -                           'sync service, may be holding it). Do not edit it; read it again shortly.\n')
 +                           'sync service, may be holding it). Do not edit it. A later opening shows it if '
 +                           'it may be shown; if this line comes back, tell the user to run `beyin.py sync`.\n')
              elif fault:
                  notice += f'{name} exists, but its front matter is broken: {fault}. Tell the user; then run `beyin.py sync`.\n'
--    if snapshot['stale_excluded']:
-+    if snapshot['stale_excluded'] > locked:
-         notice += 'Changed companion sources excluded; read current files.\n'
-     sections = [(f'\n[{one_line(r["source"])}]\n', r['text'], Path(r['source']).name)
-                 for r in records]
+     if snapshot['stale_excluded']:
 diff --git a/tests/v3_repeated_front_matter_test.py b/tests/v3_repeated_front_matter_test.py
-index 5da5d70..4cddb5d 100644
+index 5da5d70..1f5edd6 100644
 --- a/tests/v3_repeated_front_matter_test.py
 +++ b/tests/v3_repeated_front_matter_test.py
-@@ -111,6 +111,8 @@ class InstalledTest(unittest.TestCase):
+@@ -111,6 +111,7 @@ class InstalledTest(unittest.TestCase):
          text = json.loads(output)['hookSpecificOutput']['additionalContext']
          self.assertIn('Missing/unavailable companion sources: Threads.md.', text)
          self.assertIn('Threads.md exists, but the file could not be read just now', text)
-+        self.assertNotIn('read current files', text)
 +        self.assertNotIn('read it again', text)  # it may be private: the opening cannot know
          self.assertNotIn('front matter is broken', text)
  
