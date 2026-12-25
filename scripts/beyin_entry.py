@@ -1244,6 +1244,15 @@ def update_conflict_text(message):
     return '\n'.join(lines)
 
 
+def skill_conflict_line(names, py_cmd):
+    """A sync result holds only the names of the skills it left alone, so the line gives every reason."""
+    return ('Beceri (skill) eşitlenmedi: ' + ', '.join(plain_text(name) for name in names) +
+            '. Kopyaları birbirinden farklı, biri silinmiş ya da klasörünün içinde sembolik bağlantı var (örneğin '
+            'node_modules/.bin); hiçbirine dokunulmadı. .agents/skills, .claude/skills ve .kiro/skills altındaki aynı adlı '
+            'klasörleri karşılaştırın: doğru olanı ötekilerin yerine koyun, beceriyi istemiyorsanız üçünden de silin. '
+            'Sonra çalıştırın: ' + py_cmd + ' beyin.py skill-sync')
+
+
 def learning_review_line(review):
     return (f"Son 7 günden {review['reviewed']} iş kaydı incelendi. "
             f"Öğrenilen satırı {review['missing_label']} kayıtta eksik, {review['empty_label']} kayıtta boş. "
@@ -1861,8 +1870,7 @@ def human_result(result, command, installed_version=None):
                 plain_text(row['file']) + ' ' + plain_text(row['event']) + ' (' + plain_text(row['handler']) + ')'
                 for row in other_hooks) + '. ' + plain_text(result['katman'].get('diger_hooklar_notu', '')))
         if result.get('skill_conflicts'):
-            lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
-                         '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
+            lines.append(skill_conflict_line(result['skill_conflicts'], py_cmd))
         if result.get('skill_unmanaged'):
             lines.append('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
                          '; bir şey yapmanıza gerek yok.')

@@ -278,6 +278,15 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
                 self.assertNotIn('skipped (', text)
                 self.assertNotIn(tracked['reason'], text)
 
+    def test_skill_conflict_line_gives_the_possible_reasons_and_all_three_folders(self):
+        # One copy with node_modules/.bin links, or a copy deleted on one side: there are no "two versions".
+        text = self.entry.human_result(dict(healthy_report(), skill_conflicts=['fatura', 'pdf-araci']), 'doctor', '3.12.0')
+        line = next(line for line in text.splitlines() if 'fatura' in line)
+        for part in ('eşitlenmedi: fatura, pdf-araci.', 'biri silinmiş', 'sembolik bağlantı', '.agents/skills', '.claude/skills',
+                     '.kiro/skills', 'beyin.py skill-sync'):
+            self.assertIn(part, line)
+        self.assertNotIn('İki sürüm', text)
+
     def test_note_usage_uses_plain_turkish_without_dead_weight_jargon(self):
         report = dict(
             healthy_report(),
