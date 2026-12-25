@@ -144,6 +144,17 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('beyin_v3_hook_main.py', done.stdout + done.stderr)
 
+    def test_the_hook_starts_through_a_link_to_its_file(self):
+        linked = self.root / 'link.py'
+        try:
+            linked.symlink_to(self.scripts / 'beyin_v3_hook.py')
+        except OSError:
+            self.skipTest('file links are not available')
+        done = subprocess.run([sys.executable, str(linked), '--vault', str(self.vault), '--state', str(self.state),
+                               '--harness', 'claude', '--event', 'Stop'], input='{}', capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_only_beyin_modules_are_kept(self):
         self.hook('one')
         names = {path.name.split('.')[0] for path in self.cache.rglob('*.bin')}

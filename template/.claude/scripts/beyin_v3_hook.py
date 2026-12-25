@@ -42,7 +42,7 @@ def _main_code():
     other Beyin module it comes compiled from the cache when there is one. It stays one module
     (`beyin_v3_hook`, or __main__ for a client), so nothing that imports, patches or starts it changes."""
     path = __import__("os").path
-    source = path.join(path.dirname(path.abspath(__file__)), "beyin_v3_hook_main.py")
+    source = path.join(path.dirname(path.realpath(__file__)), "beyin_v3_hook_main.py")
     guard = sys.modules.get("beyin_v3_import_guard")
     if hasattr(guard, "code_of"):
         return guard.code_of(source)
