@@ -25,6 +25,26 @@ MODELS = {
 }
 
 
+_SENSITIVE_ENV_PREFIXES = (
+    "CODEX", "OPENAI", "MCP_", "TYPESAFE", "JEV_", "GH_", "GITHUB_", "ANTHROPIC_",
+    "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN",
+)
+
+
+def _worker_env():
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.upper().startswith(_SENSITIVE_ENV_PREFIXES)
+    }
+    env.update(
+        TOKENIZERS_PARALLELISM="false",
+        OPENBLAS_NUM_THREADS="1",
+        OMP_NUM_THREADS="1",
+        HF_HUB_OFFLINE="1",
+    )
+    return env
+
+
 class EmbeddingError(RuntimeError):
     pass
 
@@ -66,8 +86,7 @@ class EmbeddingIndex:
             responses.put(None)
 
     def _start(self):
-        env = dict(os.environ, TOKENIZERS_PARALLELISM="false", OPENBLAS_NUM_THREADS="1",
-                   OMP_NUM_THREADS="1", HF_HUB_OFFLINE="1")
+        env = _worker_env()
         try:
             self._process = subprocess.Popen(
                 [str(self.python), "-IuB", str(Path(__file__).resolve()), "--worker",
