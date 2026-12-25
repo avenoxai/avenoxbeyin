@@ -1,25 +1,45 @@
-Problem: after #2783 a code block that is never closed hides every rule below it, also the general ones; an indented second paragraph of another project's rule still reaches the wrong project.
-Fix: a block counts as code only when it closes (an indented one within its list item), and an indented paragraph after a blank line stays with its rule. Two tests.
-Untested: real client sessions; rules files with tabs mixed into list indentation.
+Problem: after #2783 a code block that is never closed hides the rules below it, also the general ones, and can show a rule of another project; an indented second paragraph of another project's rule still reaches the wrong project.
+Fix: a block counts as code only when it closes before its list item ends (indented) or before another block opens; a paragraph that reaches the item's text stays with its rule. Four tests.
+Untested: real client sessions. An open block followed by a later block that opens with a bare ``` cannot be told apart and still counts as closed there.
 
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
-@@ -1517,20 +1517,35 @@
+@@ -1433,6 +1433,7 @@
+ 
+ 
+ RULE = _pattern(r'^(?:[-*+]|\d+[.)])[ \t]')
++ITEM_MARK = _pattern(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]+')
+ # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+ FENCE = _pattern(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
+ # A block that opens on the line of its list item, as "- ```sh".
+@@ -1517,20 +1518,47 @@
      return scopes
  
  
 +def _fence_end(lines, start, mark):
 +    """The line that closes the code block opened at `start`, or -1 when it is never closed.
 +
-+    An indented block ends with its list item at the latest, so it cannot reach over the rules below."""
++    An indented block ends with its list item at the latest, so it cannot reach over the rules below.
++    A second opening line (```bash) in it shows that the first block was left open."""
 +    for index in range(start + 1, len(lines)):
 +        line = lines[index]
 +        if lines[start][:1] in ' \t' and line.strip() and line[0] not in ' \t':
 +            return -1
 +        match = FENCE.match(line)
-+        if match and match[1][0] == mark[0] and len(match[1]) >= len(mark) and not line[match.end():].strip():
-+            return index
++        if match and match[1][0] == mark[0] and len(match[1]) >= len(mark):
++            words = len(line[match.end():].split())
++            if words < 2:
++                return -1 if words else index
 +    return -1
++
++
++def _item_goes_on(item, following):
++    """Whether the line after a blank one is a paragraph of this list item: it reaches the item's
++    text and is no list item itself."""
++    mark = ITEM_MARK.match(item)
++    text = following.expandtabs(4)
++    return bool(mark and text.strip() and len(text) - len(text.lstrip()) >= len(mark[0].expandtabs(4))
++                and not ITEM_MARK.match(following))
 +
 +
  def filter_scoped_rules(text, active_project=None):
@@ -42,7 +62,7 @@ Untested: real client sessions; rules files with tabs mixed into list indentatio
      in_item_open = False
      filtered_lines = []
      current_rule = []
-@@ -1548,15 +1563,8 @@
+@@ -1548,15 +1576,8 @@
              is_rule = False
  
      for index, line in enumerate(lines):
@@ -60,7 +80,7 @@ Untested: real client sessions; rules files with tabs mixed into list indentatio
              continue
          if in_item(index):
              if not in_item_open:
-@@ -1566,19 +1574,18 @@
+@@ -1566,19 +1587,18 @@
              current_rule.append(line)
              continue
          in_item_open = False
@@ -82,14 +102,14 @@ Untested: real client sessions; rules files with tabs mixed into list indentatio
              current_rule.append(line)
          elif is_rule:
 -            if line.strip() == '' or line.startswith('#'):
-+            after = next((lines[i] for i in range(index, len(lines)) if lines[i].strip()), '')
-+            if line.startswith('#') or not line.strip() and not after.startswith((' ', '\t')):
++            after = next((later for later in lines[index:index + 9] if later.strip()), '')
++            if line.startswith('#') or not line.strip() and not _item_goes_on(current_rule[0], after):
                  flush()
                  filtered_lines.append(line)
              else:
 --- a/tests/v3_scoped_rule_fence_test.py
 +++ b/tests/v3_scoped_rule_fence_test.py
-@@ -135,6 +135,22 @@
+@@ -135,6 +135,38 @@
          self.assertIn('Keep alpha', filtered)
          self.assertEqual(len(companion.rule_starts(filtered)), 1)
  
@@ -108,6 +128,22 @@ Untested: real client sessions; rules files with tabs mixed into list indentatio
 +        self.assertNotIn('second paragraph', companion.filter_scoped_rules(text, active_project='alpha'))
 +        self.assertEqual(companion.filter_scoped_rules(text, active_project='other'), text)
 +        self.assertIn('Plain text', companion.filter_scoped_rules(text, active_project='alpha'))
++
++    def test_a_later_block_does_not_close_an_open_one(self):
++        text = ('- [scope:other] Deploy:\n```bash\nssh other\n- Global rule\n- [scope:other] secret host\n'
++                '- [scope:alpha] Keep alpha\n- Last rule:\n```bash\nmake\n```\n- End\n')
++        filtered = companion.filter_scoped_rules(text, active_project='alpha')
++        for kept in ('Global rule', 'Keep alpha', 'make', 'End'):
++            self.assertIn(kept, filtered)
++        for hidden in ('ssh other', 'secret host'):
++            self.assertNotIn(hidden, filtered)
++
++    def test_a_slightly_indented_rule_after_a_blank_line_stays_its_own_rule(self):
++        text = '- [scope:other] First\n\n - Global rule\n\n - Second global rule\n'
++        filtered = companion.filter_scoped_rules(text, active_project='alpha')
++        self.assertNotIn('First', filtered)
++        self.assertIn('- Global rule', filtered)
++        self.assertIn('Second global rule', filtered)
 +
  
  if __name__ == '__main__':

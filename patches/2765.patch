@@ -1,0 +1,36 @@
+Problem: with #2765 Pi asks for a work record in external projects, also when the person wrote [kaydetme]; Pi sends the prompt, but the bridge ignores it.
+Fix: the bridge takes the prompt event of Pi as well and keeps only the [kaydetme] mark. One test.
+Untested: a real Pi session. Codex has the same gap already in 3.38: its bridge gets no prompt event.
+
+--- a/template/.claude/scripts/beyin_v3_bridge.py
++++ b/template/.claude/scripts/beyin_v3_bridge.py
+@@ -2149,7 +2149,8 @@
+             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
+         event = payload.get('hook_event_name')
+         # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
+-        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
++        # Pi sends every prompt: only its [kaydetme] is kept, so that Stop asks for no receipt.
++        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness in ('claude', 'pi') and 'Stop' in events
+         if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
+             print(quiet); return 0
+         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
+--- a/tests/v3_pi_bridge_edit_window_test.py
++++ b/tests/v3_pi_bridge_edit_window_test.py
+@@ -82,6 +82,17 @@
+         self.assertEqual(body.get('decision'), 'block', f'expected Stop receipt reminder, got: {body!r}')
+         self.assertIn('receipt', body.get('reason', '').lower())
+ 
++    def test_kaydetme_in_an_external_project_asks_for_no_receipt(self):
++        base = {'session_id': 'pi-ext-optout-1', 'cwd': str(self.project)}
++        for payload in ({'hook_event_name': 'SessionStart'},
++                        {'hook_event_name': 'UserPromptSubmit', 'prompt': '[kaydetme] fix app.py'},
++                        {'hook_event_name': 'PostToolUse', 'tool_name': 'edit',
++                         'tool_input': {'path': str(self.project / 'app.py')}},
++                        {'hook_event_name': 'Stop'}):
++            result = self._run_bridge('pi', dict(base, **payload))
++            self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(json.loads(result.stdout), {})
++
+     def test_pi_external_bridge_ignores_post_tool_use_without_stop_event(self):
+         edited_file = str(self.project / 'app.py')
+         session_id = 'pi-ext-no-stop-1'
