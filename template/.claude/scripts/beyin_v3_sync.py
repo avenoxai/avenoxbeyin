@@ -774,7 +774,7 @@ def _yaml_header(header_lines, offset):
                 # editors leave the list unindented, which YAML allows. A single-level nested mapping
                 # (e.g. Claude Code auto-memory `metadata:`) holds indented `key: val` lines.
                 items, mapping = [], {}
-                indent, mode = None, None
+                indent, mode, top = None, None, index
                 while (after := _past_gap(header_lines, index)) < len(header_lines) and (
                         header_lines[after].startswith((' ', '\t'))
                         or mode != 'mapping' and not indent and re.match(r'-(?:\s|$)', header_lines[after])):
@@ -804,6 +804,9 @@ def _yaml_header(header_lines, offset):
                         items.append(_yaml_scalar(found[2]))
                     index += 1
                 fresh = fresh or any(line.startswith((' ', '\t')) for line in header_lines[index:after])
+                # `#gizli` without a dash is a comment to YAML and a tag to the person who wrote it.
+                block = [line.strip(' \t#') for i, line in enumerate(header_lines[top:after], top)
+                         if re.match(r'[ \t]*#[^\s#]', line) and (i < index or line[0] in ' \t')]
                 metadata[key] = {'list': items, 'mapping': mapping, None: None}[mode]
             elif _BLOCK_START.fullmatch(value.strip()):
                 metadata[key], block, index = _block_text(header_lines, index, value[0] == '>')

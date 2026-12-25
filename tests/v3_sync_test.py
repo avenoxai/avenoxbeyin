@@ -1052,6 +1052,14 @@ class SourceSyncTest(unittest.TestCase):
             with self.subTest(refused=text), self.assertRaisesRegex(ValueError, f'line {line}\\b'):
                 self.module.parse(f'---\n{text}\n---\nm\n')
 
+    def test_a_private_hashtag_below_tags_without_a_dash_still_keeps_the_note_out(self):
+        for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel'):
+            with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, 'private'):
+                self.module.parse(f'---\n{lines}\n---\nm\n')
+        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'visibility: internal\ntags:\n  #gizli\n  - ev'):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.module.parse(f'---\n{lines}\n---\nm\n')[0]['tags'], ['ev'])
+
     def test_a_change_keeps_the_comments_and_blank_lines_inside_a_header_list(self):
         text = ('---\ntags:\n  - iş\n\n  # eski\n  - teklif\nfacts:\n  # Drive\n  kira: 5  # aylık\n\n  yer: Ankara\n'
                 'status: active\n---\nm\n')
