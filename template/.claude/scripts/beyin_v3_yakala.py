@@ -13217,6 +13217,11 @@ def _agent_index_private(metadata, text):
     return any(header.get('visibility', 'internal') not in ('public', 'internal') for header in (metadata, indexed))
 
 
+# One item of a one-line YAML list and what ends it; possessive, so a long broken header costs one pass.
+_AGENT_LIST_ITEM = re.compile(
+    r'''\s*+("(?:\\.|[^"\\])*+"(?=\s*+[,\]])|'(?:''|[^'])*+'(?=\s*+[,\]])|[^,\]]*+)\s*+([,\]])''')
+
+
 def _agent_alias_private(text):
     """Fail closed where sync cannot read the header (a flow map, merge markers): the strict
     reader has accepted it, so a top-level `private`/`gizli` flag or a private tag decides.
@@ -13251,11 +13256,15 @@ def _agent_alias_private(text):
                 continue
             key, raw, value = scalar(match.group(1)), scalar(match.group(2)), match.group(2).strip()
             # In `[ev, #gizli]` the # is a tag, not a comment, and a quoted tag or a comment can hold a `]` too.
-            # So the list is read up to every `]` that can end it, beside the plain reading below; one private
-            # reading is enough.
-            if value.startswith('[') and ']' in value:
-                ends = {end.start() for end in re.finditer(r'\](?=\s*$|\s*#)', value)} | {value.rindex(']')}
-                entries.append((key, [scalar(part) for end in sorted(ends) for part in value[1:end].split(',')]))
+            # So a list is read item by item up to its own end, beside the plain reading below.
+            if value.startswith('['):
+                parts, at = [], 1
+                while part := _AGENT_LIST_ITEM.match(value, at):
+                    parts.append(scalar(part[1]))
+                    at = part.end()
+                    if part[2] == ']':
+                        entries.append((key, parts))
+                        break
             if not raw:
                 items = []
                 entries.append((key, items))

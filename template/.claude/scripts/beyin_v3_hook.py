@@ -2175,9 +2175,6 @@ def main(*, grant_origin=None, gate=None):
     if state == vault or vault in state.parents:
         raise ValueError("Runtime state must be outside vault")
     os.umask(0o077)
-    if os.path.exists(state / "memory.sqlite3-journal"):
-        from beyin_v3_hook_done import recover_index
-        recover_index(state)
     from beyin_v3_preferences import read, claim_check, SKIP_REFUSED
     if args.worker or args.drain_queue:
         settings = read(vault) if args.worker else None
@@ -2315,6 +2312,9 @@ def main(*, grant_origin=None, gate=None):
         if event not in EVENTS or os.environ.get("BEYIN_V3_INTERNAL") or os.environ.get("BEYIN_V3_SKIP") == "1" or payload.get('no_memory') is True:
             print(quiet(args.harness, event))
             return
+        if os.path.exists(state / "memory.sqlite3-journal"):
+            from beyin_v3_hook_done import recover_index
+            recover_index(state)
         if event == 'SessionStart' and not args.metadata_only and (state / 'bridged-sessions').is_dir():
             from beyin_v3_writelog import remember_bridged
             remember_bridged(state, args.harness, str(payload.get('session_id')), None)

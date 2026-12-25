@@ -548,8 +548,6 @@ def _header_says_private(text):
 def _refused_says_private(path):
     """The same question for a source refused at any step: its encoding, its header or a value in it (`id: 2024`)."""
     try:
-        if path.is_symlink() or not path.is_file():
-            return False
         with path.open('rb') as handle:
             raw = handle.read(1 << 16)
     except OSError:
@@ -1460,6 +1458,7 @@ class SyncEngine:
                     self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
                     warnings.append({'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
                                                                    'keep the right side and delete the other'})
+                proven = None  # the path, once it is known to be a plain file inside the vault
                 try:
                     # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
                     path, resolved = self._scan_path(relative)
@@ -1475,6 +1474,7 @@ class SyncEngine:
                     st = source_stat(resolved, follow_symlinks=False)
                     if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
                         raise ValueError('source changed while scanning')
+                    proven = path
                     if cache is not None:
                         id = cache.lookup(relative, st)
                         if id is not None:
@@ -1518,7 +1518,7 @@ class SyncEngine:
                     # Whatever this source's bytes cause stays this source's warning; deeply
                     # nested frontmatter JSON raises RecursionError, not ValueError.
                     reason = FRONTMATTER_TOO_DEEP if isinstance(exc, RecursionError) else str(exc)
-                    hidden = _PRIVACY_REFUSAL.match(reason) or _refused_says_private(self.root / relative)
+                    hidden = _PRIVACY_REFUSAL.match(reason) or (proven and _refused_says_private(proven))
                     warnings.append({'source': relative, 'kind': 'privacy_refused', 'reason': reason}
                                     if hidden else {'source': relative, 'reason': reason})
                     unreadable.add(relative)

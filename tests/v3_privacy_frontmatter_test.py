@@ -766,7 +766,8 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
                 path = self.write('notes/r.md', f'---\n{front}\n---\nZirkon body\n')
                 with self.assertRaisesRegex(ValueError, 'private'):
                     yakala._agent_read_note(path)
-        self.assertIn('Zirkon', yakala._agent_read_note(self.write('notes/o.md', '---\ntags: [ev, #bahçe]\n---\nZirkon\n')))
+        for front in ('tags: [ev, #bahçe]', 'tags: [iş] # [taslak, private]\nextra: {a: b}'):
+            self.assertIn('Zirkon', yakala._agent_read_note(self.write('notes/o.md', f'---\n{front}\n---\nZirkon\n')))
 
     def test_yakala_background_job_does_not_read_copies_of_a_note_turned_private(self):
         import beyin_v3_yakala as yakala
