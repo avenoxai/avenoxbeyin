@@ -231,6 +231,12 @@ class KnowledgeLintTest(unittest.TestCase):
                     if line.startswith('### ')]
         self.assertEqual(headings, ['### İş planı', '### KİŞİSEL'])
 
+    def test_a_lower_cased_turkish_capital_i_sorts_as_i(self):
+        # 'İ'.lower() in Python and JavaScript is an i and a combining dot, not one letter.
+        from beyin_v3_index import turkish_order
+        words = ['ışık', 'İğde'.lower(), 'ikaz', 'İzmir'.lower(), 'jandarma']
+        self.assertEqual(sorted(reversed(words), key=turkish_order), words)
+
     def test_moc_follows_the_turkish_alphabet(self):
         words = ['2027', 'Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Kâğıt', 'Kahve', 'Öneri', 'Şeker', 'Üzüm', 'Zeytin', 'Éclair']
         for number, word in enumerate(reversed(words)):
