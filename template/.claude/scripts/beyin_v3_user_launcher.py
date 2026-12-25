@@ -344,15 +344,26 @@ def manage_locked(vault, opt, directory, config, report):
         data.setdefault('permissions', {})[client] = opt.permission
     if opt.add_path:
         data['add_path'] = True
+    content = None
+    if command.exists() and opt.action in ('install', 'repair'):
+        # The command names its Python in full. After a Python upgrade that one may be gone.
+        content = wrapper(vault)
+        if content == command.read_bytes():
+            content = None
+        else:
+            try:
+                command.unlink()
+            except PermissionError:  # Windows: the command is running right now, so its Python still works
+                content = None
     if not command.exists():
-        other = path_command('beyin')
-        if not other and os.name == 'nt':
+        other = None if content else path_command('beyin')  # replacing our own command adds no competitor
+        if not other and not content and os.name == 'nt':
             # A dormant .cmd/.ps1 in this directory would acquire a new competitor on PATH.
             other = next((directory / ('beyin' + ext) for ext in ('.cmd', '.bat', '.com', '.ps1')
                           if os.path.lexists(directory / ('beyin' + ext))), None)
         if other:
             raise ValueError('Mevcut komut korundu: ' + str(other))
-        content = wrapper(vault)
+        content = content or wrapper(vault)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         data['sha256'] = hashlib.sha256(content).hexdigest()
         # Record ownership before publishing the complete file. Repair can resume either step.

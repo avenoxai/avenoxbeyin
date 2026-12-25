@@ -156,6 +156,35 @@ class LauncherRecoveryTest(unittest.TestCase):
                 trace = self.launcher.manage(home, ['repair'], report=False)
                 self.assertEqual(Path(trace['command']).read_bytes(), b'complete command')
 
+    def test_install_and_repair_replace_a_command_bound_to_an_older_python(self):
+        from unittest.mock import patch
+        for action in (['repair'], ['install', '--default', 'agy']):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                command = home / 'bin' / ('beyin.exe' if os.name == 'nt' else 'beyin')
+                with patch.object(self.launcher, 'directories', return_value=(home / 'bin', home / 'config')), \
+                        patch.object(self.launcher, 'path_command', return_value=None) as lookup, \
+                        patch.object(self.launcher, 'wrapper', return_value=b'python 3.12') as wrapper:
+                    self.launcher.manage(home, ['install', '--default', 'agy'], report=False)
+                    lookup.return_value = command  # the command itself is on PATH now
+                    wrapper.return_value = b'python 3.13'
+                    self.launcher.manage(home, ['configure', '--default', 'agy'], report=False)
+                    self.assertEqual(command.read_bytes(), b'python 3.12')
+                    # Windows refuses to delete a command that is running; it stays, and stays ours.
+                    unlink = Path.unlink
+
+                    def running(path, missing_ok=False):
+                        if path == command:
+                            raise PermissionError('in use')
+                        unlink(path, missing_ok=missing_ok)
+                    with patch.object(Path, 'unlink', running):
+                        self.launcher.manage(home, action, report=False)
+                    self.assertEqual(command.read_bytes(), b'python 3.12')
+                    self.launcher.manage(home, action, report=False)
+                    self.assertEqual(command.read_bytes(), b'python 3.13')
+                    self.launcher.manage(home, ['uninstall'], report=False)
+                self.assertFalse(command.exists())
+
     @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
     def test_interrupted_profile_removal_keeps_the_profile_and_can_rerun(self):
         from unittest.mock import patch
