@@ -478,9 +478,9 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         view = self.vault / 'knowledge/v3/outcomes.md'
         view.write_bytes(view.read_bytes() + b'\nUser annotation')
         raw = view.read_bytes()
-        (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
-            'receipts/' + hashlib.sha256(b'seed').hexdigest() + '.md'
-        ]}), encoding='utf-8')
+        (self.vault / 'receipts' / (hashlib.sha256(b'seed').hexdigest() + '.md')).unlink()
+        with engine.store._connect() as db:
+            db.execute('DELETE FROM receipts')
         unlink = os.unlink
         def deny(path, *args, **kwargs):
             if Path(path) == view:
