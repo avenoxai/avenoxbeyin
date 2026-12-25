@@ -2671,7 +2671,14 @@ def via_stdlib(url):
         return None
     parser = Text()
     parser.feed(html)
-    read = re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', '\n', ''.join(parser.parts))
+    # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
+    # of its own (code, paragraphs) keeps them apart as elsewhere.
+    def gap(row):
+        cells = [cell.strip('\x03 \t\r\n') for cell in row.split(_CELL)]
+        return ' ' if len(cells) > 1 and not any('\n' in cell for cell in cells) else '\n'
+
+    read = _ROW.join(re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', gap(row), row)
+                     for row in ''.join(parser.parts).split(_ROW))
     parser.parts = [read.replace(_EDGE, '')]
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     title = ' '.join(parser.title.split())  # a heading is one line
