@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 KANIT_DOSYASI = 'kanitlar.jsonl'
 OLAY_DOSYASI = 'olaylar.jsonl'
@@ -99,7 +100,7 @@ def son_istek(dokum):
     indeks = None
     for i in range(len(dokum) - 1, -1, -1):
         kayit = dokum[i]
-        if kayit.get('type') != 'user' or kayit.get('isMeta') or kayit.get('isCompactSummary'):
+        if kayit.get('type') != 'user' or kayit.get('isMeta') or kayit.get('isCompactSummary') or kayit.get('isSidechain') is True:
             continue
         yazi = metin((kayit.get('message') or {}).get('content')).strip()
         if yazi and not yazi.startswith('<'):
@@ -140,17 +141,19 @@ def kurallari_oku(yol):
 def eslesir(kural, istek):
     # casefold() kullanılmaz: 'İ' iki karaktere ('i' + birleşik nokta) döner ve 'GELDİ Mİ' gibi büyük
     # harfli Türkçe istek 'geldi mi' desenini kaçırır. Desenler zaten re.I ile derlenir.
-    yazi = ' '.join(istek.split())
+    # NFC ile ayrışık (NFD) 'İ' ('I' + birleşik nokta) tek karaktere toplanır.
+    yazi = unicodedata.normalize('NFC', ' '.join(istek.split()))
     return any(d.search(yazi) for d in kural['niyet']) and not any(d.search(yazi) for d in kural['haric'])
 
 
 def kanit_bul(durum, ad, baslangic):
     """Başlangıçtan sonra yazılmış en yeni `ad` kanıtı."""
-    bulunan = None
+    bulunan, bulunan_zamani = None, None
     for kayit in satirlar(durum / KANIT_DOSYASI):
         ne_zaman = zaman(kayit.get('zaman'))
-        if kayit.get('ad') == ad and ne_zaman and baslangic and ne_zaman >= baslangic:
-            bulunan = kayit
+        if (kayit.get('ad') == ad and ne_zaman and baslangic and ne_zaman >= baslangic
+                and (bulunan_zamani is None or ne_zaman >= bulunan_zamani)):
+            bulunan, bulunan_zamani = kayit, ne_zaman
     return bulunan
 
 
