@@ -7,6 +7,7 @@ by the separate, explicitly invoked backfill (beyin_v3_chat_backfill), never fro
 """
 from contextlib import contextmanager
 from datetime import date, datetime
+import errno
 import hashlib
 import json
 import os
@@ -200,10 +201,12 @@ def _lock(state, wait=None):
                     import fcntl
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise  # no locks here at all (a network share): waiting does not help
                 if time.monotonic() >= deadline:
                     raise TimeoutError('another session is still writing a chat trace; '
-                                       'nothing was written, run the command again') from None
+                                       'this trace was not written, run the command again') from None
                 time.sleep(0.05)
         try:
             yield folder

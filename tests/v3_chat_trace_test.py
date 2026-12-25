@@ -362,6 +362,17 @@ class TraceTest(unittest.TestCase):
             release.set()
             thread.join(30)
 
+    @unittest.skipIf(os.name == 'nt', 'fcntl is the POSIX lock')
+    def test_a_folder_without_locks_fails_at_once_with_its_own_reason(self):
+        import errno
+        import fcntl
+        self.enable()
+        broken = OSError(errno.ENOLCK, 'No locks available')
+        with patch.object(fcntl, 'flock', side_effect=broken), patch.object(self.trace.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(OSError, 'No locks available'):
+                self.write()
+        sleep.assert_not_called()
+
     def test_existing_foreign_monthly_source_is_preserved(self):
         from datetime import date
         self.enable()
