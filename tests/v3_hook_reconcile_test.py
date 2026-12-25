@@ -567,10 +567,13 @@ class HookReconcileTest(unittest.TestCase):
         self.assertNotEqual(runtime_path.read_bytes(), old_runtime_bytes)
         self.assertEqual(json.loads(runtime_path.read_text(encoding='utf-8'))['state'], str(self.state.resolve()))
 
-        if launcher_path.is_file():
+        if os.name == 'nt':  # padded to the byte layout of the path it is installed at
             self.assertIn(launcher_name, reconciled_file_names)
             self.assertTrue(launcher_path.with_name(launcher_name + '.bak').is_file())
             self.assertNotEqual(launcher_path.read_bytes(), old_launcher_bytes)
+        else:  # it finds beyin.py beside itself, so the move leaves nothing to repair
+            self.assertNotIn(launcher_name, reconciled_file_names)
+            self.assertEqual(launcher_path.read_bytes(), old_launcher_bytes)
 
         # Verify manifest was updated with new hashes
         manifest = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))

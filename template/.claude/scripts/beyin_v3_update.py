@@ -929,13 +929,42 @@ def _preflight(stage, files):
             raise ValueError('release preflight did not succeed')
 
 
-def _installation_plan(stage, vault, state, manifest):
+def _load_beside(name):
+    """A module of this release from the folder of this one; callers also load this module by path."""
+    spec = importlib.util.spec_from_file_location('beyin_update_' + name, Path(__file__).resolve().parent / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _managed_helpers():
+    return _load_beside('beyin_v3_managed')
+
+
+def _require_bound_vault(vault, state):
+    """Stop in a renamed or moved vault, whatever the versions say: its hooks and index still name the
+    old folder, and "already up to date" would hide that. The CLI adds the way out to this message."""
+    try:
+        managed = _managed_helpers()
+    except FileNotFoundError:
+        return  # deleted by hand: the incoming installer names that, and has its own check for a moved vault
+    bound = managed.installed_vault(state, vault)
+    if bound is not None and bound != str(vault) and not managed.same_spelling(bound, vault):
+        raise ValueError('runtime belongs to another vault')
+
+
+def _release_install(stage, vault, state, manifest, **options):
+    """The downloaded package's own installer, asked for a plan or a full install."""
     spec = importlib.util.spec_from_file_location('beyin_release_installer', stage / 'scripts/install_v3.py')
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
-    plan = installer.install(vault, state, plan_only=True, version=manifest["version"],
+    return installer.install(vault, state, version=manifest["version"],
                              legacy_hashes=manifest.get('legacy_hashes', {}),
-                             legacy_skill_hashes=manifest.get('legacy_skill_hashes', {}))
+                             legacy_skill_hashes=manifest.get('legacy_skill_hashes', {}), **options)
+
+
+def _installation_plan(stage, vault, state, manifest, **options):
+    plan = _release_install(stage, vault, state, manifest, plan_only=True, **options)
     trust_review = []
     for name in HOOK_FILES:
         if name in plan['planned']:
@@ -960,14 +989,47 @@ def _planned_preimage(vault, name, preimage_hashes):
     return previous
 
 
-def update(vault, state, package=None, check=False, *, preview=False):
+def _explicit_update(stage, vault, state, manifest, options):
+    """`update` with a choice the user made for this run (rebind_state, restore_changed), also at the
+    installed version.
+
+    The package's installer does the whole step, with its own refusals, backup and journal."""
+    recover(vault, state)
+    old, new = current_version(vault), manifest['version']
+    if version(new) < version(old): raise ValueError('downgrade requires rollback')
+    _plan, trust_review = _installation_plan(stage, vault, state, manifest, **options)
+    installed = _release_install(stage, vault, state, manifest, **options)
+    result = {'status': 'updated', 'from_version': old, 'version': new, 'trust_review_required': bool(trust_review)}
+    if trust_review:
+        result['trust_review_files'] = trust_review
+    steps = _filter_after_update_steps(manifest.get('after_update_steps') if new != old else None, vault, state,
+                                       result, installed.get('excluded_components') or ())
+    if steps:
+        result['after_update_steps'] = steps
+    for key in ('rebound', 'rebound_next', 'rebind_repaired', 'restored_changed', 'launcher', 'removed', 'preserved_excluded', 'excluded_components',
+                'orphaned_legacy_state', 'stale_legacy_locks'):
+        if installed.get(key):
+            result[key] = installed[key]
+    if installed.get('restored_deleted'):
+        result.setdefault('restored_changed', {'files': []})['put_back'] = installed['restored_deleted']
+    return result
+
+
+def update(vault, state, package=None, check=False, *, preview=False, rebind_state=False, restore_changed=False):
+    """rebind_state: this vault was moved or renamed; bind its state to the new path (#593).
+    restore_changed: put the installed text back where the user changed Beyin's own, after keeping a copy
+    of their version in the state folder, and write deleted managed files again. Both also work when the installed version is the newest."""
     vault, state = roots(vault, state)
+    options = {key: True for key, chosen in (('rebind_state', rebind_state), ('restore_changed', restore_changed),
+                                             ('restore_deleted', restore_changed)) if chosen}
     if check and preview:
         raise ValueError('--plan and --check are mutually exclusive')
     if check or preview:
         import beyin_v3_releases as releases
         if releases.pending_transaction(state):
             return releases.recovery_status()
+    if not rebind_state:
+        _require_bound_vault(vault, state)  # before the download: the answer needs no network
     with tempfile.TemporaryDirectory(prefix='beyin-release-') as temporary:
         expected = None
         release_meta = None
@@ -984,9 +1046,10 @@ def update(vault, state, package=None, check=False, *, preview=False):
                       'files': {}, 'trust_review_files': [], 'trust_review_required': False,
                       'runtime_schema': manifest.get('runtime_schema', 1),
                       'package_migrations': manifest.get('migrations', [])}
-            if old == new:
+            if old == new and not options:
                 return dict(report, status='noop')
-            plan, trust_review = _installation_plan(stage, vault, state, manifest)
+            plan, trust_review = _installation_plan(stage, vault, state, manifest, **options)
+            report.update({key: plan[key] for key in ('rebind', 'restore_changed', 'restored_deleted') if plan.get(key)})
             if 'hook_ownership' in plan:
                 report['hook_ownership'] = plan['hook_ownership']
             for name, content in sorted(plan['planned'].items()):
@@ -1009,6 +1072,8 @@ def update(vault, state, package=None, check=False, *, preview=False):
                         excluded_components=plan['manifest'].get('excluded_components', []),
                         preserved_excluded=plan.get('preserved_excluded', []))
         if check: return {'status': 'noop' if new == old else 'available', 'current_version': old, 'version': new}
+        if options:
+            return _explicit_update(stage, vault, state, manifest, options)
         with locked(vault, state):
             _recover_locked(vault, state)
             old = current_version(vault)
@@ -1096,18 +1161,64 @@ def update(vault, state, package=None, check=False, *, preview=False):
         return result
 
 
+def _names_another_vault(managed, vault, state):
+    """The vault path in the recorded hook commands when it is another folder; None otherwise."""
+    other = None
+    try:
+        for command in json.loads((state / 'v3-install.json').read_text(encoding='utf-8')).get('commands', []):
+            words = managed._command_words(command)
+            for flag, value in zip(words, words[1:]):
+                if flag == '--vault':
+                    if value == str(vault).replace('\\', '/') or managed.same_spelling(value, vault):
+                        return None
+                    other = value
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return other
+
+
+def _own_choice_removed(group):
+    """A hook group without the settings the user may tune on Beyin's handlers (timeout, Codex's opening limit)."""
+    def plain(handler):
+        if not isinstance(handler, dict): return handler
+        return {key: value for key, value in handler.items()
+                if not (key in ('timeout', 'additionalContextLimit') and type(value) is int and value > 0)}
+    if not isinstance(group, dict) or not isinstance(group.get('hooks'), list): return group
+    return dict(group, hooks=[plain(handler) for handler in group['hooks']])
+
+
+def _merge_groups(base, current, target):
+    """The hook groups of one event: those of `base` go back to `target`, groups added since stay."""
+    added, result = list(current), list(target)
+    for group in base:
+        same = [item for item in added if item == group] or \
+               [item for item in added if group not in target and _own_choice_removed(item) == _own_choice_removed(group)]
+        if same:
+            added.remove(same[0])
+        elif group in result:
+            result.remove(group)  # the user changed or removed their own group after the update
+        else:
+            raise ValueError('overlapping configuration edit')
+    return result + added
+
+
 def _merge_json(base, current, target):
     absent = object()
-    def merge(b, c, t):
+    def merge(b, c, t, path=()):
         if c == b: return t
         if t == b: return c
         if c == t: return c
+        if path[:1] == ('hooks',) and len(path) < 3 and t is absent:
+            merged = merge(b, c, [] if isinstance(b, list) else {}, path)  # the update brought this section
+            return merged if merged else absent
         if all(isinstance(v, dict) for v in (b, c, t)):
             result = {}
             for key in b.keys() | c.keys() | t.keys():
-                value = merge(b.get(key, absent), c.get(key, absent), t.get(key, absent))
+                value = merge(b.get(key, absent), c.get(key, absent), t.get(key, absent), path + (key,))
                 if value is not absent: result[key] = value
             return result
+        if path[:1] == ('hooks',) and len(path) == 2 and all(isinstance(v, list) for v in (b, c, t)):
+            return _merge_groups(b, c, t)
         raise ValueError('overlapping configuration edit')
     return jbytes(merge(json.loads(base), json.loads(current), json.loads(target)))
 
@@ -1117,7 +1228,8 @@ def _router_restore(before, after, actual):
 
     None when the change since the update reaches the block, or the update changed more than the
     block: rollback then treats the file like any other changed managed file."""
-    from beyin_v3_managed import AGENTS_BLOCK, AGENTS_IMPORT, unpaired_marker_line
+    managed = _managed_helpers()
+    AGENTS_BLOCK, AGENTS_IMPORT, unpaired_marker_line = managed.AGENTS_BLOCK, managed.AGENTS_IMPORT, managed.unpaired_marker_line
     if before is None or after is None or actual is None:
         return None
     try:
@@ -1135,6 +1247,24 @@ def _router_restore(before, after, actual):
     blocks = iter(AGENTS_BLOCK.findall(old))
     text = AGENTS_BLOCK.sub(lambda _: next(blocks), now)
     return (text.replace('\n', '\r\n') if b'\r\n' in actual else text).encode('utf-8')
+
+
+def _keep_user_additions(name, installed, current, target):
+    """What a rollback leaves at a file the user edited after the update: Beyin's part as it was before,
+    the user's own additions kept, by the rule uninstall uses. ValueError when they cannot be told apart."""
+    managed = _managed_helpers()
+    if current is None or name not in managed.USER_REGION_FILES:
+        raise ValueError('not a file with a part of the user')
+    if name in ('AGENTS.md', 'CLAUDE.md'):
+        restore = _router_restore(target, installed, current)
+        if restore is not None:
+            return restore
+    if name in ('AGENTS.md', 'CLAUDE.md', '.codex/config.toml'):
+        return managed.reverted_text(name, installed, current, target)
+    merged = _merge_json(installed, current, target if target is not None else b'{}')
+    if json.loads(merged) == json.loads(current):
+        return current  # nothing of Beyin's to take back: the user's formatting stays too
+    return None if target is None and not json.loads(merged) else merged
 
 
 def _set_aside(state, pending):
@@ -1170,6 +1300,13 @@ def rollback(vault, state):
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
                              'or run the installer to finish it and install again')
+        # Undoing the first install takes Beyin out of the vault, as an uninstall does: what it put into
+        # the clients' own folders goes first, or the hooks and shortcut would outlive what they start.
+        removes = not from_pending and any(item['name'] == '.beyin-version' and item['old'] is None
+                                           for item in original['operations'])
+        if removes and (state / 'yakala.json').is_file():
+            raise ValueError("Bu geri alma Beyin'i kasadan kaldırır, Yakala ise hala kurulu. Hiçbir şey değiştirilmedi. "
+                             'Önce beyin.py yakala kaldir çalıştır, sonra rollback komutunu yinele.')
         # A stopped operation has no other exit when one of its targets changed since: recover
         # refuses to overwrite it and every later update starts with recover. So rollback of a
         # pending journal restores what it can, leaves each changed target as it is and lists it.
@@ -1208,14 +1345,9 @@ def rollback(vault, state):
         try:
             from beyin_v3_parts import unmanaged_hooks
             skipped = unmanaged_hooks(vault)
-            routers = {item['name']: _router_restore(decode(item['old']), decode(item['new']),
-                                                     (vault / item['name']).read_bytes())
-                       for item in original['operations']
-                       if item['scope'] == 'vault' and item['name'] in ('AGENTS.md', 'CLAUDE.md')
-                       and (vault / item['name']).is_file()}
         finally:
             sys.path.remove(directory)
-        operations = []
+        operations, merged = [], []
         for item in original['operations']:
             if item['scope'] == 'vault' and item['name'] in skipped:
                 continue
@@ -1228,16 +1360,14 @@ def rollback(vault, state):
                 restore = actual
             if not unchanged(actual, decode(item['new']), restore):
                 try:
-                    if item['scope'] == 'vault' and routers.get(item['name']) is not None:
-                        restore = routers[item['name']]
-                    elif actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
-                        restore = _merge_json(decode(item['new']), actual, restore)
-                    else:
-                        raise ValueError('rollback conflict: changed managed file ' + item['name'] +
-                                         (' (deleted)' if actual is None else ' (content differs)'))
-                except ValueError:
+                    if item['scope'] != 'vault': raise ValueError(item['name'])
+                    restore = _keep_user_additions(item['name'], decode(item['new']), actual, restore)
+                    if restore is not None and restore != decode(item['old']):
+                        merged.append(item['name'])
+                except (ValueError, TypeError, AttributeError):
                     if not from_pending:
-                        raise
+                        raise ValueError('rollback conflict: changed managed file ' + item['name'] +
+                                         (' (deleted)' if actual is None else ' (content differs)')) from None
                     kept.append(item['name'])
                     continue
             if skipped and restore and item['scope'] == 'state' and item['name'] == 'v3-install.json':
@@ -1283,6 +1413,10 @@ def rollback(vault, state):
         if found is not None:
             journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
+        if removes:
+            _load_beside('beyin_v3_user_launcher').uninstall_bound(vault)  # the `beyin` command opens this vault
+        managed = _managed_helpers()  # before the files go back: the older release may have none, or another one
+        kapi = managed.remove_kapi(vault, state) if removes else None
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         _apply(vault, state, journal)
@@ -1290,7 +1424,18 @@ def rollback(vault, state):
             (state / 'release-cache.json').unlink(missing_ok=True)
         except Exception:
             pass
-        return _rolled_back(vault, kept, aside)
+        result = _rolled_back(vault, kept, aside)
+        if kapi is not None:
+            result['kapi'] = kapi
+        moved = None if removes else _names_another_vault(managed, vault, state)
+        if moved is not None:
+            # The step taken back was the one after a move: the older files name the folder that is gone,
+            # and their hooks end quietly there.
+            result['notice'] = ('Geri dönülen kancalar kasanın eski yolunu gösteriyor: ' + moved + '. Yeni yolda çalışmaları '
+                                'için: ' + ('py -3' if os.name == 'nt' else 'python3') + ' beyin.py hook-reconcile')
+        if merged:
+            result['kept_user_text'] = sorted(merged)  # the user's own additions in these files stayed
+        return result
 
 
 def _same_backup(state, journal):

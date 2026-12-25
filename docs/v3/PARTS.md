@@ -100,6 +100,9 @@ her dilimde elle koşulur.
    - `--plan` JSON çıktısına alan eklenir: her zaman `hook_ownership` ve `diger_hooklar`; duruma göre
      `diger_hooklar_notu`, `preserved_rollback_version` ve `index_scope`. Var olan alanların değeri
      aynıdır. İnsan okunur güncelleme önizlemesi açık (`on`) kanca kayıtları için satır eklemez.
+   - Beyin'in kanca komutları betiği bulamazsa (kasanın adı ya da yeri değiştiyse) hiçbir şey
+     yapmadan 0 ile çıkar. Komut metni bu yüzden değişti; Codex bu güncellemeden sonra bir kez
+     `/hooks` onayı ister.
 2. **Sahipsiz dosya yoktur.** Varsayılan düzendeki bir kasada kurucunun ve bir tam kanca turunun
    (Claude Code'un bütün olayları ve ardından işçi) kasaya yazdığı her dosya tam bir parçanın
    alanındadır. Kasaya yeni bir dosya yazan değişiklik, o dosyayı bir parçaya bağlamadan giremez
@@ -213,8 +216,9 @@ skill eşitleme, Claude Code ve Codex kanca girdileridir. Dördü de `.beyin-par
 `core/runtime` kasanın `.beyin-exclusions.json`, `.beyin-parts.json`, `.beyin-preferences.json`,
 `.beyin-person-template.json`, `.beyin-daily-layout.json`, `.beyin-note-language.json`,
 `.beyin-projects.json`, `.beyin-workspaces.json` ve `.beyin-remote.json` ayarlarını tanır.
-Kayıt yalnız bu adları kapsar. Kaldırma kullanıcı kararlarını ve başka yazıcıların paylaşabildiği
-`core/note-lock` dizinini (`.beyin-note-write/`) yerinde bırakır. Kayıt bir silme listesi değildir.
+Kayıt yalnız bu adları kapsar. Kaldırma kullanıcı kararlarını yerinde bırakır. `core/note-lock`
+dizinini (`.beyin-note-write/`) yalnız içinde kilitten başka bir şey yoksa siler; not yedeği varsa ya
+da o anda bir yazıcı çalışıyorsa dizin kalır. Kayıt bir silme listesi değildir.
 Kurucunun yönettiği çalışma zamanı işaretçisi için mevcut manifest kuralları geçerlidir.
 
 ## Ayarın yeri

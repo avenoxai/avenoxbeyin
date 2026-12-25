@@ -383,7 +383,8 @@ class InstallerTest(unittest.TestCase):
         code, result = self.installer(vault, state)
         self.assertEqual(code, 0, result)
         self.assertNotIn('index_exclusions', result)
-        self.assertNotIn('index_scope', result)
+        # The install names the private-looking folder it will search, as --plan does, and leaves it searched.
+        self.assertEqual((result['index_scope']['review'], result['index_scope'].get('excluded_dirs')), (['🔐 400-Vault'], None))
         self.assertFalse((state / 'index.json').exists())
         self.assertEqual(self.beyin(vault, 'sync')[0], 0)
         self.assertIn('🔐 400-Vault/icerik.md', self.indexed(state))
