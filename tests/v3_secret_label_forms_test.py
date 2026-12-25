@@ -47,6 +47,12 @@ QUALIFIED_TEXT = (
     'Şifre (geçerlilik): 01.01.2027-01.06.2027', 'Token (giriş/çıkış): 48.213/12.500',
     'Token (bağlam): 200.000-1.000.000', 'Token (toplam): ~12500000/ay', "Token (toplam): 48.213/12.500'e",
     'Token (model): claude-opus-4-8', 'API key (model): gpt-6.2-sol', 'Token (model): claude-haiku-4-5-20251001',
+    # A type, an algorithm, a variable, a price, a quarter and a key that is already cut short.
+    'Encryption key (algoritma): AES-256-GCM', 'Private key (tür): RSA-4096/PEM', 'Token (tür): OAuth2.0/Bearer',
+    'API key (model): GPT-4o-mini', 'Token (model): GPT-5.5-Codex', 'API key (prod): sk-...9f3a',
+    'Token (bağlam): 128K-200K', 'Token (fiyat): $15.00/milyon', 'API key (değişken): OPENAI_API_KEY_2',
+    "Şifre (son değişim): 2026-Q4'te", 'Private key (konum): ${HOME}/.ssh/id_rsa2',
+    'Şifre (kod): AES-256', 'API key (sürüm): v2.10.3',
     # Code: a call, a type and an index.
     'def create_token(user_id):\n    x509_cert = load(path)', 'def token(self): return2value',
     'apiKey :: ByteString32', 'Enter the token::\n\n    curl8080 --help', 'password[0] = form.password2',
@@ -60,6 +66,7 @@ APP_PASSWORDS = (
     'Uygulama şifresi: {v} - n8n için', 'Uygulama şifresi:\n{v}\nHesap: ahmet', 'şifre:: {v}',
 )
 APP_TEXT = (
+    'Şifre: eski olan daha uzun',
     'password: must have more than eight characters', 'password: must have more than\neight characters',
     'secret: this must stay safe', 'Şifre: eski olan yine aynı', 'Not: ' + APP, 'Şifre: ' + APP + ' abcd',
     'Şifre: qxzv kwpt mbrd', 'Şifre: qxzv  kwpt mbrd hjlf', 'Uygulama şifresi ' + APP,
@@ -79,6 +86,11 @@ LOGIN_TEXT = (
     'kullanıcı adı ve şifre: ikisi de Bitwarden içinde duruyor', 'Kullanıcı adı ve şifre: ortak 1Password kasasında',
     'Kullanıcı adı ve şifre: ahmet 24.12.2026 tarihinde değiştirdi', 'Kullanıcı adı / şifre: admin / kısa1',
     'Kullanıcı adı / şifre: bkz. https://example.com/giris2', 'username/password: ${U} / ${DB_PASS2}',
+    # The sentence, the argument list or the next field goes on behind the comma.
+    'Email/password: açık, GitHub/Google: kapalı', "Kullanıcı adı / şifre: yok, WhatsApp'tan sor",
+    "Kullanıcı adı ve şifre: ahmet 14:30'da gönderecek", '{ email, password: hashed, createdAt }',
+    'User.create({ email, password: hashed, createdBy: admin })',
+    'function login(user, password: string, rememberMe: boolean)',
     # Where the login is kept, or the address it is for.
     'Kullanıcı adı ve şifre: bkz [[hesaplar-2026]]', 'Kullanıcı adı ve şifre: bkz. notlar/hesaplar-2026.md',
     'User/password: see docs/setup-v2.md', 'Kullanıcı adı ve şifre: bkz. hesaplar-2026',
@@ -96,6 +108,8 @@ STATEMENTS = (
     'psql -c "ALTER USER postgres WITH PASSWORD \'{v}\'"', 'CREATE USER app IDENTIFIED BY "{v}" ACCOUNT LOCK;',
 )
 STATEMENT_TEXT = (
+    "define('CSRF_TOKEN', 'csrf_token')", "define('DB_PASSWORD', 'your_password_here')",
+    "ALTER USER app WITH PASSWORD 'yeni_parola';",
     "define( 'DB_PASSWORD', getenv('DB_PASSWORD') );", "define( 'DB_PASSWORD', 'password_here' );",
     "define( 'DB_PASSWORD', '${DB_PASSWORD}' );", "define( 'DB_PASSWORD', '' );", "define( 'DB_USER', '" + V + "' );",
     "define( 'DB_PASSWORD_FILE', '/run/secrets/db1' );", "ALTER USER postgres WITH PASSWORD '$PG_PASS';",
@@ -135,8 +149,9 @@ class SecretLabelFormsTest(unittest.TestCase):
         for line in text:
             with self.subTest(text=line):
                 self.assertEqual(redact(line, self.state), (line, 0))
-                for before in ('', 'önce\n'):  # the JSON form glues the n of the break to the label
-                    self.assertIsNone(secret_field({'text': before + line + '\nson\n'}, self.state, ''))
+                # The JSON form glues the n of the break to the label, and closes the string behind the last line.
+                for note in (line, 'önce\n' + line, line + '\nson\n'):
+                    self.assertIsNone(secret_field({'not': note}, self.state, ''))
 
     def check_linear(self, *cases):
         # Relative to plain text of the same length, so a slow runner does not fail a linear scan.
@@ -202,6 +217,8 @@ class SecretLabelFormsTest(unittest.TestCase):
                         self.assertEqual(secret_field({'summary': text}, self.state, ''), 'summary')
                         with self.assertRaisesRegex(ValueError, 'advisor_sensitive_input'):
                             _safe(store, ['soru', [{'id': 'c', 'statement': text}]])
+        self.assertEqual(secret_field({'şifre': MASK + '\n' + V}, self.state, ''), 'şifre')  # one value of two lines
+        self.assertEqual(redact('token: 12.500.000\\nrootToken=' + V, self.state), ('token: 12.500.000\\n' + MASK, 1))
         # The short lines of a note stay text in its JSON form too.
         for text in ('Toplam token: 12.500.000\nŞifre: ' + MASK + '\nParola: gerekli\nson', 'not\nşifre: gerekli\nson'):
             with self.subTest(text=text):
@@ -221,7 +238,12 @@ class SecretLabelFormsTest(unittest.TestCase):
                      'Email and password: GizliParola ahmet1987@ornek.com',
                      'Kullanıcı adı ve şifre: ' + V + ' 05321234567', 'Kullanıcı adı / şifre: ' + V + ' / ' + MASK,
                      'Kullanıcı adı / şifre: GizliParola / ' + V, 'Kullanıcı adı / şifre: admin/' + V,
-                     'Kullanıcı adı: admin / şifre: ' + V):
+                     'Kullanıcı adı: admin / şifre: ' + V,
+                     # The label of the next field is not the password.
+                     'Kullanıcı adı / şifre: admin, newPassword: ' + V, 'user/password: test, dbPassword = ' + V,
+                     'Email/password: test@ornek.com, clientSecret = "' + V + '"',
+                     '{ email, password: hash, resetToken: "' + V + '" }', 'username/password: admin, "authToken": "' + V + '"',
+                     'Kullanıcı adı / şifre: ahmet, Gizli!Parola, ' + 'şifre: ' + V):
             with self.subTest(text=text):
                 shown, count = redact(text, self.state)
                 self.assertGreaterEqual(count, 1)
