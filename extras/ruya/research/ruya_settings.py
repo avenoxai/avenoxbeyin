@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-CONFIG = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
+CONFIG = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json")).expanduser()
 VERSION = "0.6.0"
 GRANTS = frozenset(("astra", "research", "continuous", "weekly", "monthly", "center",
                     "research_jev", "weekly_jev", "expanded_astra", "chat"))
