@@ -83,9 +83,10 @@ class CheckpointTest(unittest.TestCase):
                         run_checkpoint(None if dry_run else self.sync, self.vault, self.state, request,
                                        dry_run=dry_run)
         self.assertEqual(((self.comp / "Last-Session.md").read_bytes(), (self.comp / "Threads.md").read_bytes()), before)
-        # An empty value still means "no such step".
-        result = run_checkpoint(self.sync, self.vault, self.state,
-                                {"card": None, "threads": [], "learn": "", "receipt": {}, "chat_trace": None})
+        # An empty value still means "no such step", but a request of nothing else saved nothing.
+        empty = {"card": None, "threads": [], "learn": "", "receipt": {}, "chat_trace": None}
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, empty)["status"], "failed")
+        result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": card})
         self.assertEqual(result["status"], "succeeded")
 
     def test_single_checkpoint_creates_and_updates(self):
