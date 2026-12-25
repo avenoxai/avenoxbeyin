@@ -5,6 +5,7 @@ wrong, silent or led nowhere. Synthetic notes, a private HOME and no network.
 """
 import argparse
 import contextlib
+from datetime import date
 import importlib.util
 import io
 import json
@@ -540,7 +541,8 @@ class HelpTest(InstalledCase):
         for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'), ('--human', '--help')):
             with self.subTest(args=args):
                 text = self.beyin(*args)
-                for command in ('doctor', 'sync', 'context', 'web', 'yakala', 'kapi', 'launcher', 'update', 'rollback', 'recover', 'kaldir'):
+                for command in ('ara', 'bugün', 'hafta', 'eşitle', 'doktor', 'ayarlar', 'güncelle', 'web', 'yakala', 'kapi', 'launcher',
+                                'rollback', 'recover', 'kaldir'):
                     self.assertRegex(text, r'(?m)^  ' + re.escape(PY) + r' beyin\.py ' + command + r'\b')
                 self.assertIn('--help --tum', text)
                 self.assertLess(len(text.splitlines()), 22)
@@ -551,8 +553,7 @@ class HelpTest(InstalledCase):
         self.assertIn('--package', self.beyin('update', '--help'))  # a command's own help is untouched
 
     def test_a_mistyped_command_gets_the_closest_one_and_exit_2(self):
-        for typed, meant in (('serach', 'context'), ('docter', 'doctor'), ('eşitle', 'sync'), ('güncelle', 'update'),
-                             ('rolback', 'rollback'), ('receit', 'receipt')):
+        for typed, meant in (('serach', 'ara'), ('docter', 'doktor'), ('eşitlee', 'eşitle'), ('onar', 'doktor'), ('rolback', 'rollback'), ('receit', 'receipt')):
             with self.subTest(typed=typed):
                 done = self.run_beyin(typed)
                 text = done.stderr.decode('utf-8')
@@ -560,6 +561,26 @@ class HelpTest(InstalledCase):
                 self.assertIn("'" + typed + "' diye bir komut yok. Bunu mu demek istediniz: " + PY + ' beyin.py ' + meant, text)
                 self.assertNotIn('homepage-create', text)
         self.assertNotIn('demek istediniz', self.beyin('qqqqqq', code=2))
+
+    def test_the_turkish_names_run_the_same_commands(self):
+        for typed, command in (('ara', 'context'), ('eşitle', 'sync'), ('esitle', 'sync'), ('es\u0327itle', 'sync'),
+                               ('DOKTOR', 'doctor'), ('ayarlar', 'preferences'), ('güncelle', 'update')):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.beyin(typed, '--help'), self.beyin(command, '--help'))
+        self.assertIn('kahve', self.beyin('ara', 'kahve').lower())
+        # Only the command position is a name: a query, a folder and an old command stay what they are.
+        self.assertEqual(entry._with_command_name(['--state', 'ara', 'ara', 'bugün'], 'ara', True),
+                         ['--state', 'ara', 'context', 'bugün'])
+        for command in (*entry._CLI_COMMANDS, *entry._ENTRY_COMMANDS):
+            self.assertEqual(entry._with_command_name([command], command, True), [command])
+
+    def test_bugun_is_the_local_day_also_through_a_pipe(self):
+        before = date.today().isoformat()
+        result = self.data('bugün', '--json')
+        self.assertIn(result['from'], (before, date.today().isoformat()))
+        self.assertEqual((result['through'], result['timezone']), (result['from'], 'local'))
+        self.assertIn('Bugün yapılanlar', self.beyin('bugun', '--human'))
+        self.assertEqual(self.data('recap', '--json')['timezone'], 'UTC')  # recap itself is as before
 
     def test_the_json_forms_keep_their_contract(self):
         self.assertIn('invalid choice', self.data('--json', 'serach', code=2)['message'])

@@ -3186,21 +3186,24 @@ def _known_command(cli, name):
 
 # `--help`: what a person uses from day to day. `--help --tum` lists every command.
 _EVERYDAY = (
-    ('doctor', 'doctor', 'Bir sorun var mı, sıradaki adım ne?'),
-    ('sync', 'sync', 'Notları yeniden oku'),
-    ('context', 'context "aradığım konu"', 'Notlarda ara'),
-    ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+    ('context', 'ara "aradığım konu"', 'Notlarda ara'),
+    ('recap', 'bugün', 'Bugün ne yapıldığını özetle'),
     ('hafta', 'hafta', 'Son yedi günü özetle'),
+    ('sync', 'eşitle', 'Notları yeniden oku'),
+    ('doctor', 'doktor', 'Bir sorun var mı, sıradaki adım ne?'),
     ('web', 'web ac', 'Notları tarayıcıda göster'),
     ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
     ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
     ('launcher', 'launcher', 'Her klasörden çalışan `beyin` komutunun durumu'),
-    ('preferences', 'preferences', 'Ayarları göster ya da değiştir'),
-    ('update', 'update', 'Yeni sürüme geç'),
+    ('preferences', 'ayarlar', 'Ayarları göster ya da değiştir'),
+    ('update', 'güncelle', 'Yeni sürüme geç'),
     ('rollback', 'rollback', 'Son güncellemeyi geri al'),
     ('recover', 'recover', 'Yarıda kalan güncellemeyi tamamla'),
     ('kaldir', 'kaldir', "Beyin'in nasıl kaldırılacağını anlat"),
 )
+# Second names of the same commands, also accepted without Turkish letters and with capitals.
+_TURKISH_NAMES = {'ara': 'context', 'bugun': 'recap', 'esitle': 'sync', 'doktor': 'doctor', 'ayarlar': 'preferences',
+                  'guncelle': 'update'}
 # Dispatched here, so the installed CLI's own command list does not hold them.
 _ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, status, uninstall'),
                ('update / rollback / recover', 'güncelle, geri al, yarım kalan işlemi tamamla'),
@@ -3219,9 +3222,9 @@ _CLI_COMMANDS = frozenset((
     'recover-views', 'rehber', 'scheduled-check', 'selftest', 'session-undo', 'session-writes', 'skill-import', 'skill-sync',
     'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
 # Words people try first, for the suggestion only.
-_MEANT = {'ara': 'context', 'arama': 'context', 'search': 'context', 'bul': 'context', 'esitle': 'sync', 'senkron': 'sync',
-          'doktor': 'doctor', 'status': 'doctor', 'guncelle': 'update', 'upgrade': 'update', 'ozet': 'recap', 'haftalik': 'hafta', 'ayar': 'preferences',
-          'ayarlar': 'preferences', 'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
+_MEANT = {**_TURKISH_NAMES, 'arama': 'context', 'search': 'context', 'bul': 'context', 'senkron': 'sync', 'onar': 'doctor',
+          'status': 'doctor', 'upgrade': 'update', 'ozet': 'recap', 'haftalik': 'hafta', 'ayar': 'preferences',
+          'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
           'remove': 'kaldir', 'sil': 'kaldir', 'bagla': 'bagla', 'ayir': 'ayir', 'durum': 'durum'}
 
 
@@ -3302,6 +3305,21 @@ def _confirm_removal(human, state):
     return False
 
 
+def _with_command_name(argv, typed, human):
+    """argv with a Turkish command name replaced by the command it stands for."""
+    command = _TURKISH_NAMES.get(turkish_to_ascii(typed).lower())
+    if command is None:
+        return argv
+    at = next(i for i in range(len(argv)) if _scan_leading_argv(argv[:i + 1])[0] is not None)
+    rest = argv[at + 1:]
+    if command == 'recap' and not human and not rest:
+        # On a terminal recap shows today. Through a pipe it shows seven UTC days, which `bugün` does not promise.
+        from datetime import date
+        today = date.today().isoformat()
+        rest = ['--since', today, '--until', today]
+    return [*argv[:at], command, *rest]
+
+
 def _print_version(as_json):
     """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
     import re
@@ -3338,6 +3356,9 @@ def main(argv=None):
     if argv == ['--version']:
         return _print_version(force_json)
     found_command, default_doctor = _scan_leading_argv(argv)
+    if found_command:
+        argv = _with_command_name(argv, found_command, human)
+        found_command = _scan_leading_argv(argv)[0]
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:
         human = False  # These commands have a JSON contract, including on a terminal.

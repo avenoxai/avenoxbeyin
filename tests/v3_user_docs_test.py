@@ -15,7 +15,7 @@ PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP
          'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md', 'docs/v3/MULTI-MACHINE.md')
 BLOB = 'https://github.com/avenoxai/avenoxbeyin/blob/main/'
 # These open a window or a browser, install a hotkey, write to the clients' or the shell's settings or need the network.
-NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update', 'beyin.py kapi kur', 'beyin.py launcher')
+NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update', 'beyin.py güncelle', 'beyin.py kapi kur', 'beyin.py launcher')
 COMMAND = r'[ \t]*(?:python3|py|shasum|mkdir) '
 
 
@@ -137,7 +137,7 @@ class ShownCommandsTest(unittest.TestCase):
                     if not command.startswith(NOT_RUN)]
         self.assertGreater(len(commands), 7)
         # Everything the short help lists, and the page's removal steps, have a line here.
-        for name in ('doctor', 'sync', 'context', 'recap', 'web', 'yakala', 'kapi', 'launcher', 'preferences', 'update',
+        for name in ('doktor', 'eşitle', 'ara', 'bugün', 'hafta', 'web', 'yakala', 'kapi', 'launcher', 'ayarlar', 'güncelle',
                      'rollback', 'recover', 'kaldir', '--help --tum'):
             self.assertIn('`python3 beyin.py ' + name, page)
         options = self.python('beyin.py', 'update', '--help').stdout.decode()
