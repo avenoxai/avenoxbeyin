@@ -448,6 +448,33 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual([m['text'] for m in self.backfill.show(self.vault, self.state, sessions[1])['messages']],
                          ['Açık soru.'])
 
+    def test_editor_blocks_before_the_typed_text_are_not_the_persons_words(self):
+        # The VS Code extension puts the open file and the selected lines in front of the typed text.
+        opened = ('<ide_opened_file>The user opened the file /' + CANARY + '/teklif.md in the IDE. This may or may not '
+                  'be related to the current task.</ide_opened_file>')
+        selection = '<ide_selection>The user selected the lines 10 to 42 from teklif.md:\n%s\n</ide_selection>'
+        long = selection % ((CANARY + '\n') * 60)
+        self.assertGreater(len(long), self.backfill.USER_CHARS)
+        editor = Transcript('c3c3c3c3-aaaa-4aaa-8aaa-0000000000c3', self.vault, '2026-09-09')
+        editor.add('user', [{'type': 'text', 'text': opened}, {'type': 'text', 'text': 'Teklifler euro ile yazılsın.'}])
+        editor.add('user', [{'type': 'text', 'text': long}, {'type': 'text', 'text': 'Bu teklifi reddediyoruz.'}])
+        editor.user(long)  # nothing typed
+        # As in a reminder block, a marker that is only quoted in the selected lines is no opt-out; a typed one is.
+        quoted = Transcript('c4c4c4c4-aaaa-4aaa-8aaa-0000000000c4', self.vault, '2026-09-10')
+        quoted.user(selection % '[kaydetme] yazılırsa iz tutulmaz.' + '\nAçık soru.')
+        refused = Transcript('c5c5c5c5-aaaa-4aaa-8aaa-0000000000c5', self.vault, '2026-09-10')
+        refused.user(opened + '\n[kaydetme] gizli proje')
+        sessions = [h(chat.save(self.folder, self.base + 80 + n).stem) for n, chat in enumerate((editor, quoted, refused))]
+        self.enable()
+        for session, typed in ((sessions[0], ['Teklifler euro ile yazılsın.', 'Bu teklifi reddediyoruz.']),
+                               (sessions[1], ['Açık soru.'])):
+            with self.subTest(typed=typed):
+                shown = self.backfill.show(self.vault, self.state, session)
+                self.assertEqual([m['text'] for m in shown['messages']], typed)
+        self.assertEqual([(item['session'], item['human_turns']) for item in self.plan()['pending']],
+                         [(self.s1, 2), (sessions[0], 2), (sessions[1], 1), (self.s5, 1)])
+        self.assert_refused(sessions[2], 'kaydetme')
+
     def test_receipt_reminder_opt_out_blocks_backfill_while_chat_trace_was_off(self):
         from beyin_v3_hook import receipt_reminder
         # Older sessions ran with chat trace off; the receipt reminder hook still marked [kaydetme].

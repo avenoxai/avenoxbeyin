@@ -53,7 +53,8 @@ TOOL_RESULT = re.compile(rb'"type"\s*:\s*"tool_result"')
 WRAPPER = re.compile(
     r'<(system-reminder|command-name|command-message|command-args|local-command-stdout|'
     r'local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|'
-    r'user-prompt-submit-hook|task-notification)>')
+    r'user-prompt-submit-hook|task-notification|'
+    r'ide_opened_file|ide_selection)>')  # the VS Code extension: the open file, the selected lines
 # Notes the client itself stores as user messages.
 CLIENT_NOTES = ('[Request interrupted by user',)
 # Wrappers around text the person typed (slash command arguments, ! shell input); the hook sees it.

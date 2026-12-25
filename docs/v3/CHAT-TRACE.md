@@ -92,8 +92,9 @@ Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki ka
   kuralıyla türetilir; ayrıca dosyadaki ilk `cwd` bu vault olmalıdır (NFC, büyük/küçük harf
   duyarsız). Başka bir klasördeki oturumlar yalnız `--projects-dir` ile açıkça seçilince okunur.
   Alt ajan kayıtları, `isSidechain`/`isMeta` kayıtları, araç sonuçları, `system-reminder` ve
-  komut sarmalayıcıları ile kancanın sentetik saydığı turlar atlanır. Çalışan oturum geri
-  aktarılmaz; onu receipt ve normal iz kapsar.
+  komut sarmalayıcıları, VS Code eklentisinin mesajın önüne koyduğu açık dosya ve seçim blokları
+  (`ide_opened_file`, `ide_selection`) ile kancanın sentetik saydığı turlar atlanır. Çalışan oturum
+  geri aktarılmaz; onu receipt ve normal iz kapsar.
 - `--show` yalnız iz açıkken çalışır ve hiçbir şey saklamaz. Kullanıcı mesajı 1.500, asistan
   mesajı 700 karakterde kırpılır. Sayfa, CLI'nin bastığı girintili JSON biçiminde ve Claude
   Code'un saydığı gibi UTF-16 birimiyle ölçülür: mesajlar en çok 20.000 birim, sayfanın tamamı
@@ -117,8 +118,8 @@ Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki ka
   atlanan 1 MiB'den uzun bir satırın herhangi bir yeri (örneğin ekran görüntüsüyle aynı mesaj;
   burada kimin yazdığı ayırt edilmez, fazla dışlamak güvenli taraftır), kancanın oturum sayacı
   veya receipt hatırlatmasının `state/receipt-reminders/` altındaki `[kaydetme]` işareti. Bu son
-  işaret, iz kapalıyken geçen eski oturumları da kapsar. İstemcinin eklediği `system-reminder`
-  bloklarındaki alıntı opt-out sayılmaz.
+  işaret, iz kapalıyken geçen eski oturumları da kapsar. İstemcinin eklediği `system-reminder`,
+  `ide_opened_file` ve `ide_selection` bloklarındaki alıntı opt-out sayılmaz.
 - Yazılan veya atlanan oturumlar yalnız hash olarak `state/chat-trace-backfill.json` içinde
   tutulur; komut yeniden çalışınca bunlar atlanır. Çalışırken `chat-trace write` veya checkpoint
   `chat_trace` ile izini yazan Claude oturumu da deftere yazılmış olarak girer. Bozuk defterin
