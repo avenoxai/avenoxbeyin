@@ -66,11 +66,23 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
 FRONTMATTER_TOO_DEEP = 'frontmatter nested too deeply (at most %d levels)' % MAX_RECORD_DEPTH
 
 
-def redact_secrets(text, state, *, preserve_status=False):
+def redact_secrets(text, state, *, preserve_status=False, late=True):
     if _MODULE_DIR not in sys.path:
         sys.path.insert(0, _MODULE_DIR)
     from beyin_v3_secrets import redact
-    return redact(text, state, preserve_status=preserve_status)
+    return redact(text, state, preserve_status=preserve_status, late=late)
+
+
+def _shown_parts(given, masked):
+    """(start in masked, start in given, length) of every part of a text that its masked form still shows."""
+    parts, at, seek = [], 0, 0
+    for piece in masked.split('[REDACTED]'):
+        found = given.find(piece, seek) if piece else -1
+        if found >= 0:
+            parts.append((at, found, len(piece)))
+            seek = found + len(piece)
+        at += len(piece) + len('[REDACTED]')
+    return parts
 
 
 def _recovery_phrase_spans(value):
@@ -876,23 +888,36 @@ class SyncEngine:
                   and field not in ('title', 'next_action', 'completion_criterion')
                   and (field != 'facts' or isinstance(protected[field], dict))]
         if fields:
+            by_itself = {}
+
+            def _as_masked_by_itself(value):
+                if isinstance(value, dict):
+                    return {key: _as_masked_by_itself(item) for key, item in value.items()}
+                if isinstance(value, list):
+                    return [_as_masked_by_itself(item) for item in value]
+                return by_itself.get(value, value) if isinstance(value, str) else value
+
             def _walk_facts(facts_dict, prose=False):
                 nonlocal total_redacted
                 result = {}
 
                 def _redact_scalar(value, key):
                     redacted, count = redact_secrets(value, self.state, preserve_status=prose)
-                    if count > 0:
+                    # A rule that runs last masks its own part only (`_authToken=...`, `sqlcmd -P ...`). Alone it does
+                    # not settle the value: under a secret's name the whole value goes, as it did without that rule.
+                    by_itself[value] = redacted
+                    late = count == 0
+                    if count > 0 and redact_secrets(value, self.state, preserve_status=prose, late=False)[1]:
                         return redacted, count
                     quoted = json.dumps(value, ensure_ascii=False)
-                    _, fallback = redact_secrets(f'{key}: {quoted}', self.state, preserve_status=prose)
+                    _, fallback = redact_secrets(f'{key}: {quoted}', self.state, preserve_status=prose, late=late)
                     # `description: "Parola: gerekli"` is a status sentence quoted by this probe, not a value
                     # under a secret's name: in prose the name has to take part in the match, as a label or
                     # as the header of `Authorization: "Token ..."`, which means nothing under another name.
                     if fallback > 0 and (not prose or redact_secrets(f'{key}: "Zq7Xw9Kt2Lm4"', self.state)[1]
-                                         or not redact_secrets(f'x: {quoted}', self.state)[1]):
+                                         or not redact_secrets(f'x: {quoted}', self.state, late=late)[1]):
                         return '[REDACTED]', fallback
-                    return value, 0
+                    return redacted, count
 
                 for k, v in facts_dict.items():
                     if isinstance(v, str):
@@ -926,17 +951,39 @@ class SyncEngine:
             # the part of every string a phrase covers is masked; the rest of a string stays.
             # The other fields are one map too (`kelime1: ...`, `kelime2: ...`); facts stay their own.
             for group in ([field for field in fields if field != 'facts'], [field for field in fields if field == 'facts']):
-                covered = {}
-                for run in _recovery_phrase_spans({field: protected[field] for field in group}):  # `seed: [...]` keeps its label
-                    for path, start, end in run:
-                        covered.setdefault(path, []).append((start, end))
-                    total_redacted += 1
+                covered, readings = {}, []
+                # One word of a list can pass for a secret of its own (`mnemonic: [..., acoustic, ...]`: eight letters
+                # under a secret's name). Its mask breaks the run, so the phrase is looked for in the values as given
+                # and as masked without their names too. A note without a secret reads the same all three times.
+                for source in (protected, metadata, _as_masked_by_itself(metadata)):
+                    reading = {field: source[field] for field in group}  # `seed: [...]` keeps its label
+                    if reading in readings:
+                        continue
+                    readings.append(reading)
+                    for run in _recovery_phrase_spans(reading):
+                        fresh = False
+                        for path, start, end in run:
+                            given, text = reading, protected
+                            for part in path:
+                                given, text = given[part], text[part]
+                            for shown, at, length in _shown_parts(given, text):
+                                low, high = max(start, at), min(end, at + length)
+                                span = (shown + low - at, shown + high - at)
+                                if low < high and text[slice(*span)].strip() and span not in covered.setdefault(path, []):
+                                    covered[path].append(span)
+                                    fresh = True
+                        total_redacted += fresh
                 for path, spans in covered.items():
                     node = protected
                     for part in path[:-1]:
                         node = node[part]
-                    text = node[path[-1]]
-                    for start, end in sorted(spans, reverse=True):
+                    text, merged = node[path[-1]], []
+                    for start, end in sorted(spans):
+                        if merged and start < merged[-1][1]:
+                            merged[-1][1] = max(end, merged[-1][1])
+                        else:
+                            merged.append([start, end])
+                    for start, end in reversed(merged):
                         text = text[:start] + '[REDACTED]' + text[end:]
                     node[path[-1]] = text
 
