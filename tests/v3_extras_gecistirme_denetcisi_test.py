@@ -135,6 +135,14 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         self.assertEqual(self.calistir(), '')  # karar eskisi gibi: tur bitmeye devam eder
         self.assertIn('olaylar.jsonl bir dosya değil, klasör. Klasörü başka yere taşı.', self.hata)
 
+    def test_kapali_klasorde_olmayan_kaydin_izni_suclanmaz(self):
+        self.durum.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(gecistirme, 'yargica_sor', return_value=DUR), \
+                mock.patch.object(gecistirme, 'open', side_effect=PermissionError(13, 'x'), create=True), \
+                self.assertRaises(RuntimeError) as hata:
+            gecistirme.stop({'last_assistant_message': MESAJ}, self.durum, 'engelle')
+        self.assertIn(f'Klasörün iznini düzelt: {self.durum}', str(hata.exception))
+
     def test_bozuk_girdi_ve_yanlis_secenek_turu_durdurmaz(self):
         self.assertEqual(self.calistir(girdi=b'{bozuk'), '')
         self.assertEqual(self.calistir(girdi=b'[]'), '')

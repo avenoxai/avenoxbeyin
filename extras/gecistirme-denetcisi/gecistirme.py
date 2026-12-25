@@ -98,6 +98,9 @@ def stop(olay, durum, mod):
                                     'sn': round(time.monotonic() - bas, 1)}) + '\n')
     except OSError as hata:
         neden = ('bir dosya değil, klasör. Klasörü başka yere taşı.' if os.path.isdir(kayit) else
+                 f'yok ve klasörüne yazma izni yok. Klasörün iznini düzelt: '
+                 f'{next(p for p in kayit.parents if os.path.exists(p))}'
+                 if isinstance(hata, PermissionError) and not os.path.exists(kayit) else
                  'için yazma izni yok. Dosyanın iznini düzelt.' if isinstance(hata, PermissionError) else
                  f'yazılamadı ({type(hata).__name__}). --durum yolunu ve diski denetle.')
         raise RuntimeError(f'{kayit} {neden}') from None
