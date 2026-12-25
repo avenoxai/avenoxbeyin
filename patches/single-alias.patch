@@ -1,22 +1,22 @@
-Problem: "aliases: Ali" (liste değil, tek kelime) yazan notu arama o adla bulamıyor.
-Fix: başlık okuyucusu aliases altındaki tek metni bir öğelik liste sayıyor; dosya değişmiyor. Test: v3_decision_quality_test (düzeltme olmadan kalıyor).
+Problem: "aliases: Ali" (liste değil, tek metin) yazan notu arama o adla bulamıyor; note-create de tek metni böyle yazıyor.
+Fix: indekse alınırken tek metin bir öğelik liste sayılıyor (YAML ve JSON üst bilgi); dosya değişmiyor. Test: v3_decision_quality_test (düzeltme olmadan kalıyor).
 Untested: Obsidian ile birlikte kullanım; "aliases: 1984" gibi bir sayı hâlâ aranmaz.
 
 diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
-index 59bb8d48..b713455f 100644
+index 59bb8d48..1c90c142 100644
 --- a/template/.claude/scripts/beyin_v3_sync.py
 +++ b/template/.claude/scripts/beyin_v3_sync.py
-@@ -809,6 +809,8 @@ def _yaml_header(header_lines, offset):
-                     items = [part.strip() for part in parsed.split(',') if part.strip()]
-                     if len(items) > 1:
-                         parsed = items
-+                if key == 'aliases' and isinstance(parsed, str) and parsed.strip():
-+                    parsed = [parsed]  # `aliases: Ali`: search reads a list only
-                 metadata[key] = parsed
-             properties.append((key, bool(spaced), fresh, block, number))
-     except UnsupportedYaml as exc:
+@@ -2056,6 +2056,8 @@ class SyncEngine:
+                     record.setdefault('id', 'md-' + _hash(relative)[:24])
+                     if record.get('kind') is None:
+                         record['kind'] = 'note'
++                    if isinstance(record.get('aliases'), str):
++                        record['aliases'] = [record['aliases']]  # `aliases: Ali`: search reads a list only
+                     record = self.store._validate(record, _resolved_source=resolved)
+                     if record['source_sha256'] != _hash(raw):
+                         raise ValueError('source changed while scanning')
 diff --git a/tests/v3_decision_quality_test.py b/tests/v3_decision_quality_test.py
-index 3c1baf84..0c09fdeb 100644
+index 3c1baf84..ed6df9be 100644
 --- a/tests/v3_decision_quality_test.py
 +++ b/tests/v3_decision_quality_test.py
 @@ -17,6 +17,7 @@ import beyin_v3_continuity as continuity
@@ -32,12 +32,12 @@ index 3c1baf84..0c09fdeb 100644
              record_id=record['id'], source_sha256=record['source_sha256'], quote=record['text'])], **kw)
  
 +    def test_one_alias_written_without_a_list_is_searched(self):
-+        for name, line in (('duz', 'aliases: zurnapa'), ('tirnak', 'aliases: "Kar, buz"')):
-+            (self.vault / f'{name}.md').write_text(f'---\nid: {name}\n{line}\n---\nBody.\n', encoding='utf-8')
++        for name, line in (('duz', 'aliases: zurnapa'), ('tirnak', 'aliases: "Kar, buz"'), ('json', '{"aliases": "Memoş"}')):
++            (self.vault / f'{name}.md').write_text(f'---\n{line}\n---\nBody.\n', encoding='utf-8')
 +        SyncEngine(self.vault, self.state).sync()
-+        for query, expected in (('zurnapa', 'duz'), ('buz', 'tirnak')):
++        for query, expected in (('zurnapa', 'duz'), ('buz', 'tirnak'), ('Memoş', 'json')):
 +            found = self.store.retrieve(query)['records']
-+            self.assertEqual([record['id'] for record in found], [expected])
++            self.assertEqual([record['source'] for record in found], [expected + '.md'])
 +
      def test_aliases_are_retrieved_and_private_aliases_stay_private(self):
          self.note('target', 'Klipler aynı karede kesilir.', aliases=['audio offset', 'ses ofseti'])

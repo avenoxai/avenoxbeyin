@@ -1,18 +1,18 @@
 Problem: checkpoint'te card.label, card.body ya da threads.heading metin yerine sayı olunca "'int' object has no attribute 'strip'" yazıyor, çıkış kodu 0 kalıyor ve kart kaydedilmiyor.
 Fix: bu alanlar öteki tür denetimleri gibi baştan reddediliyor: "checkpoint card label must be a text; nothing was written", çıkış kodu 1. Test: v3_checkpoint_test (düzeltme olmadan kalıyor).
-Untested: gerçek istemci oturumu. learn.candidate içindeki sayı bugünkü gibi metne çevrilip kaydedilir.
+Untested: gerçek istemci oturumu. learn.candidate içindeki sayı bugünkü gibi metne çevrilip kaydedilir. Aynı istekteki receipt de artık yazılmaz, istek düzeltilip yeniden gönderilir.
 
 diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/scripts/beyin_v3_checkpoint.py
-index 357373d5..2e92290c 100644
+index 357373d5..3872c642 100644
 --- a/template/.claude/scripts/beyin_v3_checkpoint.py
 +++ b/template/.claude/scripts/beyin_v3_checkpoint.py
 @@ -783,6 +783,12 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
          if value and (not isinstance(value, kind) or
                        (kind is list and not all(isinstance(item, dict) for item in value))):
              raise ValueError(f"checkpoint {name} must be {expected}; nothing was written")
-+    for name, items, fields in (("card", [request.get("card") or {}], ("label", "title", "body")),
-+                                ("threads item", request.get("threads") or [], _THREAD_FIELDS),
-+                                ("learn item", request.get("learn") or [], ("candidate", "source", "scope"))):
++    card = request.get("card") or {}
++    for name, items, fields in (("card", [card], ("label" if card.get("label") else "title", "body")),
++                                ("threads item", request.get("threads") or [], ("heading", "next_step"))):
 +        for field in fields:
 +            if any(item.get(field) and not isinstance(item[field], str) for item in items):
 +                raise ValueError(f"checkpoint {name} {field} must be a text; nothing was written")
@@ -20,7 +20,7 @@ index 357373d5..2e92290c 100644
      steps = {}
      evidence = None
 diff --git a/tests/v3_checkpoint_test.py b/tests/v3_checkpoint_test.py
-index 76dbde14..0f1c7e84 100644
+index 76dbde14..3818dfb3 100644
 --- a/tests/v3_checkpoint_test.py
 +++ b/tests/v3_checkpoint_test.py
 @@ -75,6 +75,9 @@ class CheckpointTest(unittest.TestCase):
@@ -33,3 +33,17 @@ index 76dbde14..0f1c7e84 100644
                   ({"card": card, "chat_trace": 5}, "chat_trace must be a text"))
          for request, expected in cases:
              for dry_run in (False, True):
+@@ -86,6 +89,13 @@ class CheckpointTest(unittest.TestCase):
+         # An empty value still means "no such step", but a request of nothing else saved nothing.
+         empty = {"card": None, "threads": [], "learn": "", "receipt": {}, "chat_trace": None}
+         self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, empty)["status"], "failed")
++        # A number in a field nobody reads, or one that is recorded as text, stops nothing.
++        (self.vault / "notes").mkdir(exist_ok=True)
++        (self.vault / "notes/A.md").write_text("# A\n", encoding="utf-8")
++        self.sync.sync()
++        result = run_checkpoint(self.sync, self.vault, self.state, {
++            **empty, "card": {**card, "title": 2026}, "learn": [{"candidate": 1984, "source": "notes/A.md"}]})
++        self.assertNotIn("error", str(result["steps"]["learn"]))
+         result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": card})
+         self.assertEqual(result["status"], "succeeded")
+ 
