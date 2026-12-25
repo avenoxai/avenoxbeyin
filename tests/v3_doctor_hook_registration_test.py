@@ -1,4 +1,5 @@
 """Doctor reports a client whose hook registration was deleted, and only that client."""
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,24 @@ from tests.v3_package_helpers import install, isolated_env, run_python
 
 CLAUDE, CODEX, AGENTS = '.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json'
 KEY = 'hook_registrations_missing'
+
+
+def edited(text, change):
+    """A hook file with its commands changed, also inside a Windows -EncodedCommand."""
+    def encoded(match):
+        script = change(base64.b64decode(match[2]).decode('utf-16le'))
+        return match[1] + base64.b64encode(script.encode('utf-16le')).decode('ascii')
+    return re.sub(r'(-EncodedCommand )([A-Za-z0-9+/=]+)', encoded, change(text))
+
+
+def as_bridge(command):
+    return command.replace('beyin_v3_hook.py', 'beyin_v3_bridge.py')
+
+
+def with_project_root(command):
+    if "'--vault'" in command:  # PowerShell
+        return command.replace("'--vault'", "'--project-root' '/x/beyin_v3_ornek' '--vault'")
+    return command.replace('--vault', '--project-root /x/beyin_v3_ornek --vault')
 
 
 class DoctorHookRegistrationTest(unittest.TestCase):
@@ -105,10 +124,11 @@ class DoctorHookRegistrationTest(unittest.TestCase):
                 self.assertNotIn((client, 'removed'), self.missing())
                 self.assert_moved_away_is_healthy(name)
                 # The bridge serves other projects, never the vault: it does not replace the vault's own hook.
-                bridge = re.sub(r',\s*"commandWindows": "[^"]*"', '', original).replace('beyin_v3_hook.py', 'beyin_v3_bridge.py')
+                bridge = edited(original, as_bridge)
+                self.assertNotEqual(bridge, original)
                 path.write_text(bridge, encoding='utf-8')
                 self.assertIn((client, 'removed'), self.missing())
-                path.write_text(bridge.replace('--vault', '--project-root /x/beyin_v3_ornek --vault'), encoding='utf-8')
+                path.write_text(edited(bridge, with_project_root), encoding='utf-8')
                 self.assertIn((client, 'removed'), self.missing())
                 # Settings that cannot be read say nothing about a file that is gone: it stays reported.
                 path.write_text('{bozuk', encoding='utf-8')
