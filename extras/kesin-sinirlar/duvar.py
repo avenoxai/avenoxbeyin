@@ -215,7 +215,79 @@ def kasada_kod(yol, kasa, serbest=()):
     return not any(parcalar[:len(k)] == k for k in klasorler)
 
 
-def yazma_hedefleri(ad, argumanlar):
+def _kopya_hedefleri(ad, argumanlar, cwd=None):
+    """cp/mv/install ve PowerShell Copy-Item/Move-Item için yazılan hedef yollar."""
+    if ad in ('copy-item', 'move-item', 'cpi', 'copy', 'move', 'mi'):
+        kucuk = [a.lower() for a in argumanlar]
+        if '-whatif' in kucuk:
+            return []
+        kaynaklar, hedef, konumsal = [], None, []
+        i = 0
+        while i < len(argumanlar):
+            k = kucuk[i]
+            if k == '-destination':
+                hedef = ''.join(argumanlar[i + 1:i + 2])
+                i += 2
+                continue
+            if k in PS_YOL:
+                kaynaklar += [s for s in ''.join(argumanlar[i + 1:i + 2]).split(',') if s]
+                i += 2
+                continue
+            if k.startswith('-'):
+                i += 2 if k not in PS_ANAHTAR and k not in ('-recurse', '-container') else 1
+                continue
+            konumsal.append(argumanlar[i])
+            i += 1
+        if not kaynaklar and konumsal:
+            kaynaklar = [konumsal.pop(0)]
+        if hedef is None and konumsal:
+            hedef = konumsal[0]
+        if not hedef:
+            return []
+        if hedef.endswith(('/', '\\')) or ((hedef_tam := coz(hedef, cwd)) and os.path.isdir(hedef_tam)):
+            return [os.path.join(hedef, os.path.basename(k.rstrip('/\\'))) for k in kaynaklar if k]
+        return [hedef]
+    if ad in ('cp', 'mv', 'install'):
+        hedef, konumsal, degerli = None, [], False
+        i = 0
+        while i < len(argumanlar):
+            a = argumanlar[i]
+            if degerli:
+                konumsal.append(a)
+                i += 1
+                continue
+            if a == '--':
+                degerli = True
+                i += 1
+                continue
+            if a in ('-t', '--target-directory'):
+                hedef = ''.join(argumanlar[i + 1:i + 2])
+                i += 2
+                continue
+            if a.startswith('--target-directory='):
+                hedef = a.split('=', 1)[1]
+                i += 1
+                continue
+            if a in ('-S', '--suffix', '-m', '--mode', '-o', '--owner', '-g', '--group'):
+                i += 2
+                continue
+            if a.startswith('-'):
+                i += 1
+                continue
+            konumsal.append(a)
+            i += 1
+        if hedef is not None:
+            return [os.path.join(hedef, os.path.basename(k.rstrip('/\\'))) for k in konumsal if k]
+        if len(konumsal) < 2:
+            return []
+        hedef, kaynaklar = konumsal[-1], konumsal[:-1]
+        if hedef.endswith(('/', '\\')) or ((hedef_tam := coz(hedef, cwd)) and os.path.isdir(hedef_tam)):
+            return [os.path.join(hedef, os.path.basename(k.rstrip('/\\'))) for k in kaynaklar if k]
+        return [hedef]
+    return []
+
+
+def yazma_hedefleri(ad, argumanlar, cwd=None):
     if ad == 'tee':
         return [a for a in argumanlar if not a.startswith('-')]
     if ad in YAZAN:
@@ -233,7 +305,7 @@ def yazma_hedefleri(ad, argumanlar):
                 hedef = argumanlar[i]
             i += 1
         return (hedef or '').split(',')
-    return []
+    return _kopya_hedefleri(ad, argumanlar, cwd)
 
 
 def ic_komut(ad, argumanlar):
@@ -317,7 +389,7 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                         if neden:
                             return neden
                         break
-            hedefler = yazma_hedefleri(ad, argumanlar)
+            hedefler = yazma_hedefleri(ad, argumanlar, cwd)
         if 'no-code-in-vault' in acik:
             for hedef in hedefler:
                 if kasada_kod(coz(hedef, cwd), kasa, serbest):
