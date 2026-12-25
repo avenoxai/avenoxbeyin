@@ -2414,6 +2414,9 @@ class SyncEngine:
         # read back under its stored spelling, as note-edit does; the index knows no other.
         refuse_unicode_alias(self.root, source)
         source = source_path(self, source).relative_to(self.root).as_posix()
+        # Still another case after that: this disk keeps the two apart. A registered folder gets no second one.
+        if self._workspace_allows_note_create(source, source.split('/')):
+            self._refuse_note_create_alias(source)
         # The key and refs may also arrive in metadata; the key never reaches frontmatter.
         for field, value in (('idempotency_key', idempotency_key), ('evidence_refs', evidence_refs)):
             if value is not None and metadata.get(field, value) != value:
