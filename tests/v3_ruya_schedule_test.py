@@ -1,6 +1,7 @@
 """Run the Windows installer against a temporary home and an in-memory task scheduler."""
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,15 @@ if ($env:RUYA_TEST_PY) {
 }
 & "$HOME\schedule.ps1" @opts
 """
+
+
+class ScheduleReadme(unittest.TestCase):
+    def test_the_way_past_a_disabled_policy_follows_the_command_and_asks_nothing(self):
+        readme = (PACKAGE/"README.md").read_text(encoding="utf-8")
+        allow = re.search(r"`(Set-ExecutionPolicy -Scope Process [^`]+)`", readme)
+        self.assertGreater(allow.start(), readme.index(".\\schedule.ps1 -Apply\n~~~"))
+        self.assertIn("`Unblock-File .\\schedule.ps1`", readme)  # RemoteSigned refuses a script from a downloaded ZIP
+        self.assertIn(" -Force", allow[1])  # without it PowerShell asks a question first
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Task Scheduler")
@@ -120,6 +130,19 @@ class Schedule(unittest.TestCase):
 
     def test_python_options_are_case_sensitive(self):
         self.assertIn("Different installation", self.schedule("changedcase", "-Enable", "-Apply", fail=True))
+
+    def test_readme_unblocks_the_script_under_the_default_policy(self):
+        # A Windows client starts with "Restricted", where the README's `.\schedule.ps1` cannot load at all.
+        readme = (PACKAGE/"README.md").read_text(encoding="utf-8")
+        allow = re.search(r"`(Set-ExecutionPolicy -Scope Process [^`]+)`", readme)
+        self.assertIsNotNone(allow, "README names no way past a disabled script policy")
+        (self.root/"schedule.ps1").write_text("'ran'\n", encoding="ascii")
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Restricted",
+             "-Command", allow[1] + "; .\\schedule.ps1"],
+            env=inherited_env(), cwd=self.root, capture_output=True, timeout=30)
+        self.assertEqual(result.stdout.decode("utf8", "replace").strip(), "ran",
+                         result.stderr.decode("utf8", "replace"))
 
     def test_resume_only_known_action_on_explicit_request(self):
         self.assertNotIn("enable ", self.schedule("own", "-Enable"))

@@ -243,6 +243,12 @@ def rapor(durum):
     return sayim
 
 
+def ev_yolu(deger):
+    # PowerShell `~` işaretini programa açmadan verir; açılmazsa çalışılan klasörde `~` adlı klasör aranır.
+    # Path.expanduser() ev klasörünü bulamayınca hata verir; Stop kancası bu yüzden çökmesin.
+    return Path(os.path.expanduser(deger))
+
+
 def main(argv=None):
     # Kanca borusu Windows'ta yerel kod sayfasıyla açılır (ör. cp1252); Türkçe çıktı orada çöker.
     for akis in (sys.stdout, sys.stderr):
@@ -252,12 +258,12 @@ def main(argv=None):
     alt = ayr.add_subparsers(dest='komut', required=True)
     for ad in ('kaydet', 'stop', 'rapor'):
         p = alt.add_parser(ad)
-        p.add_argument('--durum', type=Path, required=True, help='kanıt ve olay kayıtlarının klasörü')
+        p.add_argument('--durum', type=ev_yolu, required=True, help='kanıt ve olay kayıtlarının klasörü')
         if ad == 'kaydet':
             p.add_argument('--ad', required=True)
             p.add_argument('--parca', action='append', default=[])
         if ad == 'stop':
-            p.add_argument('--kurallar', type=Path, required=True)
+            p.add_argument('--kurallar', type=ev_yolu, required=True)
     try:
         args = ayr.parse_args(argv)
     except SystemExit as cikis:

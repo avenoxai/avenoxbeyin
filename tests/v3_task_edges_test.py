@@ -108,6 +108,28 @@ class TaskEdgesTest(unittest.TestCase):
         self.assertIn('legacy-task', ids)
         self.assertEqual(len(ids), 2)
 
+    def test_task_update_points_to_sync_when_the_task_is_missing(self):
+        with self.assertRaisesRegex(ValueError, "^task not found: 'edge-task'; check the id, then run sync"):
+            self.engine.update_task('edge-task', 1, {'status': 'done'})
+        self.engine.task_create('tasks/edge.md', 'Ödeme şartı.', self.metadata)
+        task = self.vault / 'tasks/edge.md'
+        task.write_bytes(task.read_text(encoding='utf-8').encode('cp1254'))
+        self.assertIn('tasks/edge.md', [warning.get('source') for warning in self.engine.sync()['warnings']])
+        with self.assertRaisesRegex(ValueError, "task not found: 'edge-task'; .*run sync"):
+            self.engine.update_task('edge-task', 1, {'status': 'done'})
+
+    def test_a_missing_task_does_not_name_an_unindexed_private_note(self):
+        for folder in ('Oda', 'tasks'):
+            (self.vault / folder).mkdir(exist_ok=True)
+        for name, visibility in (('Oda/ilac.md', 'private'), ('tasks/b.md', 'internal')):
+            (self.vault / name).write_text(
+                f'---\nid: same-id\nkind: task\ntitle: Deneme\nstatus: todo\nowner: Tester\nrevision: 1\n'
+                f'visibility: {visibility}\n---\nGovde.\n', encoding='utf-8')
+        self.engine.sync()
+        with self.assertRaises(ValueError) as caught:
+            self.engine.update_task('typo', 1, {'status': 'done'})
+        self.assertNotIn('ilac', str(caught.exception))
+
     def test_task_create_checks_dates_the_same_on_every_python(self):
         for due in ('2026-10-10 sabah', '2026-10-15T24:00:00', '2025-13-45'):
             with self.subTest(due=due), self.assertRaisesRegex(ValueError, 'due_at must be an ISO date or timestamp'):

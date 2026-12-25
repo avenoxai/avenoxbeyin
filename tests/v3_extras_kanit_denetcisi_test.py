@@ -230,6 +230,29 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(kanit.rapor(self.durum)['posta'],
                          {'istek': 2, 'tamam': 1, 'eksik': 1, 'bildirilmedi': 0})
 
+    def test_tilde_ile_verilen_klasor_ev_klasorunde_aranir(self):
+        # Windows PowerShell 5.1 `--durum ~/...` yazımındaki `~` işaretini açmaz.
+        ev = self.root / 'ev ığ'
+        calisma = self.root / 'calisma'
+        calisma.mkdir()
+        env = inherited_env(HOME=str(ev), USERPROFILE=str(ev))
+
+        def kos(*args):
+            return subprocess.run([sys.executable, str(KANIT), *args], cwd=calisma, env=env,
+                                  capture_output=True, encoding='utf-8', timeout=30, check=True).stdout
+
+        kos('kaydet', '--durum', '~/kanit', '--ad', 'posta-kontrol')
+        self.assertTrue((ev / 'kanit' / kanit.KANIT_DOSYASI).is_file())
+        self.assertFalse((calisma / '~').exists())
+        kanit.ekle(ev / 'kanit', kanit.OLAY_DOSYASI, {'kural': 'posta', 'sonuc': 'eksik'})
+        self.assertEqual(json.loads(kos('rapor', '--durum', '~/kanit'))['posta']['eksik'], 1)
+
+    def test_acilamayan_tilde_kancayi_cokertmez(self):
+        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', '~boyle-kullanici-yok/kanit',
+                                '--kurallar', str(self.kurallar)], input='{}', cwd=self.root,
+                               capture_output=True, text=True, env=inherited_env(), timeout=30)
+        self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}), sonuc.stderr)
+
     def test_kaydet_dogrular_ve_yazar(self):
         kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam', 'Outlook=hata'])
         kayit = kanit.satirlar(self.durum / kanit.KANIT_DOSYASI)[-1]

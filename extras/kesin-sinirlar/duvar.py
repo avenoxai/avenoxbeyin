@@ -65,6 +65,14 @@ def isaretler(metin):
     return sonuc
 
 
+def kural_metni(yol):
+    """Kural dosyasının metni. İşaretler ASCII'dir; ANSI ya da UTF-16 kayıt engeli kapatmasın."""
+    veri = yol.read_bytes()
+    kodlama = 'utf-16' if veri.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
+    # BOM'suz UTF-16'da her ASCII harfin yanında bir NUL durur; atılınca işaretler yine okunur.
+    return veri.decode(kodlama, errors='replace').replace('\0', '')
+
+
 def parcala(komut, powershell=False):
     """Kabuk metnini olaylara böler: ('komut', sözcükler), ('yaz', hedef), ('(',), (')',).
 
@@ -364,7 +372,7 @@ def karar(olay, acik, kasa, serbest=(), powershell=False):
 
 
 def kanca(args):
-    acik = {ad for _, ad in isaretler(args.kurallar.read_text(encoding='utf-8-sig'))} & GUARDS.keys()
+    acik = {ad for _, ad in isaretler(kural_metni(args.kurallar))} & GUARDS.keys()
     if 'no-code-in-vault' in acik and not args.kasa:
         raise ValueError('no-code-in-vault için --kasa gerekli')
     neden = karar(json.loads(sys.stdin.buffer.read().decode('utf-8')), acik, args.kasa, args.serbest,
@@ -381,7 +389,7 @@ def kanca(args):
 
 
 def durum(args):
-    bulunan = isaretler(args.kurallar.read_text(encoding='utf-8-sig'))
+    bulunan = isaretler(kural_metni(args.kurallar))
     for ad, aciklama in GUARDS.items():
         satirlar = ', '.join(str(no) for no, a in bulunan if a == ad)
         print(f'{ad}: ' + (f'işaretli (satır {satirlar})' if satirlar else 'işaret yok, yalnız metin') + f' - {aciklama}')

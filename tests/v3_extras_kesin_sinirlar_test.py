@@ -310,6 +310,26 @@ class KesinSinirlarTest(unittest.TestCase):
         self.kurallar.write_text(METIN.replace('<!-- beyin-guard: git-destructive -->', ''), encoding='utf-8')
         self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 0)
 
+    def test_a_rules_file_saved_as_ansi_or_utf16_keeps_its_walls(self):
+        push = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
+        for kodlama in ('cp1254', 'utf-16'):
+            with self.subTest(kodlama):
+                self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz, işte bu.').encode(kodlama))
+                sonuc = self.kanca(push, '--kasa', str(self.kasa))
+                self.assertEqual(sonuc.returncode, 2, sonuc.stderr)
+                durum = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(self.kurallar)],
+                                       capture_output=True, env=inherited_env(), timeout=60)
+                self.assertIn('no-code-in-vault: işaretli (satır 3)', durum.stdout.decode('utf-8'))
+        self.kurallar.write_bytes('- Force-push yok, işaretsiz.\n'.encode('cp1254'))
+        self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 0)
+
+    def test_a_utf16_rules_file_without_a_bom_does_not_drop_its_walls_silently(self):
+        push = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
+        for kodlama in ('utf-16-le', 'utf-16-be'):
+            with self.subTest(kodlama):
+                self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz, çünkü.').encode(kodlama))
+                self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 2)
+
     def test_own_failure_is_visible_but_does_not_block(self):
         olay = {'tool_name': 'Bash', 'tool_input': {'command': 'ls'}}
         for ad, sonuc in {
