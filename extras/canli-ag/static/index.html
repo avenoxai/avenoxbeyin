@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beyin, canlı ağ</title>
+<link rel="icon" href="data:,">
+<script src="tema.js"></script>
+<link rel="stylesheet" href="stil.css">
+</head>
+<body>
+<a class="atla" href="#alt">Not listesine geç</a>
+
+<header class="ust">
+  <p id="kasa">Beyin</p>
+  <div class="arama" role="search">
+    <label class="gizli" for="ara">Not ya da başlık ara</label>
+    <input id="ara" type="search" placeholder="Not ya da başlık ara" autocomplete="off" spellcheck="false">
+  </div>
+  <p id="durum" role="status">Bağlanıyor</p>
+  <button id="tema" class="dugme" type="button">Açık tema</button>
+</header>
+
+<nav class="yan" aria-labelledby="yan-ad">
+  <h2 id="yan-ad">Koleksiyonlar</h2>
+  <ul id="koleksiyonlar"></ul>
+</nav>
+
+<main>
+  <div class="bas">
+    <div>
+      <h1>Canlı ağ</h1>
+      <p id="ozet" aria-live="polite">Notlar yükleniyor</p>
+    </div>
+    <button id="izle" class="dugme" type="button" aria-pressed="false" title="Kamera, okunan ya da yazılan nota gider">Canlıyı izle</button>
+    <button id="buyut" class="dugme" type="button" aria-pressed="false">Ağı büyüt</button>
+    <button id="oynat" class="dugme birincil" type="button">Geçmişi oynat</button>
+  </div>
+
+  <div class="dar">
+    <label class="gizli" for="koleksiyon">Koleksiyon</label>
+    <select id="koleksiyon"></select>
+  </div>
+
+  <section class="ag" aria-label="Üç boyutlu ağ">
+    <div id="kutu">
+      <canvas id="sahne" aria-label="Notların üç boyutlu ağı. Aynı notlar aşağıdaki listede de var."></canvas>
+      <div id="etiketler" aria-hidden="true"></div>
+      <p id="bos" class="bos" hidden></p>
+      <div class="yakinlik">
+        <button id="yakin" class="dugme" type="button" aria-label="Yakınlaştır">+</button>
+        <button id="uzak" class="dugme" type="button" aria-label="Uzaklaştır">−</button>
+        <button id="hepsi" class="dugme" type="button" aria-label="Tüm ağı göster" title="Tüm ağı göster"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+        <button id="hareket" class="dugme" type="button" aria-label="Hareketi durdur" title="Hareketi durdur"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path id="hareket-simge" d="M5 3v10M11 3v10" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+      </div>
+    </div>
+    <div id="serit" class="serit" hidden>
+      <output id="serit-yazi" for="serit-cubuk"></output>
+      <div class="iz"><div id="izler" aria-hidden="true"></div><input id="serit-cubuk" type="range" min="1" step="1" aria-label="Geçmişte bir işleme git"></div>
+      <span id="serit-son"></span>
+    </div>
+    <p class="aciklama">
+      <span>Yıldız koleksiyon, gezegen not, uydu başlık, çizgi bağlantı. Halkalı gezegenler en çok bağlantılı notlar.</span>
+      <span class="olay read"><i></i>Okundu</span>
+      <span class="olay write"><i></i>Yazıldı</span>
+    </p>
+  </section>
+
+  <section id="alt" class="alt" tabindex="-1" aria-label="Etkinlik ve notlar">
+    <div class="sekmeler" role="tablist" aria-label="Liste">
+      <button id="sekme-etkinlik" type="button" role="tab" aria-controls="etkinlik" aria-selected="true">Etkinlik</button>
+      <button id="sekme-notlar" type="button" role="tab" aria-controls="notlar" aria-selected="false" tabindex="-1">Notlar</button>
+    </div>
+    <div id="etkinlik" class="tablo" role="tabpanel" aria-labelledby="sekme-etkinlik"></div>
+    <div id="notlar" class="tablo" role="tabpanel" aria-labelledby="sekme-notlar" hidden></div>
+  </section>
+
+  <aside id="okuma" hidden aria-labelledby="not-adi">
+    <div class="okuma-ust">
+      <p id="not-yeri"></p>
+      <button id="kapat" class="dugme" type="button">Notu kapat</button>
+    </div>
+    <h2 id="not-adi" tabindex="-1"></h2>
+    <p id="not-yolu"></p>
+    <dl id="not-bilgi"></dl>
+    <section><h3>Bağlı notlar</h3><ul id="not-bagli" class="satirlar"></ul></section>
+    <section id="not-basliklar-kutu"><h3>Başlıklar</h3><ul id="not-basliklar" class="satirlar"></ul></section>
+    <article id="not-metni" aria-label="Not metni"></article>
+  </aside>
+</main>
+<script type="module" src="ag.js"></script>
+</body>
+</html>
