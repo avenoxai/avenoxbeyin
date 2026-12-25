@@ -1085,7 +1085,6 @@ class _LinkedFolder(ValueError):
 
 def _is_link(info):
     """A symlink, or on Windows any name-surrogate reparse point (junction); cloud placeholders are not links."""
-    import stat
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
 
 
@@ -1106,7 +1105,6 @@ def _confined_folder(vault, folder):
         parts = ()
     if not parts or '..' in parts:
         raise _LinkedFolder('Yakala klasoru vault\'un icinde olmali: ' + str(given))
-    import stat
     current = base
     for part in parts:
         current = current / part
@@ -1444,7 +1442,6 @@ def _stored_name(name):
 def _capture_source(source):
     """Open a selected file for copying. A symlink is refused, not followed: its target is another
     file than the one whose name the user selected (an archive can carry `notlar.txt -> ~/.ssh/...`)."""
-    import stat
     try:
         info = os.lstat(source)
     except OSError:
@@ -1846,7 +1843,6 @@ def _defuddle_approval_granted(state):
     """Check if user has approved defuddle (npx defuddle@0.19.4) execution."""
     if state is None:
         return False
-    import stat
     try:
         path = _defuddle_approval_path(state)
         if not stat.S_ISREG(path.lstat().st_mode):
@@ -3649,7 +3645,6 @@ def _osascript(script, timeout=2.5, exact=False, args=()):
 
 
 def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
-    import time
     deadline = time.monotonic() + max(0, min(timeout, MAC_BROWSER_TIMEOUT))
     front = front or mac_frontmost()
     bundle = front.get('bundle') or ''
@@ -5021,7 +5016,6 @@ def _win_window_png(hwnd):
 
 def window_image(context, at=None, cancel=None):
     """WGC then PrintWindow, never a desktop rectangle. All native waits live in disposable children."""
-    import time
     folder = None
     try:
         hwnd = _win_foreground(context)
@@ -6885,7 +6879,6 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
     gave, and its header has no V5 mask-offset ambiguity.
     """
     import ctypes
-    import time
     from ctypes import wintypes
     user32, kernel32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')  # private copies: prototypes stay local
     user32.OpenClipboard.argtypes, user32.OpenClipboard.restype = [wintypes.HWND], wintypes.BOOL
@@ -6984,7 +6977,6 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
 def _linux_image_payload(limit=IMAGE_LIMIT):
     """Read at most `limit` Wayland PNG bytes; stop a stalled or oversized clipboard owner."""
     import selectors
-    import time
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
     if not tool:
         return None
@@ -7045,7 +7037,6 @@ def clipboard_image(clip, context, at=None, payload=None, offered=False):
     exactly as before. Only a provably fresh screenshot starts switched on: its temp file is still there
     and younger than IMAGE_FRESH. Every other picture is shown and waits for Tab. Failure returns None.
     """
-    import time
     folder = None
     try:
         own = snip_path(clip)
@@ -7880,7 +7871,6 @@ def warm_popup(vault, state=None, instance=None):
 
 def _context_line_popup(vault, state=None):
     import queue
-    import threading
     import tkinter as tk
     root = tk.Tk()
     root.withdraw()
@@ -8524,7 +8514,6 @@ def _parse_read_packet(raw):
 
 def _process_packet(command, request, timeout, cancel=None):
     """No long-lived reader gate. A timeout/cancellation kills and reaps this one child."""
-    import time
     owned = None
     try:
         data = json.dumps(request, ensure_ascii=True).encode('ascii')
@@ -8843,7 +8832,6 @@ class _WGCSession:
     def capture(self, timeout):
         import ctypes as C
         import struct
-        import time
         T, void, out = self.types, C.c_void_p, C.POINTER(C.c_void_p)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -8995,7 +8983,6 @@ class _JsonPipe:
             return None
 
     def finish(self, timeout=0.25):
-        import time
         end = time.monotonic() + timeout
         while self.outgoing.unfinished_tasks and not self.failed.is_set() and time.monotonic() < end:
             time.sleep(0.005)
@@ -9088,7 +9075,6 @@ class _WindowsPopupBroker:
 
     def _drop(self):
         if self.stopping.is_set() and self.owned and self.pipe:
-            import time
             self.pipe.send(_protocol_message('STOP', self.instance))
             end = time.monotonic() + 0.8
             while self.owned.process.poll() is None and time.monotonic() < end:
@@ -9116,7 +9102,6 @@ class _WindowsPopupBroker:
                 pass
 
     def _run(self):
-        import time
         failures = []
         try:
             while not self.stopping.is_set():
@@ -9157,7 +9142,6 @@ class _WindowsPopupBroker:
                 pass
 
     def _run_popup(self):
-        import time
         instance = self._spawn()
         stage, deadline, sent_focus, capture_id = 'warming', time.monotonic() + self.WARM_TIMEOUT, 0, None
         done, exit_seen, pipe_deadline = False, False, None
@@ -9697,7 +9681,6 @@ def _bootstrap_with_retry(domain, agent, retries=5, delay=0.2):
     asynchronous. A rapid bootstrap call immediately afterwards may fail with
     EIO (5) until the previous job completely unbinds.
     """
-    import time
     for attempt in range(retries):
         proc = subprocess.run(['launchctl', 'bootstrap', domain, str(agent)], capture_output=True)
         if proc.returncode == 0:
@@ -9724,7 +9707,6 @@ def _listener_ok(wait=1.2):
     `launchctl print` also succeeds for a job that is loaded but stopped, so only
     `state = running` counts.
     """
-    import time
     time.sleep(wait)
     probe = subprocess.run(['launchctl', 'print', 'gui/' + str(os.getuid()) + '/' + LAUNCH_LABEL], capture_output=True)
     return probe.returncode == 0 and b'state = running' in probe.stdout
@@ -9764,7 +9746,6 @@ def _windows_listener_running(vault):
 def _windows_listener_ok(vault, process, timeout=8.0):
     """True once the listener holds this vault's mutex; False as soon as it has exited
     (the key is taken) or when the wait runs out."""
-    import time
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -9793,7 +9774,6 @@ def _windows_stop_listener(vault=None, timeout=5.0):
     vault only that vault's listener is asked (uninstall leaves another vault's alone); without
     one, whichever runs (`kur` moves the key to its vault, as the single LaunchAgent does).
     """
-    import time
     if vault is not None and not _windows_listener_running(vault):
         return
     _user32, kernel32 = _win32()
@@ -10131,7 +10111,6 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
                   lambda found: prefix if found.group(0).startswith('python3') else shown, SKILL_MD)
     # Written only into real folders inside the vault, the rule `kaldir` uses: a skill folder or
     # SKILL.md that is a link (to another vault, the global skills, a missing file) is left alone.
-    import stat
     canonical, agents_real, ours, skipped = vault / '.agents/skills/beyin-yakala', False, False, []
     for root in ('.agents', '.claude'):
         skills = vault / root / 'skills'
@@ -10471,7 +10450,6 @@ def _agent_same_process(identity):
 
 def _agent_require_live_job(job):
     """Bridge authority expires independently of the worker's final status write."""
-    import time
     if job.get('state') != 'running':
         raise ValueError('This job is not running; its tools are no longer available.')
     identity, deadline = job.get('worker_identity'), job.get('runtime_deadline_ns')
@@ -10487,7 +10465,6 @@ def _agent_require_live_job(job):
 
 
 def _agent_prepare_runtime(vault, state, job):
-    import time
     identity = _agent_process_identity(os.getpid())
     if identity is None:
         raise ValueError('Ajan calisaninin surec kimligi dogrulanamadi.')
@@ -10557,8 +10534,6 @@ def _agent_guard_main(control, result_fd):
     """POSIX-only internal guardian. The CLI never inherits the lifetime/status pipes."""
     import select
     import signal
-    import stat
-    import time
     if (os.name == 'nt' or control < 3 or result_fd < 3 or control == result_fd or
             os.getpgrp() != os.getpid() or
             not all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (control, result_fd))):
@@ -10641,7 +10616,6 @@ class _AgentFileLock:
         try:
             if os.name == 'nt' and sys.platform == 'win32':
                 import msvcrt
-                import time
                 # Byte locks may extend past EOF. A pre-lock write can collide
                 # with a peer that acquired byte 0 after we observed an empty file.
                 while True:
@@ -11985,7 +11959,6 @@ def _agent_kill(owned):
 
 
 def _agent_run_job(vault, state, job):
-    import time
     folder = _agent_job_dir(vault, state, job['id'])
     config = job['config']
     owned = None
@@ -12069,7 +12042,6 @@ def _agent_run_job(vault, state, job):
 
 def _agent_codex_window_session(vault, started_ns):
     """Match one new rollout using only its bounded first-line session metadata."""
-    import time
     home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').expanduser()
     root = (Path(vault) / home).resolve() / 'sessions'  # relative homes use the CLI's cwd
     _agent_no_links(root)
@@ -12125,7 +12097,6 @@ def _agent_run_window(vault, state, job, command):
     so the conversation can go on. The worker only waits for the manifest, the window closing,
     the timeout or the agent being switched off; none of these closes the window.
     """
-    import time
     folder = _agent_job_dir(vault, state, job['id'])
     config = job['config']
     if not job.get('worker_identity'):
@@ -12210,7 +12181,6 @@ def _agent_worker(vault, state):
                     for job in stale:
                         reason = 'Onceki calisan kesildi veya surec kimligi eski; '
                         if job['state'] == 'running' and not _agent_windowed(job['config']):
-                            import time
                             # A replacement worker may acquire worker.lock a few milliseconds
                             # before the orphan guardian observes EOF. Wait only for that owned
                             # generation, never for an unrelated process reusing its PID.
@@ -12724,7 +12694,6 @@ def _agent_disk_parts(root, parts):
 
 def _agent_reparse(path):
     """Junctions are reparse points too; is_symlink() alone misses them on Windows."""
-    import stat
     info = Path(path).lstat()
     return stat.S_ISLNK(info.st_mode) or bool((getattr(info, 'st_file_attributes', 0) or 0) & 0x400)
 
@@ -12816,7 +12785,6 @@ def _agent_note_origin(vault, path, job):
 
 def _agent_local_capture_store(path):
     """Recognize the existing local-only marker even after cards were moved elsewhere."""
-    import stat
     marker = Path(path) / '.gitignore'
     try:
         if _agent_reparse(marker):
@@ -12855,7 +12823,6 @@ def _agent_capture_folder(vault, folder, job=None, state=None, cache=None, store
             (job and _same_folder(folder, vault.joinpath(*_agent_parts(job['card_path'])[:-1])))):
         cache[folder] = True
         return True
-    import stat
     with os.scandir(folder) as entries:
         for count, entry in enumerate(entries, 1):
             if count > 2048:
@@ -12992,7 +12959,6 @@ def _agent_attachment_elsewhere(vault, card, target, text):
     spelling, decides. A copy of this same capture is not a rival. Every card is checked, as
     `cards()` reads them all; a card that cannot be read fails closed instead of losing its claim.
     """
-    import stat
     own, wanted = os.lstat(card), os.lstat(target)
     ids, stamp = _agent_capture_identity(_agent_card_text(text)[0])
     markers = (b'## Dosyalar', ATTACHED_FILES.encode('ascii'))
@@ -13026,7 +12992,6 @@ def _agent_attachment_elsewhere(vault, card, target, text):
 
 
 def _agent_read_text(path, limit=_AGENT_NOTE_BYTES):
-    import stat
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
     descriptor = os.open(str(path), flags)
     with os.fdopen(descriptor, 'rb') as handle:
@@ -13377,7 +13342,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
     import hashlib
     import http.client
     import ssl
-    from urllib.parse import quote, urljoin
+    from urllib.parse import urljoin
 
     if not isinstance(url, str) or len(url) > 8192:
         raise ValueError('Source URL is missing or too long.')
@@ -13685,7 +13650,6 @@ def _agent_publish_file(source, target, identity):
     silently become a second write strategy. Callers retain/clean only their own source.
     """
     import errno
-    import stat
     source, target = Path(source), Path(target)
     _agent_no_links(source)
     _agent_no_links(target)
@@ -14000,7 +13964,6 @@ def _agent_music_permissions(job):
 
 def _agent_music_source(value):
     """Only a captured single-video URL, never a model-supplied search, playlist or path."""
-    from urllib.parse import parse_qs
     if not isinstance(value, str) or len(value) > 8192:
         raise ValueError('Bu kartta desteklenen tek video baglantisi yok.')
     _safe_source_url(value)
@@ -14046,7 +14009,6 @@ def _agent_music_allowed_url(url, platform):
 def _agent_music_connect(url, deadline, tls=True):
     """Reuse the bridge's public-address policy; only numeric validated IPs reach connect()."""
     import ssl
-    import time
     parsed, addresses = _agent_music_addresses(url, deadline)
     for family, address, port in addresses:
         remaining = deadline - time.monotonic()
@@ -14089,7 +14051,6 @@ def _agent_music_addresses(url, deadline):
     connect side effect; its slot stays occupied until that resolver returns. New calls fail
     closed when slots are exhausted rather than growing an unbounded executor/thread queue.
     """
-    import time
     if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
         raise TimeoutError('Muzik DNS sure/eszamanlilik siniri doldu.')
     ready, result = threading.Event(), []
@@ -14114,8 +14075,7 @@ def _agent_music_addresses(url, deadline):
 def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content_type=None):
     """Bounded pinned HTTPS. AudD POST never redirects or puts credentials/URL in a query."""
     import http.client
-    import time
-    from urllib.parse import quote, urljoin
+    from urllib.parse import urljoin
     for turn in range(4):
         if platform:
             parsed = _agent_music_allowed_url(url, platform)
@@ -14197,8 +14157,6 @@ class _AgentMusicProxy:
     """
     def __init__(self, platform, deadline):
         import base64
-        import secrets
-        import threading
         self.platform, self.deadline = platform, deadline
         self.secret = secrets.token_hex(24)
         self.auth = 'Basic ' + base64.b64encode(('yakala:' + self.secret).encode('ascii')).decode('ascii')
@@ -14207,7 +14165,6 @@ class _AgentMusicProxy:
         self.channels, self.server, self.thread = set(), None, None
 
     def consume(self, amount=0, request=False):
-        import time
         with self.lock:
             if time.monotonic() >= self.deadline:
                 raise TimeoutError('Video aracinin ag suresi doldu.')
@@ -14226,8 +14183,6 @@ class _AgentMusicProxy:
     def __enter__(self):
         import select
         import socketserver
-        import threading
-        import time
         owner = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -14342,8 +14297,6 @@ def _agent_music_executable(name, vault, state):
 
 def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
     """Fixed argv only, bounded captured stdout, no stderr echo and no inherited stdin."""
-    import threading
-    import time
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if os.name == 'nt' else 0
     process = subprocess.Popen(command, shell=False, cwd=str(folder), env=_agent_music_process_env(),
                                stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
@@ -14401,7 +14354,6 @@ def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
 
 
 def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
-    import time
     _agent_require_live_job(_agent_load_job(vault, state, job['id']))
     executable = _agent_music_executable('yt-dlp', vault, state)
     folder = _agent_job_folder(vault, state, job['id'])
@@ -14542,7 +14494,6 @@ def _agent_music_cached(folder, name):
 
 
 def _agent_music_info(vault, state, job, deadline):
-    import time
     folder = _agent_job_folder(vault, state, job['id'])
     cached = _agent_music_cached(folder, 'music-info.json')
     if cached is not None:
@@ -14617,7 +14568,6 @@ def _agent_music_demuxer(data):
 
 def _agent_music_sample(vault, state, job, data, deadline):
     import io
-    import time
     import wave
     executable = _agent_music_executable('ffmpeg', vault, state)
     demuxer = _agent_music_demuxer(data)
@@ -14760,7 +14710,6 @@ def _agent_music_dpapi(data, protect):
 
 def _agent_music_key(vault, state):
     import base64
-    import stat
     path = _agent_music_credential_path(vault, state)
     if not path.exists():
         return None
@@ -14898,7 +14847,6 @@ def _agent_music_audd(sample, token, deadline):
 
 
 def _agent_music_identify(vault, state, job, deadline):
-    import time
     folder = _agent_job_folder(vault, state, job['id'])
     cached = _agent_music_cached(folder, 'music-result.json')
     if cached is not None:
@@ -14980,7 +14928,6 @@ def _agent_music_identify(vault, state, job, deadline):
 
 
 def _agent_music_tool(vault, state, job, name):
-    import time
     folder = _agent_job_folder(vault, state, job['id'])
     with _AgentFileLock(folder / 'music.lock'):
         job = _agent_load_job(vault, state, job['id'])
@@ -15215,7 +15162,6 @@ AGENT_BATCH_BYTES = 4 * 1024 * 1024
 
 def _agent_next_created_ns(jobs):
     """Append to the durable FIFO even when the wall clock repeats or moves backwards."""
-    import time
     return max(time.time_ns(), max((job['created_ns'] for job in jobs), default=0) + 1)
 
 
