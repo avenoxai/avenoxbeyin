@@ -684,18 +684,29 @@ def jbytes(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
 
-def commands(argv):
+def commands(argv, guard=False):
+    """The POSIX and Windows command of a hook, run by the client's shell.
+
+    With guard it exits 0 and runs nothing when the script is gone, like the global bridge's command:
+    Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on that code, so a
+    moved vault would refuse its own user. Codex asks for a new review when a command changes and does
+    not run the hooks of a moved folder at all, so its command stays as it is."""
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
     # Keep a direct form for POSIX shells and Codex's explicit fallback field.
     portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
     posix = shlex.join(portable_argv)
+    if guard:
+        posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
     # Explicit PowerShell invocation with single-quoted literals inside encoded code.
     # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
     # PowerShell recognizes typographic single quotes as delimiters too.
     quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
     script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
     script += "; exit $LASTEXITCODE"
+    if guard:
+        script = ("if (-not (Test-Path -LiteralPath '" + str(argv[1]).translate(quote_map)
+                  + "' -PathType Leaf)) { exit 0 }; " + script)
     encoded = base64.b64encode(script.encode("utf-16le")).decode()
     launcher = "powershell.exe"
     if os.name == "nt":
@@ -1725,7 +1736,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
         hooks = data.setdefault("hooks", {})
         # A local opt-in belongs to this exact runner, never a foreign vault or user hook.
-        posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
+        posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness],
+                                  guard=harness == "claude")
         opening_limits = [h.get("additionalContextLimit")
                           for group in hooks.get("SessionStart", []) for h in group.get("hooks", [])
                           if h.get("command") in (posix, windows)]
@@ -1769,7 +1781,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         manifest.setdefault("new_commands", []).extend([posix, windows])
     kiro_hooks = []
     for event in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"):
-        posix, windows = commands([sys.executable, kiro_adapter, "--vault", vault, "--state", state, "--event", event])
+        posix, windows = commands([sys.executable, kiro_adapter, "--vault", vault, "--state", state, "--event", event],
+                                  guard=True)
         entry = {"name": "Beyin " + event, "trigger": event,
                  "action": {"type": "command", "command": windows if os.name == "nt" else posix},
                  "timeout": 25 if os.name == "nt" else 10}
