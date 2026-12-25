@@ -1555,6 +1555,15 @@ def _grouped_numbers(query):
             for number in _PLAIN_NUMBER.findall(str(query))}
 
 
+def grouped_number_tests(query, terms):
+    """{number: (last group, test)}; test(text) says whether the text spells the whole number with dots."""
+    numbers = _grouped_numbers(query).keys() & terms
+    if not numbers:
+        return {}
+    from beyin_v3_passage import second_stems
+    return {number: found for number, found in second_stems(query, numbers, frozenset()).items() if number in numbers}
+
+
 def _question_roots(query):
     """Every kind of second stem; a word that has two keeps the one of _case_roots."""
     return {**_grouped_numbers(query), **_s_roots(query), **_case_roots(query)}
@@ -3637,6 +3646,7 @@ class MemoryStore:
         methods = {}
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
+        numbers = grouped_number_tests(query, terms) if explicit and not strict else {}
         for record in scanned:
             _check_deadline()
             # Aliases are source metadata, never a shortcut around eligibility gates.
@@ -3676,6 +3686,9 @@ class MemoryStore:
                     counts.update(count_cache.counts(fields))
             for stopword in STOPWORDS & counts.keys():
                 del counts[stopword]
+            for number, (last_group, spells) in numbers.items():
+                if last_group in counts and number not in counts and spells(search_body + "\n" + title_text):
+                    counts[number] = 1  # asked as 18500, written as 18.500; the strict search reads it too
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score
