@@ -919,6 +919,18 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertIn(frozenset(('inbox/iki.md', 'inbox/dort.md')), found)
         self.assertNotIn(frozenset(('inbox/bir.md', 'inbox/iki.md')), found)
 
+    def test_yakala_cards_of_one_page_in_two_spellings_are_still_flagged(self):
+        for label, first, second in (('www', 'https://www.video.example/reel/Abc123/', 'http://video.example/reel/Abc123'),
+                                     ('youtube', 'https://youtu.be/Abc12345678', 'https://www.youtube.com/watch?v=Abc12345678')):
+            with self.subTest(label):
+                for name, url in ((label + '-1', first), (label + '-2', second)):
+                    self._write_card(f'inbox/{name}.md', (
+                        f'---\ntur: "yakala"\ndurum: "islendi"\nbaslik: "Ekmek tarifi"\nurl: "{url}"\n---\n\n# Ekmek tarifi\n\n'
+                        f'## Neden\n\n_(not yok)_\n\n## Kaynak\n\n{url}\n\n## Islendi\n\nMayalı ekmek için uzun bekletme.\n'))
+                pairs = [{f['older_note'], f['newer_note']}
+                         for f in audit_module.audit_memory(self.vault, state=self.state)['findings']]
+                self.assertIn({f'inbox/{label}-1.md', f'inbox/{label}-2.md'}, pairs)
+
     def test_template_cards_with_duplicate_values_are_still_flagged(self):
         """Genuine duplicate customer cards sharing both template AND actual values still flag near_duplicate."""
         for label, extra in (

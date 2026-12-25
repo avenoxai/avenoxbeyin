@@ -347,10 +347,11 @@ def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
 
 
 def _capture_url(meta: dict) -> str | None:
-    """The address a Yakala card records, or None. The page's own text stays outside the card, in .ham."""
+    """The page a Yakala card records, or None. The page's own text stays outside the card, in .ham."""
     if fold(str(meta.get('tur') or '')) != 'yakala':
         return None
-    return str(meta.get('url') or '').strip() or None
+    from beyin_v3_yakala import canonical  # as capture compares them: http, www or youtu.be is the same page
+    return canonical(str(meta.get('url') or '').strip()) or None
 
 
 def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
