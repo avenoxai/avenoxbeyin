@@ -1,9 +1,9 @@
 Problem: ikinci bilgisayarın ilk kurulumu eşitlenen iş kayıtlarını V2 geçmişi sayıyor; daily/v3 onları göstermiyor, eşitlenen günlük sayfa "elle düzenlenmiş" sayılıp büyümüyor. CRLF ile gelen kasa dışı iş kaydının yanına .private işareti yazılıyor, özeti her bilgisayarda gizleniyor.
-Fix: historical_receipts() V3'ün kendi <hash>.md kayıtlarını saymaz; external_work_reason() CRLF'yi LF gibi okur. Testler: v3_receipt_second_machine_test (düzeltme olmadan ikisi de kalıyor), v3_receipt_projection_conflict_test.
-Untested: gerçek Windows checkout; daha önce bozulmuş ikinci bilgisayarda günlük sayfa sync ile değil, ancak recover-views ile düzeliyor; düzeltmeden önce oluşan .private dosyaları silinmiyor.
+Fix: historical_receipts() V3'ün kendi <hash>.md kayıtlarını saymaz; external_work_reason() CRLF'yi LF gibi okur. Testler: v3_receipt_second_machine_test (düzeltme olmadan ikisi de kalıyor), v3_receipt_projection_conflict_test, v3_receipt_view_isolation_test (son ikisi V2 geçmişini V3 kaydıyla kuruyordu; kurulumları değişti, denetledikleri aynı).
+Untested: gerçek Windows checkout; daha önce bozulmuş ikinci bilgisayarda günlük sayfa sync ile değil, ancak recover-views ile düzeliyor; düzeltmeden önce oluşan .private dosyaları silinmiyor; düzeltmeden önce geçmiş sayılan kayıt varken knowledge/v3/outcomes.md yerine elle yazılmış not yerinde kalır ama yeniden görünüm sayılır, aramadan düşer.
 
 diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
-index 83d3e81e..86cd615d 100644
+index 6f59cc72..50e85f76 100644
 --- a/template/.claude/scripts/beyin_v3_projections.py
 +++ b/template/.claude/scripts/beyin_v3_projections.py
 @@ -573,7 +573,8 @@ def external_work_reason(event):
@@ -16,7 +16,7 @@ index 83d3e81e..86cd615d 100644
      if separator and first.startswith(EXTERNAL_REASON_PREFIX):
          return first[len(EXTERNAL_REASON_PREFIX):].strip() or None
      return None
-@@ -1638,6 +1639,8 @@ def historical_receipts(state):
+@@ -1639,6 +1640,8 @@ def historical_receipts(state):
  
      The marker is written once and only this list is read again. A damaged one raises a
      ValueError that names the file; sync checks it first and leaves the views as they are.
@@ -25,7 +25,7 @@ index 83d3e81e..86cd615d 100644
      """
      migration = Path(state) / 'v2-migration.json'
      if not os.path.lexists(migration):
-@@ -1651,7 +1654,7 @@ def historical_receipts(state):
+@@ -1652,7 +1655,7 @@ def historical_receipts(state):
          raise ValueError('damaged v2-migration.json in the runtime state (' + type(exc).__name__ + ': ' +
                           str(exc)[:160] + '); receipt views left unchanged. Restore it from a backup of the '
                           'state folder; beyin.py doctor names it.') from None
@@ -117,3 +117,78 @@ index 00000000..5e58fe0e
 +
 +if __name__ == '__main__':
 +    unittest.main()
+diff --git a/tests/v3_receipt_view_isolation_test.py b/tests/v3_receipt_view_isolation_test.py
+index 8f31cb65..5d118ed0 100644
+--- a/tests/v3_receipt_view_isolation_test.py
++++ b/tests/v3_receipt_view_isolation_test.py
+@@ -510,6 +510,13 @@ class ReceiptViewIsolationTest(unittest.TestCase):
+                 for path, content in {**before, **receipt_bytes}.items():
+                     self.assertEqual(path.read_bytes(), content)
+ 
++    def retire(self, source):
++        """Keep a receipt out of the views, as the V2 history does; a V3 receipt is never on that list."""
++        retired = patch('beyin_v3_projections.historical_receipts', return_value={source})
++        retired.start()
++        self.addCleanup(retired.stop)
++        return retired
++
+     @unittest.skipUnless(os.name == 'posix', 'Directory fsync barriers require POSIX')
+     def test_archive_directory_barriers_precede_replacement_and_retirement(self):
+         import stat
+@@ -520,8 +527,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
+                 self.damage_view()
+                 original = self.view.read_bytes()
+                 if retire:
+-                    (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
+-                        'receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md']}))
++                    self.retire('receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md')
+                 flushed = set()
+                 events = []
+                 fsync, replace, unlink = os.fsync, os.replace, os.unlink
+@@ -565,8 +571,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
+                     self.damage_view()
+                     original = self.view.read_bytes()
+                     if retire:
+-                        (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
+-                            'receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md']}))
++                        retired = self.retire('receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md')
+                     with self.engine.store._connect() as db:
+                         tracked = db.execute('SELECT hash FROM receipt_views WHERE path=?', ('knowledge/v3/outcomes.md',)).fetchone()
+                     fsync = os.fsync
+@@ -581,7 +586,8 @@ class ReceiptViewIsolationTest(unittest.TestCase):
+                     self.assertTrue(any(w['reason'] == 'receipt view recovery failed; preserved' for w in result['warnings']))
+                     with self.engine.store._connect() as db:
+                         self.assertEqual(db.execute('SELECT hash FROM receipt_views WHERE path=?', ('knowledge/v3/outcomes.md',)).fetchone(), tracked)
+-                    (self.state / 'v2-migration.json').unlink(missing_ok=True)
++                    if retire:
++                        retired.stop()
+ 
+     def test_write_diagnostics_are_bounded_with_malformed_sources_and_view_warning(self):
+         self.damage_view()
+@@ -692,7 +698,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
+         result = self.engine.receipt('private-ref', 'HIDDEN_RETIRED_RECEIPT', ['knowledge/v3/outcomes.md'], 'codex')
+         # Adopt regenerated views, then retire them through the historical migration boundary.
+         self.engine.sync(recover_views=True)
+-        (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [result['source']]}))
++        self.retire(result['source'])
+         self.engine.sync()
+         self.write('knowledge/v3/outcomes.md', 'Nebula calibration CLEAN_REUSED_NOTE')
+         self.engine.sync()
+@@ -709,8 +715,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
+         result = self.engine.receipt('private-ref', 'HIDDEN_RETIRED_RECEIPT',
+                                      ['knowledge/v3/outcomes.md'], 'codex')
+         self.engine.sync(recover_views=True)
+-        migration = {'historical_receipts': [result['source']]}
+-        (self.state / 'v2-migration.json').write_text(json.dumps(migration))
++        self.retire(result['source'])
+         self.engine.sync()
+         self.write('knowledge/v3/outcomes.md', 'Nebula calibration CLEAN_REUSED_NOTE')
+         self.engine.sync()
+@@ -718,7 +723,6 @@ class ReceiptViewIsolationTest(unittest.TestCase):
+         # index. The immutable receipt must not regain its private summary.
+         self.state = self.root / 'rebuilt-state'
+         self.state.mkdir()
+-        (self.state / 'v2-migration.json').write_text(json.dumps(migration))
+         self.engine = subject.SyncEngine(self.vault, self.state)
+         self.engine.sync()
+         self.assertIn('knowledge/v3/outcomes.md', [r['source'] for r in self.records()])
