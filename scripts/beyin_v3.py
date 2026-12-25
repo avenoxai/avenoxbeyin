@@ -1321,7 +1321,13 @@ def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_sc
     import beyin_v3_jev as jev
     cfg = jev.load_audit_config(state)
     if mode == "status":
+        if include_scores or no_include_scores or include_topical or no_include_topical:
+            raise ValueError("jev-audit status reads only; use jev-audit on/off with --include-*/--no-include-*")
         return {"audit": cfg, "path": str(jev._audit_config_path(state)), "log_path": str(jev._audit_log_path(state))}
+    if include_scores and no_include_scores:
+        raise ValueError("--include-scores and --no-include-scores cannot be combined")
+    if include_topical and no_include_topical:
+        raise ValueError("--include-topical and --no-include-topical cannot be combined")
     if mode == "on":
         cfg["enabled"] = True
     elif mode == "off":
@@ -2893,10 +2899,12 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     jev.add_argument("--check", action="store_true", help="with status: one GET /health to the local Laya server")
     jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
     jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
-    jev_audit.add_argument("--include-scores", action="store_true", help="Include per-note scores in audit log")
-    jev_audit.add_argument("--no-include-scores", action="store_true", help="Exclude per-note scores from audit log")
-    jev_audit.add_argument("--include-topical", action="store_true", help="Include topical gate score in audit log")
-    jev_audit.add_argument("--no-include-topical", action="store_true", help="Exclude topical gate score from audit log")
+    jev_audit_scores = jev_audit.add_mutually_exclusive_group()
+    jev_audit_scores.add_argument("--include-scores", action="store_true", help="Include per-note scores in audit log")
+    jev_audit_scores.add_argument("--no-include-scores", action="store_true", help="Exclude per-note scores from audit log")
+    jev_audit_topical = jev_audit.add_mutually_exclusive_group()
+    jev_audit_topical.add_argument("--include-topical", action="store_true", help="Include topical gate score in audit log")
+    jev_audit_topical.add_argument("--no-include-topical", action="store_true", help="Exclude topical gate score from audit log")
     answer = sub.add_parser("jev-answer", help="Advisory answer claim verification against exact source quotes")
     answer.add_argument("--file", required=True, help="JSON list of claims (maximum 32,000 characters)")
     answer.add_argument("--project", required=True)
