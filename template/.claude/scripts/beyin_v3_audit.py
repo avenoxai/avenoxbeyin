@@ -113,6 +113,20 @@ def _scan_error(_error):
     raise OSError('audit source scan failed') from None
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True for symlinks or Windows name-surrogate reparse points (junctions)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    is_junc = getattr(os.path, 'isjunction', None)
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+        or (is_junc is not None and is_junc(path))
+    )
+
+
 def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict, str] | None:
     """(metadata, body) when a note may appear in the report, else None.
 
@@ -126,7 +140,8 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
         info = os.lstat(path)
         # Only a regular file is a note, as for sync and lint: opening a named pipe, device
         # or socket with a .md name would block the scan, so it is skipped like a non-note.
-        if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
+        if (stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+                or not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES):
             return None
         meta, body = parse_frontmatter_and_body(path.read_text(encoding='utf-8', errors='replace'))
     except OSError as exc:
@@ -435,7 +450,8 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
             dfold = fold(d)
             if (d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS
                     or _LEADING_NON_LETTERS.sub('', dfold) in _ARCHIVE_TEMPLATE_DIRS
-                    or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)):
+                    or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)
+                    or _is_link_or_junction(root_path / d)):
                 pruned_dirs.append(d)
         for d in pruned_dirs:
             dirs.remove(d)
