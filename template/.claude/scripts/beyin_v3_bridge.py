@@ -268,8 +268,9 @@ def _fresh(vault, record, check_link=None):
             check_link(record['source'])
         target = (vault / record['source']).resolve()
         from beyin_v3 import inside_nested_checkout
-        return (target.is_relative_to(vault) and not inside_nested_checkout(vault, target) and target.is_file() and
-                hashlib.sha256(target.read_bytes()).hexdigest() == record.get('source_sha256'))
+        return (target.is_relative_to(vault) and not sensitive_source(target.relative_to(vault).as_posix())
+                and not inside_nested_checkout(vault, target) and target.is_file()
+                and hashlib.sha256(target.read_bytes()).hexdigest() == record.get('source_sha256'))
     except (KeyError, TypeError, ValueError, OSError):
         return False
 
