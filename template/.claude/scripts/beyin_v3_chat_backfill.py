@@ -108,8 +108,27 @@ def claude_projects_root():
     return Path(configured).expanduser() / 'projects' if configured else Path.home() / '.claude' / 'projects'
 
 
+_REPARSE_POINT_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+
+
+def _is_plain_dir(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        return False
+    if getattr(info, 'st_reparse_tag', 0) or (getattr(info, 'st_file_attributes', 0) & _REPARSE_POINT_ATTR):
+        return False
+    is_junction = getattr(os.path, 'isjunction', None)
+    return not (is_junction and is_junction(path))
+
+
 def project_dirs(vault, root):
     """Folders Claude Code would use for a session started at the vault root (absolute and real path)."""
+    if not _is_plain_dir(root):
+        return []
+    root_real = Path(os.path.realpath(root))
     spellings = set()
     for path in {os.path.abspath(vault), os.path.realpath(vault)}:
         spellings |= {unicodedata.normalize('NFC', path), unicodedata.normalize('NFD', path)}
@@ -117,12 +136,16 @@ def project_dirs(vault, root):
     for spelling in sorted(spellings):
         name = sanitized(spelling)
         candidates = [root / name]
-        if len(name) > SANITIZED_MAX and not candidates[0].is_dir() and root.is_dir():
+        if len(name) > SANITIZED_MAX and not _is_plain_dir(candidates[0]):
             # Another client version may hash differently; the kept 200-character prefix still identifies it.
             candidates = sorted(root.glob(name[:SANITIZED_MAX] + '-*'))
         for candidate in candidates:
-            if candidate.is_dir():
-                found[os.path.realpath(candidate)] = candidate
+            if not _is_plain_dir(candidate):
+                continue
+            real = os.path.realpath(candidate)
+            if not Path(real).is_relative_to(root_real):
+                continue
+            found[real] = candidate
     return list(found.values())
 
 
