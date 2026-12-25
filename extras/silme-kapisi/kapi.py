@@ -702,6 +702,60 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
             **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
 
+JS_SILME = re.compile(r'\b(?:(?:fs\.(?:promises\.)?|promises\.)?(?:rmSync|rm|unlinkSync|unlink|rmdirSync|rmdir)|Deno\.remove(?:Sync)?)\s*\(')
+PERL_SILME = re.compile(r'\b(?:unlink|rmdir|rmtree|remove_tree)\b')
+RUBY_SILME = re.compile(r'\b(?:File\.(?:delete|unlink)|Dir\.(?:delete|rmdir|unlink)|FileUtils\.(?:rm(?:_rf|_r)?|remove_(?:entry(?:_secure)?|file|dir)))\b|\.rmtree\b')
+
+
+def _satir_ici_kod(ad, args):
+    """node/bun/deno/perl/ruby satır içi betik argümanlarını döndürür."""
+    kodlar, i = [], 0
+    if ad == 'deno':
+        if args and args[0].yazi == 'eval':
+            return [s.yazi for s in args[1:] if not s.yazi.startswith('-')]
+        return []
+    kisa = re.compile(r'-[^-]*[epE]' if ad == 'perl' else r'-[^-]*[ep]')
+    uzun = {'--eval', '--print'} if ad in ('node', 'nodejs', 'bun') else set()
+    while i < len(args):
+        a = args[i].yazi
+        if a == '--':
+            break
+        if a in uzun:
+            if i + 1 < len(args):
+                kodlar.append(args[i + 1].yazi)
+            i += 2
+            continue
+        if any(a.startswith(u + '=') for u in uzun):
+            kodlar.append(a.split('=', 1)[1])
+            i += 1
+            continue
+        if kisa.match(a):
+            if i + 1 < len(args) and re.fullmatch(r'-[A-Za-z]*[epE]', a):
+                kodlar.append(args[i + 1].yazi)
+                i += 2
+                continue
+            kodlar.append(a[re.search(r'[epE]', a).end():])
+        elif not a.startswith('-'):
+            break
+        i += 1
+    return kodlar
+
+
+def betik_silme(args, d, giris, ad):
+    """Satır içi betik motorlarında (node/bun/deno/perl/ruby) dosya silme çağrılarını yakalar."""
+    kodlar = _satir_ici_kod(ad, args)
+    kalip = JS_SILME if ad in ('node', 'nodejs', 'bun', 'deno') else PERL_SILME if ad == 'perl' else RUBY_SILME
+    for kod in kodlar:
+        # Yalnızca dize sabiti içindeki kelimeyi silme sayma (console.log('rmSync'))
+        temiz_kod = re.sub(r"""(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")""", '""', kod)
+        if kalip.search(temiz_kod):
+            raise Durdu(f'{ad} ile silme')
+    argumanlari_denetle(args, d)
+
+
+KOMUTLAR.update({ad: (lambda _ad: lambda a, d, g: betik_silme(a, d, g, _ad))(ad)
+                 for ad in ('node', 'nodejs', 'bun', 'deno', 'perl', 'ruby')})
+
 
 def neden(komut, cwd=None):
     """Kapıya takılan işlemin adı; komut serbestse None."""
