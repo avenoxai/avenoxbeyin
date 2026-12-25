@@ -222,7 +222,7 @@ def kasada_kod(yol, kasa, serbest=()):
     if yol is None or os.path.splitext(yol)[1].lower() not in KOD:
         return False
     try:
-        goreli = os.path.relpath(*(os.path.normcase(unicodedata.normalize('NFC', y)) for y in (yol, os.path.realpath(kasa))))
+        goreli = os.path.relpath(*(os.path.normcase(unicodedata.normalize('NFC', y)) for y in (yol, os.path.realpath(os.path.expanduser(kasa)))))
     except ValueError:  # Windows'ta başka sürücü
         return False
     parcalar = goreli.replace('\\', '/').split('/')
@@ -415,6 +415,9 @@ def main(argv=None):
             p.add_argument('--powershell', action='store_true', help='Bash adıyla gelen komut PowerShell (Windows Codex)')
     try:
         args = parser.parse_args(argv)
+        args.kurallar = args.kurallar.expanduser()
+        if getattr(args, 'kasa', None):
+            args.kasa = os.path.expanduser(args.kasa)
         return args.islev(args)
     except SystemExit as cikis:  # argparse hatası 2 döner; Claude Code bunu engel sayardı
         return 1 if cikis.code else 0
