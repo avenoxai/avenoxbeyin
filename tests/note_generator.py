@@ -92,7 +92,7 @@ class Writer:
             elif pick == 10:
                 parts.append(rng.choice(('[site](https://example.com/a_(b)?q=1#c)', 'https://example.com/#/x', '<https://example.com>')))
             elif pick == 11:
-                parts.append(rng.choice(('$x_1 < y$', '[^1]', '==vurgu==', '~~eski~~', '5 * 3 * 2', 'a_b_c', '~20 dk', '3 `tırnak')))
+                parts.append(rng.choice(('$x_1 < y$', '[^1]', '==vurgu==', '~~eski~~', '5 * 3 * 2', 'a_b_c', '~20 dk', '%50 indirim')))
             else:
                 parts.append(f'[durum:: {rng.choice(WORDS)}]')
         rng.shuffle(parts)
@@ -118,7 +118,8 @@ class Writer:
         rng, unit = self.rng, self.rng.choice(('  ', '    ', '\t'))
         depth, ordered = 0, rng.random() < .25
         for number in range(rng.randint(1, 6)):
-            mark = f'{number + 1}{rng.choice(".).")}' if ordered else rng.choice('---*+')
+            # A nested numbered list starts at 1; Markdown reads one that starts higher as text.
+            mark = f'{1 if depth else number + 1}{rng.choice(".).")}' if ordered else rng.choice('---*+')
             box = rng.choice(('', '', '', '[ ] ', '[x] ', '[/] '))
             due = rng.choice(('',) * 6 + (' 📅 2026-12-30', ' ✅ 2026-11-04'))
             self.lines.append(f'{prefix}{unit * depth}{mark} {box}{self.inline()}{due}')
@@ -143,11 +144,27 @@ class Writer:
         body = [self.code_line() for _ in range(rng.randint(0, 5))]
         if mark == '````':
             body += ['```sh', self.code_word(), '```']
-        self.lines += [indent + mark + info, *((indent + line) if line else '' for line in body)]
+        blank = '>' if indent.startswith('>') else ''
+        self.lines += [indent + mark + info, *((indent + line) if line else blank for line in body)]
         if not indent and rng.random() < self.chance / 2:
             self.note.unfinished = True
         else:
             self.lines.append(indent + mark + rng.choice(('', '', '', ' ')))
+
+    def item_fence(self):
+        """An item whose text is the code block, as in "1. ```sh"."""
+        mark = self.rng.choice(('- ', '* ', '1. ', '> - '))
+        pad = '>   ' if mark[0] == '>' else ' ' * len(mark)
+        body = [self.code_line().lstrip() for _ in range(self.rng.randint(0, 4))]
+        self.lines += [mark + '```sh', *((pad + line).rstrip() for line in body), pad + '```']
+
+    def tab_list(self):
+        """A list indented right below its heading, as many people write it."""
+        self.heading(2)
+        while not self.lines[-1]:
+            self.lines.pop()
+        pad = self.rng.choice(('\t', '    '))
+        self.lines += [f'{pad}- {self.prose()} {self.link()}' for _ in range(self.rng.randint(1, 3))]
 
     def one_line_fence(self):
         self.lines.append(f'```{self.code_word()}```')
@@ -163,7 +180,8 @@ class Writer:
 
     def table(self):
         rng, columns = self.rng, self.rng.randint(2, 4)
-        cell = lambda: rng.choice((self.prose(0, 2), f'`{self.code_word()}`', '', f'[[{self.target()}\\|ad]]'))
+        cell = lambda: rng.choice((lambda: self.prose(0, 2), lambda: f'`{self.code_word()}`', str,
+                                   lambda: f'[[{self.target()}\\|ad]]'))()
         self.lines.append('| ' + ' | '.join(self.prose(0, 1) for _ in range(columns)) + ' |')
         self.lines.append('|' + '|'.join(rng.choice((' --- ', ':---', ':-:')) for _ in range(columns)) + '|')
         for _ in range(rng.randint(1, 4)):
@@ -173,7 +191,8 @@ class Writer:
         rng, words = self.rng, [self.word('y') for _ in range(self.rng.randint(1, 3))]
         self.note.comments += words
         opener, closer = rng.choice((('%%', '%%'), ('<!--', '-->')))
-        body = [rng.choice((word, f'## {word}', f'- {word}', self.link(dead=True))) for word in words]
+        body = [rng.choice((word, f'## {word}', f'- {word}', f'\n{word}\n', self.link(dead=True))) for word in words]
+        body = '\n'.join(body).split('\n')
         self.lines += [opener, *body]
         if rng.random() < self.chance / 2:
             self.note.unfinished = True
@@ -184,7 +203,7 @@ class Writer:
         rng = self.rng
         pick = rng.randrange(12)
         if pick == 0:
-            self.lines.append('---')
+            self.lines.append('---' if any(self.lines) else '***')  # on the first line it opens front matter
         elif pick == 1:
             self.lines.append(rng.choice(('***', '- - -', '___')))
         elif pick == 2:  # a very long line, as a pasted transcript is
@@ -204,14 +223,15 @@ class Writer:
         elif pick == 9:
             self.lines += [f'{self.prose(1, 2)}', rng.choice(('===', '---'))]
         elif pick == 10:
-            self.lines += ['    ' + self.code_line(), '    ' + self.code_word()] if self.lines and not self.lines[-1] else ['']
+            # Four spaces: code, or the text of the item above? Unknown, so these words ("q") prove nothing.
+            self.lines += ['', f'    {self.word("q")} = 1', f'    print({self.word("q")})']
         else:
             self.lines += [f'**{rng.choice(("Karar", "Açık", "Neden", "Durum", "Next"))}:** {self.prose()}']
 
     def body(self, low=1, high=9):
         rng = self.rng
         makers = (self.paragraph,) * 5 + (self.heading,) * 4 + (self.bullets,) * 4 + (self.fence,) * 2 + (
-            self.callout, self.table, self.comment, self.odd, self.odd, self.one_line_fence)
+            self.item_fence, self.tab_list, self.callout, self.table, self.comment, self.odd, self.odd, self.one_line_fence)
         for _ in range(rng.randint(low, high)):
             rng.choice(makers)()
             if rng.random() < .85:
@@ -267,7 +287,8 @@ class Writer:
             lines.insert(rng.randrange(len(lines) + 1) if rng.random() < .5 and not any(
                 line[:1] in ' -' for line in lines) else 0,
                 rng.choice(('visibility: private', 'visibility: "private"', 'private: true', 'gizli: true',
-                            'visibility: Private', "visibility: 'private'  # aile", 'visibility: gizli')))
+                            'visibility: Private', "visibility: 'private'  # aile", 'visibility: gizli', 'gizli: evet',
+                            'Gizli: doğru', 'kişiye özel: evet')))
         if lines or rng.random() < .1:
             closed = rng.random() >= self.chance / 3
             self.note.unfinished |= not closed
