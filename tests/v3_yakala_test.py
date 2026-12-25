@@ -2428,6 +2428,24 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertRegex(out.getvalue(), r'(?m)^    kisayol +\S')
         self.assertNotRegex(out.getvalue(), r'(?m)^    (dinle|_ajan-worker|_ajan-mcp)\b')
 
+    def test_kaldir_names_the_key_and_the_copy_log_it_leaves(self):
+        self.entry('kur', '--kisayol-yok')
+        self.assertNotIn('kalan', self.entry('kaldir'))
+        self.entry('kur', '--kisayol-yok')
+        key = yakala._agent_music_credential_path(self.vault, self.state)
+        copies = self.state / 'hatirla' / 'kopyalar.jsonl'
+        for path in (key, copies):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{}\n', encoding='utf-8')
+        removed = self.entry('kaldir')
+        shown = yakala.human(removed, 'kaldir')
+        self.assertIn('beyin.py yakala ajan-muzik kapali', shown)
+        self.assertIn(str(copies), shown)
+        self.assertTrue(copies.is_file())
+        self.entry('ajan-muzik', 'kapali')  # the named command works after the removal
+        self.assertFalse(key.exists())
+        self.assertEqual(len(self.entry('kaldir')['kalan']), 1)
+
     def test_session_notice_is_opt_in(self):
         self.entry('ekle', 'https://ornek.com/yazi')
         self.assertNotIn('Yakalanan', self.session_start())

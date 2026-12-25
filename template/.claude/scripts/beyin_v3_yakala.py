@@ -10334,7 +10334,16 @@ def uninstall(vault, state):
     if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
-    return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
+    result = {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
+    left = []
+    if (_agent_root(state) / 'credentials' / 'audd.json').is_file():
+        left.append('AudD anahtari bu bilgisayarda duruyor; silmek icin: beyin.py yakala ajan-muzik kapali')
+    copies = state / 'hatirla' / 'kopyalar.jsonl'
+    if copies.is_file():
+        left.append('Hatirla kopya kaydi duruyor (kopyalanan metin icinde yok); istersen bu dosyayi sil: ' + str(copies))
+    if left:
+        result['kalan'] = left
+    return result
 
 
 def status(vault, state):
@@ -15827,7 +15836,7 @@ def human(result, command):
     if command == 'hatirla':
         return result.get('neden') or 'Hatirla kapandi.'
     if command == 'kaldir':
-        return 'Yakala kaldirildi. Yakalanan notlar yerinde duruyor.'
+        return '\n'.join(['Yakala kaldirildi. Yakalanan notlar yerinde duruyor.'] + result.get('kalan', []))
     if command == 'durum':
         return ('Ajan: ' + str(result.get('ajan', 'kapali')) + '\nKurulu: ' + ('evet' if result['kurulu'] else 'hayir') +
                 ('' if result['dinleyici_calisiyor'] is None else '\nKisayol dinleyicisi: ' +

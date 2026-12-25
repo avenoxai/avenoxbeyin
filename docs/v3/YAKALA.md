@@ -1824,7 +1824,7 @@ elde olanla devam edilir.
   X gönderisi sayfada yoksa gönderi adresini FxTwitter API'sine sorar.
 - Mail, pano metni ve dosya kartları `visibility: private` ile yazılır. Seçilen ek
   bağlantılardan biri mail adresiyse ana kaynak herkese açık olsa da aynı kural uygulanır.
-- Kaldırmak için `python3 beyin.py yakala kaldir`: kısayol, skill ve bildirim gider, kartların kalır.
+- Kaldırmak için `python3 beyin.py yakala kaldir`: kısayol, skill ve bildirim gider, kartların kalır. Kayıtlı AudD anahtarı ve Hatırla'nın kopya kaydı da kalır; komut bunları ve nasıl silineceğini söyler.
 
 ## Komutlar
 
