@@ -143,6 +143,12 @@ class HookBytecodeCacheTest(unittest.TestCase):
                               encoding='utf-8', env=self.env, timeout=60)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('beyin_v3_hook_main.py', done.stdout + done.stderr)
+        # A vault from before the split has the whole hook in one file; the new package reconciles it too.
+        (self.scripts / 'beyin_v3_hook.py').write_text('# one file\n', encoding='utf-8')
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'hook-reconcile'], capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_hook_starts_through_a_link_to_its_file(self):
         linked = self.root / 'link.py'

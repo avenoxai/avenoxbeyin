@@ -1466,9 +1466,11 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     hook_script = vault / ".claude/scripts/beyin_v3_hook.py"
     kiro_script = vault / ".claude/scripts/beyin_v3_kiro.py"
     _local_hook_file(vault, hook_script)
-    for part in (hook_script, hook_script.with_name("beyin_v3_hook_main.py")):
-        if not part.is_file():
-            raise RuntimeError(f"Hook script not found at {part}. Reinstall or repair the vault first.")
+    if not hook_script.is_file():
+        raise RuntimeError(f"Hook script not found at {hook_script}. Reinstall or repair the vault first.")
+    main = hook_script.with_name("beyin_v3_hook_main.py")
+    if not main.is_file() and main.name.encode() in hook_script.read_bytes():  # before 3.36.0 it was one file
+        raise RuntimeError(f"Hook script not found at {main}. Reinstall or repair the vault first.")
     if (vault / ".kiro/hooks/beyin-v3.json").is_file():
         _local_hook_file(vault, kiro_script)
         if not kiro_script.is_file():
