@@ -304,7 +304,9 @@ APP_JS = r"""
     (m.kaynaklar || []).slice(0, 6).forEach(function (k) { bilgi.append(el('span', { text: k })); });
     const gizli = m.gizlenen || {};
     if (gizli.private) { bilgi.append(el('span', { text: gizli.private + ' gizli kaynak gösterilmiyor' })); }
-    return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet gizli bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
+    if (gizli.missing) { bilgi.append(el('span', { text: gizli.missing + ' kaynak dosyası bulunamıyor (taşınmış ya da silinmiş olabilir)' })); }
+    const neden = gizli.missing && !gizli.private ? 'Özetin kaynağı bulunamıyor; gösterilmiyor.' : 'Özet gizli bir kaynağa bağlı; gösterilmiyor.';
+    return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? neden : m.ozet }));
   }
   async function makbuzlar() {
     const liste = bosalt($('makbuz-listesi'));
@@ -359,6 +361,10 @@ APP_JS = r"""
       });
       alan.append(kart);
     });
+    if (veri.gizlenen) {
+      alan.append(el('p', { class: 'bos', text: veri.gizlenen + ' Markdown dosyası gösterilmiyor: özel ya da güvenilmeyen işaretli, ' +
+        'adı kasa sınıfı (fatura, şifre, müşteri gibi) bir klasörde, dışlanmış, okunamayan ya da 64 KiB üzerinde.' }));
+    }
   }
   $('envanter-baglantilar').addEventListener('click', async function () {
     try {

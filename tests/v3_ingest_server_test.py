@@ -3,6 +3,9 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -48,6 +51,25 @@ class IngestServerTest(unittest.TestCase):
         custom_inbox.mkdir()
         target, _ = ingest_server.save_capture(self.vault, "Özel gelen kutusu testi")
         self.assertTrue(target.resolve().is_relative_to(custom_inbox))
+
+    def test_an_inbox_told_by_word_receives_the_note_and_no_second_one_is_created(self):
+        from beyin_v3_yakala_notice import find_inbox
+        state = Path(self.tmp.name) / 'state'  # no saved Yakala folder
+        cases = ((['📥 Gelen Kutusu'], '📥 Gelen Kutusu'), (['00_INBOX', 'Projeler'], '00_INBOX'),
+                 (['01 Inbox', 'Inbox Arşivi'], '01 Inbox'),
+                 # Not certain: two inboxes, or only an archive and a hidden folder.
+                 (['📥 Gelen Kutusu', '00_INBOX'], '000-Inbox'), (['Inbox Arşivi', '.inbox'], '000-Inbox'))
+        for number, (folders, expected) in enumerate(cases):
+            with self.subTest(folders=folders):
+                vault = self.vault / str(number)
+                for name in folders:
+                    (vault / name).mkdir(parents=True)
+                before = find_inbox(vault, state)
+                target, _ = ingest_server.save_capture(vault, 'Telefondan gelen not')
+                self.assertEqual(target.relative_to(vault).parts[0], expected)
+                self.assertEqual({entry.name for entry in vault.iterdir()}, {*folders, expected})
+                if expected in folders:  # later desktop captures keep going there too
+                    self.assertEqual((before, find_inbox(vault, state)), (expected + '/Yakala', expected + '/Yakala'))
 
     def test_yaml_frontmatter_sanitization_prevents_injection(self):
         malicious = {
@@ -219,6 +241,17 @@ class IngestServerTest(unittest.TestCase):
             ingest_server.save_capture(self.vault, 'capture')
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_a_linked_folder_named_like_an_inbox_is_not_used(self):
+        outside = Path(self.tmp.name) / 'outside'
+        outside.mkdir()
+        try:
+            (self.vault / '📥 Gelen Kutusu').symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        target, _ = ingest_server.save_capture(self.vault, 'Telefondan gelen not')
+        self.assertEqual(target.parent, self.vault / '000-Inbox')
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_concurrent_captures_are_append_only(self):
         from concurrent.futures import ThreadPoolExecutor
         from datetime import datetime, timezone
@@ -292,6 +325,29 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn("--host", proc.stdout)
         self.assertIn("--port", proc.stdout)
         self.assertIn("--token", proc.stdout)
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash') and shutil.which('curl'), 'needs bash and curl')
+    def test_documented_phone_recipes_save_any_text(self):
+        guide = (ROOT / 'docs/v3/INGEST-SERVER.md').read_text(encoding='utf-8')
+        token = 'deneme-' + 'q9Zr' * 6
+        server = ingest_server.create_server(self.vault, port=0, token=token)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        recipe = re.search(r'^yakala\(\) \{$.*?^\}$', guide, re.S | re.M)[0]
+        for shown, value in (('100.x.y.z:8484', f'127.0.0.1:{server.server_address[1]}'), ('<token-dosyasındaki-değer>', token)):
+            self.assertIn(shown, recipe)
+            recipe = recipe.replace(shown, value)
+        for text in ('yarın ekmek al', 'Alışveriş\n\nsüt al', 'Ali "salı gel" dedi', r'C:\yeni\not.txt', '@ahmet aradı'):
+            with self.subTest(text=text):
+                sent = subprocess.run(['bash', '-c', recipe + '\nyakala "$1"', 'bash', text], capture_output=True, timeout=30,
+                                      env={'PATH': os.environ['PATH'], 'HOME': self.tmp.name, 'NO_PROXY': '*'})
+                answer = json.loads(sent.stdout)
+                self.assertEqual(answer.get('status'), 'accepted', answer)
+                self.assertIn(text, (self.vault / answer['file']).read_text(encoding='utf-8'))
+        # Shared text pasted into hand-written JSON breaks at the first quote or line break in the same way.
+        self.assertNotIn('"[Kestirme Girdisi]"', guide)
 
     def test_stress_http_socket_resilience(self):
         import socket

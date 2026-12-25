@@ -38,6 +38,8 @@ Pano 500 görevle sınırlansa da Kokpit, görünmeye uygun açık görevlerin t
 başına dosya yazmaz: her yazma, CLI komutunun kendisi aynı süreçte çalıştırılarak yapılır; revizyon
 denetimi, kilitler, sır süzgeci ve projeksiyon doğrulaması CLI'dakiyle aynıdır. Eşzamanlı bir
 değişiklikte görev güncellemesi `revision conflict` ile reddedilir; sayfa yenilenip yeniden denenir.
+Elle yazılmış bir görev dosyasında `id` ya da `revision` alanı yoksa durumu panodan değiştirilemez;
+dosyadaki `status` satırı düzenlenip **Eşitle** kullanılır.
 
 **Gözden geçir** görünümünde bayat ya da tarihsiz konu veya görevin kaynağı dizinde görünmeye uygunsa
 mevcut salt okunur kayıt önizlemesi açılır; aksi halde kaynak yolu yalnız metin olarak
@@ -53,6 +55,7 @@ hariç tutulan klasörler ve kaynağı dizinden sonra değişmiş notlar arama s
 listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez.
 Receipt listesi eşitlemeyi beklemeden güncel gizlilik ve dizin dışlama ayarlarını uygular,
 gizli, güvenilmeyen, dışlanan veya silinen kaynakların yollarını ve ilgili özetleri gizler.
+Kaynak dosyası taşınmış ya da silinmişse özetin yerinde bunu yazar.
 Kaynaklar için son eşitlemede kayda geçmiş kısıtlamalar da geçerliliğini korur. Receipt dosyasının
 kendisi gizliyse listeden çıkar, dizin gizlilik ayarları okunamıyorsa liste geçici olarak kullanılamaz.
 Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kaydın kimliğiyle açılır.
@@ -120,7 +123,10 @@ gösterilir. Bir tanım dosyasının varlığı görevin etkin olduğunu kanıtl
 Hafıza katmanlarında açılış zamanı ve yapılandırılmış dosya sınırı yer alır. Kırık
 bağlantı denetimi düğmesine basıldığında kasa için mevcut lint taraması çalışır.
 Özel olarak işaretlenmiş, bağlantılı, okunamayan veya 64 KiB üzerindeki Markdown
-dosyaları kategorilerde listelenmez. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
+dosyaları kategorilerde listelenmez. Adında kasa sınıfı bir söz (fatura, şifre, müşteri...)
+geçen bir klasörün içindekiler de listelenmez: her skill kendi klasöründe durduğu için `fatura-takip`
+adlı bir skill kurulu olsa bile görünmez. Dosyanın kendi adına bakılmaz: `.claude/agents/fatura-takip.md` listelenir.
+Bağlantılar dışında kalanların yalnız sayısı en altta yazar. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
 Token ve gecikme ölçümü için bağımsız `extras/kullanim-paneli` kullanılır.
 
 Envanter bölümünün kaynak ve kategori tasarımı @fahriburakaydin'in #1029 önerisinden gelir.

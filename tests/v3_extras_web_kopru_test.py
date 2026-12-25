@@ -591,6 +591,74 @@ class WebKopruPackTest(unittest.TestCase):
         # Two notes in one block are still rejected: the second must not end up under the first one's project.
         self.assertEqual(self._notes_in(head + "- tarih: 2026-12-25\n- proje: Depo\n- ozet:\n- Raf alındı\n"), [])
 
+    def test_labels_in_bold_or_with_turkish_letters_are_read_as_the_template_fields(self):
+        template = ("tarih: 2026-12-24\nproje: Sera\ntur: karar\nbaslik: Vana seçimi\nozet:\n- İki teklif alındı\n- Başlık: ek madde\n"
+                    "kararlar:\n- Pirinç vana\nsonraki_adim: Sipariş ver\nilgili_not: yok\n")
+        names = ("tarih", "proje", "tur", "baslik", "ozet", "kararlar", "sonraki_adim", "ilgili_not")
+        turkish = {"tur": "tür", "baslik": "başlık", "ozet": "özet", "sonraki_adim": "sonraki adım", "ilgili_not": "ilgili not"}
+
+        def spelled(write):
+            return re.sub("(?m)^(" + "|".join(names) + "):", lambda m: write(m[1]), template)
+
+        expected = self._notes_in(template)
+        self.assertEqual((expected[0]["tur"], expected[0]["ozet"]), ("karar", ["İki teklif alındı", "Başlık: ek madde"]))
+        for write in (lambda k: f"**{k}:**", lambda k: f"**{k}**:", lambda k: f"- **{k}:**", lambda k: f"* **{k}:**",
+                      lambda k: turkish.get(k, k) + ":", lambda k: turkish.get(k, k).upper() + ":",
+                      lambda k: f"- {turkish.get(k, k)}:", lambda k: f"**{turkish.get(k, k).capitalize()}:**"):
+            with self.subTest(label=write("baslik")):
+                self.assertEqual(self._notes_in(spelled(write)), expected)
+        # One field alone, and a block that Google Docs collapsed into one line.
+        self.assertEqual(self._notes_in(template.replace("\ntur:", "\ntür:")), expected)
+        collapsed = "tarih: 2026-12-24 proje: Sera {} durum {} Vana seçimi {} - Bir - İki {} Sipariş ver\n"
+        self.assertEqual(self._notes_in(collapsed.format("tür:", "başlık:", "özet:", "sonraki adım:")),
+                         self._notes_in(collapsed.format("tur:", "baslik:", "ozet:", "sonraki_adim:")))
+        # A field given twice is still rejected, and a label the template spelling already gives is plain text.
+        self.assertEqual(self._notes_in("**tarih:** 2026-12-24\n**proje:** A\n**proje:** B\n"), [])
+        found = self._notes_in("tarih: 2026-12-24\nbaslik: Vana\nozet:\n- Yeni\nBaşlık: seçildi\n- Sonraki adım: ölçüm\n- **Proje:** Sera\n")
+        self.assertEqual((found[0]["baslik"], found[0]["ozet"]),
+                         ("Vana", ["Yeni Başlık: seçildi", "Sonraki adım: ölçüm", "**Proje:** Sera"]))
+        self.assertNotIn("sonraki_adim", found[0])
+
+    def test_a_line_that_starts_with_a_turkish_label_stays_text_in_a_template_spelled_block(self):
+        head = "tarih: 2026-12-24\nproje: Sera\nbaslik: Haftalık toplantı\nozet:\n"
+        items = ["Vana için iki teklif geldi", "Sonraki adım: Ali ölçüm alacak", "Depo kirası uzatıldı",
+                 "Sonraki adım: sözleşme imzalanacak"]
+        tail = "kararlar:\n- Pirinç vana alınacak\n"
+
+        def bulleted(text, mark="- "):
+            return "".join(line if line.startswith("- ") else mark + line for line in text.splitlines(True))
+
+        lines = "".join(item + "\n" for item in items)
+        for name, block, ozet in (
+                ("plain", head + lines + tail, [" ".join(items)]),
+                ("bullets", bulleted(head + lines + tail), items),
+                ("one label", bulleted(head + "".join(item + "\n" for item in items[:3]) + tail), items[:3]),
+                ("tür", bulleted(head + "Bir\nTür: pirinç\nİki\n" + tail), ["Bir", "Tür: pirinç", "İki"]),
+                ("bold", bulleted(head + "Bir\n**Tür:** pirinç\nİki\n" + tail), ["Bir", "**Tür:** pirinç", "İki"]),
+                ("stars", bulleted(head, "* ") + "- Tür: a\n- Tür: b\n- Tür: c\n- Tür: d\n- Tür: e\n" + bulleted(tail, "* "),
+                 [f"Tür: {letter}" for letter in "abcde"])):
+            with self.subTest(block=name):
+                found = self._notes_in(block)
+                self.assertEqual([{k: v for k, v in note.items() if k not in ("kaynak", "trust")} for note in found],
+                                 [{"tarih": "2026-12-24", "proje": "Sera", "baslik": "Haftalık toplantı", "ozet": ozet,
+                                   "kararlar": ["Pirinç vana alınacak"]}])
+        # The same words inside one line.
+        found = self._notes_in("tarih: 2026-12-24\nozet: Vana seçildi, sonraki adım: ölçüm, tür: pirinç\n")
+        self.assertEqual([(n["tarih"], n["ozet"]) for n in found],
+                         [("2026-12-24", ["Vana seçildi, sonraki adım: ölçüm, tür: pirinç"])])
+
+    def test_a_block_that_cannot_be_read_is_reported(self):
+        source = self.base / "iki.md"
+        good = "[BEYIN-NOTU]\ntarih: 2026-12-24\nproje: Sera\n[/BEYIN-NOTU]\n"
+        source.write_text(good + "[BEYIN-NOTU]\n**proje:** A\n**proje:** B\n[/BEYIN-NOTU]\n[BEYIN-NOTU]\nDüz metin\n[/BEYIN-NOTU]\n",
+                          encoding="utf-8")
+        args = ("ayristir", "--file", str(source), "--vault", str(self.vault))
+        info = json.loads(self.run_cli(*args, "--json").stdout)
+        self.assertEqual((info["count"], info["skipped_files"]), (1, [{"file": "iki.md", "reason": "unreadable_block:2"}]))
+        self.assertIn("ATLANDI: iki.md (unreadable_block:2)", self.run_cli(*args).stdout)
+        source.write_text(good, encoding="utf-8")
+        self.assertEqual(json.loads(self.run_cli(*args, "--json").stdout)["skipped_files"], [])
+
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"
         state.mkdir()
