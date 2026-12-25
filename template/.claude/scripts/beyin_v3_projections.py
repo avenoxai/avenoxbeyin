@@ -2119,14 +2119,15 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
     return conflicts
 
 
-# YAML lines (updated: 2026-09-25) and one-line JSON frontmatter ("updated": "2026-09-25").
-_FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
-_FRONTMATTER_GENERATED = _pattern(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
-_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated|modified)' +
-                                  r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
-                                  r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
-                                  # Don't salvage a shorter date/time prefix from an invalid timestamp.
-                                  r'(?![0-9T:.+\-]| [0-9])', re.M)
+# Timestamp grammar accepted in distillation `updated` / `modified` metadata.
+_FRONTMATTER_UPDATED_VALUE = _pattern(
+    r'([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
+    r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
+    # Don't salvage a shorter date/time prefix from an invalid timestamp.
+    r'(?![0-9T:.+\-]| [0-9])'
+)
+_FRONTMATTER_CLOSE_BYTES = re.compile(rb'\r?\n---[ \t]*(?:\r?\n|\Z)')
+_FRONTMATTER_DISTILL_LINE = re.compile(r'(generated|updated|modified):[ \t]*(.*)')
 
 
 # Agent concepts live in knowledge/; the official template keeps human-curated notes in 500-Knowledge/.
@@ -2156,14 +2157,61 @@ def _note_frontmatter(path):
     """Frontmatter text of a note ('' without a closed one); raises OSError."""
     with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
         raw = handle.read(4096)
-        # A header longer than that is read until it closes, doubling up to 2 MiB.
-        while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---') and raw.find(b'\n---', 3) == -1
+        stripped = raw.removeprefix(b'\xef\xbb\xbf')
+        # A header longer than that is read until a full closing `---` line, doubling up to 2 MiB.
+        while (re.match(rb'---[ \t]*\r?\n', stripped)
+               and _FRONTMATTER_CLOSE_BYTES.search(stripped, 3) is None
                and len(raw) < 1024 * 1024 and (more := handle.read(len(raw)))):
             raw += more
+            stripped = raw.removeprefix(b'\xef\xbb\xbf')
     from beyin_v3_hygiene import note_text
     head = note_text(raw)
-    end_idx = head.find('\n---', 3) if head.startswith('---') else -1
-    return head[3:end_idx] if end_idx != -1 else ''
+    lines = head.splitlines(keepends=True)
+    if not lines or lines[0].strip() != '---':
+        return ''
+    end = next((idx for idx in range(1, len(lines)) if lines[idx].strip() == '---'), None)
+    if end is None:
+        return ''
+    return '\n' + ''.join(lines[1:end]).rstrip('\r\n')
+
+
+def _parse_distillation_frontmatter(frontmatter):
+    """Parse (is_generated, updated_iso) from extracted frontmatter using sync's parser.
+
+    Falls back to top-level YAML `generated`/`updated`/`modified` lines when an unrelated
+    property uses syntax sync rejects, without matching comments, nested keys, quoted values,
+    or `=` syntax.
+    """
+    if not frontmatter or not frontmatter.strip():
+        return False, None
+    from beyin_v3_sync import _parse_frontmatter, _parse_yaml_value
+    meta = None
+    try:
+        meta, _, _, _ = _parse_frontmatter('---\n' + frontmatter.strip('\r\n') + '\n---\n')
+    except (ValueError, RecursionError):
+        if not frontmatter.lstrip().startswith('{'):
+            fallback = {}
+            for line in frontmatter.splitlines():
+                match = _FRONTMATTER_DISTILL_LINE.fullmatch(line)
+                if not match or match[1] in fallback:
+                    continue
+                try:
+                    fallback[match[1]] = _parse_yaml_value(match[2])
+                except (ValueError, RecursionError):
+                    continue
+            meta = fallback
+    if not isinstance(meta, dict):
+        return False, None
+    generated = meta.get('generated') is True
+    updated = None
+    for key in ('updated', 'modified'):
+        value = meta.get(key)
+        if isinstance(value, str):
+            match = _FRONTMATTER_UPDATED_VALUE.fullmatch(value.strip())
+            if match:
+                updated = match.group(1)
+                break
+    return generated, updated
 
 
 def is_distillation(vault, relative):
@@ -2171,7 +2219,8 @@ def is_distillation(vault, relative):
     if not is_distilled_note(relative):
         return False
     try:
-        return not _FRONTMATTER_GENERATED.search(_note_frontmatter(Path(vault) / relative))
+        generated, _ = _parse_distillation_frontmatter(_note_frontmatter(Path(vault) / relative))
+        return not generated
     except OSError:
         return False
 
@@ -2203,15 +2252,15 @@ def knowledge_freshness(vault, db, now=None):
                 frontmatter = _note_frontmatter(path)
             except OSError:
                 continue
-            if _FRONTMATTER_GENERATED.search(frontmatter):
+            generated, updated = _parse_distillation_frontmatter(frontmatter)
+            if generated:
                 continue
             # git checkout, clone and iCloud restore reset mtime; a recorded updated/modified date wins.
-            m = _FRONTMATTER_UPDATED.search(frontmatter)
             # A bare date keeps the same-day mtime, so receipts earlier that day do not count as later.
-            if m and not (len(m.group(1)) == 10 and datetime.fromtimestamp(mtime).date().isoformat() == m.group(1)):
+            if updated and not (len(updated) == 10 and datetime.fromtimestamp(mtime).date().isoformat() == updated):
                 try:
                     # Z or an offset fixes the instant; a bare time stays local wall time, as before.
-                    mtime = datetime.fromisoformat(m.group(1).replace(' ', 'T').replace('Z', '+00:00')).timestamp()
+                    mtime = datetime.fromisoformat(updated.replace(' ', 'T').replace('Z', '+00:00')).timestamp()
                 except (ValueError, OverflowError, OSError):
                     pass
             if latest_mtime is None or mtime > latest_mtime:
