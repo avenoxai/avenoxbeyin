@@ -1102,14 +1102,24 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, gra
 EDITOR_WRITE_MAX_BYTES = 8 * 1024 * 1024
 
 
-def _exact_editor_path(anchor, parts):
-    """Only observe the spelling the directory inventory uses, including on case-insensitive disks."""
+def _stored_editor_path(anchor, parts):
+    """The path below anchor as the directory inventory spells it, or None.
+
+    macOS opens a typed `ç` for a name Finder stored as c + cedilla: that one name is the note's.
+    Letter case must match, including on case-insensitive disks."""
+    stored = Path()
     for part in parts:
-        with os.scandir(anchor) as entries:
-            if not any(entry.name == part for entry in entries):
-                return False
-        anchor = anchor / part
-    return True
+        with os.scandir(anchor / stored) as entries:
+            names = {entry.name for entry in entries}
+        if part not in names:
+            import unicodedata
+            form = unicodedata.normalize('NFC', part)
+            same = [name for name in names if unicodedata.normalize('NFC', name) == form]
+            if len(same) != 1:
+                return None
+            part, = same
+        stored = stored / part
+    return stored
 
 
 def _editor_writes(vault, state, payload):
@@ -1152,8 +1162,8 @@ def _editor_writes(vault, state, payload):
                     or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders)
                     or (folders and dir_key(folders[0]) in root_excluded)):
                 continue
-            relative = path.relative_to(anchor)
-            if not _exact_editor_path(anchor, relative.parts):
+            relative = _stored_editor_path(anchor, path.relative_to(anchor).parts)
+            if relative is None:
                 continue
             if not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
                 continue

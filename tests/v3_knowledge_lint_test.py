@@ -258,7 +258,24 @@ class KnowledgeLintTest(unittest.TestCase):
         linter.generate_moc(self.vault)
         headings = [line for line in (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8').splitlines()
                     if line.startswith('### ')]
-        self.assertEqual(headings, ['### KİŞİSEL', '### İş planı'])
+        self.assertEqual(headings, ['### İş planı', '### KİŞİSEL'])
+
+    def test_moc_follows_the_turkish_alphabet(self):
+        words = ['2027', 'Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Kâğıt', 'Kahve', 'Öneri', 'Şeker', 'Üzüm', 'Zeytin', 'Éclair']
+        for number, word in enumerate(reversed(words)):
+            for source, title in ((f'knowledge/{word}/a.md', 'Not'), (f'knowledge/liste/{number:02}.md', word)):
+                path = self.vault / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f'# {title}\n', encoding='utf-8')
+        for name in ('ikinci', 'birinci'):  # one title twice: the path decides, not the order on disk
+            (self.vault / f'knowledge/liste/{name}.md').write_text('# aynı\n', encoding='utf-8')
+        linter.generate_moc(self.vault)
+        lines = (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8').splitlines()
+        headings = [line[4:] for line in lines if line.startswith('### ')]
+        self.assertEqual(headings, words[:8] + ['Liste'] + words[8:])
+        listed = [line[len('- [[knowledge/liste/'):-2].split('|') for line in lines if 'knowledge/liste/' in line]
+        self.assertEqual([title for _, title in listed], ['2027', 'Ada', 'aynı', 'aynı'] + words[2:])
+        self.assertEqual([name for name, title in listed if title == 'aynı'], ['birinci.md', 'ikinci.md'])
 
     def test_lint_lists_are_bounded_but_counts_are_complete(self):
         for index in range(linter.LINT_REPORT_LIMIT + 5):

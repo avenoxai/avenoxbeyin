@@ -70,6 +70,20 @@ def dir_key(name):
     return unicodedata.normalize('NFC', text.casefold().replace('i\u0307', 'i'))
 
 
+_ALPHABET = {letter: (1, rank) for rank, letter in enumerate('abcçdefgğhıijklmnoöpqrsştuüvwxyz')}
+_ALPHABET.update({'â': _ALPHABET['a'], 'î': _ALPHABET['i'], 'û': _ALPHABET['u']})
+
+
+def turkish_order(text):
+    """Sort key for a list a person reads: the Turkish alphabet, letter case ignored.
+
+    Code points put Ç, Ö, Ü, İ and Ş after Z. Digits and signs stay before the letters, every
+    other character after them. A key for order only, never for a comparison.
+    """
+    folded = unicodedata.normalize('NFC', text).replace('I', 'ı').replace('İ', 'i').casefold()
+    return [_ALPHABET.get(char, (0 if char < 'a' else 2, ord(char))) for char in folded]
+
+
 _PROTECTED_KEYS = frozenset(dir_key(name) for name in PROTECTED_DIRS + (DEFAULT_DIRECTORY,))
 
 
