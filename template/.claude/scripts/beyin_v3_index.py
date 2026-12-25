@@ -80,7 +80,7 @@ def turkish_order(text):
     Code points put Ç, Ö, Ü, İ and Ş after Z. Digits and signs stay before the letters, every
     other character after them. A key for order only, never for a comparison.
     """
-    folded = unicodedata.normalize('NFC', text).replace('I', 'ı').replace('İ', 'i').casefold()
+    folded = unicodedata.normalize('NFC', text).replace('I', 'ı').casefold().replace('i\u0307', 'i')
     return [_ALPHABET.get(char, (0 if char < 'a' else 2, ord(char))) for char in folded]
 
 
