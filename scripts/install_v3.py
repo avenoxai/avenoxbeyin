@@ -2086,6 +2086,12 @@ On an empty local context search, use a configured note-language hint to retry w
             steps.append("move text you added to a managed skill into "
                          ".agents/skills-local/<skill>.md so each listed file is back to its installed "
                          "content, then run the update again")
+        # An edited file stays the user's when its part is excluded, and then stands in the way of its return.
+        if any(name not in manifest["files"] and is_component_excluded(name, manifest.get("excluded_components") or [])
+               for name in planned if "Unmanaged file conflict " + name in conflicts):
+            steps.append("a file you had edited stayed when its part was excluded; to take that part back, move the "
+                         "file out of the vault, then run this again. Text you added to a skill belongs in "
+                         ".agents/skills-local/<skill>.md")
         if steps:
             message += ". Nothing was changed: " + "; ".join(steps)
         raise ValueError(message)

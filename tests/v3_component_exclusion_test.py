@@ -55,6 +55,24 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertNotIn(".claude/skills/beyin-guncelle/SKILL.md", manifest["files"])
         self.assertEqual(manifest.get("excluded_components"), ["skills/beyin-guncelle"])
 
+    def test_taking_back_an_edited_excluded_skill_names_the_way_out(self):
+        self.assertEqual(self.cli().returncode, 0)
+        name = ".agents/skills/beyin/SKILL.md"
+        skill = self.vault / name
+        skill.write_bytes(skill.read_bytes() + b"\n- my own line\n")
+        excluded = self.cli("--exclude-component", "skills/beyin")
+        self.assertEqual(json.loads(excluded.stdout)["preserved_excluded"], [name])
+        refused = self.cli("--include-component", "skills/beyin")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        message = json.loads(refused.stderr)["message"]
+        self.assertTrue(message.startswith("Unmanaged file conflict " + name + ". Nothing was changed: "), message)
+        self.assertIn("move the file out of the vault", message)
+        self.assertIn("skills-local", message)
+        skill.rename(self.base / "SKILL.md")
+        taken_back = self.cli("--include-component", "skills/beyin")
+        self.assertEqual(taken_back.returncode, 0, taken_back.stderr)
+        self.assertNotIn(b"my own line", skill.read_bytes())
+
     def test_exclude_component_preserves_modified_file_without_conflict(self):
         initial = self.cli()
         self.assertEqual(initial.returncode, 0, initial.stderr)
