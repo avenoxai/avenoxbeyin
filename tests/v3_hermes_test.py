@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -435,6 +436,32 @@ class HermesHarnessTest(unittest.TestCase):
             origin.update(viewer=False, cwd=None)
             self.assertEqual(before(**event, is_first_turn=True), {'context': 'source-backed'})
             self.assertEqual(bridge.call_count, 3)
+
+    def test_viewer_in_the_vault_under_another_spelling_of_its_path_is_inside(self):
+        # macOS os.getcwd() gives the name on disk; the installed path keeps the one that was typed.
+        # Another letter case or another Unicode form of the same name is still the same folder.
+        base = Path(self.temp.name)
+        for disk, typed in (('Harf Kasası', 'harf kasası'),
+                            (unicodedata.normalize('NFD', 'İkinci Günlük'), unicodedata.normalize('NFC', 'İkinci Günlük')),
+                            (unicodedata.normalize('NFC', 'Üçüncü Şema'), unicodedata.normalize('NFD', 'Üçüncü Şema'))):
+            with self.subTest(typed=ascii(typed)):
+                folder = base / disk
+                (folder / 'notes').mkdir(parents=True)
+                if not (base / typed).exists():
+                    self.skipTest('this file system keeps the two names apart')
+                sent = {'cwd': str(folder)}
+                hooks = self.module.make_hooks(base / typed, self.state, is_viewer_submission=lambda: True,
+                                               submission_cwd=lambda: sent['cwd'])
+                with patch.object(self.module, 'run_hook', return_value='ctx') as bridge:
+                    for inside in (folder, folder / 'notes'):
+                        sent['cwd'] = str(inside)
+                        self.assertEqual(hooks['pre_llm_call'](session_id='s', platform='cli', user_message='m'),
+                                         {'context': 'ctx'})
+                    self.assertEqual(bridge.call_count, 2)
+                    for outside in (base, self.vault, base / 'home'):
+                        sent['cwd'] = str(outside)
+                        self.assertIsNone(hooks['pre_llm_call'](session_id='s', platform='cli', user_message='m'))
+                    self.assertEqual(bridge.call_count, 2)
 
     def test_viewer_directory_symlink_leaving_vault_is_outside(self):
         outside = Path(self.temp.name) / 'another-project'

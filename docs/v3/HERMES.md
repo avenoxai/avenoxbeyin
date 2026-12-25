@@ -305,7 +305,8 @@ birlikte eklentiye iletmesi gerekir. Bu bilgi sağlanana kadar yerel tura bağla
 Beyin eklentisi, paketle gelen uyarlamanın sağladığı iki Hermes çağrısını kullanır. `ctx.is_viewer_submission()`
 açık olan turun bir istemci mesajından geldiğini belirler. Bu durumda yalnızca
 `ctx.submission_cwd()` ile o mesaja bağlanan yerel CLI/TUI dizini değerlendirilir. Çözülen
-dizin mevcut olmalı ve kasa köküne ya da altına düşmelidir. Yeni oturumun ilk mesajı
+dizin mevcut olmalı ve kasa köküne ya da altına düşmelidir. Yolların yazılışı değil klasörün
+kendisi karşılaştırılır: macOS'ta harf büyüklüğü ya da Türkçe harflerin saklanışı farklı olsa da kasa tanınır. Yeni oturumun ilk mesajı
 `SessionStart`, devam mesajları `UserPromptSubmit` kancasını çalıştırır. Dizini eksik bir
 istemci mesajı, oturumun eski kanal etiketi olsa bile ek bağlam almaz. Yerel dizin
 `SessionEnd` için saklanmaz. Mesajlaşma kanalından gelen gerçek turların mevcut makbuz ve
