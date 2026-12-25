@@ -215,6 +215,7 @@ def _definition(rel, head):
             data = None
         keys = set(data) if isinstance(data, dict) else set()
     elif name in ('plugin.yaml', 'plugin.yml'):
+        head = head.removeprefix(b'\xef\xbb\xbf')
         keys = {row.partition(b':')[0].decode('ascii', 'replace') for row in head.splitlines() if row[:1].isalpha()}
     if 'mcpServers' in keys:
         return 'mcp_definition'
