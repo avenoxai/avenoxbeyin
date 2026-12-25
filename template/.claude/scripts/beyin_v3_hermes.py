@@ -100,7 +100,7 @@ def read_platforms(state=None, vault=None):
     if path.is_symlink():
         return {"attended": [], "unattended": []}, False
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             return {"attended": [], "unattended": []}, False
         for key in ("attended", "unattended"):

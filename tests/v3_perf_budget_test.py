@@ -216,8 +216,8 @@ class PerfBudgetTest(unittest.TestCase):
         with clean_environ(**env), installed_runtime(vault) as modules:
             runtime, _, _, continuity, passage = modules
             store = runtime.MemoryStore(state, vault, read_only=True)
-            with patch.object(passage, '_read_cache', return_value=None), \
-                    patch.object(passage, '_write_cache'), patch.object(passage, 'BUILD_SECONDS', -1), \
+            with patch.object(passage.index_store, 'read', return_value=(None, 'missing')), \
+                    patch.object(passage.index_store, 'save'), patch.object(passage, 'BUILD_SECONDS', -1), \
                     operations(vault, runtime, continuity, passage) as stats:
                 result = store.context_for('claude', CONCRETE, strict=True, project='nebula')
             self.assertTrue(result['records'])
@@ -335,7 +335,7 @@ class PerfBudgetTest(unittest.TestCase):
         fixture = self.fixtures[0]
         count, vault, state, env = fixture
         with clean_environ(**env), installed_runtime(vault) as modules:
-            cache = state / modules[4].CACHE_NAME
+            cache = state / modules[4].index_store.NAME
             self.addCleanup(cache.write_bytes, cache.read_bytes())
             cache.unlink()
             for i, prompt in enumerate(('tamam, evet', 'Yes, done', 'teşekkürler', '!', 'ok', 'nebula')):

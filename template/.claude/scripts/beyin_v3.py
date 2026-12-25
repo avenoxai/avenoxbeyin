@@ -689,6 +689,15 @@ def _is_closed_task(record):
     return _is_task(record) and _status_word(record) in CLOSED_TASK_STATUSES
 
 
+def _due_order(records):
+    """Due tasks for an opening that holds two or three: the longest overdue one, then today's and back in time.
+
+    By date alone two forgotten tasks would fill every opening and today's appointment would never show."""
+    oldest = sorted(records, key=lambda r: (str(r["due_at"])[:10], r["id"]))
+    newest = sorted(oldest, key=lambda r: str(r["due_at"])[:10], reverse=True)  # one day keeps its order
+    return oldest[:1] + [r for r in newest if r["id"] != oldest[0]["id"]]
+
+
 def is_due_task(record, today=None):
     if not _is_task(record):
         return False
@@ -1078,13 +1087,13 @@ def read_project_scopes(vault_root):
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
         data = load_json(_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError) as exc:
-        raise ValueError("invalid project scopes file; expected JSON") from exc
+        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
-        raise ValueError("project scopes accept only folders and shared_unscoped")
+        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
     folders = data.get("folders", {})
     shared = data.get("shared_unscoped", False)
     if not isinstance(folders, dict) or not isinstance(shared, bool):
-        raise ValueError("folders must be an object and shared_unscoped a boolean")
+        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
     mapped = {}
     blocked = set()
     skipped = 0
@@ -1176,7 +1185,12 @@ _VOICELESS = frozenset("cfhkpst")
 # "kutuphanesi" needs one more pass than "kutuphane" to reach the same stem.
 # The n-buffered forms carry a stem floor of 5 because their n only ever follows a
 # possessive vowel, so "cobanin" reads as coban+in while "arabanin" reads as araba+n+in.
+# After o the n is mostly the root's own: telefonda, telefonun and simulasyondan are telefon+da, telefon+un and
+# simulasyon+dan. The words that do end in o are listed in _O_ROOTS: radyonun, videonda.
 _SUFFIXES = (
+    # -ki follows a locative (telefondaki, klinikteki); the locative itself peels in the next pass.
+    # Its accusative and dative go in one step: çekmecedekini would stop at "cekmecedek".
+    ("ki", 4, "locative"), ("kini", 4, "locative"), ("kine", 4, "locative"),
     # Verb endings (#430) peel only after l or n, which cover passive/reflexive forms:
     # kurulmali, kurulmasin, kurulur, kurulmus and kuruldu all reach "kurul". This is a
     # conservative spelling heuristic, not a voice classifier.
@@ -1196,9 +1210,9 @@ _SUFFIXES = (
     ("mis", 4, "verb"), ("mus", 4, "verb"),
     ("ir", 5, "aorist"), ("ur", 5, "aorist"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
-    ("nden", 5, "vowel"), ("ndan", 5, "vowel"),
+    ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
-    ("nin", 5, "vowel"), ("nun", 5, "vowel"), ("nde", 5, "vowel"), ("nda", 5, "vowel"),
+    ("nin", 5, "vowel"), ("nun", 5, "buffer"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
     ("miz", 4, "vowel"), ("muz", 4, "vowel"), ("niz", 4, "vowel"), ("nuz", 4, "vowel"),
     ("yla", 4, "vowel"), ("yle", 4, "vowel"),
     ("ler", 3, "any"), ("lar", 3, "any"),
@@ -1248,6 +1262,19 @@ _VOWEL_LOSS_AFTER = {
 }
 
 
+_O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
+                      "gazino disko bistro tempo dinamo avokado kakao stereo makro tiyatro kripto espresso trello intro ambargo "
+                      "plato mango turbo torpido casino promo nintendo arduino tokyo").split())
+# içindeki, üzerindeki, şu andaki only point at another word. Peeled, they would meet the "için", "üzerinde"
+# and "işte" of any note, so these keep their own stem, as before the -ki rule.
+_POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
+                          "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste "
+                          "sirada basta sonda altta ustte onde arkada ortada yanda karsida karsisinda tarafta tarafinda "
+                          "oncesinde sonrasinda icerisinde iceride disarida ileride yakinda uzakta suanda "
+                          "icerde disarda ilerde yukarda aralarinda aramizda aranizda iclerinde "
+                          "sende bende bizde sizde onlarda bunda sunda solda sagda").split())
+
+
 def _attaches(stem, gate):
     previous = stem[-1]
     if gate == "vowel":
@@ -1260,6 +1287,10 @@ def _attaches(stem, gate):
         return previous not in _VOICELESS
     if gate == "ln":
         return previous in "ln"
+    if gate == "locative":
+        return stem[-2:] in ("da", "de", "ta", "te") and stem not in _POINTING_KI
+    if gate == "buffer":
+        return previous in _VOWELS and (previous != "o" or stem in _O_ROOTS)
     if gate == "passive":
         return previous in "ln" and stem[-2] in "iu"
     if gate == "verb":
@@ -1362,6 +1393,47 @@ def _case_roots(query):
     return found
 
 
+# A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
+# adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
+_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+
+
+# Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
+# as is every -ması/-mesi (olması, gelmesi, elması): their "root" would find kuruş, yarış, olmasın and elmas.
+_NOT_ROOTS_IN_S = frozenset(("kurus", "yaris", "karis", "kendis", "biris", "baskas"))
+
+
+def _s_roots(query):
+    """{stem: (second stem, spelled root)}: adresi -> {"adre": ("adres", "adres")}, adres -> {"adres": ("adre", "adres")}."""
+    text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
+    found = {}
+    for match in _ROOT_IN_S.finditer(text):
+        root = _fold(match[1])
+        if match[1][-1] == "s" and (root in _NOT_ROOTS_IN_S or root.endswith(("mas", "mes"))):
+            continue
+        stem, possessive = _stem(root + _fold(match[2])), _stem(root + "i")
+        if possessive != root and stem in (root, possessive) and root != "konus":  # konu+su, not konuş+u
+            found[stem] = (possessive if stem == root else root), match[1]
+    return found
+
+
+# A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
+# where the text spells the whole number.
+# A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
+_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+
+
+def _grouped_numbers(query):
+    """{number: (last group, grouped spelling)}: 18500 -> {"18500": ("500", "18.500")}."""
+    return {number: (number[-3:], f"{int(number):,}".replace(",", "."))
+            for number in _PLAIN_NUMBER.findall(str(query))}
+
+
+def _question_roots(query):
+    """Every kind of second stem; a word that has two keeps the one of _case_roots."""
+    return {**_grouped_numbers(query), **_s_roots(query), **_case_roots(query)}
+
+
 # A hyphenated name (#430) keeps its parts and also counts once as the joined word, so
 # claude-mem meets claudemem and e-posta meets eposta. NFKD has turned the other hyphen
 # forms into these two. All-digit compounds stay parts: a date or range is not a name, and
@@ -1421,7 +1493,11 @@ def _compound_spans(text):
 
 def _token_counts(text):
     """Stem -> occurrence count; the keys are exactly _tokens(text)."""
-    text = _fold(text)
+    return _folded_counts(_fold(text))
+
+
+def _folded_counts(text):
+    """_token_counts of a text that _fold has already been through."""
     counts = Counter(map(_stem, re.findall(r"[a-z0-9]+", text)))
     for joined, _parts in _compounds(text):
         counts[_stem(joined)] += 1
@@ -1780,6 +1856,14 @@ def _link_topic(query, terms=frozenset()):
 _ATTACHED_CASE = re.compile(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
 
 
+_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+
+
+def drop_name_endings(folded):
+    """A folded prompt without the case ending of "Mustafa'nın": "nin" would match any other name's."""
+    return _LONG_NAME_CASE.sub(" ", folded)
+
+
 def _explicit_query_tokens(query):
     """Do not count an attached case ending as a second word, even for min_shared.
 
@@ -1858,7 +1942,7 @@ def query_term_coverage(query, records):
     This is lexical coverage only: a synonym, a clipped tail or a scope filter also leaves a
     word unmatched.
     """
-    covered = set()
+    covered, texts = set(), []
     for record in records:
         pieces = [_delivered_text(record.get(key, ''))
                   for key in ('text', 'title', 'facts', 'aliases', 'project')]
@@ -1868,15 +1952,29 @@ def query_term_coverage(query, records):
             stem = Path(source).stem.strip()
             if stem:
                 pieces.append(stem)
-        covered.update(_tokens(' '.join(pieces)))
+        texts.append(' '.join(pieces))
+        covered.update(_tokens(texts[-1]))
+
+    folded = _fold(query or '')
+    endings = _tokens(folded) - _tokens(drop_name_endings(folded))
 
     def is_term(stem):
-        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS and _strict_terms({stem})
+        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS | endings and _strict_terms({stem})
 
     # Repeated host/path words on unrelated links must not satisfy a topical question.
     prose, _ = _link_topic(query or '')
     text = _fold(strip_query_fillers(prose))
-    cases = {stem: second for stem, (second, _spelled) in _case_roots(prose).items()}
+    # As in retrieval, a second stem counts only where the delivered text writes the question's own word.
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
+        cases = {}  # a core without the passage search tries no second stem
+    else:
+        delivered = '\n'.join(texts)
+        wanted = {stem for stem, (second, _) in _question_roots(prose).items() if stem not in covered and second in covered}
+        cases = {stem: second for stem, (second, test) in second_stems(prose, wanted, frozenset()).items()
+                 if test(delivered)} if wanted else {}
+    same = {stem: second for stem, (second, _) in _case_roots(prose).items()}  # sitesi and sitesini are one term
     spans = list(_compound_spans(text))
     terms, unmatched, seen, at = [], [], set(), 0
     for match in re.finditer(r'[a-z0-9]+', text):
@@ -1901,8 +1999,8 @@ def query_term_coverage(query, records):
             root = None if stem in _WHOLE_WORDS else _short_root(stem)
             if root in _PRONOUN_ROOTS or root in STOPWORDS:
                 root = None
-            keys = own = {stem, root, cases.get(stem)} - {None}
-            found = not keys.isdisjoint(covered)
+            keys = own = {stem, root, same.get(stem)} - {None}
+            found = not covered.isdisjoint((stem, root, cases.get(stem)))
         if not own.isdisjoint(seen):
             continue
         seen.update(keys)
@@ -2378,7 +2476,7 @@ class MemoryStore:
         """Connections are scoped to each operation; provided for callers."""
 
     def context_for(self, harness, query, *, deadline=None, write_passages=True, **kwargs):
-        # write_passages=False: a standalone job (beyin.py hook run) leaves passages.json as it is.
+        # write_passages=False: a standalone job (beyin.py hook run) leaves the passage index as it is.
         if deadline is None:
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
         with _context_budget(deadline):
@@ -2687,8 +2785,7 @@ class MemoryStore:
             return pack_context([], limit, budget_chars)
         superseded = self._superseded_ids()
         eligible, stale_count = self._eligible(audience=audience, project=project, records=records)
-        due_records = [r for r in eligible if r["id"] not in superseded]
-        due_records.sort(key=lambda r: (str(r.get("due_at", ""))[:10], r.get("id", "")))
+        due_records = _due_order([r for r in eligible if r["id"] not in superseded])
         return pack_context(due_records, limit, budget_chars, stale_count)
 
     def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
@@ -3063,7 +3160,7 @@ class MemoryStore:
                 stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
                 if stored is None or stored[0] != epoch:
                     return self._records(), None
-                records, signatures = [], {}
+                records, signatures, payloads = [], {}, {}
                 deadline = _context_deadline.get()
                 if deadline is not None:
                     # SQLite prepares the join before its first row, where no check below runs.
@@ -3079,8 +3176,8 @@ class MemoryStore:
                             signatures.pop(record['id'], None)  # two sources claim this id: read it
                             continue
                         records.append(record)
-                        if (source == record.get('source')
-                                and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest):
+                        payloads[id(record)] = actual = hashlib.sha256(payload.encode('utf-8')).digest()
+                        if source == record.get('source') and actual.hex() == digest:
                             signatures[record['id']] = tuple(signature)
                 finally:
                     db.set_progress_handler(None, 0)
@@ -3099,6 +3196,8 @@ class MemoryStore:
                 return False
             st = source_stat(path)
             return _has_change_time(st) and known == _stat_signature(st)
+        # The digest of each row as read, by record object: the passage index recognises a record by it.
+        unchanged.payloads = payloads
         return records, unchanged
 
     @staticmethod
@@ -3538,6 +3637,12 @@ class MemoryStore:
                                          task_field_matches_only=field_only, due_tiebreak=due_tiebreak,
                                          link_terms=link_terms, dotted_scores=dotted_scores,
                                          guess_weights=guesses, day_hits=days)
+            if snapshot:
+                # Due tasks tie on weight and only a few fit: the order of due_tasks_context, not the last edit.
+                today_iso = str(today)[:10] if today else date.today().isoformat()
+                order = {r["id"]: i for i, r in enumerate(_due_order(
+                    [r for _, r in ranked if is_due_task(r, today_iso)]))}
+                ranked.sort(key=lambda item: order.get(item[1]["id"], len(order)))
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}
@@ -3643,7 +3748,8 @@ SHORT_CONTEXT_TEXT = 500   # a short source is reserved whole when it fits, else
 TOP_CONTEXT_TEXT = 1100    # the best source keeps at least this much: one passage window (#83)
 TOP_CONTEXT_SHARE = 0.4    # ... or this share of the budget, whichever is larger
 BALANCED_MIN_TEXT = 1000   # balanced sharing (#975) only while every clipped source keeps this much
-_SNIPPET_TOKEN = re.compile(r"[^\W_]+(?:[-\u2010][^\W_]+)*", re.UNICODE)
+# Combining marks belong to their word: a decomposed (NFD) "küpe" is one word, not "ku" and "pe".
+_SNIPPET_TOKEN = re.compile(r"(?:[^\W_][\u0300-\u036f]*)+(?:[-\u2010](?:[^\W_][\u0300-\u036f]*)+)*", re.UNICODE)
 
 
 class PackedContext(dict):
@@ -3653,9 +3759,12 @@ class PackedContext(dict):
     re-pack for the hook envelope from the originals instead of clipping a clip, and a
     source dropped there returns its share to the better sources. `wider` holds the wider
     version of a record (see pack_widened) that a later pack may use if its budget has room.
+    `seconds` holds that second passage on its own, for a session that was already given the
+    other one (beyin_v3_dedupe.drop_delivered).
     """
     sources = ()
     wider = {}
+    seconds = {}
     extensions = {}
     evidence = {}
     query = None
@@ -3664,8 +3773,13 @@ class PackedContext(dict):
     scores = None
 
 
-def _locate_matching_passage(text, query, project=None):
-    """Locate the span (start, end) of the block matching query terms best, or None."""
+def _locate_matching_passage(text, query, project=None, reach=0):
+    """(start, end, hit) of the block matching query terms best, or None.
+
+    hit is where the query words sit closest together inside the block: a slice shorter than
+    the block is cut around it, since the block's middle may hold none of them. reach is about how
+    many characters that slice will hold: words farther apart than that cannot arrive together.
+    """
     if not query or not isinstance(query, str) or not text:
         return None
     try:
@@ -3694,7 +3808,19 @@ def _locate_matching_passage(text, query, project=None):
                 best_score = score
                 best_span = (start, end)
         if best_score > 0:
-            return best_span
+            start, end = best_span
+            wanted = terms | set(roots.values())
+            found = [(start + word.start(), start + word.end(), matched)
+                     for word in re.finditer(r'\S+', text[start:end])
+                     if (matched := _tokens(word.group()) & wanted)]
+            hit, best_count = (start + end) // 2, 0
+            reach = max(reach, MIN_CONTEXT_TEXT // 2)
+            for position, (low, high, _) in enumerate(found):
+                near = [item for item in found[position:] if item[1] - low <= reach]
+                count = len(set().union(*(item[2] for item in near))) if near else 0
+                if count > best_count:
+                    hit, best_count = (low + near[-1][1]) // 2, count
+            return start, end, hit
     except Exception:
         pass
     return None
@@ -3703,7 +3829,10 @@ def _locate_matching_passage(text, query, project=None):
 def _clip_to(record, citation, room, query=None, project=None):
     """Text slice whose serialized record+citation fits in room, centered on match or prefix."""
     text, best = record["text"], None
-    span = _locate_matching_passage(text, query, project) if query else None
+    span = None
+    if query:
+        empty = len(_json(dict(record, text=CONTEXT_MARKER, text_truncated=True))) + len(_json(citation))
+        span = _locate_matching_passage(text, query, project, reach=(room - empty) * 9 // 10)  # escapes take the rest
     center = (span[0] + span[1]) // 2 if span else 0
     low, high = 0, len(text)
     while low <= high:  # JSON escaping only grows with the slice length, so bisection is exact
@@ -3712,7 +3841,11 @@ def _clip_to(record, citation, room, query=None, project=None):
             candidate_text = text[:middle] + CONTEXT_MARKER
         else:
             half = middle // 2
-            start = max(0, min(center - half, len(text) - middle))
+            low_bound, high_bound, hit = span
+            if middle >= high_bound - low_bound:
+                start = max(0, min(center - half, len(text) - middle))
+            else:
+                start = max(low_bound, min(hit - half, high_bound - middle))
             end = start + middle
             candidate_text = text[start:end] + CONTEXT_MARKER
         candidate = dict(record, text=candidate_text, text_truncated=True)

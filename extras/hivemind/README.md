@@ -151,7 +151,8 @@ Kovanda tek bir sürekli yazışma vardır: hat. Yeni mesajların hepsi oraya, s
   taşıyan mesajları gösterir. Başlık bir etikettir, ayrı bir yazışma değildir.
 - `durum` hattın özetidir: kaç mesaj var, kaçı okunmamış, son mesaj kimden. Hiçbir mesajı okunmuş
   saymaz; okunmamış sayısı yalnız `oku` ile düşer.
-- `oku --bekle` yeni mesaj gelene kadar bekler, gelince okur.
+- `oku --bekle` yeni mesaj gelene kadar bekler, gelince okur. `--baslik` da verilirse yalnız o başlıktaki
+  mesajı bekler; süre dolunca bekleyen başka okunmamış mesaj varsa sayısını söyler.
 - Bu sürümden önce açılmış konular **salt okunur arşivdir**: yeni mesajları `oku` ile görünür,
   eskileri `oku --konu <ad> --hepsi` ile okunur, `durum` okunmamışı olanları listeler. Onlara yeni
   mesaj yazılmaz; devamı hatta, istersen eski konunun adını başlık yaparak sürer.

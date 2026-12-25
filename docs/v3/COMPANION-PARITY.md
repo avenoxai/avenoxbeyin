@@ -138,7 +138,8 @@ global `Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık
 bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşluklu ad köşeli parantez ister),
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
-ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
+ya da başlığa kadar sürer. Ters tırnak ya da kod bloğu içindeki etiket örnek sayılır, kuralı bir projeye
+bağlamaz. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
 sayar. Hook etkin projeyi kanca girdisindeki `project` alanından, yoksa çalışma klasöründen
 (`cwd`), o da yoksa sorgudan bulur. Etkin proje bulunduğunda başka projelerin etiketli maddelerini
 eler; o zaman önce `.beyin-projects.json` içindeki eşleşen klasörlere, ardından
@@ -208,7 +209,7 @@ kadar sürer. `## Bekleyen işler`, `## Waiting` ve `## Beklemede olmayan işler
 - Gövdesinde `Son tarih`, `Son gün`, `Teslim`, `Vade`, `Due` ya da `Deadline` etiketiyle yazılmış tarihi yedi gün içinde
   olan veya geçmiş konunun adı ve tarihi aynı satırda görünür, çünkü o tarihi kullanıcı koymuştur.
   Önce en yakın gelecek tarih, sonra en yeni geçmiş tarih gelir. En çok üç konu yazılır, kalanı `+N more` ile sayılır.
-  Tarih `2026-12-26` ya da `26 Aralık 2026` biçiminde olmalıdır, `26.12.2026` tanınmaz.
+  Tarih `2026-12-26`, `26 Aralık 2026` ya da `26.12.2026` biçiminde olmalıdır; yılsız `26.12` tanınmaz.
   Alıntı ya da kod içindeki etiketli tarih de sayılır.
 - `companion-compact` bu bölümden hiçbir satırı taşımaz ve bölüm `Threads.md` sınırına sayılmaz,
   yazma uyarısı da bu yüzden gelmez. Dosyanın kalanı sınırı yine aşarsa alınan tam metin yedeği bu bölümü de içerir.
@@ -307,7 +308,8 @@ Düzeltme dört parçadır:
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`
   (Threads) bölümünün gövdesini, sonra dosya sınıra inene kadar en eski tarihli kayıtları
   taşır. Tarihli kayıt, ilk karakterlerinde ISO (`2026-10-12`) ya da yazıyla
-  (`12 Ekim 2026`, `12 October 2026`; aralıkta son gün: `4→5 Ekim 2026`) tarih bulunan bir
+  (`12 Ekim 2026`, `12 October 2026`) ya da noktayla (gün.ay.yıl: `12.10.2026`) yazılmış
+  tarih bulunan (aralıkta son gün: `4→5 Ekim 2026`) bir
   başlık, paragraf veya liste maddesidir ve bir sonraki kayda ya da tarihsiz başlığa kadar sürer.
   `Threads.md` konusunda tek bir `**Sonraki adım:**` ya da `**Durum:**` alanı boş satırdan sonra kendi
   paragrafında duruyorsa üstündeki kaydın parçası sayılmaz ve yerinde kalır; `**Durum (2026-12-20):**`
@@ -353,7 +355,8 @@ Düzeltme dört parçadır:
   Komut `needs_rewrite` döner; ajan dosyayı ancak bundan sonra sınır içinde
   yeniden yazar, böylece özetleme hiçbir metnin tek kopyası olmaz (#168). Arşiv
   yazıldıktan sonra canlı dosya değişmişse arşiv eski baytlarına döner ve `conflict`
-  raporlanır. `--dry-run` hiçbir şey yazmadan planı gösterir. Komut model çağırmaz ve
+  raporlanır. Başka bir programın kilitlediği ya da okutmadığı bir dosya yalnız kendi satırında
+  `needs_attention` olur; öbür dosya işlenir ve raporu kaybolmaz. `--dry-run` hiçbir şey yazmadan planı gösterir. Komut model çağırmaz ve
   bitince yeni boyutları indekslemek için `sync` çalıştırır.
 - **Karar defteri.** Taşınan metindeki karar satırları (`**Karar:**`, `**Karar (Ad):**`,
   `**Karar 2 (Ad):**`, `**Decision:**`; liste maddesi olabilir, kod bloğu içindekiler sayılmaz)
@@ -362,7 +365,8 @@ Düzeltme dört parçadır:
   bütün yazılır. Aynı satır ikinci kez eklenmez; dosya yalnız eklenerek
   büyür. `Kararlar.md` `visibility: internal` bir nottur, arşivin aksine aramaya ve bağlama
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
-  kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
+  kopyalanmaz. Tek başına duran `**Karar:**` etiketinin altındaki maddeler ve girintili satırlar
+  da kararla birlikte, olduğu gibi kopyalanır. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
 - **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
   `**Open:**`; etiketi yalnız `iş`, `işler`, `is`, `isler`, `kalan`, `item(s)`, `work`, `task(s)`, `görevler`,
   `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi
@@ -377,6 +381,9 @@ Düzeltme dört parçadır:
   madde metni bütün olarak alınır, iç içe alt madde üst maddesiyle arşivde kalır ve sonraki
   kardeş madde yine aktarılır. Değeri yalnız bir yer tutucu olan satır ya da madde (`yok`, `none`,
   `n/a`, `-`, `hiç`, `kalmadı`, `nothing`; büyük/küçük harf ve sondaki nokta fark etmez) aktarılmaz.
+  İşaretli kutuyla başlayan madde (`- [x] …`) bitmiş sayılır, o da yalnız arşivde kalır; metninde
+  açık kutu da varsa (`[x] …, [ ] …`) bütün olarak aktarılır. İşaretli maddenin altındaki açık kutulu
+  alt maddeler (`- [ ] …`) üst maddenin metnine eklenip onunla birlikte aktarılır.
   Yalnız çalıştırma anından en çok 14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi
   kelimesine kalır. Aynı metin
   `Threads.md`'nin aktif bölümünde zaten varsa eklenmez; kapalı bölümdeki aynı metin yeni açık işi

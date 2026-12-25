@@ -346,6 +346,15 @@ def _parse_iso_day(raw) -> date | None:
         return None
 
 
+def _unreadable_day(raw) -> str | None:
+    """A due date the user wrote that is no date here (24.12.2026). Words without a digit ("yakında"),
+    an empty property and a template placeholder name no day to get wrong."""
+    value = '' if raw is None else ' '.join(str(raw).split())
+    if not re.search(r'\d', value) or value.startswith(('{{', '<%')) or _parse_iso_day(value) is not None:
+        return None
+    return plain_text(value[:40])
+
+
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
@@ -438,6 +447,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
                 'due_date': due_date.isoformat() if due_date is not None else None,
                 'due_today': due_date == local_today,
                 'status': status,
+                'due_unreadable': None if due_date is not None else
+                                  _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due')),
             })
 
     overdue_tasks.sort(key=lambda item: (item['due_date'], _turkish_key(item['title'])))
@@ -844,6 +855,17 @@ def format_human(result: dict) -> str:
     if len(overdue_tasks) > MAX_OVERDUE_TASKS_SHOWN:
         extra = len(overdue_tasks) - MAX_OVERDUE_TASKS_SHOWN
         attention_lines.append(f'- Son tarihi geçmiş {extra} görev daha var; tarihlerini gözden geçirin.')
+
+    unreadable_due = [task for task in summary.get('open_tasks') or [] if task.get('due_unreadable')]
+    for task in unreadable_due[:MAX_OVERDUE_TASKS_SHOWN]:
+        attention_lines.append(
+            f'- "{plain_text(task.get("title", ""))}" görevinin son tarihi okunamıyor ({plain_text(task["due_unreadable"])}); '
+            'yıl-ay-gün biçiminde yazın, örneğin 2026-12-31.'
+        )
+        attention_count += 1
+    if len(unreadable_due) > MAX_OVERDUE_TASKS_SHOWN:
+        extra = len(unreadable_due) - MAX_OVERDUE_TASKS_SHOWN
+        attention_lines.append(f'- Son tarihi okunamayan {extra} görev daha var.')
 
     if inbox.get('scan_error'):
         attention_lines.append('- Gelen kutusu klasörlerinden biri okunamadı; klasör izinlerini kontrol edip özeti yeniden çalıştırın.')

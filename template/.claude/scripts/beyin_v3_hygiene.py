@@ -209,7 +209,7 @@ def read_inbox_settings(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_inbox_settings(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_inbox_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return dict(INBOX_DEFAULTS), False
 
@@ -226,7 +226,11 @@ def save_inbox_settings(state, changes):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, state / INBOX_SETTINGS_FILE)
+        try:
+            from beyin_v3_preferences import replace_file
+        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+            replace_file = os.replace
+        replace_file(temporary, state / INBOX_SETTINGS_FILE)
     finally:
         try:
             os.unlink(temporary)
@@ -247,7 +251,7 @@ def read_settings(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_settings(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return dict(SETTINGS_DEFAULTS), False
 
@@ -264,7 +268,11 @@ def save_settings(state, changes):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, state / SETTINGS_FILE)
+        try:
+            from beyin_v3_preferences import replace_file
+        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+            replace_file = os.replace
+        replace_file(temporary, state / SETTINGS_FILE)
     finally:
         try:
             os.unlink(temporary)

@@ -1113,6 +1113,24 @@ class SyncEngine:
         checked = self._path(relative, existing=True)
         return checked, checked.resolve()
 
+    def _settled_id(self, cache, relative, view_paths, view_identities):
+        """The indexed id of an unchanged plain note in a folder just proven to hold no link, else None.
+
+        None sends the note through the full path proof, which every note that is read still gets.
+        """
+        path, row = self.root / relative, cache.rows.get(relative)
+        if row is None or not row[5]:
+            return None  # new or not settled yet: it is read anyway
+        if relative in view_paths or (view_identities and self._source_identity(path) in view_identities):
+            return None
+        try:
+            st = source_stat(path, follow_symlinks=False)
+        except OSError:
+            return None
+        if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+            return None
+        return cache.lookup(relative, st)
+
     @staticmethod
     def _source_identity(path):
         """One file under another spelling (case-insensitive volume) is one source."""
@@ -1436,6 +1454,10 @@ class SyncEngine:
                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions, root_excluded)
             siblings = {name.casefold(): name for name in files}
             relative_directory = None
+            # The parents are looked at once per folder, not once per note: one edited note brings the
+            # whole vault through here while the prompt waits, and on Windows each look opens a folder (#1534).
+            plain_folder = files and cache is not None and not cache.full and not any(
+                _path_redirected(parent) for parent in (Path(directory), *Path(directory).parents))
             for name in sorted(files):
                 if scan_skips_file(name):
                     continue
@@ -1460,32 +1482,34 @@ class SyncEngine:
                                                                    'keep the right side and delete the other'})
                 proven = None  # the path, once it is known to be a plain file inside the vault
                 try:
-                    # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
-                    path, resolved = self._scan_path(relative)
-                    if (relative in view_paths or
-                            (view_identities and self._source_identity(resolved) in view_identities)):
-                        view_paths.add(relative)  # retain proven aliases for historical cleanup
-                        # Before cache lookup: prior versions may have indexed an
-                        # edited view. Omitting it also retires its owned record and
-                        # signature through sync's normal stale-source cleanup.
-                        continue
-                    # A note can change during the view identity check. Only a
-                    # fresh stat after that check may authorize a cache hit.
-                    st = source_stat(resolved, follow_symlinks=False)
-                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
-                        raise ValueError('source changed while scanning')
-                    proven = path
-                    if cache is not None:
-                        id = cache.lookup(relative, st)
-                        if id is not None:
-                            # Not decoded: sync leaves an unchanged indexed record as it is.
-                            if id in records:
-                                duplicate.add(id)
-                            source_ids[relative] = id
-                            records[id] = None
-                            warnings.extend(self._frontmatter_warning(relative, reason)
-                                            for reason in cache.reasons.get(relative, ()))
+                    id = self._settled_id(cache, relative, view_paths, view_identities) if plain_folder else None
+                    if id is None:
+                        # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
+                        path, resolved = self._scan_path(relative)
+                        if (relative in view_paths or
+                                (view_identities and self._source_identity(resolved) in view_identities)):
+                            view_paths.add(relative)  # retain proven aliases for historical cleanup
+                            # Before cache lookup: prior versions may have indexed an
+                            # edited view. Omitting it also retires its owned record and
+                            # signature through sync's normal stale-source cleanup.
                             continue
+                        # A note can change during the view identity check. Only a
+                        # fresh stat after that check may authorize a cache hit.
+                        st = source_stat(resolved, follow_symlinks=False)
+                        if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                            raise ValueError('source changed while scanning')
+                        proven = path
+                        if cache is not None:
+                            id = cache.lookup(relative, st)
+                    if id is not None:
+                        # Not decoded: sync leaves an unchanged indexed record as it is.
+                        if id in records:
+                            duplicate.add(id)
+                        source_ids[relative] = id
+                        records[id] = None
+                        warnings.extend(self._frontmatter_warning(relative, reason)
+                                        for reason in cache.reasons.get(relative, ()))
+                        continue
                     raw, metadata, body, privacy_warnings = self._read_source(path, st)
                     if metadata.get('kind') == 'receipt' or metadata.get('generated') is True:
                         if (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index' and
@@ -2266,7 +2290,10 @@ class SyncEngine:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT payload FROM records WHERE id=?', (id,)).fetchone()
             if not row:
-                raise KeyError(id)
+                # A new file, or one sync could not read, has no record. The stored list of unreadable
+                # sources also holds private notes, so no name from it is shown here; sync says what it may.
+                raise ValueError('task not found: ' + repr(id) + '; check the id, then run sync: '
+                                 'it indexes new files and reports the ones it cannot read')
             record = json.loads(row[0])
             if record.get('kind') != 'task':
                 raise ValueError('explicit task source required')
@@ -2289,6 +2316,18 @@ class SyncEngine:
             if before['status'] == 'done' and before['completion_contract'] == 'strict':
                 linked = self._ref_identities(before['evidence_refs']) if 'evidence_refs' in changes else None
             metadata.update(changes)
+            # Triage and recency read this stamp, so a task that carries it must not keep its creation
+            # day. A task without the key (hand-written, or dated by an Obsidian alias) gets none.
+            if 'updated_at' in metadata and 'updated_at' not in changes:
+                today = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
+                try:
+                    # A timestamp of today says more than the day, and recency would rank the bare day below it.
+                    _check_task_dates({'updated_at': metadata['updated_at']})
+                    current = metadata['updated_at'][:10] >= today
+                except ValueError:
+                    current = False
+                if not current:
+                    metadata['updated_at'] = today
             metadata['revision'] = expected_revision + 1
             # The criterion is judged as it stood before completion, so neither it nor the
             # opt-in can arrive with the closing update. Compared exactly, as stored.

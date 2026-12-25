@@ -420,6 +420,24 @@ _XML_SECRET = re.compile(
 
 # Blanks between two arguments of a command, also over a backslash at the end of a line.
 _ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
+# The .exe of a Windows tool. A full path with spaces is quoted, so the closing quote of the
+# path may follow it ("C:\Program Files\...\mysql.exe" -u root -p...). Without .exe a quoted
+# name stays text: find -name "mysql" -print is a search.
+_PATH_QUOTE = r"""(?:(?<=\.exe)\\{0,8}["'])?"""
+_EXE = r"(?:\.exe)?" + _PATH_QUOTE
+# A whole option of find or of a PowerShell cmdlet that starts with a password letter. The .exe before
+# it is then what the command looks for or handles: find -name "mysql.exe" -print, Test-Path
+# "...\sqlcmd.exe" -PathType Leaf. A quote or a backslash that goes on (-print'x9') is a password.
+_OPTION_END = r"""(?=[\s;|&<>]|\\{1,8}(?-i:[nr])|["'\x60\\)}]+(?:[\s;|&<>,:\]]|\Z)|\Z)"""
+# The same word is a password when no .exe stands before it, when a login option does (mysql -u root -perm)
+# or when the tool itself is the command and no find or cmdlet names it: mysql.exe -perm -u root.
+_FIND_OPTION = re.compile(r"(?:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END)
+_CMDLET_OPTION = re.compile(r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
+                            + _OPTION_END)
+_LOGIN_OPTION = re.compile(r"\s(?:-u(?!ser\b|id\b)|-h|--user|--host|-[SUE](?=\s))")
+_NAMES_A_FILE = re.compile(r"""(?i:(?<![\w-])(?:find|gci|gi|ls|dir|gcm|saps
+                          |(?:copy|get|join|move|new|remove|resolve|select|set|split|start|test|unblock|where)-[a-z]{2,32})
+                          (?:\.exe)?(?=\s))(?:(?!&&|\|\||;)[^\r\n])*\Z""", re.X)
 # curl -u / --user and proxy credentials of one command (user:password, quoted
 # or unquoted, with optional preceding flags). The short option may end a cluster
 # of flags that take no value (-sSu) and may hold its value (-uNAME:PASS).
@@ -435,7 +453,7 @@ def _curl_credential(name, letter):
     option = (r"(?:--" + name + "(?:" + _ARG_GAP + r"|=)|(?-i:-[0-46aBfgGiIjJklLMnNOpqRsSvZ#]*" + letter + ")"
               r"(?:" + _ARG_GAP + r"""|(?=\\{0,8}["']|[^\s"':;,\x60]{0,256}:)))""")
     return re.compile(
-        r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
+        r"""(?i)(?a:(?<![a-z0-9_-]))curl""" + _EXE +
         r"""(?:""" + _ARG_GAP + r"""(?!""" + option + _CURL_USER_VALUE + r"""|&&|\|\||[;|&])"""
         r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
         r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
@@ -479,7 +497,7 @@ _ARG_WORD = _ARG_GAP + "(?!-)" + _ARG
 
 def _own_options(flag, words, most=24):
     """Options of the tool before its password flag, each with at most `words` plain words after it."""
-    return ("(?:" + _ARG_GAP + "(?=-)(?!(?-i:" + flag + "))" + _ARG
+    return (_PATH_QUOTE + "(?:" + _ARG_GAP + "(?=-)(?!(?-i:" + flag + "))" + _ARG
             + "(?:" + _ARG_WORD + "){0,%d}){0,%d}?" % (words, most))
 
 
@@ -491,9 +509,9 @@ _FLAG_VALUE = (
     r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
 _SHORT_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
-    r"sshpass(?:\.exe)?(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
+    r"sshpass" + _EXE + "(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
     + _ARG_GAP + "(?-i:-p)(?:" + _ARG_GAP + ")?"
-    r"|(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|slap|pump|binlog|upgrade|sh)|_upgrade)?(?:\.exe)?"
+    r"|(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|slap|pump|binlog|upgrade|sh)|_upgrade)?" + _EXE +
     # Several words (mysqldump db table -u root) need a client option after them.
     r"(?:(?:" + _ARG_WORD + "){2,6}(?=" + _ARG_GAP + "(?-i:-[uh]|--user|--host))|" + _ARG_WORD + ")?"
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))"
@@ -505,8 +523,9 @@ _SHORT_PASSWORD_FLAG = re.compile(
 # -E yerine mysql -pSECRET -P 3306", and one shared match would leave that password visible.
 _SQL_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:(?:sqlcmd|osql)(?:\.exe)?"
-    r"|bcp(?:\.exe)?" + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
-    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola))(?:" + _ARG_GAP + ")?" + _FLAG_VALUE)
+    r"|bcp" + _EXE + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
+    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola))(?:" + _ARG_GAP + ")?"
+    + _FLAG_VALUE)
 # An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
 # the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
 # the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
@@ -1259,6 +1278,12 @@ def _match_span(pattern, text, match):
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
     if pattern is _SHORT_PASSWORD_FLAG or pattern is _SQL_PASSWORD_FLAG:
         start, stop = match.span('redact')
+        option = _FIND_OPTION if pattern is _SHORT_PASSWORD_FLAG else _CMDLET_OPTION
+        if text[start - 1] in 'pP' and option.match(text, start):
+            before = text[match.start():start]
+            if ('.exe' in before.lower() and not _LOGIN_OPTION.search(before)
+                    and _NAMES_A_FILE.search(text, max(0, match.start() - 512), match.start())):
+                return None
         return None if _is_flag_text(text[start:stop], text[start - 1] in 'pP') else (start, stop)
     if pattern is _QUOTED_AUTHORIZATION:
         value = match['redact'].split(None, 1)[1]

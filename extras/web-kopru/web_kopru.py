@@ -531,7 +531,13 @@ def _read_vault_note(
         skipped.append({"source": rel, "reason": "total_size_limit"})
         return None, None
 
-    text = raw_bytes.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        decoded = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # ANSI kaydedilmiş notun Türkçe harfleri U+FFFD olarak dışarı gitmesin; çekirdek de bu dosyayı okumaz.
+        skipped.append({"source": rel, "reason": "invalid_utf8"})
+        return None, None
+    text = decoded.replace("\r\n", "\n").replace("\r", "\n")
     try:
         metadata, body, _warnings, conflict = core["beyin_v3_sync"]._parse_frontmatter(text)
     except Exception:
@@ -718,6 +724,10 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             safe_p = _safe_rel_md_path(vault, rel_str)
             if safe_p is None:
                 skipped.append({"source": str(rel_str), "reason": "invalid_path_or_symlink"})
+                continue
+            # Core.md gibi sabit kaynakların yokluğu olağandır; elle yazılan yolun yokluğu bildirilir.
+            if not os.path.lexists(safe_p):
+                skipped.append({"source": rel_str, "reason": "not_found"})
                 continue
             txt, _ = _read_vault_note(vault, safe_p, policy, core, state_dir, included, skipped, budget)
             if txt:
@@ -910,6 +920,7 @@ def parse_beyin_notu_blocks(
     source_name: str,
     secrets_mod: ModuleType | None = None,
     state_dir: Path | None = None,
+    rejected: list[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, object]], int]:
     norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
@@ -925,16 +936,21 @@ def parse_beyin_notu_blocks(
             redacted_total += c
 
         parsed, status = _parse_multiline_block(block)
-        if status == "duplicate_field":
-            continue
-        if parsed is None:
+        if status != "duplicate_field" and parsed is None:
             parsed = _parse_singleline_docs_block(block)
         if parsed is None:
+            if rejected is not None:
+                reason = status if status == "duplicate_field" else "unreadable_block"
+                rejected.append({"file": source_name, "reason": reason})
             continue
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
         notes.append(parsed)
 
+    # An answer cut short has no closing tag. A field must follow, so prose that names the tag is no block.
+    opened = r"\\?\[BEYIN-NOTU\\?\]\s*(?:\\?[-*]\s+)?(?:" + "|".join(NOTE_FIELDS) + r")\s*:"
+    if rejected is not None and re.search(opened, block_re.sub("", norm), re.IGNORECASE):
+        rejected.append({"file": source_name, "reason": "unclosed_block"})
     return notes, redacted_total
 
 
@@ -995,9 +1011,13 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
                 skipped_files.append({"file": p.name, "reason": "total_size_limit"})
                 continue
             total_bytes += len(raw_bytes)
-            text = raw_bytes.decode("utf-8-sig", errors="replace")
+            try:
+                text = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                skipped_files.append({"file": p.name, "reason": "invalid_utf8"})
+                continue
             parsed, red_c = parse_beyin_notu_blocks(
-                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir
+                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir, rejected=skipped_files
             )
             redacted_total += red_c
             all_notes.extend(parsed)
@@ -1016,7 +1036,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme)")
+        atlanan = f", {len(skipped_files)} atlandı; ayrıntı: --json" if skipped_files else ""
+        print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme{atlanan})")
     return 0
 
 

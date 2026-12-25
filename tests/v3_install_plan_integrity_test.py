@@ -16,6 +16,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -564,6 +565,33 @@ class DeletedManagedFilesTest(InstallerCase):
         self.installed(vault, state, '--uninstall')
         self.assertFalse(settings.exists())
 
+    def test_a_vault_without_its_scripts_points_at_the_installer(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        def said(*args):
+            result = subprocess.run([sys.executable, str(vault / 'beyin.py'), *args], env=self.env, cwd=str(vault),
+                                    capture_output=True, text=True, encoding='utf-8', timeout=300)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            return result.stderr
+        # Whichever module is missing, also one that only the CLI or a single command loads.
+        for module, command in (('beyin_v3_update', 'rollback'), ('beyin_v3', 'doctor'), ('beyin_v3_companion', 'sync'),
+                                ('beyin_v3_releases', 'update')):
+            with self.subTest(module=module):
+                path = vault / '.claude/scripts' / (module + '.py')
+                kept = path.read_bytes()
+                self.lose(vault, '.claude/scripts/' + path.name)
+                self.assertIn('install_v3.py', json.loads(said('--json', command))['hint'])
+                self.assertIn('install_v3.py', said('--human', command))
+                path.write_bytes(kept)
+        # A missing file of the user's is not one of them, whatever its name and whatever else is missing.
+        self.lose(vault, '.claude/scripts/beyin_v3_update.py')
+        self.assertNotIn('hint', json.loads(said('--json', 'receipt', '--file', 'beyin_v3_is.json')))
+        self.lose(vault, '.claude')
+        for command in ('doctor', 'update'):
+            self.assertIn('install_v3.py', json.loads(said('--json', command))['hint'])
+            self.assertIn('install_v3.py', said('--human', command))
+        self.installed(vault, state)
+
     def test_a_damaged_machine_file_is_named_and_comes_back_after_it_is_deleted(self):
         vault, state = self.fresh()
         self.installed(vault, state)
@@ -590,8 +618,8 @@ class DeletedManagedFilesTest(InstallerCase):
                     path.write_bytes(damage)
                     before = tree(vault)
                     message = self.refused(vault, state)
-                    self.assertIn(name + ' is not valid JSON', message)
-                    self.assertIn('Nothing was changed', message)
+                    self.assertRegex(message, re.escape(name) + ' is not (valid JSON|a JSON object)')
+                    self.assertIn('This file was not changed', message)
                     self.assertEqual(tree(vault), before)
                     path.unlink() if kept is None else path.write_bytes(kept)
 
@@ -716,6 +744,85 @@ class DeletedManagedFilesTest(InstallerCase):
         result = self.installed(vault, state, '--include-component', 'adapters')
         self.assertEqual(result['excluded_components'], ['harnesses/antigravity'])
         self.assertTrue((vault / '.opencode').is_dir())
+
+    def test_settings_lost_with_the_hidden_files_are_kept_off_or_said(self):
+        def preferences(vault, *options):
+            result = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'preferences', *options],
+                                    env=self.env, cwd=str(vault), capture_output=True, text=True, encoding='utf-8',
+                                    timeout=300)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)['preferences']
+
+        def hidden(vault):
+            return [path.name for path in vault.iterdir() if path.name.startswith('.')]
+
+        for off in (False, True):
+            with self.subTest(codex_off=off):
+                vault, state = self.fresh()
+                self.assertNotIn('settings_notice', self.installed(vault, state))  # a new vault has lost nothing
+                preferences(vault, '--profile', 'manual', '--secret-filter', 'on')
+                parts = vault / '.beyin-parts.json'
+                if off:
+                    parts.write_bytes(b'{"version": 1, "parts": {"hooks/codex": "off", "jobs/skill-mirror": "off"}}')
+                self.assertNotIn('settings_notice', self.installed(vault, state))
+                self.lose(vault, *hidden(vault))
+                before = tree(vault), tree(state)
+                planned = self.installed(vault, state, '--plan')
+                self.assertEqual((tree(vault), tree(state)), before)
+                self.assertEqual(planned['hook_ownership']['hooks/codex']['state'], 'off' if off else 'on')
+                result = self.installed(vault, state)
+                notice = result['settings_notice']
+                self.assertEqual(notice, planned['settings_notice'])
+                self.assertIn('sır süzgeci kapalı', notice)
+                self.assertIn('beyin.py preferences --secret-filter on', notice)
+                self.assertIn('istemci kancalarıyla geri yazıldı' if off else 'parçalar yeniden açıldı', notice)
+                self.assertFalse(preferences(vault)['secret_filter'])  # what the notice says is so
+                self.assertTrue(preferences(vault, '--secret-filter', 'on')['secret_filter'])
+                self.assertEqual((vault / '.codex/hooks.json').exists(), not off)
+                self.assertTrue((vault / '.claude/settings.local.json').is_file())
+                self.assertEqual('.beyin-parts.json' in result['restored_deleted'], off)
+                if off:
+                    self.assertEqual(json.loads(parts.read_bytes()), {'version': 1, 'parts': {'hooks/codex': 'off'}})
+                again = self.installed(vault, state)
+                self.assertNotIn('settings_notice', again)
+                self.assertEqual((vault / '.codex/hooks.json').exists(), not off)
+                # Without its hidden neighbours the parts file was deleted on purpose: every part is back.
+                if off:
+                    self.lose(vault, parts.name)
+                    self.assertNotIn('settings_notice', self.installed(vault, state))
+                    self.assertTrue((vault / '.codex/hooks.json').is_file())
+                    self.assertFalse(parts.exists())
+
+    def test_a_shared_file_saved_in_the_windows_code_page_is_named(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        for name in ('AGENTS.md', '.codex/config.toml', '.claude/settings.local.json'):
+            with self.subTest(name=name):
+                path = vault / name
+                kept = path.read_bytes()
+                path.write_bytes('Türkçe çalış, ışığı aç'.encode('cp1254') + kept)
+                before = tree(vault)
+                message = self.refused(vault, state)
+                self.assertTrue(message.startswith(name + ' is not UTF-8 ('), message)
+                self.assertIn('save it as UTF-8', message)
+                self.assertEqual(tree(vault), before)
+                path.write_bytes(kept)
+
+    def test_a_code_page_file_beside_an_excluded_block(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        path = vault / 'AGENTS.md'
+        ours, own = path.read_bytes(), 'Türkçe çalış, ışığı aç\n'.encode('cp1254')
+        path.write_bytes(own + ours)  # Beyin's block is in it and has to come out
+        before = tree(vault)
+        message = self.refused(vault, state, '--exclude-component', 'agents_block')
+        self.assertTrue(message.startswith('AGENTS.md is not UTF-8 ('), message)
+        self.assertEqual(tree(vault), before)
+        path.write_bytes(ours)
+        self.installed(vault, state, '--exclude-component', 'agents_block')
+        path.write_bytes(own)  # nothing of Beyin's: no reason to stop, and none to touch it
+        self.installed(vault, state)
+        self.assertEqual(path.read_bytes(), own)
 
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()

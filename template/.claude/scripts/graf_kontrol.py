@@ -17,8 +17,9 @@ ATLA_KLASOR = {
     ".claude",
     ".obsidian",
     "node_modules",
-    "📦 900-Archive",
 }
+# Arsiv taranmaz ama oradaki dosyalar baglanti hedefidir: Obsidian onlari bulur.
+YALNIZ_HEDEF_KLASOR = {"📦 900-Archive"}
 YETIM_MUAF_KLASOR = {"📋 Templates", "daily", "knowledge"}
 YETIM_MUAF_YOL = {
     "README.md",
@@ -163,7 +164,9 @@ def _dosyalari_bul(kok: Path) -> tuple[list[Path], list[Path]]:
         if not is_file:
             continue
         all_files.append(path)
-        if path.suffix.casefold() == ".md":
+        if path.suffix.casefold() == ".md" and YALNIZ_HEDEF_KLASOR.isdisjoint(
+            path.relative_to(kok).parts
+        ):
             notes.append(path)
     return all_files, notes
 

@@ -23,6 +23,8 @@ değiştirmez; kendi yerel (`127.0.0.1`) sunucusuyla ayrı çalışır.
 - **Jev istatistikleri:** `<state klasörü>/jev-calls.jsonl` varsa günlük çağrı sayısı, gecikme
   medyanı ve p95, degraded oranı, hata kodları ve cache isabeti gösterilir. Maliyet yalnız
   `jev-fiyat.json` dosyasına sayı yazıldığında hesaplanır; `null` ise `"fiyat girilmedi"` yazar.
+- **Bağlam sıçraması:** Bağlamı önceki iki istekten 100 bin token'dan fazla büyüyen istekler ölçülen `usage`
+  sayılarından bulunur ve gözlem satırında projesiyle gösterilir. Nedeni ölçülmez, olası nedenler yazılır.
 
 ## Kullanım
 

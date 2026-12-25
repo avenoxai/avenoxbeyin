@@ -363,6 +363,15 @@ def sync_copy_lines(result):
     return lines
 
 
+def search_index_left_line(result):
+    """What a rollback says about a search index it could neither delete nor empty."""
+    if not result.get('search_index_left'):
+        return ''
+    return ('\nArama dizini silinemedi, baska bir program onu acik tutuyor. Icinde notlarinin kelimeleri var ve bu surum'
+            ' onu temizlemez. Acik istemcileri kapatip bu dosyayi elle sil: ' +
+            ', '.join(plain_text(name) for name in result['search_index_left']))
+
+
 def passage_cache_lines(passages):
     """The sync --passages line: whether prompt-context jobs now find a complete cache."""
     status = passages.get('status')
@@ -370,7 +379,8 @@ def passage_cache_lines(passages):
         return ['Pasaj önbelleği hazır: ' + str(passages.get('records', 0)) + ' kayıt, ' +
                 str(passages.get('seconds', 0)) + ' sn.']
     if status == 'pending':
-        return ['Pasaj önbelleği tamamlanamadı: durum klasörüne yazılamıyor ya da önbellek sınırı aşıldı.']
+        return ['Pasaj önbelleği tamamlanamadı: durum klasörüne yazılamıyor, başka bir süreç onu kullanıyor ya da bir güncelleme '
+                'yarım kalmış. Biraz sonra yeniden dene.']
     return ['Pasaj önbelleği kurulamadı: ' + plain_text(str(passages.get('error', status))) + '.']
 
 
@@ -1238,6 +1248,22 @@ def update_conflict_text(message):
                 plain_text(message[len(outside):].split(' leads outside the vault', 1)[0]) +
                 '. Beyin yalnız kasanın içindeki dosyaları yönetir; bağlantının gösterdiği dosyayı ya da '
                 'klasörü kasanın içine alıp güncellemeyi yeniden çalıştırın.')
+    if isinstance(message, str) and message.startswith('cannot write to the state folder'):
+        return ('Beyin state klasörüne yazamıyor: disk dolu ya da bu klasöre yazma izni yok. Yer açın ya da klasörün '
+                'iznini düzeltin, sonra komutu yeniden çalıştırın. Klasörün yeri .beyin-runtime.json dosyasındaki '
+                '"state" değeridir.')
+    import re
+    unread = re.fullmatch(r"(.+?) is not (UTF-8 \((.*)\)|valid JSON: (.*)|a JSON object .*?); [^;]*This file was not changed\.",
+                          message, re.DOTALL) if isinstance(message, str) else None
+    if unread:
+        name, what, place, slip = unread.groups()
+        if what.startswith('UTF-8'):
+            said, step = ' UTF-8 olarak kaydedilmemiş', 'Dosyayı düzenleyicinizde UTF-8 kodlamasıyla kaydedip'
+        else:
+            said, step = ' geçerli JSON değil', 'Dosyadaki yazım hatasını düzeltip'
+        detail = place or slip
+        return ('Güncelleme durdu: ' + plain_text(name) + said + (' (' + plain_text(detail) + ')' if detail else '') +
+                '. Beyin bu dosyayı değiştirmedi. ' + step + ' güncellemeyi yeniden çalıştırın.')
     if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
     rows, unmanaged = [], False
@@ -1290,7 +1316,7 @@ def human_result(result, command, installed_version=None):
         lines.extend(map(turkish_to_ascii, _thread_count_lines(result.get('threads'), 'beyin.py')))
         return '\n'.join(lines)
     if result.get('error'):
-        if command == 'update' and update_conflict_text(result.get('message')):
+        if command in ('update', 'rollback', 'recover') and update_conflict_text(result.get('message')):
             return update_conflict_text(result['message'])
         result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
@@ -2288,8 +2314,10 @@ def human_result(result, command, installed_version=None):
             message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
                         ', '.join(plain_text(name) for name in result['kept_conflicts']) +
                         '. Islem kaydi state klasorunde saklandi: ' + plain_text(str(result.get('abandoned_journal', ''))))
+        message += search_index_left_line(result)
     elif status == 'recovered':
-        message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
+        message = ('Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?')) +
+                   search_index_left_line(result))
     elif command == 'context':
         records = result.get('records', [])
         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
@@ -2447,13 +2475,18 @@ _RECOVERY_REQUIRED_HINT = ('Tamamlanmamis guncelleme veya geri alma var; Beyin d
                            'Kurtarmak icin: beyin.py recover')
 
 
+_MISSING_FILES_HINT = ("Kasadaki .claude/scripts klasorunde Beyin dosyalari eksik. Geri getirmek icin resmi paketin kurucusunu "
+                       "(scripts/install_v3.py) ayni --vault ve --state ile calistirin; notlariniza dokunmaz.")
+
+
 def with_recovery_hint(error):
     """An import failure while an update or rollback journal is pending names the recovery step.
 
     Files are replaced one at a time, so until recover finishes, a module of one release can import
     a name the other release's module lacks. The CLI adds this itself; here it covers the modules
     this entry imports and an older CLI. The state is the absolute one the installer pins."""
-    if not isinstance(error, dict) or error.get('error') not in ('ImportError', 'ModuleNotFoundError') or error.get('hint'):
+    if (not isinstance(error, dict) or error.get('hint')
+            or error.get('error') not in ('ImportError', 'ModuleNotFoundError', 'FileNotFoundError')):
         return error
     try:
         config = read_runtime_pin(Path(__file__).resolve().parent)  # bounded, never blocks, BOM accepted
@@ -2464,6 +2497,15 @@ def with_recovery_hint(error):
     except (OSError, ValueError, RuntimeError):
         pending = False
     if not pending:
+        # A deleted .claude folder, or a vault copied without its hidden files. Only a Beyin module that the
+        # error names and the folder lacks: a missing note or package of the user's is no reason to install.
+        import re
+        named = re.search(r"No module named '(beyin_v3\w*)'|[\\/]\.claude[\\/]+scripts[\\/]+(beyin_v3\w*)\.py",
+                          str(error.get('message')))
+        if not named or (Path(__file__).resolve().parent / '.claude/scripts' / ((named[1] or named[2]) + '.py')).is_file():
+            return error
+        return dict(error, hint=_MISSING_FILES_HINT)
+    if error['error'] == 'FileNotFoundError':
         return error
     return dict({'status': 'recovery_required', 'command': 'beyin.py recover'}, **error, hint=_RECOVERY_REQUIRED_HINT)
 

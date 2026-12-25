@@ -188,6 +188,26 @@ class KnowledgeLintTest(unittest.TestCase):
         result = linter.lint_vault(self.vault)
         self.assertEqual([link['raw'] for link in result['broken_links']], ['[[b#Missing]]'])
 
+    def test_heading_links_as_obsidian_writes_them(self):
+        (self.vault / 'b.md').write_text('## Karar: fiyat sabit\n## 2026-12-25 · 14:30\n## [[c]] görüşmesi\n'
+                                         '## Plan A | B\n## Notlar\n', encoding='utf-8')
+        (self.vault / 'c.md').write_text('[[b]]\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#Karar fiyat sabit]] [[b#Karar: fiyat sabit]] [[b#2026-12-25 · 14 30]] '
+                                         '[[b#c görüşmesi]] [[b#Plan A B]] [Karar](b.md#Karar%20fiyat%20sabit)',
+                                         encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links'], [])
+        (self.vault / 'a.md').write_text('[[b#Karar fiyat]] [[b#Kararfiyat sabit]] [[b#^Notlar]]', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 3)
+
+    def test_inline_code_in_a_heading_survives_the_link_cleanup(self):
+        (self.vault / 'b.md').write_text('## Komut: `lint` çalıştır\n## Adım `a:b` sonra\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#Komut `lint` çalıştır]] [[b#Komut: `lint` çalıştır]] '
+                                         '[[b#Adım `a b` sonra]]', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links'], [])
+        # A link that leaves the code out does not open in Obsidian.
+        (self.vault / 'a.md').write_text('[[b#Komut çalıştır]] [[b#Adım sonra]]', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 2)
+
     def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
         # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
         (self.vault / 'b.md').write_text('## Var Olan\n', encoding='utf-8')
@@ -1205,6 +1225,31 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result['scanned_files_count'], 1)
         self.assertEqual(result['total_links_count'], 2)
         self.assertEqual(result['orphans'], ['a.md'])
+
+    def test_lint_does_not_call_a_link_to_a_non_utf8_note_broken(self):
+        self._write_notes(self.vault, {'a.md': '# A\n\n[[ansi]] [[utf16]] [u](utf16.md) [[yok]]\n'})
+        ansi = 'Türkçe not [[missing]]\n'.encode('cp1254')
+        (self.vault / 'ansi.md').write_bytes(ansi)
+        (self.vault / 'utf16.md').write_bytes('Türkçe not\n'.encode('utf-16'))
+        result = linter.lint_vault(self.vault)
+        self.assertEqual([link['target'] for link in result['broken_links']], ['yok'])
+        self.assertEqual(result['withheld_targets_count'], 3)
+        self.assertEqual(result['scanned_files_count'], 1)
+        self.assertEqual((self.vault / 'ansi.md').read_bytes(), ansi)
+
+    def test_lint_does_not_call_a_link_to_an_unreadable_note_broken(self):
+        self._write_notes(self.vault, {'a.md': '# A\n\n[[bulut]]\n', 'bulut.md': '# Bulut\n'})
+        real = linter._read_note_text
+        for error, broken in ((PermissionError(13, 'held'), 0), (OSError(22, 'cloud file'), 0),
+                              (FileNotFoundError(2, 'gone'), 1)):
+            def read(path):
+                if path.name == 'bulut.md':
+                    raise error
+                return real(path)
+            with self.subTest(error=error), patch.object(linter, '_read_note_text', read):
+                result = linter.lint_vault(self.vault)
+                self.assertEqual(result['broken_links_count'], broken)
+                self.assertEqual(result['withheld_targets_count'], 1 - broken)
 
     def test_lint_and_moc_apply_retirement_without_exposing_replacements(self):
         self._write_notes(self.vault, {

@@ -168,6 +168,24 @@ class ReceiptCliTest(unittest.TestCase):
         self.submit('--event-id', 'bom', '--summary-file', summary_file, '--ref', 'notes/ilk.md')
         self.assertEqual(self.saved('bom')['summary'], summary)
 
+    def test_an_input_file_that_is_not_utf8_is_named(self):
+        ansi = self.root / 'ansi.txt'
+        ansi.write_bytes('Toplantı özeti şöyle'.encode('cp1254'))
+        before = snapshot(self.vault)
+        flags = ['--event-id', 'ansi', '--summary-file', ansi, '--ref', 'notes/ilk.md']
+        for command, option in ((['receipt', *flags], '--summary-file'),
+                                (['chat-trace', 'write', '--harness', 'claude', '--session', 'a' * 24,
+                                  '--file', ansi], '--file')):
+            # Outside the vault the secret check reads the file first.
+            for cwd in (self.vault, self.root):
+                with self.subTest(command=command[0], outside=cwd == self.root):
+                    result = run_python(self.vault / 'beyin.py', command, cwd, self.env)
+                    self.assertEqual(result.returncode, 1)
+                    error = json.loads(result.stdout.decode('utf-8') or result.stderr.decode('utf-8'))
+                    self.assertEqual(error['error'], 'Utf8InputError', error)
+                    self.assertIn(f'{option} {ansi} is not valid UTF-8', error['message'])
+        self.assertEqual(snapshot(self.vault), before)
+
     def test_json_stdin_default_and_explicit_file_are_unchanged(self):
         for args in ([], ['--file', '-']):
             with self.subTest(args=args):

@@ -527,7 +527,27 @@ class FailClosedTest(LayaCase):
         self.degraded(advice, 'deadline_exceeded')
         self.laya.wait.set()
         time.sleep(0.5)
-        self.assertEqual(len(self.laya.hits), 1)  # no request after the deadline
+        self.assertLessEqual(len(self.laya.hits), 1)  # none after the deadline; a slow machine may send none at all
+
+    def test_time_spent_before_the_first_request_counts_toward_the_deadline(self):
+        # On a busy machine the checks and the worker's start take time. The worker counted from its own
+        # start, so it still had some left when the caller had given up, and sent one more request.
+        self.config()
+        self.laya.wait = threading.Event()
+        self.addCleanup(self.laya.wait.set)
+        advice = client.evaluate(self.state, 'q', self.cards(5), timeout_cap=1,
+                                 source_guard=lambda: time.sleep(0.2) or True)
+        self.degraded(advice, 'deadline_exceeded')
+        self.laya.wait.set()
+        time.sleep(0.5)
+        self.assertLessEqual(len(self.laya.hits), 1)
+
+    def test_a_guard_that_outlasts_the_deadline_sends_nothing(self):
+        sent, wire = [], []
+        with self.assertRaisesRegex(ValueError, 'deadline_exceeded'):
+            laya.call('http://127.0.0.1:9', {}, None, 0.1, requests=[({}, 'c0')], model='m', sent=sent,
+                      guard=lambda: time.sleep(0.2) or True, send=lambda *a: wire.append(a))
+        self.assertEqual((sent, wire), ([], []))
 
 
 class CacheTest(LayaCase):

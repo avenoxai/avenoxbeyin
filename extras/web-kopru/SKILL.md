@@ -27,11 +27,11 @@ Bu skill yerel Beyin kasası ile tarayıcı tabanlı web AI uygulamaları (Gemin
    python3 -I -B <skill-klasörü>/web_kopru.py ozet --vault <kasa> --config <skill-klasörü>/kopru-config.json --out <geçici>/BEYIN-OZET.md --json
    ```
 3. Kullanıcının seçtiği taşıma aracıyla (Antigravity `gdrive` eklentisi, standart `gdrive files update`, `rclone` veya manuel yükleme) köprüdeki `BEYIN-OZET.md` dosyasını yerinde güncelle.
-4. Geçici dosyayı temizle; karakter sayısını, dahil edilen ve atlanan kaynakları bildir.
+4. Geçici dosyayı temizle; karakter sayısını, dahil edilen ve atlanan kaynakları bildir. `invalid_utf8` nedeniyle atlanan dosya ANSI gibi başka bir kodlamayla kaydedilmiştir; kullanıcı UTF-8 olarak yeniden kaydedince okunur.
 
 ## Akış 2: Web AI -> Yerel Beyin ("web'den çek" / "gemini'den çek")
 1. Bulut `Gelen/` klasöründeki yeni dosyaları geçici klasöre indir (Google Docs ise Markdown olarak dışa aktar) ve yerel `📥 000-Inbox/Yakala/` altındaki `[BEYIN-NOTU]` kartlarını kontrol et.
-2. `python3 -I -B <skill-klasörü>/web_kopru.py ayristir --dir <geçici-gelen> --vault <kasa> --json` ile standart `[BEYIN-NOTU]` bloklarını ayrıştır.
+2. `python3 -I -B <skill-klasörü>/web_kopru.py ayristir --dir <geçici-gelen> --vault <kasa> --json` ile standart `[BEYIN-NOTU]` bloklarını ayrıştır. `skipped_files` içinde adı geçen dosyayı kullanıcıya bildir ve `Islendi/` klasörüne taşıma; kullanıcı onu düzeltince ya da atlamayı seçince taşı. Dosyada sağlam notlar da varsa ve daha önce kasaya işlendiyse onları yeniden yazma.
 3. Çıkan notları (ve hedef kasa yollarını) kullanıcıya gösterip onay al; doğrulanmamış veya ham dış içerikleri `note-create` ile yazarken `trust: untrusted` etiketini koru.
 4. Kullanıcının doğrulayıp onayladığı notları `beyin.py note-create` / `note-edit` ile kasaya işle, `knowledge/index.md` gerekiyorsa güncelle, işlenen bulut dosyalarını silmeden `Islendi/` klasörüne taşı.
 5. `beyin.py receipt` ile makbuz bırak ve kullanıcı isterse Akış 1'i çalıştırıp `BEYIN-OZET.md` dosyasını tazele.

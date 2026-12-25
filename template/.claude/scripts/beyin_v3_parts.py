@@ -73,7 +73,8 @@ PARTS = (
 )
 
 
-# .beyin-parts.json: the user's own file, synced with the vault, never written by this release.
+# .beyin-parts.json: the user's own file, synced with the vault. Only the installer writes it, when it
+# repairs a vault that lost its hidden files: the clients the install record shows as switched off.
 # Older releases never read it, and this reader ignores what it does not know, so a new part name
 # never breaks a rollback the way a new name in .beyin-exclusions.json would.
 PARTS_FILE = '.beyin-parts.json'

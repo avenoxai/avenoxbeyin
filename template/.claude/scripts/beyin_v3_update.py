@@ -25,6 +25,11 @@ MANAGED_SKILL_PATHS = frozenset(root + '/skills/' + name + '/SKILL.md' for root 
                                 for name in ('beyin', 'beyin-doktor', 'beyin-guncelle'))
 
 
+# beyin_entry.update_conflict_text knows this text by its first words.
+STATE_NOT_WRITABLE = ('cannot write to the state folder: the disk is full or this account may not write there; '
+                      'free some space or correct the permission of that folder, then run this again')
+
+
 def transaction_hook(phase, index=None):
     """Fault-injection seam; no behavior in normal use."""
 
@@ -375,9 +380,10 @@ def locked(vault, state):
                              ('it holds no data: move it out of that folder and run this again'
                               if path.name == 'update-lock.sqlite3' else
                               'run beyin.py doctor for its repair step, then run this again')) from exc
-        if code == sqlite3.SQLITE_FULL:
-            raise ValueError('the disk that holds the state folder is full; free some space, then run this again') from exc
-        if not isinstance(exc, sqlite3.OperationalError):
+        if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_IOERR):
+            # A full disk seldom answers FULL: the lock's own journal cannot be created (CANTOPEN).
+            raise ValueError(STATE_NOT_WRITABLE) from exc
+        if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         raise ValueError('runtime/updater busy; retry after active work finishes') from exc
     finally:
@@ -717,8 +723,14 @@ def _apply(vault, state, journal, migration=None):
     _sweep_update_temps(vault, state, journal)
     if journal['direction'] == 'uninstall':
         _unlink_skill_mirrors(vault, journal)
+    left = []
     if journal['direction'] == 'rollback':
         _homepage_rollback_guard(vault, journal['operations'])
+        if any(_writes_index(item) and item['new'] is None for item in journal['operations']):
+            # Before anything is replaced: the updater that comes back does not know the index, and it is the
+            # one that finishes a rollback stopped after this. The module that writes the index goes next (see
+            # rollback), so no prompt between a stop and its recovery builds another.
+            left = _remove_search_index(state)
     for index, operation in enumerate(journal['operations']):
         path = _destination(vault, state, operation)
         if operation['name'] == '.beyin-version':
@@ -786,7 +798,56 @@ def _apply(vault, state, journal, migration=None):
         # A rollback that cancelled a stopped update never used last-update.json: that is still
         # the backup of the previous successful update and stays.
         (state / 'last-update.json').unlink(missing_ok=True)
+    if left:
+        left = _remove_search_index(state, 0)
     (state / 'update-journal.json').unlink(missing_ok=True)
+    return left
+
+
+INDEX_WAIT = 5.0  # seconds a rollback gives the prompt that is reading the index: longer than a hook may live
+INDEX_LEFT = 'arama-dizini-silinemedi.txt'  # beyin_v3_retention sweeps it
+
+
+def _writes_index(item):
+    """Whether an operation installs or removes the module that writes the index, under the lock of locked().
+    By its file name: a linked .claude/scripts is recorded under the folder it leads to."""
+    return item['scope'] == 'vault' and Path(item['name']).name == 'beyin_v3_passage_store.py'
+
+
+def _remove_search_index(state, wait=None):
+    """Delete the passage index of the release that is undone; the files that stay with their contents.
+
+    It holds words of the notes, and a release that does not know the file would never take a deleted
+    note out of it. One that does know it keeps it: it checks the format itself. Windows refuses to
+    delete a file another process has open; an empty one is as harmless. What stays all the same is also
+    named in a file beside it: the message of this command is gone with the terminal.
+    """
+    left, until = [], time.monotonic() + (INDEX_WAIT if wait is None else wait)
+    for path in (state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')):
+        while True:
+            try:
+                path.unlink(missing_ok=True)
+                break
+            except OSError:
+                if time.monotonic() < until:
+                    time.sleep(0.1)
+                    continue
+            try:
+                os.truncate(path, 0)
+            except OSError:
+                left.append(str(path))
+            break
+    try:
+        if left:
+            (state / INDEX_LEFT).write_text(
+                'Eski sürüme dönülürken bu arama dizini silinemedi, başka bir program onu açık tutuyordu. İçinde\n'
+                'notlarının kelimeleri var ve bu sürüm onu temizlemez. Açık istemcileri kapatıp dosyayı elle sil,\n'
+                'sonra bu notu da silebilirsin:\n\n' + '\n'.join(left) + '\n', encoding='utf-8')
+        else:
+            (state / INDEX_LEFT).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return left
 
 
 def _own_cutover_receipt(receipt, plan):
@@ -901,12 +962,13 @@ def _recover_locked(vault, state):
             if operation['scope'] == 'vault' and operation['name'].startswith('.claude/scripts/') and operation['name'].endswith('.py') and operation['new']:
                 (directory / Path(operation['name']).name).write_bytes(decode(operation['new']))
         with _migration_guard(vault, state, directory, journal.get('migration_plan')) as migration:
-            _apply(vault, state, journal, migration)
+            left = _apply(vault, state, journal, migration)
             try:
                 (state / 'release-cache.json').unlink(missing_ok=True)
             except Exception:
                 pass
-    return {'status': 'recovered', 'version': current_version(vault)}
+    result = {'status': 'recovered', 'version': current_version(vault)}
+    return dict(result, search_index_left=left) if left else result
 
 
 def recover(vault, state):
@@ -1129,6 +1191,31 @@ def _merge_json(base, current, target):
     return jbytes(merge(json.loads(base), json.loads(current), json.loads(target)))
 
 
+def _router_restore(before, after, actual):
+    """The pre-update AGENTS.md or CLAUDE.md with what the user wrote since outside the Beyin block.
+
+    None when the change since the update reaches the block, or the update changed more than the
+    block: rollback then treats the file like any other changed managed file."""
+    from beyin_v3_managed import AGENTS_BLOCK, AGENTS_IMPORT, unpaired_marker_line
+    if before is None or after is None or actual is None:
+        return None
+    try:
+        old, new, now = (data.replace(b'\r\n', b'\n').decode('utf-8') for data in (before, after, actual))
+    except UnicodeError:
+        return None
+    if (unpaired_marker_line(now) is not None or AGENTS_BLOCK.findall(now) != AGENTS_BLOCK.findall(new)
+            or AGENTS_BLOCK.sub('\0', old) != AGENTS_BLOCK.sub('\0', new)):
+        return None
+    # Beyin's part must be there to keep: the block, or the @AGENTS.md import of a CLAUDE.md without one.
+    if not AGENTS_BLOCK.search(new) and not (AGENTS_IMPORT.search(new) and AGENTS_IMPORT.search(now)):
+        return None
+    if AGENTS_BLOCK.findall(old) == AGENTS_BLOCK.findall(new):
+        return actual
+    blocks = iter(AGENTS_BLOCK.findall(old))
+    text = AGENTS_BLOCK.sub(lambda _: next(blocks), now)
+    return (text.replace('\n', '\r\n') if b'\r\n' in actual else text).encode('utf-8')
+
+
 def _set_aside(state, pending):
     """Keep a pending journal that is cancelled only in part, or a damaged backup, beside the state.
 
@@ -1141,12 +1228,14 @@ def _set_aside(state, pending):
     return target.name
 
 
-def _rolled_back(vault, kept, aside):
+def _rolled_back(vault, kept, aside, left=()):
     stamped = (vault / '.beyin-version').exists()
     result = {'status': 'rolled_back' if stamped else 'uninstalled', 'version': current_version(vault) if stamped else None}
     if kept:
         # Left as they are: each was changed after the stopped operation, by the user or a sync.
         result.update(kept_conflicts=sorted(kept), abandoned_journal=aside)
+    if left:
+        result['search_index_left'] = left
     return result
 
 
@@ -1192,8 +1281,7 @@ def rollback(vault, state):
             if resumed is not original:
                 original = resumed
                 atomic(pending, jbytes(original))
-            _apply(vault, state, original)
-            return _rolled_back(vault, kept, aside)
+            return _rolled_back(vault, kept, aside, _apply(vault, state, original))
         # Registration ownership follows the vault, even across an older backup.
         # Offline callers also load this module directly by file path.
         directory = str(Path(__file__).resolve().parent)
@@ -1201,6 +1289,11 @@ def rollback(vault, state):
         try:
             from beyin_v3_parts import unmanaged_hooks
             skipped = unmanaged_hooks(vault)
+            routers = {item['name']: _router_restore(decode(item['old']), decode(item['new']),
+                                                     (vault / item['name']).read_bytes())
+                       for item in original['operations']
+                       if item['scope'] == 'vault' and item['name'] in ('AGENTS.md', 'CLAUDE.md')
+                       and (vault / item['name']).is_file()}
         finally:
             sys.path.remove(directory)
         operations = []
@@ -1216,7 +1309,9 @@ def rollback(vault, state):
                 restore = actual
             if not unchanged(actual, decode(item['new']), restore):
                 try:
-                    if actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
+                    if item['scope'] == 'vault' and routers.get(item['name']) is not None:
+                        restore = routers[item['name']]
+                    elif actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
                         restore = _merge_json(decode(item['new']), actual, restore)
                     else:
                         raise ValueError('rollback conflict: changed managed file ' + item['name'] +
@@ -1262,7 +1357,7 @@ def rollback(vault, state):
             if actual != decode(migration_result):
                 raise ValueError('migration marker changed; rollback conflict')
             operations.append({'scope':'state','name':'v2-migration.json','old':encode(actual),'new':original.get('migration_backup')})
-        operations.sort(key=lambda item: item['name'] == '.beyin-version')
+        operations.sort(key=lambda item: (item['name'] == '.beyin-version', not _writes_index(item)))
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,
                    'source': 'pending' if from_pending and not _same_backup(state, original) else 'last-update'}
         found = hook_ownership(vault)
@@ -1271,12 +1366,12 @@ def rollback(vault, state):
         _homepage_rollback_guard(vault, operations)
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
-        _apply(vault, state, journal)
+        left = _apply(vault, state, journal)
         try:
             (state / 'release-cache.json').unlink(missing_ok=True)
         except Exception:
             pass
-        return _rolled_back(vault, kept, aside)
+        return _rolled_back(vault, kept, aside, left)
 
 
 def _same_backup(state, journal):

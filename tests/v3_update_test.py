@@ -318,6 +318,125 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(core.read_bytes(), original)
         self.assertEqual(self.note.read_text(), 'User edit after system update.\n')
 
+    def update_that_brought_the_index(self, knows=False):
+        """An installed update and its passage index; knows: the release before it had one too."""
+        self.module.update(self.vault, self.state, self.package)
+        backup = self.state / 'last-update.json'
+        journal = json.loads(backup.read_text(encoding='utf-8'))
+        for operation in journal['operations']:
+            if operation['name'].endswith('/beyin_v3_passage_store.py') and not knows:
+                operation['old'] = None
+        backup.write_text(json.dumps(journal), encoding='utf-8')
+        state = self.state.resolve()  # as the updater names it: macOS and Windows hand out linked and short temp paths
+        index = [state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')]
+        for path in index:
+            path.write_bytes(b'words of notes')
+        return index
+
+    def test_rollback_takes_the_passage_index_along(self):
+        # An older release never drops a deleted or private note's words from a file it does not know.
+        index = self.update_that_brought_the_index()
+        self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'noop')
+        self.assertEqual([path.exists() for path in index], [True] * 4)
+        self.assertEqual(self.module.rollback(self.vault, self.state), {'status': 'rolled_back', 'version': '3.0.0'})
+        self.assertEqual([path.exists() for path in index], [False] * 4)
+
+    @unittest.skipIf(os.name == 'nt', 'needs POSIX directory symlinks')
+    def test_rollback_finds_the_index_when_the_scripts_folder_leads_elsewhere(self):
+        """The installer records each file under the folder a Windows junction leads to; it refuses a symlink there."""
+        index = self.update_that_brought_the_index()
+        scripts, backup = self.vault / '.claude/scripts', self.state / 'last-update.json'
+        scripts.rename(self.vault / '.runtime')
+        scripts.symlink_to('../.runtime', target_is_directory=True)
+        journal = json.loads(backup.read_text(encoding='utf-8'))
+        for operation in journal['operations']:
+            operation['name'] = operation['name'].replace('.claude/scripts/', '.runtime/')
+        backup.write_text(json.dumps(journal), encoding='utf-8')
+        there = []
+        with patch.object(self.module, 'transaction_hook', lambda event, at: there.append(
+                (self.vault / '.runtime/beyin_v3_passage_store.py').exists())):
+            self.assertEqual(self.module.rollback(self.vault, self.state), {'status': 'rolled_back', 'version': '3.0.0'})
+        self.assertEqual([path.exists() for path in index], [False] * 4)
+        self.assertFalse(there[0])  # the module that writes it went first
+
+    def test_a_rollback_that_stops_anywhere_leaves_no_index_behind(self):
+        """The updater that comes back knows nothing of the index, and it is the one that finishes the rollback."""
+        store, updater = (self.vault / f'.claude/scripts/beyin_v3_{name}.py' for name in ('passage_store', 'update'))
+
+        class Stopped(BaseException):
+            pass
+        waiting, first, last = 'waiting for a held file', 'first file', 'last file'
+        for moment in (waiting, first, updater.name, last):
+            index = self.update_that_brought_the_index()
+            new, journal = updater.read_bytes(), self.state / 'update-journal.json'
+
+            def stop(event, at):
+                names = [item['name'] for item in json.loads(journal.read_text(encoding='utf-8'))['operations']]
+                if moment in (first if at == 0 else None, last if at == len(names) - 2 else None, Path(names[at]).name):
+                    raise Stopped
+            held = patch.object(self.module, '_remove_search_index', side_effect=Stopped) if moment == waiting else \
+                patch.object(self.module, 'transaction_hook', stop)
+            with self.subTest(moment):
+                with held, self.assertRaises(Stopped):
+                    self.module.rollback(self.vault, self.state)
+                if store.exists():  # a prompt before the recovery builds an index: its updater must still be here
+                    self.assertEqual(updater.read_bytes(), new)
+                else:
+                    self.assertEqual([path.exists() for path in index], [False] * 4)
+                self.module.recover(self.vault, self.state)
+                self.assertEqual((self.version(), [path.exists() for path in index]), ('3.0.0', [False] * 4))
+            shutil.copyfile(ROOT / 'template/.claude/scripts/beyin_v3_passage_store.py', store)
+
+    def test_rollback_leaves_the_index_to_a_release_that_has_one(self):
+        index = self.update_that_brought_the_index(knows=True)
+        self.assertEqual(self.module.rollback(self.vault, self.state), {'status': 'rolled_back', 'version': '3.0.0'})
+        self.assertEqual([path.read_bytes() for path in index], [b'words of notes'] * 4)
+
+    def test_rollback_waits_for_an_index_in_use_empties_it_or_says_so(self):
+        # Windows deletes no file that another process has open.
+        real, truncate = Path.unlink, os.truncate
+        for refusals, emptied in ((2, True), (10 ** 6, True), (10 ** 6, False)):
+            with self.subTest(refusals=refusals, emptied=emptied):
+                index = self.update_that_brought_the_index()
+                tries = []
+
+                def unlink(path, *args, **kwargs):
+                    if path in index and len(tries) < refusals:
+                        tries.append(path)
+                        raise PermissionError(13, 'in use')
+                    return real(path, *args, **kwargs)
+
+                def empty(path, size):
+                    if not emptied:
+                        raise PermissionError(13, 'in use')
+                    truncate(path, size)
+                with patch.object(Path, 'unlink', unlink), patch.object(self.module.os, 'truncate', empty), \
+                        patch.object(self.module, 'INDEX_WAIT', 0.3 if refusals > 2 else 30):
+                    result = self.module.rollback(self.vault, self.state)
+                self.assertEqual((result['status'], self.version()), ('rolled_back', '3.0.0'))
+                self.assertEqual(result.get('search_index_left'), None if emptied else [str(path) for path in index])
+                self.assertEqual([path.stat().st_size if path.exists() else 'gone' for path in index],
+                                 ['gone' if refusals == 2 else 0 if emptied else 14] * 4)
+                note = self.state / self.module.INDEX_LEFT  # stays when the message of the command is gone
+                self.assertEqual(note.exists(), not emptied)
+                if not emptied:
+                    self.assertIn(str(index[0]), note.read_text(encoding='utf-8'))
+                self.assertFalse((self.state / 'update-journal.json').exists())
+                name = '.claude/scripts/beyin_v3_passage_store.py'  # 3.0.0 has one after all: ready for the next update
+                shutil.copyfile(ROOT / 'template' / name, self.vault / name)
+
+    def test_a_rollback_names_the_index_it_could_not_take_along(self):
+        spec = importlib.util.spec_from_file_location('beyin_entry_rollback_message', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        for status in ('rolled_back', 'recovered'):
+            quiet = entry.human_result({'status': status, 'version': '3.33.0'}, 'rollback', '3.34.0')
+            self.assertNotIn('Arama dizini', quiet)
+            told = entry.human_result({'status': status, 'version': '3.33.0', 'search_index_left': ['/durum/passages.sqlite3']},
+                                      'rollback', '3.34.0')
+            self.assertTrue(told.startswith(quiet + '\nArama dizini silinemedi'), told)
+            self.assertTrue(told.endswith(' /durum/passages.sqlite3'), told)
+
     def orphaned_flush(self, name, age=7200):
         """The record a stock V2 flush leaves when it dies mid-summary, beside its free lock."""
         legacy = self.vault / '.claude/scripts/.state'
@@ -625,6 +744,42 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(restored['custom_product_preference'], value['custom_product_preference'])
         self.assertEqual(restored['post_update_user_preference'], after['post_update_user_preference'])
 
+    def test_rollback_keeps_router_text_the_user_added_outside_the_block(self):
+        agents, claude = self.vault / 'AGENTS.md', self.vault / 'CLAUDE.md'
+        self.module.update(self.vault, self.state, self.package)
+        agents.write_bytes(b'# Kendi kural\xc4\xb1m\r\n\r\n' + agents.read_bytes().replace(b'\n', b'\r\n'))
+        claude.write_bytes(claude.read_bytes() + b'\nKendi satirim.\n')
+        expected = agents.read_bytes(), claude.read_bytes()
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual((agents.read_bytes(), claude.read_bytes()), expected)
+        self.assertEqual(self.version(), '3.0.0')
+
+    def test_rollback_still_refuses_an_edit_inside_the_router_block(self):
+        agents = self.vault / 'AGENTS.md'
+        self.module.update(self.vault, self.state, self.package)
+        edited = agents.read_bytes().replace(b'<!-- beyin-v3:end -->', b'Blok ici ek.\n<!-- beyin-v3:end -->')
+        agents.write_bytes(edited)
+        with self.assertRaisesRegex(ValueError, r'rollback conflict: changed managed file AGENTS\.md'):
+            self.module.rollback(self.vault, self.state)
+        self.assertEqual(agents.read_bytes(), edited)
+        self.assertEqual(self.version(), '3.0.1')
+
+    def test_rollback_restores_the_old_block_around_the_users_router_text(self):
+        start, end = b'<!-- beyin-v3:start -->', b'<!-- beyin-v3:end -->'
+        before = b'ust\n\n' + start + b'\neski\n' + end + b'\n'
+        after = before.replace(b'eski', b'yeni')
+        restore = self.module._router_restore
+        self.assertEqual(restore(before, after, after + b'kendi\n'), before + b'kendi\n')
+        self.assertEqual(restore(before, after, (after + b'kendi\n').replace(b'\n', b'\r\n')),
+                         (before + b'kendi\n').replace(b'\n', b'\r\n'))
+        # The update changed text outside the block too: not something to merge.
+        self.assertIsNone(restore(before, after + b'eklendi\n', after + b'eklendi\nkendi\n'))
+        self.assertIsNone(restore(before, after, b'\xff\n'))
+        self.assertIsNone(restore(None, after, after + b'kendi\n'))
+        imported = b'@AGENTS.md\n'
+        self.assertEqual(restore(imported, imported, imported + b'kendi\n'), imported + b'kendi\n')
+        self.assertIsNone(restore(imported, imported, b'bambaska\n'))
+
     def test_semver_uses_numeric_order_and_rejects_downgrade(self):
         newer = build_package(self.base / 'newer.zip', '3.0.10', self.env)
         self.assertEqual(self.module.update(self.vault, self.state, newer)['status'], 'updated')
@@ -632,6 +787,42 @@ class OfflineUpdateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.module.update(self.vault, self.state, older)
         self.assertEqual(self.version(), '3.0.10')
+
+    def test_unreadable_user_file_is_named_when_it_stops_an_update(self):
+        cases = (('.claude/settings.local.json', b'{"model": "x",,}', 'is not valid JSON: .*line 1'),
+                 ('.codex/hooks.json', b'{', 'is not valid JSON'),
+                 ('.agents/hooks.json', b'{"a": "\xfc"}', 'is not UTF-8'),
+                 ('AGENTS.md', b'T\xfcrk\xe7e kural\r\n', 'is not UTF-8'))
+        for name, broken, reason in cases:
+            with self.subTest(name=name):
+                path = self.vault / name
+                original = path.read_bytes()
+                path.write_bytes(broken)
+                with self.assertRaisesRegex(ValueError, name.replace('.', r'\.') + ' ' + reason):
+                    self.module.update(self.vault, self.state, self.package)
+                self.assertEqual(path.read_bytes(), broken)
+                self.assertEqual(self.version(), '3.0.0')
+                path.write_bytes(original)
+        self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
+
+    def test_settings_that_are_no_json_object_are_named(self):
+        path = self.vault / '.claude/settings.local.json'
+        original = path.read_bytes()
+        path.write_bytes(b'[]')
+        with self.assertRaisesRegex(ValueError, r'\.claude/settings\.local\.json is not a JSON object'):
+            self.module.update(self.vault, self.state, self.package)
+        self.assertEqual((path.read_bytes(), self.version()), (b'[]', '3.0.0'))
+        path.write_bytes(original)
+
+    def test_agents_file_without_our_block_does_not_stop_the_update_when_the_block_is_excluded(self):
+        excluded = run_python(ROOT / 'scripts/install_v3.py',
+                              ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
+                               '--exclude-component', 'agents_block'], ROOT, self.env)
+        self.assertEqual(excluded.returncode, 0, excluded.stderr)
+        agents = self.vault / 'AGENTS.md'
+        agents.write_bytes(b'T\xfcrk\xe7e kural\r\n')
+        self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
+        self.assertEqual(agents.read_bytes(), b'T\xfcrk\xe7e kural\r\n')
 
     def test_next_updater_can_wait_for_a_slow_update(self):
         waiting = threading.Event()

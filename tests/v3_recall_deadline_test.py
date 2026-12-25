@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A "where were we" question brings the handoff in time even when the vault is too slow to search (#1534)."""
+from contextlib import closing
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
@@ -17,6 +19,7 @@ sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime
 import beyin_v3_companion as companion
 import beyin_v3_hook as hook
+import beyin_v3_passage as passage
 import beyin_v3_sync as sync
 
 NOTES = 80
@@ -172,6 +175,28 @@ class RecallDeadlineTest(unittest.TestCase):
             self.assertEqual(calls, [] if large else [('nerede kalmıştık', False)])
             self.assertIn(HANDOFF, text)
             self.assertNotIn('ran out of time', text)
+
+    def test_a_vault_is_large_by_what_its_notes_hold_not_by_its_files(self):
+        store = runtime.MemoryStore(self.state, self.vault, read_only=True)
+        store.context_for('claude', 'mercek', strict=True)
+        pool = [record for record in store._records() if not record['source'].startswith('daily/')]
+        held = sum(len(item[3]) + len(item[4]) for record in pool for item in passage._passages(record))
+        self.assertEqual(passage.indexed_characters(self.state), held)
+        index, old = self.state / passage.index_store.NAME, self.state / passage.CACHE_NAME
+        size = index.stat().st_size
+        with closing(sqlite3.connect(index, isolation_level=None)) as db:  # free pages, as after many edits
+            db.execute('CREATE TABLE grown(data)')
+            db.execute('INSERT INTO grown VALUES (zeroblob(20000000))')
+            db.execute('DROP TABLE grown')
+        self.assertGreater(index.stat().st_size, size + 19_000_000)
+        old.write_bytes(bytes(20_000_000))
+        self.addCleanup(old.unlink, missing_ok=True)
+        for limit, whole in ((held, True), (held - 1, False)):
+            with self.subTest(whole=whole), patch.object(companion, 'RELATED_WHOLE_NOTES', limit):
+                _, _, calls = self.related('son oturumda Tersane Feneri için ne yaptık', large=False)
+                self.assertEqual([strict for _, strict in calls], [not whole])
+        passage.index_store.remove(self.state)  # no index yet: as before, whole notes in the time there is
+        self.assertEqual(passage.indexed_characters(self.state), 0)
 
     def test_another_word_with_the_same_stem_is_not_the_note_a_question_names(self):
         # kulübe and kulüp share a stem: the quick answer "Kulüp" does not end the search.

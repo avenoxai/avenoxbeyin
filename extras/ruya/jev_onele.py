@@ -163,7 +163,8 @@ def gonder(a):
     """Yalnız önizleme dosyasındaki satırları gönderir; dökümü yeniden okumaz."""
     klasor, isaret = ozet.kosu_klasoru(a.gonder)
     eski_suzgec(isaret)
-    with open(klasor / ozet.JEV_ONIZLEME, encoding="utf-8") as akis:
+    # Kullanıcı satır silmek için dosyayı düzenler; Windows araçları UTF-8 BOM ekleyebilir.
+    with open(klasor / ozet.JEV_ONIZLEME, encoding="utf-8-sig") as akis:
         kayitlar = [json.loads(l) for l in akis if l.strip()]
     for k in kayitlar:
         if (not isinstance(k, dict) or set(k) != {"oturum", "ts", "metin", "onceki"}

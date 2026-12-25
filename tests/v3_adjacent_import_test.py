@@ -78,7 +78,7 @@ restore_path()
 assert 'beyin_v3_passage' not in sys.modules
 context = store.context_for('claude', 'Zircon calibration', strict=True)
 assert context['records'], context
-assert (root / 'state/passages.json').is_file(), context
+assert (root / 'state/passages.sqlite3').is_file(), context
 ''')
 
     def test_strict_note_fallback_loads_exclusion_policy(self):

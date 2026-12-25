@@ -252,6 +252,16 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         self.assert_refused('--file', *args, '--file', str(trace))
         self.assert_written(self.vault, *args, '--text', 'Konustuk: ' + KEY)
 
+    def test_chat_trace_file_with_a_bom_from_outside_leaves_no_bom_in_the_note(self):
+        trace = self.repo / 'bom.txt'
+        trace.write_bytes(b'\xef\xbb\xbf' + 'Dışarıdan BOM özeti.'.encode('utf-8'))
+        self.assert_written(self.repo, 'chat-trace', 'write', '--harness', 'codex', '--session',
+                            '0123456789abcdef01234599', '--file', str(trace))
+        written = [text for path in self.vault.rglob('*.md')
+                   if 'Dışarıdan BOM özeti.' in (text := path.read_text(encoding='utf-8'))]
+        self.assertTrue(written)
+        self.assertNotIn('\ufeff', ''.join(written))
+
     # mutation-queue --enqueue -----------------------------------------------------------
     def test_mutation_queue_enqueue_with_a_key_is_refused_from_outside(self):
         item = {'action': 'note_create', 'source': 'notes/queued.md',

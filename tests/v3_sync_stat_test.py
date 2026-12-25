@@ -177,6 +177,28 @@ class StatSignatureTest(unittest.TestCase):
             self.assertEqual(self.engine.sync()['indexed'], 5)
         self.assertEqual(calls, [])
 
+    def test_one_edited_note_does_not_check_every_folder_again_for_every_note(self):
+        # #1534: the sync a prompt waits for checked all parents of all notes once any note had changed.
+        for index in range(40):
+            self.write(f'notes/a/b/note-{index}.md', id=f'note-{index}')
+        self.settle()
+        self.rewrite_same_size(self.vault / 'notes/a/b/note-7.md', b'Alpha', b'Omega')
+        looked = []
+        original = subject._path_redirected
+
+        def counted(path):
+            looked.append(str(path))
+            return original(path)
+
+        with (patch.object(subject, '_path_redirected', counted), self.later(),
+              patch.object(self.engine, '_scan_path', wraps=self.engine._scan_path) as proven):
+            self.assertEqual(self.engine.sync()['indexed'], 40)
+        self.assertLess(looked.count(str(self.vault / 'notes/a/b')), 10)
+        # Only the note that is read is proven on its own (in the scan and in the second read).
+        self.assertEqual({call.args[0] for call in proven.call_args_list}, {'notes/a/b/note-7.md'})
+        self.assertEqual(self.record('note-7')['text'], 'Omega calibration.\n')
+        self.sync_both()
+
     def test_a_signature_is_trusted_from_its_second_read(self):
         # Seen once: remembered, not trusted. Read again two seconds later: trusted.
         self.write()

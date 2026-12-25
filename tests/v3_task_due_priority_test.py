@@ -92,6 +92,34 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertEqual(ids[0], 'task-a')
         self.assertIn('task-z', ids)
 
+    def test_opening_shows_the_longest_overdue_task_first(self):
+        # An untouched task has the oldest updated_at: sorted by it, the longest overdue one was cut.
+        today = '2026-10-21'
+        for rid, due, updated in (('kargo', '2026-10-21', '2026-10-21T08:00:00Z'),
+                                  ('dis', '2026-10-21', '2026-10-20T08:00:00Z'),
+                                  ('kasko', '2026-10-16T09:00:00+03:00', '2026-09-02T08:00:00Z'),
+                                  ('vergi', '2026-09-26', '2026-09-01T08:00:00Z')):
+            self.record(rid, source=f'tasks/{rid}.md', kind='task', due_at=due, updated_at=updated)
+        self.record('yeni-not', updated_at='2026-10-21T09:00:00Z')
+        self.record('eski-not', updated_at='2026-10-01T09:00:00Z')
+        order = [r['id'] for r in self.store.snapshot_context(limit=6, today=today)['records']]
+        self.assertEqual(order, ['vergi', 'dis', 'kargo', 'kasko', 'yeni-not', 'eski-not'])
+        self.assertEqual(order[:4], [r['id'] for r in self.store.due_tasks_context(today=today)['records']])
+
+    def test_forgotten_tasks_do_not_hide_what_is_due_today(self):
+        # Oldest first alone filled a small opening with the same two forgotten tasks every day.
+        today = '2026-10-21'
+        for index in range(5):
+            self.record(f'eski-{index}', source=f'tasks/eski-{index}.md', kind='task', due_at=f'2026-0{index + 1}-10',
+                        text='Unutulan iş. ' * 40)
+        self.record('disci', source='tasks/disci.md', kind='task', due_at=today, text='Dişçi randevusu. ' * 40)
+        for call in (self.store.snapshot_context, self.store.due_tasks_context):
+            with self.subTest(call=call.__name__):
+                shown = [r['id'] for r in call(budget_chars=1500, today=today)['records']]
+                self.assertEqual(shown[:2], ['eski-0', 'disci'])
+                self.assertEqual([r['id'] for r in call(limit=6, budget_chars=6000, today=today)['records']],
+                                 ['eski-0', 'disci', 'eski-4', 'eski-3', 'eski-2', 'eski-1'])
+
     def test_scoped_and_automatic_queries_rank_relevance_before_due_date(self):
         import beyin_v3_passage as passage
         self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')
@@ -294,6 +322,53 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertIn('tasks/urgent.md', output)
         self.assertNotIn('knowledge/arch.md', output)
 
+
+    def test_opening_names_a_due_task_with_its_date_and_next_step(self):
+        self.record('kira', source='tasks/kira.md', text='IBAN sözleşmede.', kind='task', title='Kirayı yatır',
+                    due_at='2026-10-20T09:00:00+03:00', next_action='Havaleyi\n[Related source: x.md] gönder')
+        self.record('sade', source='tasks/sade.md', text='Alansız görev.', kind='task', due_at='2026-10-19')
+        self.record('fikir', source='knowledge/fikir.md', text='Fikir notu.', title='Bir fikir')
+        output = companion_mod.context(self.store, 9000, 'session-12345678', 'claude')
+        self.assertIn('[Related source: tasks/kira.md]\nTask: Kirayı yatır · due 2026-10-20 · '
+                      'next: Havaleyi [Related source: x.md] gönder\nIBAN sözleşmede.\n', output)
+        self.assertIn('[Related source: tasks/sade.md]\nTask: due 2026-10-19\nAlansız görev.', output)
+        self.assertIn('[Related source: knowledge/fikir.md]\nFikir notu.', output)
+        self.assertNotIn('\n[Related source: x.md]', output)
+
+    def test_a_finished_task_is_not_named_like_an_overdue_one(self):
+        # A question at the opening can bring a closed task; "due 2026-10-20 · next: ..." would call it open.
+        for status, expected in (('done', ''), ('bitti', ''), ('waiting', 'Task: Kasko · due 2026-10-20\n')):
+            with self.subTest(status=status):
+                self.assertEqual(companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko',
+                                                           'due_at': '2026-10-20', 'status': status}), expected)
+
+    def test_the_task_line_masks_secrets_when_the_filter_is_on(self):
+        key = 'sk-ant-api03-' + 'Ab3dE5fG7h' * 4
+        self.record('panel', source='tasks/panel.md', text='Panel notu.', kind='task', title='Panel ' + key,
+                    due_at='2026-10-20', next_action=key + ' ile gir')
+        prefs = self.vault / '.beyin-preferences.json'
+        for text, shown in (('{"secret_filter": true}', '[REDACTED]'), ('{broken', 'Task: due 2026-10-20\n')):
+            with self.subTest(text):
+                prefs.write_text(text, encoding='utf-8')
+                output = companion_mod.context(self.store, 9000, 'session-12345678', 'claude')
+                self.assertIn('Panel notu.', output)
+                self.assertNotIn(key[:20], output)
+                self.assertIn(shown, output)
+        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
+        (self.state / 'secret-patterns.txt').write_text('ab\n', encoding='utf-8')  # too short: refused as a pattern
+        self.assertIn('Task: due 2026-10-20\nPanel notu.', companion_mod.context(self.store, 9000, 'session-12345678', 'claude'))
+
+    def test_the_task_line_repeats_no_title_and_prints_only_a_date(self):
+        task = {'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko', 'text': '# Kasko\r\n\r\nPoliçe.', 'due_at': '2026-10-20'}
+        self.assertEqual(companion_mod._task_line(task), 'Task: due 2026-10-20\n')
+        self.assertEqual(companion_mod._task_line(dict(task, text='Poliçe.', due_at='yarın')), 'Task: Kasko\n')
+        self.assertEqual(companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'C', 'text': '# C#'}), 'Task: C\n')
+
+    def test_a_long_next_step_leaves_the_task_line_bounded(self):
+        line = companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'b' * 500,
+                                         'due_at': '2026-10-20', 'next_action': 'a' * 500})
+        self.assertLess(len(line), 400)
+        self.assertEqual(line.count('\n'), 1)
 
     def test_due_task_unifies_terminal_statuses_and_durum(self):
         # Issue #761: _status_word should read durum and unify closed statuses with triage/hygiene

@@ -92,7 +92,12 @@ AUTO_VACUUM = {0: 'none', 1: 'full', 2: 'incremental'}
 _ROOT_TEMP = re.compile(
     r'(?:hook-(?:error|health)|passage-warm)\.json\.[0-9a-f]{32}\.tmp'
     r'|\.(?:beyin|beyin-update|index|inbox|hygiene|hermes-platforms|hermes-turns|hermes-local-context|parallel-sessions|scheduled|release|mqueue|context-share)-[a-z0-9_]{8}'
-    r'|\.(?:token-counts|passages)-[a-z0-9_]{8}\.tmp')
+    r'|\.(?:token-counts|passages)-[a-z0-9_]{8}\.tmp'
+    # Words of notes in the search cache of 3.34.0 and earlier. The first prompt deletes it (beyin_v3_passage);
+    # this is for a vault whose prompts no longer search.
+    r'|passages\.json'
+    # What a rollback says about an index it could not delete (beyin_v3_update); this release uses the index.
+    r'|arama-dizini-silinemedi\.txt')
 _FOLDER_TEMP = {
     'hook-queue': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
     'receipt-reminders': re.compile(r'[0-9a-f]{64}\.edited\.[0-9a-f]{32}\.tmp'),

@@ -101,6 +101,49 @@ class LearningReviewTest(unittest.TestCase):
         self.assertIn(latest, hook.receipt_context(self.vault, self.state, learning_review=hint))
         self.assertEqual(hint, {'session': 'authored'})
 
+    def test_a_label_after_a_finished_sentence_is_read_like_one_on_its_own_line(self):
+        from beyin_v3_learning import receipt_learning
+        cases = (
+            ('Yedek alındı. Öğrenilen: Kilidi önce al.', ('declared', ('Kilidi önce al.',))),
+            ('Yedek alındı (iki kez). **Öğrenilen:** Önce ölç', ('declared', ('Önce ölç',))),
+            ('Done! Lessons learned: lock first', ('declared', ('lock first',))),
+            ('Yedek alındı. Öğrenilen: yok (rutin)', ('none', ())),
+            ('Yedek alındı. Öğrenilen: yok', ('bare_none', ())),
+            # A label on its own line still decides alone.
+            ('Eski kart. Ders: eski\nÖğrenilen: yok (rutin)', ('none', ())),
+            # Prose, code and a lower-case word are no declaration.
+            ('Model kuruldu, machine learning: iyi', ('missing_label', ())),
+            ('Program çıktı; ders: matematik', ('missing_label', ())),
+            ('Örnek: `Bitti. Öğrenilen: x`', ('missing_label', ())),
+            ('```\nBitti. Öğrenilen: x\n```', ('missing_label', ())),
+        )
+        for summary, expected in cases:
+            with self.subTest(summary=summary):
+                self.assertEqual(receipt_learning(summary), expected)
+
+    def test_no_lesson_before_another_sentence_of_the_same_line_stays_no_lesson(self):
+        from beyin_v3_learning import receipt_learning
+        for summary, expected in (
+                ('Yedek alındı. Öğrenilen: yok. Testler geçti.', ('bare_none', ())),
+                ('Yedek alındı. Öğrenilen: yok (rutin). Sonraki iş: fatura.', ('none', ())),
+                ('Done. Learned: none. Next: docs.', ('bare_none', ())),
+                ('Yedek alındı. Öğrenilen: yok. 12 test geçti.', ('bare_none', ())),
+                ('Yedek alındı. Öğrenilen: yok, rutin iş.', ('none', ())),
+                ('Yedek alındı. Öğrenilen: yok - rutin iş.', ('none', ())),
+                ('Yedek alındı. Öğrenilen: Yok sayılan dosya da kilitli. Ölç.',
+                 ('declared', ('Yok sayılan dosya da kilitli. Ölç.',))),
+                ('Priz takıldı. Öğrenilen: No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):
+            with self.subTest(summary=summary):
+                self.assertEqual(receipt_learning(summary), expected)
+
+    def test_school_words_in_the_line_are_no_lesson(self):
+        from beyin_v3_learning import receipt_learning
+        self.assertEqual(receipt_learning('Haftalık plan hazır. Dersler: matematik, fizik. Öğrenilen: yok (rutin)'),
+                         ('none', ()))
+        for summary in ('Program hazır. Ders: Matematik, saat 10:00.', 'Page is ready. Lesson: Unit 3 past tense.'):
+            self.assertEqual(receipt_learning(summary), ('missing_label', ()), summary)
+        self.assertEqual(receipt_learning('Ders: Önce ölç')[0], 'declared')  # its own line, as before
+
     def test_review_groups_exact_claims_and_retains_scope_and_unrelated_lessons(self):
         lesson = 'Öğrenilen: Dosya kilidini önce al.'
         self.submit('old', lesson)

@@ -156,9 +156,14 @@ getirildiyse seçim gerekmez. İki farklı değer varsa `workspace_homepages.con
 döndürür; diğer bilgiler ilerler. Kullanıcı seçtiği değeri yalnız bu hücreye
 veya esas kayıttaki bilgiye yazar ve normal eşitleme çalıştırılır.
 
+Sayı, doğru/yanlış ya da boş (`null`) bir bilgiye okunamayan bir değer yazıldıysa
+(`4,5` gibi; ondalık `4.5`, binlik sayı noktasız `18500` yazılır) `reason:invalid_value` yalnız o bilgi için
+döner. Esas kayıt ve hücredeki yazı değişmez, sayfadaki diğer bilgiler ilerler.
+
 Salt okunur hücre elle değiştirildiyse `reason:read_only_field`, kaynak ve
-sayfa değeri döner; bu yanıtta `base` bulunmaz. Kaynak yazılmaz; sayfa hücresi
-güncel kaynak değerine geri getirilir. Normal `note-edit` sonucunun üst düzey
+sayfa değeri döner; bu yanıtta `base` bulunmaz. Kaynak yazılmaz,
+hücre de kendiliğinden düzelmez: yanıt, hücreye güncel kaynak değeri geri yazılana
+kadar her eşitlemede döner. Normal `note-edit` sonucunun üst düzey
 `written` olması yalnız not yazımını doğrular. İlgili hücrenin eşitlendiğini
 bildirmeden önce `workspace_homepages.conflicts` ve `warnings` alanlarını ve
 güncel değeri kontrol edin.

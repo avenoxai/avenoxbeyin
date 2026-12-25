@@ -419,7 +419,8 @@ class WriteFieldErrorsTest(unittest.TestCase):
             'changes': {'status': 'done'},
         })
         self.assertEqual(code_missing, 1)
-        self.assertEqual(missing['error'], 'KeyError')
+        self.assertEqual(missing['error'], 'ValueError')
+        self.assertIn('no-such-task', missing['message'])
 
     # --- refusals name the next step (#1741) ---
 

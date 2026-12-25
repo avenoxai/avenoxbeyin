@@ -176,6 +176,38 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertIn("YENI", written)
                 self.assertNotIn("ESKI", written)
 
+    def test_ozet_reports_an_extra_note_that_does_not_exist(self):
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/ornek-urnu.md",
+                                                 "knowledge/concepts/ornek-urun.md"]}), encoding="utf-8")
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--dry-run", "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["skipped"], [{"source": "knowledge/concepts/ornek-urnu.md", "reason": "not_found"}])
+        self.assertIn("knowledge/concepts/ornek-urun.md", info["included"])
+        # A fixed source that is simply absent is normal and stays unreported.
+        (self.vault / "🔮 850-Companion" / "Kurallar.md").unlink()
+        cfg.write_text("{}", encoding="utf-8")
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--dry-run", "--json")
+        self.assertEqual(json.loads(res.stdout)["skipped"], [])
+
+    def test_ayristir_reports_a_block_without_its_closing_tag(self):
+        good = "[BEYIN-NOTU]\nbaslik: Sağlam\nozet: Tam geldi\n[/BEYIN-NOTU]\n"
+        cut = "[BEYIN-NOTU]\ntarih: 2026-12-24\nbaslik: Yarım\nozet: Cevap burada kesil"
+        for text, count, reasons in (
+            (good + cut, 1, ["unclosed_block"]),
+            (cut.replace("[BEYIN-NOTU]", r"\[BEYIN-NOTU\]"), 0, ["unclosed_block"]),
+            # Prose that only names the tag is no lost note.
+            ("Notlar [BEYIN-NOTU] bloğu içinde gelir.\n\n" + good.replace("\n", "\r\n"), 1, []),
+            (good + "\nBaşka [BEYIN-NOTU] yok.\n", 1, []),
+        ):
+            with self.subTest(text=text):
+                gelen = self.base / "gelen.md"
+                gelen.write_bytes(text.encode("utf-8"))
+                res = self.run_cli("ayristir", "--file", str(gelen), "--vault", str(self.vault), "--json")
+                info = json.loads(res.stdout)
+                self.assertEqual([item["reason"] for item in info["skipped_files"]], reasons)
+                self.assertEqual(info["count"], count)
+
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
         (self.vault / "tasks" / "kurulum.md").write_text(
@@ -235,6 +267,33 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertNotIn("Daha eski", out.read_text(encoding="utf-8"))
         self.assertEqual({item["reason"] for item in info["skipped"]}, {"privacy_or_trust_blocked"})
         self.assertEqual((info["chars"], info["included_count"]), (before["chars"], before["included_count"]))
+
+    def test_ozet_skips_a_note_that_is_not_utf8_and_says_so(self):
+        comp = self.vault / "🔮 850-Companion"
+        ansi = "# Core\nTürkçe tercih: kısa yaz.\n".encode("cp1254")
+        (comp / "Core.md").write_bytes(ansi)
+        (self.vault / "tasks" / "t-ansi.md").write_bytes("---\nstatus: open\n---\n# Açık iş\n".encode("cp1254"))
+        out = self.base / "ozet.md"
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        info = json.loads(res.stdout)
+        self.assertEqual(sorted((item["source"], item["reason"]) for item in info["skipped"]),
+                         [("tasks/t-ansi.md", "invalid_utf8"), ("🔮 850-Companion/Core.md", "invalid_utf8")])
+        written = out.read_text(encoding="utf-8")
+        self.assertNotIn("\ufffd", written)
+        self.assertIn("Acik Gorev", written)
+        self.assertEqual((comp / "Core.md").read_bytes(), ansi)
+
+    def test_ayristir_never_offers_a_note_with_broken_letters(self):
+        gelen = self.base / "gelen"
+        gelen.mkdir()
+        block = "[BEYIN-NOTU]\nbaslik: Şehir\nozet: Ölçüm günü\n[/BEYIN-NOTU]\n"
+        (gelen / "ansi.md").write_bytes(block.encode("cp1254"))
+        (gelen / "utf8.md").write_bytes(block.encode("utf-8-sig"))
+        res = self.run_cli("ayristir", "--dir", str(gelen), "--vault", str(self.vault), "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["skipped_files"], [{"file": "ansi.md", "reason": "invalid_utf8"}])
+        self.assertEqual([(n["kaynak"], n["baslik"]) for n in info["notes"]], [("utf8.md", "Şehir")])
 
     def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
         notes = {
@@ -504,6 +563,15 @@ class WebKopruPackTest(unittest.TestCase):
         )
         dup_res = self.run_cli("ayristir", "--file", str(gelen / "c-dup.md"), "--vault", str(self.vault), "--json")
         self.assertEqual(json.loads(dup_res.stdout)["count"], 0)
+        # A rejected block is named, so the file is not filed away as processed.
+        self.assertEqual(json.loads(dup_res.stdout)["skipped_files"], [{"file": "c-dup.md", "reason": "duplicate_field"}])
+        (gelen / "c-bos.md").write_text("[BEYIN-NOTU]\nbaslik: Yalniz\n[/BEYIN-NOTU]\n", encoding="utf-8")
+        bad = self.run_cli("ayristir", "--file", str(gelen / "c-bos.md"), "--vault", str(self.vault))
+        self.assertIn("0 not ayrıştırıldı", bad.stdout)
+        self.assertIn("1 atlandı", bad.stdout)
+        self.assertNotIn("atlandı", human.stdout)
+        (gelen / "c-bos.md").unlink()
+        self.assertEqual(info["skipped_files"], [])
 
         # Multiline escaped Google Docs block must preserve colons in values and continuations
         (gelen / "d-gdocs-multiline.md").write_text(

@@ -683,6 +683,87 @@ class HookInstallerTest(unittest.TestCase):
                     engine.receipt(name + '-2', summary, ['notes/task.md'], 'claude', session=session)
                     self.assertIn('Learnings were reported', self.lifecycle('Stop', name, 'claude').get('reason', ''))
 
+    def test_stop_receipt_reminder_sees_an_edit_after_the_receipt_of_the_same_turn(self):
+        engine = self.seed()
+        session = hashlib.sha256(b'late').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'late', 'claude')
+        engine.receipt('late-1', 'Edited the task note.', ['notes/task.md'], 'claude', session=session)
+        self.lifecycle('PostToolUse', 'late', 'claude')
+        self.assertIn('no receipt was written after the edits', self.lifecycle('Stop', 'late', 'claude').get('reason', ''))
+        engine.receipt('late-2', 'Edited it again.', ['notes/task.md'], 'claude', session=session)
+        self.assertEqual(self.lifecycle('Stop', 'late', 'claude'), {})
+
+    def test_the_session_card_or_the_lesson_after_the_receipt_needs_no_second_receipt(self):
+        engine = self.seed()
+        for number, (path, reminded) in enumerate((('🔮 850-Companion/Last-Session.md', False),
+                                                   ('knowledge/concepts/kilit.md', False), ('knowledge/index.md', False),
+                                                   ('notes/task.md', True))):
+            with self.subTest(path=path):
+                name = f'closing-{number}'
+                session = hashlib.sha256(name.encode()).hexdigest()[:24]
+                note = self.vault / path
+                note.parent.mkdir(parents=True, exist_ok=True)
+                self.lifecycle('PostToolUse', name, 'claude')
+                engine.receipt(name, 'Edited the task note.', ['notes/task.md'], 'claude', session=session)
+                note.write_text('# Not\n', encoding='utf-8')
+                self.lifecycle('PostToolUse', name, 'claude', tool_name='Write', tool_input={'file_path': str(note)})
+                self.assertEqual(bool(self.lifecycle('Stop', name, 'claude')), reminded)
+
+    def test_an_answered_late_edit_reminder_does_not_ask_about_the_older_receipt(self):
+        engine = self.seed()
+        session = hashlib.sha256(b'answered').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'answered', 'claude')
+        engine.receipt('answered-1', 'Edited.\nÖğrenilen: yok', ['notes/task.md'], 'claude', session=session)
+        self.lifecycle('PostToolUse', 'answered', 'claude')
+        self.assertIn('no receipt was written', self.lifecycle('Stop', 'answered', 'claude').get('reason', ''))
+        engine.receipt('answered-2', 'Edited again.\nÖğrenilen: yok (rutin)', ['notes/task.md'], 'claude', session=session)
+        self.assertEqual(self.lifecycle('Stop', 'answered', 'claude', stop_hook_active=True), {})
+        self.lifecycle('PostToolUse', 'answered', 'claude')
+        self.assertIn('no receipt was written', self.lifecycle('Stop', 'answered', 'claude').get('reason', ''))
+
+    def test_a_lesson_declared_when_answering_a_reminder_stays_due(self):
+        engine = self.seed()
+        session = hashlib.sha256(b'stays-due').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'stays-due', 'claude')
+        self.assertIn('no receipt was written', self.lifecycle('Stop', 'stays-due', 'claude').get('reason', ''))
+        engine.receipt('stays-1', 'Edited.\nÖğrenilen: kilidi önce al', ['notes/task.md'], 'claude', session=session)
+        self.assertEqual(self.lifecycle('Stop', 'stays-due', 'claude', stop_hook_active=True), {})
+        self.lifecycle('PostToolUse', 'stays-due', 'claude')
+        engine.receipt('stays-2', 'Edited again.\nÖğrenilen: yok (rutin)', ['notes/task.md'], 'claude', session=session)
+        self.assertIn('Learnings were reported', self.lifecycle('Stop', 'stays-due', 'claude').get('reason', ''))
+
+    def test_claudes_own_memory_after_the_receipt_is_no_new_work(self):
+        home = os.path.abspath('/home/u')  # with a drive on Windows, where /home/u alone is no absolute path
+        for path, own in ((os.path.join(home, '.claude', 'projects', '-home-u-is', 'memory', 'MEMORY.md'), True),
+                          (os.path.join(home, 'is', 'memory', 'a.md'), False)):
+            with self.subTest(path=path):
+                payload = {'tool_name': 'Write', 'tool_input': {'file_path': path}}
+                self.assertEqual(self.hook._edits_only_session_notes(self.vault, payload), own)
+
+    def test_an_unanswered_late_edit_reminder_does_not_silence_the_next_window(self):
+        engine = self.seed()
+        session = hashlib.sha256(b'unanswered').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'unanswered', 'claude')
+        engine.receipt('unanswered-1', 'Edited the task note.', ['notes/task.md'], 'claude', session=session)
+        self.lifecycle('PostToolUse', 'unanswered', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'unanswered', 'claude').get('decision'), 'block')
+        self.assertEqual(self.lifecycle('Stop', 'unanswered', 'claude'), {})
+        self.lifecycle('PostToolUse', 'unanswered', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'unanswered', 'claude').get('decision'), 'block')
+
+    def test_the_note_a_learning_reminder_asked_for_needs_no_second_receipt(self):
+        engine = self.seed()
+        for name, stops in (('continued-note', {'stop_hook_active': True}), ('fresh-note', {})):
+            with self.subTest(session=name):
+                session = hashlib.sha256(name.encode()).hexdigest()[:24]
+                self.lifecycle('PostToolUse', name, 'claude')
+                engine.receipt(name + '-1', 'Edited the task note.\nÖğrenilen: WAL timeout en az 5 sn.',
+                               ['notes/task.md'], 'claude', session=session)
+                self.assertIn('Learnings were reported', self.lifecycle('Stop', name, 'claude')['reason'])
+                self.lifecycle('PostToolUse', name, 'claude')
+                self.assertEqual(self.lifecycle('Stop', name, 'claude', **stops), {})
+                self.assertEqual(self.lifecycle('Stop', name, 'claude'), {})
+
     def test_stop_receipt_reminder_returns_after_a_window_closed_by_a_continued_stop(self):
         # The receipt is written while answering the reminder, so the Stop that sees it is a continued one.
         engine = self.seed()

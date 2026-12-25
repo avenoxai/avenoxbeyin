@@ -6,6 +6,7 @@ import sys
 import unittest
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))  # the excerpt reads dates with beyin_v3_compact
 spec = importlib.util.spec_from_file_location('beyin_v3_companion_excerpt',
                                               ROOT / 'template/.claude/scripts/beyin_v3_companion.py')
 companion = importlib.util.module_from_spec(spec)
@@ -32,6 +33,25 @@ class JournalExcerptTest(unittest.TestCase):
                     self.assertIn('LATEST_ENTRY', excerpt)
                     self.assertNotIn('OLDER_ENTRY', excerpt)
                     self.assertNotIn('ANCIENT_ENTRY', excerpt)
+
+    def test_written_and_dotted_dates_order_the_journal_and_the_cards(self):
+        for days in (('25 Aralık 2026', '9 Aralık 2026'), ('25.12.2026', '09.12.2026'), ('2026-12-25', '9 December 2026')):
+            for order in (1, -1):
+                with self.subTest(days=days, order=order):
+                    entries = [f'## {days[0]} · bugün\nLATEST_ENTRY\n', f'## {days[1]} · eski\nOLDER_ENTRY\n'][::order]
+                    excerpt = companion.excerpt('Journal.md', '# Journal\n' + ''.join(entries))
+                    self.assertIn('LATEST_ENTRY', excerpt)
+                    self.assertNotIn('OLDER_ENTRY', excerpt)
+            cards = f'# Son oturum\n\n## {days[0]} 10:00 · yeni\nLATEST_CARD\n\n## {days[1]} 09:00 · eski\nOLDER_CARD\n'
+            self.assertNotIn('OLDER_CARD', companion.latest_handoff(cards))
+
+    def test_a_heading_that_only_mentions_a_date_is_not_that_days_entry(self):
+        for plan in ('15.01.2099 için plan', '15 Ocak 2099 için plan', 'Doğum günü (14.03.2021)'):
+            with self.subTest(plan):
+                self.assertIsNone(companion.stamp('## ' + plan))
+                journal = f'# Journal\n## 2026-10-12\nLATEST_ENTRY\n## {plan}\nPLAN_ENTRY\n## 2026-10-09\nOLDER_ENTRY\n'
+                self.assertIn('LATEST_ENTRY', companion.excerpt('Journal.md', journal))
+        self.assertEqual(companion.stamp('## 14.03.2021 10:05 · eski'), ('2021-03-14', '10:05'))
 
     def test_first_journal_entry_is_selected_after_a_bom(self):
         latest = '## 2026-09-18\nLATEST_ENTRY\n'
