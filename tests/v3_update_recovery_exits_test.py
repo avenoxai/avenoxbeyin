@@ -416,6 +416,32 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertEqual(snapshot(self.vault), before)
         self.assertTrue((self.state / 'last-update.json').exists())
 
+    def test_rollback_keeps_the_hooks_of_the_user_when_the_update_rewrote_the_beyin_commands(self):
+        self.installed()
+        def new_command(files):
+            name = 'scripts/install_v3.py'
+            changed = files[name].replace(b'" ; exit 0"', b'" ; exit 0 "')
+            self.assertNotEqual(changed, files[name])
+            files[name] = changed
+            manifest = json.loads(files['manifest.json'])
+            if name in manifest['files']:
+                manifest['files'][name] = hashlib.sha256(changed).hexdigest()
+            files['manifest.json'] = json.dumps(manifest).encode()
+        package = self.base / 'release-command.zip'
+        rewrite_zip(self.package, package, new_command)
+        config = self.vault / '.claude/settings.local.json'
+        before = json.loads(config.read_text(encoding='utf-8'))
+        self.module.update(self.vault, self.state, package)
+        after = json.loads(config.read_text(encoding='utf-8'))
+        self.assertNotEqual(after, before)
+        own = {'hooks': [{'type': 'command', 'command': 'echo mine'}]}
+        for data in (after, before):
+            data['hooks']['SessionStart'].append(own)
+            data['hooks']['Stop'][0]['hooks'][0]['timeout'] = 77
+        config.write_text(json.dumps(after), encoding='utf-8')
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual(json.loads(config.read_text(encoding='utf-8')), before)
+
 
 if __name__ == '__main__':
     unittest.main()

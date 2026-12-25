@@ -1113,6 +1113,27 @@ def update(vault, state, package=None, check=False, *, preview=False):
         return result
 
 
+def _with_old_commands(base, current, target):
+    """base and current with the hook commands an update rewrote as the target has them. A hook event merges
+    as one value, so a hook of the user beside a rewritten command would stop the rollback as an overlap."""
+    def handlers(data):
+        hooks = data.get('hooks') if isinstance(data, dict) else None
+        return [handler for groups in (hooks.values() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
+                for group in groups if isinstance(group, dict) and isinstance(group.get('hooks'), list)
+                for handler in group['hooks'] if isinstance(handler, dict) and isinstance(handler.get('command'), str)]
+    data, edited = json.loads(base), json.loads(current)
+    new, old = handlers(data), [handler['command'] for handler in handlers(json.loads(target))]
+    kept = {handler['command'] for handler in new} & set(old)
+    pairs = {(handler['command'], command) for handler, command in zip(new, old)
+             if handler['command'] not in kept and command not in kept}
+    back = dict(pairs)
+    if len(new) != len(old) or len(back) != len(pairs):  # more than the commands changed
+        return base, current
+    for handler in new + handlers(edited):
+        handler['command'] = back.get(handler['command'], handler['command'])
+    return jbytes(data), jbytes(edited)
+
+
 def _merge_json(base, current, target):
     absent = object()
     def merge(b, c, t):
@@ -1217,7 +1238,7 @@ def rollback(vault, state):
             if not unchanged(actual, decode(item['new']), restore):
                 try:
                     if actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
-                        restore = _merge_json(decode(item['new']), actual, restore)
+                        restore = _merge_json(*_with_old_commands(decode(item['new']), actual, restore), restore)
                     else:
                         raise ValueError('rollback conflict: changed managed file ' + item['name'] +
                                          (' (deleted)' if actual is None else ' (content differs)'))
