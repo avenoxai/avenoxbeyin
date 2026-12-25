@@ -630,10 +630,23 @@ def ayar(kovan, anahtar_adi):
     return git(kovan, "config", "--local", "--get", anahtar_adi, izin=True).stdout.strip()
 
 
+def _baglanti_mi(yol):
+    """Bağlantı (symlink) ya da Windows reparse noktası (junction) mı."""
+    try:
+        bilgi = os.lstat(yol)
+    except OSError:
+        return False
+    return (
+        stat.S_ISLNK(bilgi.st_mode)
+        or bool(getattr(bilgi, "st_reparse_tag", 0))
+        or bool(getattr(bilgi, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    )
+
+
 def kovan_yolu(deger):
     """Kovan, `kur` ile açılmış ve bir kasanın dışında duran bare git klasörüdür."""
     kovan = Path(deger).expanduser()
-    if kovan.is_symlink() or not kovan.is_dir():
+    if _baglanti_mi(kovan) or not kovan.is_dir():
         raise Hata("kovan klasörü yok ya da bir bağlantı; önce 'kur' çalıştır")
     kovan = kovan.resolve()
     kasa = kasada_mi(kovan)
@@ -1568,7 +1581,7 @@ def gizli_tara(metin):
 
 def taslak_klasoru(kovan):
     klasor = kovan / TASLAKLAR
-    if klasor.is_symlink():
+    if _baglanti_mi(klasor):
         raise Hata("taslak klasörü bir bağlantı")
     klasor.mkdir(exist_ok=True)
     return klasor
@@ -1603,7 +1616,7 @@ def komut_kur(a):
     if not AD.fullmatch(a.ad or ""):
         raise Hata("ad 2-24 karakter olmalı: küçük harf (a-z), rakam ve tire")
     kovan = Path(a.kovan).expanduser()
-    if kovan.is_symlink():
+    if _baglanti_mi(kovan):
         raise Hata("kovan klasörü bir bağlantı olamaz")
     kovan = Path(os.path.abspath(kovan))
     kasa = kasada_mi(kovan.parent.resolve() / kovan.name)
@@ -1722,7 +1735,7 @@ def komut_durum(a):
         if satir:
             yaz_satir(satir)
     taslaklar = sorted(yol.stem for yol in (kovan / TASLAKLAR).glob("*.json") if TASLAK.fullmatch(yol.stem)) \
-        if (kovan / TASLAKLAR).is_dir() and not (kovan / TASLAKLAR).is_symlink() else []
+        if (kovan / TASLAKLAR).is_dir() and not _baglanti_mi(kovan / TASLAKLAR) else []
     if taslaklar:
         yaz_satir("Bekleyen taslak: %d (%s%s)" % (len(taslaklar), ", ".join(taslaklar[:5]), ", ..." if len(taslaklar) > 5 else ""))
     basilan = g.bildir()
