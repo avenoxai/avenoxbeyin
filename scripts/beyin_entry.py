@@ -2792,7 +2792,8 @@ def main(argv=None):
     if command in _ALWAYS_JSON_COMMANDS:
         human = False  # These commands have a JSON contract, including on a terminal.
     guide = command == 'rehber'
-    if human or guide:
+    # Kapı and web print text of their own without --human; agents read it through a pipe.
+    if human or guide or command in ('bagla', 'ayir', 'durum', 'kapi', 'web'):
         # A piped or redirected Windows console uses a legacy code page (cp1252 has no s-cedilla);
         # write redirected human output as UTF-8 so stored text and paths survive intact.
         # Keep the interactive terminal's encoding and replacement behavior.
