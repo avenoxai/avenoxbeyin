@@ -361,7 +361,12 @@ def markdown_tokens(command, powershell=False):
         last = end
     rest = ' '.join(pieces + [command[last:]])
     for match in (_POWERSHELL_TOKEN if powershell else _POSIX_TOKEN).finditer(rest):
-        add(match.group(0) if powershell else _ESCAPE.sub(r'\1', match.group(0)))
+        token = match.group(0)
+        if powershell:
+            token = re.sub(r'^-[A-Za-z_][\w-]*:', '', token)
+            add(token)
+        else:
+            add(_ESCAPE.sub(r'\1', token))
     return found
 
 
