@@ -460,7 +460,10 @@ def output_context(harness, event, text):
 
 def quiet(harness, event):
     """The answer that changes nothing: Antigravity's Stop takes a decision, its PreInvocation and
-    PostToolUse results take none ({} per its hook contract), and every other client takes {}."""
+    PostToolUse results take none ({} per its hook contract), and every other client takes {}.
+    Claude Code copies PreCompact output into the summary prompt as instructions: say nothing there."""
+    if harness == "claude" and event == "PreCompact":
+        return ""
     return '{"decision":"stop"}' if harness == "antigravity" and event == "Stop" else "{}"
 
 
