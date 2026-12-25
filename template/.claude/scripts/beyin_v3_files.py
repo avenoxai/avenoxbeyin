@@ -92,7 +92,12 @@ def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_repla
     try:
         descriptor = os.open(temporary, flags, 0o600)
         created = True
-        with os.fdopen(descriptor, 'wb') as out:
+        try:
+            out = os.fdopen(descriptor, 'wb')
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with out:
             out.write(data)
             if durable:
                 out.flush()

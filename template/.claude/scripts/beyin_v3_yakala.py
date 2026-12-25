@@ -73,6 +73,121 @@ NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
 
 
+# The same as in beyin_v3_files.py: `kur` copies this file alone next to the listener's state.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)  # seconds between the attempts; under one second in all
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230).
+    """
+    for wait in (*waits, None):
+        try:
+            return operation(*paths)
+        except PermissionError as exc:
+            if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
+def replace_file(source, destination, waits=WAITS):
+    _patiently(os.replace, source, destination, waits=waits)
+
+
+def rename_file(source, destination):
+    _patiently(os.rename, source, destination)
+
+
+def remove_file(path):
+    try:
+        _patiently(os.unlink, path)
+    except FileNotFoundError:
+        pass
+
+
+def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_replace=None):
+    """Give `path` exactly the bytes `data`: a reader, a full disk or a kill sees the old file or the new one.
+
+    The bytes go to a temporary file in the same folder, which then takes the name. The file keeps its
+    permissions; a new one is private. `mode` sets them instead. A link at `path` is replaced, not
+    followed: resolve the path first to keep it. durable=False skips the disk flush, for a cache or
+    marker that can be made again; waits=() gives up at once, where a prompt is waiting. before_replace(temporary) is the caller's last look; it may raise.
+    """
+    path = os.fspath(path)
+    folder = os.path.dirname(path) or os.curdir
+    # The retention sweep removes this exact name when a killed process left it behind.
+    temporary = os.path.join(folder, '.beyin-' + os.urandom(4).hex())
+    if mode is None:
+        try:
+            info = os.lstat(path)
+            mode = stat.S_IMODE(info.st_mode) & 0o777 if stat.S_ISREG(info.st_mode) else 0o600
+        except OSError:
+            mode = 0o600
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    created = False
+    try:
+        descriptor = os.open(temporary, flags, 0o600)
+        created = True
+        try:
+            out = os.fdopen(descriptor, 'wb')
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with out:
+            out.write(data)
+            if durable:
+                out.flush()
+                os.fsync(out.fileno())
+        if os.name != 'nt' and mode != 0o600:  # Windows would only mark the temporary file read-only
+            try:
+                os.chmod(temporary, mode)
+            except OSError:
+                pass  # a volume without permissions; the file is private there or as open as every other
+        if before_replace is not None:
+            before_replace(temporary)
+        replace_file(temporary, path, waits)
+    except BaseException as exc:
+        if created:
+            try:
+                remove_file(temporary)
+            except OSError:
+                pass  # held open as well; the retention sweep takes it
+        if isinstance(exc, OSError) and exc.errno is not None and exc.filename in (None, temporary):
+            exc.filename = path  # the person knows this file, not the temporary one
+            if exc.filename2 is not None:
+                del exc.filename2
+        raise
+    if durable and os.name != 'nt':  # the new name itself survives a power loss; Windows has no such call
+        try:
+            descriptor = os.open(folder, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        except OSError:
+            pass
+
+
 class _LocalAddress(ValueError):
     """A well-formed HTTP(S) URL whose host is a local or private network address (#486)."""
 
@@ -1002,23 +1117,8 @@ def _kept_header(meta, original):
     return lines
 
 
-def _atomic_text(path, text, prefix='.yakala-'):
-    """Replace in the same directory; no plaintext staging file survives a failed write/replace."""
-    path = Path(path)
-    fd, temporary = tempfile.mkstemp(prefix=prefix, dir=path.parent)
-    stream = None
-    try:
-        stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
-        with stream:
-            stream.write(text)
-        os.replace(temporary, path)
-    finally:
-        if stream is None:
-            os.close(fd)
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+def _atomic_text(path, text):
+    write_file(path, text.encode('utf-8'), durable=False)
 
 
 def write_card(path, meta, body):
@@ -2242,7 +2342,7 @@ def via_audio(url, found, workdir, lang=None, problems=None):
     finally:
         for path in Path(workdir).glob('ses.*'):
             if path.suffix != '.txt':
-                path.unlink(missing_ok=True)
+                remove_file(path)
 
 
 def via_youtube(url, found, allow_audio=True, info=None, state=None):
@@ -2937,7 +3037,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
 
 def _write_raw(path, text, encoding='utf-8', newline='\n'):
     """Replace `.ham/<id>.md` on every system: a planted link there is replaced, never written through."""
-    _atomic_text(path, text, '.yakala-ham-')
+    _atomic_text(path, text)
 
 
 def _extracted_unicode(text):
@@ -5122,7 +5222,7 @@ def _clipboard_saved(vault, number, state=None, generation=None):
         path = Path(state or resolve_state(Path(vault))) / 'yakala' / 'pano-sira.txt'
         path.parent.mkdir(parents=True, exist_ok=True)
         value = dict(sequence=number, generation=generation) if generation else number
-        _atomic_text(path, json.dumps(value, ensure_ascii=True), '.pano-')
+        _atomic_text(path, json.dumps(value, ensure_ascii=True))
     except OSError:
         pass
 
@@ -9676,7 +9776,7 @@ def configure_recall_side(state, mode=None):
         enabled = mode == 'acik'
         state.mkdir(parents=True, exist_ok=True)
         payload = json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled}, ensure_ascii=False) + '\n'
-        _atomic_text(_recall_side_path(state), payload, prefix='.yakala-hatirla-')
+        _atomic_text(_recall_side_path(state), payload)
         return {'status': 'kaydedildi', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled, 'etkili': os.name == 'nt'}
     return {'status': 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': read_recall_side(state),
             'etkili': os.name == 'nt'}
@@ -9889,16 +9989,15 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
         if not path.is_file() or not path.stat().st_size:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
         try:
-            os.replace(path, destination)
+            replace_file(path, destination)
         except OSError as exc:
             if exc.errno != errno.EXDEV and getattr(exc, 'winerror', None) != 17:
                 raise
             # The shell created the link in OS temp, which may be on another drive.
             # Stage its complete bytes in the destination directory, then rename there.
-            _atomic_bytes(destination, path.read_bytes())
+            write_file(destination, path.read_bytes())
     finally:
-        if path.exists():
-            path.unlink()
+        remove_file(path)
 
 
 def _argline(values):
@@ -10178,7 +10277,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         # The listener runs from a copy outside the vault: a synced folder may evict the original.
         runner = state / 'yakala' / script.name
         runner.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(script, runner)
+        write_file(runner, script.read_bytes())
         import plistlib
         plist = {'Label': LAUNCH_LABEL, 'RunAtLoad': True, 'KeepAlive': True,
                  'ProgramArguments': [sys.executable, str(runner), 'dinle', '--vault', str(vault),
@@ -10194,21 +10293,21 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         _launch_log().parent.mkdir(parents=True, exist_ok=True)
         domain = 'gui/' + str(os.getuid())
         subprocess.run(['launchctl', 'bootout', domain + '/' + LAUNCH_LABEL], capture_output=True)
-        agent.write_bytes(plistlib.dumps(plist))
+        write_file(agent, plistlib.dumps(plist))
         _bootstrap_with_retry(domain, agent)
         done['kisayol'] = label
         done['kisayol_calisiyor'] = _listener_ok()
     elif hotkey and sys.platform.startswith('linux'):
         runner = state / 'yakala' / script.name  # copy outside the vault, like the macOS listener
         runner.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(script, runner)
+        write_file(runner, script.read_bytes())
         argv = [sys.executable, str(runner), 'pencere', '--vault', str(vault)]
         entry = _desktop_file()
         previous = _desktop_owner(entry)
         if previous and previous != str(vault):
             done['onceki_vault'] = previous  # the hotkey moves to this vault
         entry.parent.mkdir(parents=True, exist_ok=True)
-        entry.write_text(_desktop_entry(argv, vault), encoding='utf-8', newline='\n')
+        write_file(entry, _desktop_entry(argv, vault).encode('utf-8'))
         import shlex
         command = shlex.join(argv)
         running = _linux_hotkey_install(kde_key, qt_key, gnome_key, command)
@@ -10231,12 +10330,12 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         # One listener per logon session, like the single LaunchAgent: the key moves to this vault.
         runner = state / 'yakala' / script.name
         runner.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(script, runner)
+        write_file(runner, script.read_bytes())
         command = [str(part) for part in (runner, 'dinle', '--vault', vault, '--tus', spec)]
         _windows_shortcut(_windows_listener_link(vault), target, _argline(command))
         for other in startup.glob(WIN_LISTENER + '*.lnk'):
             if other != _windows_listener_link(vault):
-                other.unlink()
+                remove_file(other)
         # Null handles and a folder of its own: the listener outlives this command, and a process
         # that kept the caller's pipes or stood inside the vault would block both (no rename, no move).
         listener = subprocess.Popen([str(target)] + command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -10244,10 +10343,10 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         done.update(kisayol=label, gonder_menusu=True)
         done['kisayol_calisiyor'] = _windows_listener_ok(vault, listener)
     state.mkdir(parents=True, exist_ok=True)
-    _state_path(state).write_text(json.dumps({'schema': 1, 'session_notice': True, 'kisayol': done['kisayol'],
-                                              'tus': spec if done['kisayol'] else saved_hotkey(state),
-                                              'klasor': inbox_rel, **({'vault': str(vault)} if os.name == 'nt' else {})}, ensure_ascii=False) + '\n',
-                                  encoding='utf-8')
+    setup = {'schema': 1, 'session_notice': True, 'kisayol': done['kisayol'],
+             'tus': spec if done['kisayol'] else saved_hotkey(state),
+             'klasor': inbox_rel, **({'vault': str(vault)} if os.name == 'nt' else {})}
+    write_file(_state_path(state), (json.dumps(setup, ensure_ascii=False) + '\n').encode('utf-8'))
     done['araclar'] = {name: bool(path) for name, path in tools().items()}
     done['pano_uyarisi'] = _clipboard_warning()
     return done
@@ -10261,10 +10360,10 @@ def uninstall(vault, state):
     if sys.platform == 'darwin' and _agent_vault() == str(Path(vault).resolve()):
         # Only the listener this vault installed: one hotkey serves one vault at a time.
         subprocess.run(['launchctl', 'bootout', 'gui/' + str(os.getuid()) + '/' + LAUNCH_LABEL], capture_output=True)
-        _launch_agent().unlink()
+        remove_file(_launch_agent())
         removed.append('LaunchAgent')
     elif sys.platform.startswith('linux') and _desktop_owner(_desktop_file()) == str(Path(vault).resolve()):
-        _desktop_file().unlink()
+        remove_file(_desktop_file())
         removed.append(DESKTOP_NAME)
         desktop = _linux_desktop()
         if desktop == 'kde':
@@ -10287,7 +10386,7 @@ def uninstall(vault, state):
         moved = not own.exists() and any(startup.glob(WIN_LISTENER + '*.lnk'))
         for link in ([] if moved else [programs / 'Beyne At.lnk', sendto / 'Beyne At.lnk']) + [own]:
             if link.exists():
-                link.unlink()
+                remove_file(link)
                 removed.append(str(link.name))
     vault_root = Path(vault).resolve()
     canonical = vault_root / '.agents/skills/beyin-yakala'
@@ -10300,12 +10399,12 @@ def uninstall(vault, state):
             mark = canonical / 'SKILL.md'
             if root != '.agents' and folder.resolve() == canonical and mark.resolve() == mark and mark.is_file() and \
                     SKILL_MARK in mark.read_text(encoding='utf-8', errors='ignore'):
-                folder.unlink()
+                remove_file(folder)
                 removed.append(root + '/skills/beyin-yakala')
             continue
         skill = folder / 'SKILL.md'
         if skill.resolve() == skill and skill.is_file() and SKILL_MARK in skill.read_text(encoding='utf-8', errors='ignore'):
-            skill.unlink()
+            remove_file(skill)
             try:
                 folder.rmdir()
             except OSError:
@@ -10322,14 +10421,14 @@ def uninstall(vault, state):
         else:  # an install from before the owner field: its own default folder is certainly its own
             owns_state = _same_folder(Path(state).resolve(), default_state(Path(vault).resolve()).resolve())
     runner = state / 'yakala' / Path(__file__).name
-    if owns_state and runner.exists():
-        runner.unlink()
+    if owns_state:
+        remove_file(runner)
     if owns_state and _state_path(state).exists():
-        _state_path(state).unlink()
+        remove_file(_state_path(state))
         removed.append(STATE_FILE)
     recall_side = _recall_side_path(state)
     if owns_state and (recall_side.is_symlink() or recall_side.is_file()):
-        recall_side.unlink(missing_ok=True)
+        remove_file(recall_side)
         removed.append(RECALL_SIDE_STATE_FILE)
     if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
@@ -10729,24 +10828,7 @@ def _agent_private_dir(path):
 def _agent_json(path, value):
     _agent_private_dir(Path(path).parent)
     path = _agent_no_links(path)
-    descriptor, temporary = tempfile.mkstemp(prefix='.ajan-', dir=path.parent)
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as stream:
-            stream.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        if os.name != 'nt':
-            directory = os.open(path.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+    write_file(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'), mode=0o600)
 
 
 def _agent_vault_file(vault, relative):
@@ -11893,7 +11975,7 @@ def _agent_write_journal(vault, state, job, terminal):
             if exists:
                 if journal.read_bytes() != before:
                     raise ValueError('Ajan gunlugu bu sirada degisti; girdi eklenmedi, sonuc ve receipt korundu.')
-                _atomic_bytes(journal, updated)
+                write_file(journal, updated)
             else:
                 _agent_create_bytes(journal, updated)  # Exclusive atomic publication, including a creation race.
         if journal.read_bytes() != updated or marker.encode('utf-8') not in updated:
@@ -11936,23 +12018,6 @@ def _agent_insert_journal(before, entry):
             head = head.rstrip(b'\r\n') + newline + newline
         return head + block + newline + b''.join(lines[index:])
     return b''.join(lines[:index]) + block + newline + b''.join(lines[index:])
-
-
-def _atomic_bytes(path, data):
-    path = Path(path)
-    fd, temporary = tempfile.mkstemp(prefix='.yakala-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
 
 
 def _agent_end(vault, state, job, status, reason):
@@ -12516,7 +12581,7 @@ def _agent_register_toast(state, vault=None):
     to prevent capture or agent work. No registry or machine-wide settings change.
     """
     import hashlib
-    temporary = marker_temp = None
+    temporary = None
     try:
         if sys.platform != 'win32' or vault is None:
             return False
@@ -12544,27 +12609,19 @@ def _agent_register_toast(state, vault=None):
         # Only this feature's own last-verified shortcut may be replaced.
         if path.exists() and not _agent_toast_registered(state):
             return False
-        os.replace(temporary, path)
+        replace_file(temporary, path)
         temporary = None
         data = {'aumid': AGENT_TOAST_AUMID, 'shortcut': str(path), 'sha256': digest}
-        fd, name = tempfile.mkstemp(prefix='.toast-', suffix='.json', dir=marker.parent)
-        marker_temp = Path(name)
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream, ensure_ascii=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(marker_temp, marker)
-        marker_temp = None
+        write_file(marker, json.dumps(data, ensure_ascii=True).encode('utf-8'))
         return True
     except Exception:
         return False
     finally:
-        for item in (temporary, marker_temp):
-            if item is not None:
-                try:
-                    item.unlink()
-                except OSError:
-                    pass
+        if temporary is not None:
+            try:
+                remove_file(temporary)
+            except OSError:
+                pass
 
 
 def _agent_notification_uri(vault, target):
@@ -13655,7 +13712,7 @@ def _agent_rename_noreplace(source, target):
     """
     import errno
     if sys.platform == 'win32' and os.name == 'nt':
-        os.rename(source, target)
+        rename_file(source, target)
         return
     import ctypes as C
     libc = C.CDLL(None, use_errno=True)
@@ -14797,10 +14854,7 @@ def configure_agent_music(vault, state, provider='durum', key_file=None):
     path = _agent_music_credential_path(vault, state)
     if provider == 'kapali':
         with _AgentFileLock(path.parent / 'audd.lock'):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+            remove_file(path)
         return {'status': 'muzik_kapali', 'provider': None, 'message': 'Yeni tani yuklemesi yapilmaz; kart izinleri degismez.'}
     if provider == 'durum':
         return {'status': 'muzik_durumu', 'provider': 'audd' if path.exists() else None,

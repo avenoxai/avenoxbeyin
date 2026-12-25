@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import errno
 import functools
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -799,6 +800,112 @@ class PlacesTest(Folder):
                 self.assertEqual(seen['waits'], list(files.WAITS) if waits else [])
                 for entry, data in seen['before'].items():  # a log may have got its new line
                     self.assertTrue(after[entry].startswith(data), entry)
+
+    def test_an_interrupted_update_without_the_new_module_still_writes(self):
+        scripts = self.folder / 'scripts'
+        shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns('beyin_v3_files.py', '__pycache__'))
+        run = subprocess.run([sys.executable, '-B', '-c', textwrap.dedent("""
+            import sys, tempfile
+            from pathlib import Path
+            sys.path.insert(0, sys.argv[1])
+            import v3_file_writes_test as places
+            for name in [name for name in sys.modules if name.startswith('beyin_')]:
+                del sys.modules[name]
+            sys.path[:] = [sys.argv[2]] + [entry for entry in sys.path if entry != str(places.SCRIPTS)]
+            for name, (function, *_) in places.PLACES.items():
+                with tempfile.TemporaryDirectory() as folder:
+                    state, vault = Path(folder).resolve() / 'state', Path(folder).resolve() / 'vault'
+                    state.mkdir(), vault.mkdir()
+                    print(name, flush=True)
+                    function(state, vault, lambda: None)
+            assert 'beyin_v3_files' not in sys.modules
+            assert Path(sys.modules['beyin_v3_sync'].__file__).parent == Path(sys.argv[2])
+            """), str(ROOT / 'tests'), str(scripts)], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(run.returncode, 0, run.stdout[-200:] + run.stderr)
+
+
+@contextmanager
+def loaded(relative):
+    """A file that also runs alone, loaded by its path as a module of its own."""
+    path, before = ROOT / relative, list(sys.path)
+    spec = importlib.util.spec_from_file_location('alone_' + path.stem.replace('-', '_'), path)
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(path.parent))
+    try:
+        with patch.dict(sys.modules, {spec.name: module}):
+            spec.loader.exec_module(module)
+            yield module
+    finally:
+        sys.path[:] = before
+
+
+def _new_card(module, path):
+    module._atomic_text(path, 'yeni')
+
+
+def _new_agent_record(module, path):
+    module._agent_json(path, {'a': 1})
+
+
+def _new_cover(module, path):
+    module.yerine_yaz(path, b'yeni')
+
+
+def _new_summary(module, path):
+    module._atomic_write_private(path, 'yeni')
+
+
+def _new_trace(module, path):
+    module.yerine_yaz(path, 'yeni')
+
+
+def _new_running(module, path):
+    with patch.object(module, '_running_path', return_value=path):
+        module.write_running(path.parent, SimpleNamespace(port=1, token='sentetik'))
+
+
+def _new_client_settings(module, path):
+    path.write_text('{}', encoding='utf-8')
+    with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(path.parent)):
+        module.ayarla(True)
+
+
+ALONE = {
+    'template/.claude/scripts/beyin_v3_yakala.py': [('kart.md', _new_card), ('is.json', _new_agent_record)],
+}
+
+
+class AloneTest(Folder):
+    """The files with a copy of the shared functions behave the same."""
+
+    def test_a_short_hold_costs_a_wait_and_a_failure_keeps_the_old_file_without_a_copy(self):
+        for number, (relative, name, write) in enumerate(
+                (relative, name, write) for relative, writes in ALONE.items() for name, write in writes):
+            with self.subTest(relative, name=name), loaded(relative) as module:
+                folder = self.folder / str(number)
+                folder.mkdir()
+                path = folder / name
+                path.write_bytes(b'{}')
+                full = patch.object(os, 'replace', side_effect=OSError(errno.ENOSPC, 'synthetic full disk'))
+                for stop in (held(999, module=module), full):
+                    with stop, self.assertRaises(OSError):
+                        write(module, path)
+                    self.assertEqual((path.read_bytes(), self.names(folder)), (b'{}', [name]))
+                with held(2, module=module) as (_, waits):
+                    write(module, path)
+                self.assertEqual(waits, list(files.WAITS[:2]))
+                self.assertNotEqual(path.read_bytes(), b'{}')
+                self.assertEqual(self.names(folder), [name])
+
+    def test_the_client_settings_keep_their_permissions(self):
+        path = self.folder / 'settings.json'
+        path.write_text('{"model": "sentetik"}', encoding='utf-8')
+        path.chmod(0o644)
+        with loaded('extras/uzun-cikti/kisalt.py') as module:
+            before = stat.S_IMODE(path.stat().st_mode)
+            with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.folder)):
+                module.ayarla(True)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), before)
 
 
 if __name__ == '__main__':
