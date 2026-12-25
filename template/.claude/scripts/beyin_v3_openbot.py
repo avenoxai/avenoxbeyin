@@ -258,9 +258,10 @@ def _read_target(path, vault):
 
 
 def _prepare(vault, roots, home, remove, replace):
-    if vault is None or not Path(vault).is_dir() or not roots:
+    vault_path = Path(vault).expanduser() if vault is not None else None
+    if vault_path is None or not vault_path.is_dir() or not roots:
         raise ValueError("OpenBot bridge requires a vault and at least one project root")
-    vault = Path(vault).resolve()
+    vault = vault_path.resolve()
     owner = hashlib.sha256(os.fsencode(os.path.normcase(str(vault)))).hexdigest()
     workspaces = list(dict.fromkeys(validate_workspace(r, vault, home) for r in roots))
     changes = []
@@ -391,18 +392,21 @@ def _commit(workspaces, changes, vault, home):
 
 
 def install_openbot_bridge(vault, state, roots, openbot_db=None, *, home=None, replace=False):
-    if not Path(state).is_absolute() or Path(state).resolve().is_relative_to(Path(vault).resolve()):
+    vault_path = Path(vault).expanduser().resolve()
+    state_path = Path(state).expanduser()
+    if not state_path.is_absolute() or state_path.resolve().is_relative_to(vault_path):
         raise ValueError("Runtime state must be absolute and outside vault")
-    workspaces, changes = _prepare(vault, roots, home, False, replace)
-    result = _plan(vault, workspaces, changes, openbot_db)
-    backups = _commit(workspaces, changes, Path(vault).resolve(), home)
+    workspaces, changes = _prepare(vault_path, roots, home, False, replace)
+    result = _plan(vault_path, workspaces, changes, openbot_db)
+    backups = _commit(workspaces, changes, vault_path, home)
     return dict(result, status="installed", backup_files=backups, agent_files=[str(c.path) for c in changes if c.path.name == "AGENTS.md"],
                 skill_files=[str(c.path) for c in changes if c.path.name == "SKILL.md"])
 
 
 def uninstall_openbot_bridge(roots, *, vault, home=None):
-    workspaces, changes = _prepare(vault, roots, home, True, False)
-    backups = _commit(workspaces, changes, Path(vault).resolve(), home)
+    vault_path = Path(vault).expanduser().resolve()
+    workspaces, changes = _prepare(vault_path, roots, home, True, False)
+    backups = _commit(workspaces, changes, vault_path, home)
     removed = [c.path for c in changes if c.original != c.desired]
     return dict(harness="openbot", status="uninstalled", backup_files=backups, project_roots=list(map(str, workspaces)),
                 removed_count=len(removed), agent_files=[str(p) for p in removed if p.name == "AGENTS.md"],
