@@ -453,21 +453,26 @@ junction yolları reddedilir.
 ## Vault'u başka klasöre ya da hesaba taşımak
 
 **En kısa yol klasöre eski adını ve yerini geri vermektir.** Beyin yeniden çalışır, başka bir adım
-gerekmez. Yeni ad ya da yer kalacaksa paketi [yeniden indir](https://github.com/avenoxai/avenoxbeyin/releases/latest)
-ve kurucuyu `--rebind-state` ile çalıştır:
+gerekmez. Yeni ad ya da yer kalacaksa yeni klasörde (Windows'ta `py -3` ile) çalıştır:
+
+```text
+python3 beyin.py update --rebind-state
+```
+
+Bu komut 3.35.0 ile geldi. Kurulu sürüm daha eskiyse, vault başka bir makineden geldiyse ya da state'in
+bir kopyasını kullanıyorsan paketi [indir](https://github.com/avenoxai/avenoxbeyin/releases/latest) ve
+kurucuyu çalıştır. Eski state yolu vault'taki `.beyin-runtime.json` dosyasının `state` alanındadır:
 
 ```text
 python3 scripts/install_v3.py --vault "/yeni/yol/Beynim" --state "<eski state klasörü>" --rebind-state
 ```
 
-Eski state yolu vault'taki `.beyin-runtime.json` dosyasının `state` alanındadır. Windows'ta
-`python3` yerine `py -3` yaz.
-
 Vault içindeki hook dosyaları kurulumun mutlak yollarını taşır (Python, `beyin_v3_hook.py`, `--vault`,
-`--state`). Kurulu bir vault başka bir klasöre ya da başka bir Windows hesabına taşınınca
-(`C:\Users\<eski>\...`) her yaşam döngüsü hook'u genel bir hatayla düşer. `doctor` bunu
-`hook_paths: stale` ve `needs_attention` olarak gösterir; her satır dosyayı, olayı ve eski
-yolu (`hook_script_missing`, `other_vault`, `python_missing`) verir ([#204](https://github.com/avenoxai/avenoxbeyin/issues/204)).
+`--state`). Vault taşınınca hook'lar betiği bulamaz ve sessizce çıkar: istemci hata göstermez ama hafıza
+da gelmez. 3.35.0'dan önceki hook'lar hata verir. `beyin.py` komutları iki yolu yazıp durur. Vault
+başka bir makineden ya da hesaptan geldiyse `doctor` bunu `hook_paths: stale` ve `needs_attention` olarak
+gösterir; her satır dosyayı, olayı ve eski yolu (`hook_script_missing`, `other_vault`, `python_missing`)
+verir ([#204](https://github.com/avenoxai/avenoxbeyin/issues/204)).
 
 Kurucu yolları taşıyan yönetilen vault içi dosyaları yeniden üretir; kurulum kaydını `--state` ile
 verdiğin klasörden okur. State'in bir kopyası da olur. State'teki indeks (`memory.sqlite3`)

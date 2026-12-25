@@ -79,7 +79,7 @@ Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WI
    python3 scripts/install_v3.py --vault ~/Beynim --plan | python3 -m json.tool --no-ensure-ascii
    ```
 
-   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. Listeler her özel adı tanımaz; `Danışanlar`, `Günlük` gibi klasörlere kendin de bak.
+   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. Listeler her özel adı tanımaz; `Aile`, `Günlük` gibi klasörlere kendin de bak.
 5. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
 
    ```sh
@@ -188,9 +188,9 @@ Güncelleme notlarına dokunmaz. Yönetilen bir dosyayı elle değiştirdiysen e
 
 ## Kaldırma
 
-Notların yerinde kalır. Kasanın klasör adını ya da yerini değiştirdiysen önce eski haline getir. Yoksa Yakala kısayolu yerinde kalır, kurucu da kurulumu bulamayabilir.
+Notların yerinde kalır. **Vault klasöründe** `python3 beyin.py kaldir` çalıştır: hiçbir şeyi kaldırmaz, sana uyan adımları yollarıyla yazar. Özeti:
 
-1. Kapı ya da Yakala kurduysan **vault klasöründe** önce onları kaldır:
+1. Kapı ya da Yakala kurduysan **vault klasöründe** önce onları kaldır. Kasanın adını değiştirdiysen önce eski adını geri ver, yoksa Yakala kısayolu yerinde kalır:
 
    ```sh
    python3 beyin.py kapi kaldir
@@ -203,9 +203,7 @@ Notların yerinde kalır. Kasanın klasör adını ya da yerini değiştirdiysen
    python3 scripts/install_v3.py --vault ~/Beynim --uninstall
    ```
 
-   Sonuçta `"restored": 0` yazıyorsa komut hiçbir şey kaldırmamıştır. Yolu kontrol et; kurarken `--state` verdiysen aynısını ekle.
-
-Vault dışındaki yerel indeks de kalır. Onu silmek ve diğer ayrıntılar: [Tam kaldırma](docs/v3/UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).
+Vault dışındaki state klasörü de kalır, içinde notlarının bir kopyası vardır. Komut yolunu yazar; istemiyorsan sil. Ayrıntılar: [Tam kaldırma](docs/v3/UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).
 
 ## Gizlilik
 

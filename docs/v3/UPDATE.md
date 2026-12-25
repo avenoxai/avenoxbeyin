@@ -100,41 +100,37 @@ Yalnız satır sonu farkı değişiklik sayılmaz: `core.autocrlf` ya da bir edi
 ## Tam kaldırma: kalan bileşenleri kontrol et
 
 Kaldırma vault içindeki yönetilen dosyaları geri alır; **notları, receipt'leri ve vault dışındaki
-state klasörünü silmez**. Bunu kurucunun `--uninstall` seçeneği yapar. `rollback` onun yerine
-geçmez: güncellenmiş bir kurulumda yalnız bir sürüm geri gider, ikinci kez çalıştırınca
-`no update backup available` der. Kullanmadığın bileşenin adımını geç:
+state klasörünü silmez**. `rollback` onun yerine geçmez: güncellenmiş bir kurulumda yalnız bir sürüm
+geri gider, ikinci kez çalıştırınca `no update backup available` der. Vault klasöründe
+`python3 beyin.py kaldir` aşağıdaki adımları senin yollarınla yazar, kendisi bir şey kaldırmaz.
+Kullanmadığın bileşenin adımını geç:
 
-1. Kasanın klasör adını ya da yerini değiştirdiysen önce eski haline getir: Yakala kısayolu kurulduğu
-   yola bağlıdır, başka yoldan kaldırılamaz. Taşımayı `--rebind-state` ile tamamlayıp Yakala'yı yeni
-   yolda kurduysan gerek yok.
-2. `.beyin-runtime.json` içindeki `state` yolunu not et. 5. ve 6. adımda gerekir, kaldırdıktan sonra
-   bu dosya bulunmaz.
-3. [Kapı](KAPI.md) kurduysan `python3 beyin.py kapi kaldir` çalıştır. Kendi proje kökleriyle
+1. Yakala kuruluysa `python3 beyin.py yakala kaldir` kısayolu, başlangıç kaydını ve Yakala skill'ini
+   kaldırır. Kartlar ve indirilen dosyalar kalır. Kısayol kurulduğu yola bağlıdır: kasanın adını ya da
+   yerini değiştirdiysen önce eski haline getir.
+2. [Kapı](KAPI.md) kurduysan `python3 beyin.py kapi kaldir` çalıştır. Kendi proje kökleriyle
    kurduğun her global köprü için de, etkin her istemci adıyla,
    `python3 beyin.py bridge --harness codex --uninstall` çalıştır. Vault kaldırıldıktan sonra bu
    komutlar çalışmaz; 3.25.1 ve öncesinden kalan bir köprü kancası her oturumda istemci hatası verir.
-4. Yakala kuruluysa `python3 beyin.py yakala kaldir` kısayolu, başlangıç kaydını ve Yakala
-   skill'ini kaldırır. Kartlar ve indirilen dosyalar kalır.
-5. Kurucu vault'ta durmaz, bu yüzden paketi yeniden indir:
+3. Kurucu vault'ta durmaz, bu yüzden paketi yeniden indir:
    [son sürümün](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP'ini aç ve paket
-   klasöründe çalıştır. Daha yeni bir paket eski kurulumu da kaldırır (3.31.0 kurulumu 3.33.0
-   paketiyle denendi):
+   klasöründe çalıştır. Daha yeni bir paket eski kurulumu da kaldırır:
 
    ```sh
-   python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --state "/not/ettiğin/state" --uninstall
+   python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --uninstall
    ```
 
-   Sonuçta `"restored": 0` yazıyorsa komut **hiçbir şey kaldırmamıştır**: iki yolu düzelt ve komutu
-   yinele. Bu haldeyken 6. adıma geçme, silinen klasör tek kurulum kaydını (`v3-install.json`) taşır.
+   Kurucu state klasörünü vault'taki kayıttan bulur, kalan Kapı kancalarını ve skill'ini de istemcilerden
+   kaldırır. `kaldırılacak bir Beyin kurulumu bulunamadı` derse hiçbir şey değişmemiştir: yolu düzelt.
 
-   `Uninstall conflict` elle değiştirilmiş bir sistem dosyasını adıyla gösterir. Kendi satırlarını
-   başka bir yere al, dosyayı eski haline getir ve komutu yinele.
+   `Uninstall conflict` elle değiştirilmiş bir sistem dosyasını adıyla gösterir. Aynı komutu
+   `--restore-changed` ekleyerek yinele: senin halinin kopyası state klasöründe `changed-files/` altında kalır.
 
-6. Yerel indeksi ve geçmişi de istemiyorsan not ettiğin state klasörünü sil. Bu geri alınamaz.
-   Yanındaki `beyin-v3-modules/` yalnız derlenmiş modül tutar, o da silinebilir.
+4. Komut kalan state klasörünün yolunu yazar. İçinde notlarının bir kopyası da vardır. Yerel indeksi
+   ve geçmişi istemiyorsan o klasörü sil; bu geri alınamaz. Yanındaki `beyin-v3-modules/` yalnız
+   derlenmiş modül tutar, o da silinebilir.
 
-Boş kalmış `.agents`, `.claude` gibi gizli klasörleri ve istemci ayarlarının `.bak` kopyalarını sen
-silebilirsin.
+İstemci ayarlarının kalan `.bak` kopyalarını sen silebilirsin.
 
 ## Bağlı ana sayfalardan eski sürüme dönüş
 

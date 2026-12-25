@@ -136,8 +136,13 @@ class ShownCommandsTest(unittest.TestCase):
         commands = [command for command in dict.fromkeys(re.findall(r'`python3 (beyin\.py [^`]+)`', page))
                     if not command.startswith(NOT_RUN)]
         self.assertGreater(len(commands), 7)
-        for name in ('update', 'rollback', 'recover', 'web', 'yakala', 'kapi', 'launcher'):  # not in `beyin.py --help`
+        # Everything the short help lists, and the page's removal steps, have a line here.
+        for name in ('doctor', 'sync', 'context', 'recap', 'web', 'yakala', 'kapi', 'launcher', 'preferences', 'update',
+                     'rollback', 'recover', 'kaldir', '--help --tum'):
             self.assertIn('`python3 beyin.py ' + name, page)
+        options = self.python('beyin.py', 'update', '--help').stdout.decode()
+        for option in set(re.findall(r'beyin\.py update (--[a-z-]+)', ''.join(map(read, PAGES)))) - {'--help'}:
+            self.assertIn(option, options)
         # Of a first install, rollback removes Beyin, as the page says.
         for command in sorted(commands, key=lambda text: text.endswith('rollback')):
             done = self.python(*shlex.split(command))
@@ -153,30 +158,36 @@ class ShownCommandsTest(unittest.TestCase):
 
         (self.vault / 'Günlük').mkdir()
         self.assertNotIn('index_scope', plan()[1])
-        for folder in ('Müşteriler', 'Cüzdan'):
+        for folder in ('Müşteriler', 'Cüzdan', 'Danışanlar', 'Sağlık', 'Aile'):
             (self.vault / folder).mkdir()
         raw, readable = plan()
         scope = readable[readable.index('"index_scope"'):]
-        for folder, listed in (('Müşteriler', True), ('Cüzdan', True), ('Günlük', False)):
+        for folder, listed in (('Müşteriler', True), ('Cüzdan', True), ('Danışanlar', True),
+                               ('Sağlık', True), ('Günlük', False), ('Aile', False)):
             self.assertEqual(folder in scope, listed, scope)
         self.assertIn(rb'M\u00fc\u015fteriler', raw)
         self.assertIn(r'`M\u00fc\u015fteriler`', read('SETUP-WINDOWS.md'))
-        self.assertEqual({path.name for path in self.vault.iterdir()}, {'Günlük', 'Müşteriler', 'Cüzdan'})
+        self.assertEqual({path.name for path in self.vault.iterdir()}, {'Günlük', 'Müşteriler', 'Cüzdan', 'Danışanlar', 'Sağlık', 'Aile'})
+        for page in ('README.md', 'SETUP-WINDOWS.md'):  # the two the reader has to think of
+            self.assertIn('`Aile`, `Günlük` gibi klasörlere kendin de bak', read(page))
 
     def test_the_removal_command_finds_an_install_with_its_own_state_folder(self):
         self.install()
         (self.vault / 'sera.md').write_text('# Sera\n', encoding='utf-8')
-        state = json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))['state']
+        steps = self.python('beyin.py', 'kaldir')  # tells, removes nothing
+        self.assertEqual(steps.returncode, 0, steps.stderr)
+        self.assertIn('--uninstall', steps.stdout.decode())
+        self.assertTrue((self.vault / 'beyin.py').exists())
         command = shlex.split(shown('docs/v3/UPDATE.md', 'install_v3.py', '--uninstall'))
 
-        def remove(folder):
-            words = [{'/tam/yol/Beynim': str(self.vault), '/not/ettiğin/state': str(folder)}.get(word, word) for word in command]
+        def remove(vault):
+            words = [{'/tam/yol/Beynim': str(vault)}.get(word, word) for word in command]
             return self.python(ROOT / words[1], *words[2:])
 
-        missed = remove(self.base / 'baska')
-        self.assertTrue(missed.returncode or json.loads(missed.stdout)['restored'] == 0)
-        self.assertTrue((self.vault / 'beyin.py').exists())
-        done = remove(state)
+        other = self.base / 'Baska'
+        other.mkdir()
+        self.assertNotEqual(remove(other).returncode, 0)
+        done = remove(self.vault)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertGreater(json.loads(done.stdout)['restored'], 0)
         self.assertFalse((self.vault / 'beyin.py').exists())

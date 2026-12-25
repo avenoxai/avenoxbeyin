@@ -103,8 +103,7 @@ yoksa `skipped` ve `review` bostur; ucuncu maddeye yine bak:
 
 - `skipped`: "bu klasorler aranmaz". Adlarini say; oradaki notlari Beyin hic bulmaz.
 - `review`: adi ozel veya finansal gibi duran ama aranacak klasorler.
-- Bu listelere girmeyen kisisel ust klasorler de olabilir (`Saglik`, `Danisanlar`, `Aile`,
-  `Gunluk` gibi). Klasor adlarina bak, varsa onlari da sor; notlari acma.
+- Bu listelere girmeyen kisisel ust klasorler de olabilir (`Aile`, `Gunluk` gibi). Klasor adlarina bak, varsa onlari da sor; notlari acma.
 
 Kullanicinin aranmasini istemedigi her klasor icin kurulum komutuna
 `--index-exclude-dir "<klasor-adi>"` ekle. Istemezse secenek verme. Klasorlere ve notlara
@@ -161,7 +160,9 @@ vault disina yazilir. State'i iCloud, OneDrive, Dropbox veya vault icine tasima.
 
 Yonetilen bir dosya elle degistirilmisse installer
 `Reinstall conflict: managed file changed <yol>` hatasi verip 1 cikis kodu dondurur.
-Kullanici dosyasini ezme; cakisan dosyayi ve nedenini kisaca bildir. Yarim kalan resmi V3
+Kullanici dosyasini ezme; cakisan dosyayi ve nedenini kisaca bildir. Kullanici kurulu metne
+donmeyi kabul ederse komuta `--restore-changed` ekle: onun halinin kopyasi state klasorunde
+kalir. Yarim kalan resmi V3
 islemini paketin installer'i tamamlar: komut `install_resumed` alaniyla donerse ayni komutu
 bir kez daha calistir. Kendi curl, kopyalama veya `git pull` zincirinle kurulu bir vault'u
 guncelleme.
@@ -216,9 +217,9 @@ komutlariyla dogrudan tazeleme kullanilabilir.
 Kurulumdan sonra `.agents/skills/beyin/SKILL.md` dosyasini oku. Kullaniciya en fazla uc
 kisa tanisma sorusu sor. Cevaplarini kaynak Markdown notuna kaydet: kimlik ve hitap
 bilgisi vault kokundeki companion klasorunde, `🔮 850-Companion/Core.md` dosyasina yazilir.
-Bu klasoru yalniz resmi installer acar; ciktida yolu yaziyorsa onu kullan. Ciktida `companion` alani `existing`
-donerse klasor onceki bir kurulumdan kalmistir, adi farkli olabilir; `needs_attention`
-donerse klasor olusmaz. Iki durumda da yeni bir kimlik klasoru acma: vault'ta mevcut
+Bu klasoru yalniz resmi installer acar; ciktida `companion.directory` varsa o yolu kullan.
+`companion` alani `existing` donerse klasor onceki bir kurulumdan kalmistir, adi farkli
+olabilir; `needs_attention` donerse klasor olusmaz. Iki durumda da yeni bir kimlik klasoru acma: vault'ta mevcut
 `Core.md` veya `Soul.md` ara, birden fazla aday varsa hangisinin kullanilacagini sor. Yeni semantik notlar ise yalniz
 `notes/` veya `knowledge/` altina `<python> beyin.py note-create --file NOTE_JSON` ile
 olusturulur; klasor yoksa olusur. Sonra `<python> beyin.py sync` ile esitle ve ayni
