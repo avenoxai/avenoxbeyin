@@ -319,15 +319,29 @@ def note_source(ident):
     return f'{FOLDER}/{ident}.md'
 
 
+def _is_link_or_reparse(info):
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, 'st_reparse_tag', 0))
+        or bool(getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+    )
+
+
 def _approved_note(vault, row):
     """True when the approval note of this row is on disk (written, its ledger row maybe not): the
     note of the id that carries the row's own session and quote as its evidence."""
     from beyin_v3_sync import parse
     ident = row['id']
     root = Path(vault)
-    path = root / note_source(ident)
+    rel = Path(note_source(ident))
+    path = root / rel
     try:
-        if path.is_symlink() or root.resolve() not in path.resolve().parents:
+        current = root
+        for part in rel.parts:
+            current = current / part
+            if _is_link_or_reparse(os.lstat(current)):
+                return False
+        if root.resolve() not in path.resolve().parents:
             return False
         metadata, body = parse(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
