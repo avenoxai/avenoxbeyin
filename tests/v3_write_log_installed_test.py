@@ -237,7 +237,7 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.assertEqual([(row['source'], row['harness']) for row in listed], [('notes/omp.md', 'pi')])
         self.assertEqual(self.json('session-writes', '--session-key', key('omp-two'), '--client', 'omp')['writes'], [])
         checkpoint = self.json('checkpoint', '--harness', 'omp', '--session', key('omp-one'), '--file', '-',
-                               env={'PI_SESSION_ID': 'omp-one'}, request={})
+                               env={'PI_SESSION_ID': 'omp-one'}, request={'card': {'label': 'OMP', 'body': 'synthetic'}})
         self.assertEqual([note['source'] for note in checkpoint['touched']['notes']], ['notes/omp.md'])
 
     def test_an_opencode_shell_logs_its_writes_and_verifies_its_receipt(self):
