@@ -1,0 +1,43 @@
+Problem: with #2680 a text with many opened, never closed <password><![CDATA[ parts is read again to its end from every opening (measured: 100 KB 3 s, 200 KB 13 s; with the patch 100 KB 0.4 s).
+Fix: a CDATA secret is at most 4096 characters long; the time then grows evenly with the text.
+Untested: Windows and macOS; a real secret in CDATA longer than 4096 characters without a blank is not masked.
+
+diff --git a/template/.claude/scripts/beyin_v3_secrets.py b/template/.claude/scripts/beyin_v3_secrets.py
+index 721c82d9..8a233813 100644
+--- a/template/.claude/scripts/beyin_v3_secrets.py
++++ b/template/.claude/scripts/beyin_v3_secrets.py
+@@ -415,7 +415,7 @@ _XML_SECRET_NAME = (
+ )
+ _XML_SECRET = re.compile(
+     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
+-    r"[ \t\r\n]{0,64}(?:<!\[CDATA\[[ \t\r\n]{0,64}(?P<cdata_redact>(?:(?!\]\]>)[^\s]){8,})[ \t\r\n]{0,64}\]\]>"
++    r"[ \t\r\n]{0,64}(?:<!\[CDATA\[[ \t\r\n]{0,64}(?P<cdata_redact>(?:(?!\]\]>)[^\s]){8,4096})[ \t\r\n]{0,64}\]\]>"
+     r"|(?P<redact>[^<>\s]{8,}))[ \t\r\n]{0,64}</(?P=xmltag)[ \t]*>"
+ )
+ 
+diff --git a/tests/v3_secrets_xml_multiline_cdata_test.py b/tests/v3_secrets_xml_multiline_cdata_test.py
+index 2d4c2983..f06965fa 100644
+--- a/tests/v3_secrets_xml_multiline_cdata_test.py
++++ b/tests/v3_secrets_xml_multiline_cdata_test.py
+@@ -3,6 +3,7 @@
+ from pathlib import Path
+ import sys
+ import tempfile
++import time
+ import unittest
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template' / '.claude' / 'scripts'))
+@@ -53,6 +54,13 @@ class SecretsXmlMultilineCdataTest(unittest.TestCase):
+                     self.assertEqual(count, 0)
+                     self.assertEqual(redacted, text)
+ 
++    def test_many_unclosed_cdata_values_are_read_in_reasonable_time(self):
++        text = ('<password><![CDATA[' + 'a' * 50) * 6000
++        with tempfile.TemporaryDirectory(prefix='beyin-xml-sec-slow-') as raw:
++            started = time.perf_counter()
++            secrets.redact(text, Path(raw))
++            self.assertLess(time.perf_counter() - started, 20)
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
