@@ -1444,16 +1444,16 @@ def backed_up_record(vault, state):
         return None
 
 
-def recorded_here(manifest, vault):
-    """Whether the install record was written for this vault: its hook commands name the folder."""
+def recorded_vaults(manifest):
+    """The vault folders the install record was written for: its hook commands name them."""
+    found = []
     for command in manifest.get("commands", []):
         try:
             words = shlex.split(command)
         except ValueError:
             continue
-        if any(word == "--vault" and _same_spelling(str(Path(value)), vault) for word, value in zip(words, words[1:])):
-            return True
-    return False
+        found.extend(str(Path(value)) for word, value in zip(words, words[1:]) if word == "--vault")
+    return found
 
 
 def _reject_windows_drive_state(state):
@@ -1583,9 +1583,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # instead of reporting success over an index that still names the old folder (#593).
     rebind = vault_rebind(vault, state, manifest, rebind_state)
     # The record of another vault, reached by a wrong --state, reads as "every file was deleted": putting
-    # them back would copy that vault's rules here. An index bound to this vault, or the record itself, tells.
-    unproven_state = (restore_deleted and bool(manifest["files"]) and rebind is None and recorded_vault(state) is None
-                      and not recorded_here(manifest, vault))
+    # them back would copy that vault's rules here. The record says whose it is, whatever the index is bound
+    # to; one that names no folder needs that index. A moved vault keeps its explicit --rebind-state.
+    owners = recorded_vaults(manifest)
+    unproven_state = (restore_deleted and bool(manifest["files"]) and rebind is None
+                      and not any(_same_spelling(owner, vault) for owner in owners)
+                      and not (all(_gone(owner) for owner in owners) and rebind_state if owners
+                               else recorded_vault(state) is not None))
     restore_deleted = restore_deleted and not unproven_state
     planned = {}
     modes = {}
@@ -2060,7 +2064,8 @@ On an empty local context search, use a configured note-language hint to retry w
             steps.append("the install record holds no usable copy of a deleted file you share with Beyin, and "
                          "without it your own part would be lost; restore that file from a backup" if restore_deleted else
                          "nothing shows that this --state folder belongs to this vault, so no file is put back from "
-                         "its install record; pass the state folder of this vault, or a new one" if unproven_state else
+                         "its install record; pass the state folder of this vault, or a new one, and add --rebind-state "
+                         "if this vault was moved or renamed" if unproven_state else
                          "run scripts/install_v3.py from the release package with this --vault and --state "
                          "to put deleted files back")
         if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):

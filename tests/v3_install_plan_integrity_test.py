@@ -645,6 +645,30 @@ class DeletedManagedFilesTest(InstallerCase):
         self.assertIn('AGENTS.md (deleted)', message)
         self.assertEqual((tree(other), tree(vault), tree(state)), before)
 
+    def test_a_correct_index_does_not_vouch_for_the_record_of_another_vault(self):
+        vault, state, _ = self.shared()
+        other, other_state = self.fresh()
+        self.installed(other, other_state)
+        shutil.copy(state / 'v3-install.json', other_state / 'v3-install.json')  # a mixed-up state backup
+        with contextlib.closing(sqlite3.connect(other_state / 'memory.sqlite3')) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT)')
+            db.execute("INSERT OR REPLACE INTO metadata VALUES('vault_root', ?)", (str(other),))
+        self.lose(other, 'AGENTS.md')
+        before = tree(other), tree(other_state)
+        for flags in ((), ('--rebind-state',)):  # the vault the record names is still there: nothing moved
+            with self.subTest(flags=flags):
+                message = self.refused(other, other_state, *flags)
+                self.assertIn('AGENTS.md (deleted)', message)
+                self.assertIn('this --state folder', message)
+                self.assertEqual((tree(other), tree(other_state)), before)
+        # The same record after a move: the old folder is gone and the user says so.
+        moved = self.base / 'moved'
+        os.replace(vault, moved)
+        self.lose(moved, 'AGENTS.md')
+        self.assertIn('--rebind-state', self.refused(moved, state))
+        self.assertEqual(self.installed(moved, state, '--rebind-state')['restored_deleted'], ['AGENTS.md'])
+        self.assertIn(USER_RULES, (moved / 'AGENTS.md').read_text(encoding='utf-8'))
+
     def test_a_lost_exclusion_list_does_not_bring_the_excluded_parts_back(self):
         vault, state = self.fresh()
         self.installed(vault, state, '--exclude-component', 'adapters', '--exclude-component', 'harnesses/antigravity')
