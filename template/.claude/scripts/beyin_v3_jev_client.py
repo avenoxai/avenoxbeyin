@@ -422,7 +422,7 @@ def killed(vault):
 
 def _supplied(vault):
     path = Path(vault) / 'jev.json'
-    if not path.exists(): return {}
+    if not path.exists() and not path.is_symlink(): return {}
     if path.is_symlink() or path.stat().st_size > 16000: raise ValueError('config_invalid')
     try: supplied = json.loads(path.read_text(encoding='utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError): raise ValueError('config_invalid') from None
