@@ -19,6 +19,12 @@ import re
 import stat
 import time
 import unicodedata
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 LEARNING_STATE_FILE = "learning-state.jsonl"
 LEARNING_LOCK_FILE = "learning-state.lock"
@@ -850,12 +856,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
                     continue  # Preserve a malformed entry verbatim.
                 count += 1
             # Same byte-preserving resolver contract as the independent #493 fix.
-            temp = ledger.parent / (ledger.name + ".tmp")
-            with open(temp, "w", encoding="utf-8", newline="") as out:
-                out.writelines(records)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(temp, ledger)
+            write_file(ledger, "".join(records).encode("utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         if strict:
             # Exception messages can contain private paths or ledger contents.

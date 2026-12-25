@@ -471,6 +471,15 @@ def dedupe_ledger(state, vault, busy):
 
 
 @place()
+def learning_candidates(state, vault, busy):
+    import beyin_v3_learning as module
+    module.stage_candidate(state, 'oturum', 'Sentetik öğrenme adayı', scope='global')
+    busy()
+    module.resolve_candidates(state, 'oturum')
+    return state / module.LEARNING_STATE_FILE
+
+
+@place()
 def usage_gap(state, vault, busy):
     import beyin_v3_usage as module
     (state / module.DATABASE).write_bytes(b'sentetik, bir veritabani degil')
