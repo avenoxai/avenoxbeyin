@@ -202,7 +202,8 @@ def _titles(lines):
 
 
 # What people write on a line they keep to themselves, beside the tags that keep a whole note here.
-LOCAL_TAGS = PRIVATE_TAGS | {"ozel", "aile", "embargo", "mahrem", "sir", "confidential"}
+# `#blocked` in a line is the state of a task, not a wish to hide it.
+LOCAL_TAGS = PRIVATE_TAGS - {"blocked"} | {"ozel", "aile", "embargo", "mahrem", "sir", "confidential"}
 TAG = re.compile(r"(?<!\w)#([\w/-]+)")
 
 

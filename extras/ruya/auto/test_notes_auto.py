@@ -116,7 +116,7 @@ class NoteBoundary(unittest.TestCase):
         self.assertEqual(rows.get("Tohum teslimi iptal edildi."),"2026-12-15")
 
     def test_a_private_tag_in_the_text_keeps_it_here(self):
-        for i,tag in enumerate("hassas kisisel KİŞİSEL personal sensitive nosave blocked yayinlama yayınlama özel aile embargo "
+        for i,tag in enumerate("hassas kisisel KİŞİSEL personal sensitive nosave yayinlama yayınlama özel aile embargo "
                                "hassas/aile iş/hassas".split()):
             for j,text in enumerate(("#{} Vana kararı bekliyor.","Vana kararı bekliyor. #{}","#{}\nVana kararı bekliyor.",
                                      "- Vana kararı bekliyor.\n- Tohum geldi (#{})","#sera #{}\n\n## Durum\nVana kararı bekliyor.")):
@@ -126,6 +126,8 @@ class NoteBoundary(unittest.TestCase):
         for expanded in (False,True):
             with self.subTest(expanded=expanded),patch.object(n,"EXPANDED",expanded):
                 self.assertEqual([r["text"] for r in self.collect()[0]],["Boya kararı bekliyor. #sera"])
+        self.add("300-Projects/Two/Plan.md","- [ ] Vana kararı bekliyor. #blocked")  # the state of a task
+        self.assertTrue(any("#blocked" in r["text"] for r in self.collect()[0]))
 
     def test_monthly_project_anchor(self):
         self.add("300-Projects/T1/Summary.md","Karar bekliyor, uygulama tamamlanamadı.",generated=True)
