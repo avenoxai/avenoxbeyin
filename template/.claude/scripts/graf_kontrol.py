@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
+import stat
 import sys
 from pathlib import Path
 import unicodedata
@@ -151,23 +153,51 @@ def _hedef(raw: str) -> str:
     return unquote(target)
 
 
+def _is_reparse(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return True
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, "st_reparse_tag", 0))
+        or bool(getattr(info, "st_file_attributes", 0) & reparse_attr)
+    )
+
+
 def _dosyalari_bul(kok: Path) -> tuple[list[Path], list[Path]]:
     all_files: list[Path] = []
     notes: list[Path] = []
-    for path in kok.rglob("*"):
-        if _atlanir(path, kok):
-            continue
+    stack: list[Path] = [kok]
+    while stack:
+        current = stack.pop()
         try:
-            is_file = path.is_file()
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    if _atlanir(path, kok) or _is_reparse(path):
+                        continue
+                    try:
+                        resolved = path.resolve()
+                        if not resolved.is_relative_to(kok):
+                            continue
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        is_file = entry.is_file(follow_symlinks=False)
+                    except (OSError, ValueError):
+                        continue
+                    if is_dir:
+                        stack.append(path)
+                        continue
+                    if not is_file:
+                        continue
+                    all_files.append(path)
+                    if path.suffix.casefold() == ".md" and YALNIZ_HEDEF_KLASOR.isdisjoint(
+                        path.relative_to(kok).parts
+                    ):
+                        notes.append(path)
         except OSError:
             continue
-        if not is_file:
-            continue
-        all_files.append(path)
-        if path.suffix.casefold() == ".md" and YALNIZ_HEDEF_KLASOR.isdisjoint(
-            path.relative_to(kok).parts
-        ):
-            notes.append(path)
     return all_files, notes
 
 
