@@ -406,20 +406,20 @@ def yerel_uzak_yollari(adres):
 AYAR_DOSYASI_SINIRI = 64 * 1024
 
 
-def depo_dosyasi(yol, oku=False, baglanti=False):
+def depo_dosyasi(yol, oku=False):
     """Yoksa False; düzenli dosyaysa True (oku=True ise içeriği, en çok AYAR_DOSYASI_SINIRI bayt); FIFO, aygıt,
     klasör, sınırdan büyük ya da bakılamayan bir şeyse None. Düzenli olmayanı hiç açmaz, FIFO'da beklemez.
-    `baglanti=False` ise bağlantı (symlink) da None: bir bağlantı, onu açan her süreç için başka bir dosyayı
+    Bağlantı (symlink) da None: bir bağlantı, onu açan her süreç için başka bir dosyayı
     gösterebilir (Linux'ta /proc/self/... açanın kendi klasörü, kendi dosyalarıdır); git bu dosyaları hiç
     bağlantı olarak yazmaz."""
     try:
-        bilgi = os.stat(yol) if baglanti else os.lstat(yol)
+        bilgi = os.lstat(yol)
         if not stat.S_ISREG(bilgi.st_mode):
             return None
         if not oku:
             return True
         fd = os.open(yol, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
-                     | getattr(os, "O_BINARY", 0) | (0 if baglanti else getattr(os, "O_NOFOLLOW", 0)))
+                     | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
@@ -727,14 +727,6 @@ def agac(kovan, tip):
     return bulunan, atlanan, isaret, defterler
 
 
-def ham_oku(kovan, blob, sinir):
-    """Dosyanın en çok `sinir` baytı; (veri ya da None, kesildi mi). Çok büyük dosya hiç okunmaz."""
-    boyut = git(kovan, "cat-file", "-s", blob, izin=True).stdout.strip()
-    if not boyut.isdigit() or int(boyut) > BUYUK_MESAJ:
-        return None, True
-    return git_oku(kovan, "cat-file", "blob", blob, sinir=sinir)
-
-
 def toplu_oku(kovan, bloblar):
     """Çok sayıda dosyayı birkaç git süreciyle, verilen sırayla okur; her biri için (veri ya da None, kesildi mi) üretir.
 
@@ -874,15 +866,6 @@ def sifre_ac(kok, parca):
     """Doğrulanmış bir mesajın gövdesini çözer."""
     kimlik, _, tek, gizli, _ = parca
     return bytes(a ^ b for a, b in zip(gizli, _akis(alt_anahtar(kok, b"sifre", kimlik), tek, len(gizli))))
-
-
-def sifre_coz(kok, yol, onceki, ham, kimlik=ESKI_KIMLIK):
-    """Şifreli dosyayı doğrular ve çözer; (düz baytlar, etiket). Doğrulanamazsa SifreHatasi."""
-    parca = sifre_ayir(ham)
-    if parca[0] != kimlik:
-        raise SifreHatasi
-    sifre_dogrula(kok, yol, onceki, parca)
-    return sifre_ac(kok, parca), parca[4]
 
 
 def anahtar_oku(kovan):

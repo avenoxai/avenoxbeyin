@@ -73,6 +73,13 @@ def links_supported():
 LINKS = links_supported()
 
 
+def decrypt(module, root, path, previous, raw):
+    """One message, checked before it is decrypted, as konu_zinciri does: (plain bytes, tag)."""
+    parts = module.sifre_ayir(raw)
+    module.sifre_dogrula(root, path, previous, parts)
+    return module.sifre_ac(root, parts), parts[4]
+
+
 class KeyInputFeedbackTest(unittest.TestCase):
     def test_rejected_input_explains_the_last_attempt_without_echoing_it(self):
         module = load("hivemind_input", SCRIPT)
@@ -1088,16 +1095,16 @@ class HivemindPackTest(unittest.TestCase):
             blob, sent_tag = module.sifrele(root, "konular/plan/0001-ayse.md", bytes(32), "merhaba dünya".encode("utf-8"))
         self.assertEqual(module.hashlib.sha256(blob).hexdigest(),
                          "622ffbe6f22a409da11f6246112b81ecb39771ae9eb2f9177e366b7abf51056b")
-        plain, tag = module.sifre_coz(root, "konular/plan/0001-ayse.md", bytes(32), blob)
+        plain, tag = decrypt(module, root, "konular/plan/0001-ayse.md", bytes(32), blob)
         self.assertEqual(plain.decode("utf-8"), "merhaba dünya")
         self.assertEqual(tag, sent_tag)
         for path, previous in (("konular/plan/0002-ayse.md", bytes(32)), ("konular/baska/0001-ayse.md", bytes(32)),
                                ("konular/plan/0001-bora.md", bytes(32)), ("konular/plan/0001-ayse.md", tag)):
             with self.assertRaises(module.SifreHatasi):
-                module.sifre_coz(root, path, previous, blob)
+                decrypt(module, root, path, previous, blob)
         other = module.hmac.new(b"hivemind-anahtar-2", bytes(20), module.hashlib.sha256).digest()
         with self.assertRaises(module.SifreHatasi):
-            module.sifre_coz(other, "konular/plan/0001-ayse.md", bytes(32), blob)
+            decrypt(module, other, "konular/plan/0001-ayse.md", bytes(32), blob)
         written = module.anahtar_yaz(bytes(range(20)))
         self.assertRegex(written, r"^HM3(-[A-Z2-7]{4}){10}$")
         self.assertEqual(module.anahtar_coz(written.lower().replace("-", " ")), (bytes(range(20)), False))
@@ -1409,7 +1416,7 @@ class HivemindPackTest(unittest.TestCase):
         self.send(self.a, "plan", "eski dosyayla")
         raw = self.raw("konular/hat/0001-ayse.md")
         self.assertEqual(module.sifre_ayir(raw)[0], b"\0\0\0\x01")
-        plain, _ = module.sifre_coz(root, "konular/hat/0001-ayse.md", bytes(32), raw)  # as the first version reads it
+        plain, _ = decrypt(module, root, "konular/hat/0001-ayse.md", bytes(32), raw)  # as the first version reads it
         self.assertIn("eski dosyayla", plain.decode("utf-8"))
         self.assertIn(module.parmak_izi(root), self.hive(self.a, "anahtar").stdout)
         self.assertEqual(self.body_lines(self.hive(self.b, "oku").stdout), ["eski dosyayla"])
