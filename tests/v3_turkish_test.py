@@ -29,6 +29,13 @@ PAIRS = (
     ('temizlik', 'temizliği'), ('çocuk', 'çocuğu'), ('istek', 'isteğini'),
 )
 
+# -ki after a locative, and a root that ends in -on before the locative's own d.
+LOCATIVES = (
+    ('rapor', 'rapordaki'), ('klinik', 'klinikteki'), ('sayfa', 'sayfasındaki'), ('site', 'sitedekiler'),
+    ('telefon', 'telefonda'), ('telefon', 'telefondaki'), ('simülasyon', 'simülasyondan'),
+    ('video', 'videosunda'), ('hafıza', 'hafızanda'),
+)
+
 # Pairs that must stay apart: a stemmer that merges these turns recall into noise.
 NEGATIVES = (
     ('not', 'nota'), ('kar', 'karar'), ('kara', 'karar'), ('sinem', 'sinema'),
@@ -48,6 +55,8 @@ NEGATIVES = (
     ('çalışıyor', 'çalışmıyor'), ('çalışıyor', 'çalışma'),
     # #430 the suffix that reaches a short vowel-loss form decides: devrim, karne and Emre stay.
     ('devri', 'devrim'), ('karnı', 'karne'), ('emri', 'Emre'),
+    # -ki without a locative before it is part of the word.
+    ('tepe', 'tepki'), ('bitki', 'biten'), ('etki', 'eten'),
 )
 
 # Issue #430: one verb, one stem. Each group must fold onto a single token.
@@ -143,6 +152,11 @@ class TurkishStemTest(unittest.TestCase):
     def test_inflected_forms_fold_onto_the_same_stem(self):
         for root, inflected in PAIRS:
             with self.subTest(root=root):
+                self.assertEqual(self.stem(root), self.stem(inflected))
+
+    def test_locative_forms_fold_onto_the_root(self):
+        for root, inflected in LOCATIVES:
+            with self.subTest(root=root, inflected=inflected):
                 self.assertEqual(self.stem(root), self.stem(inflected))
 
     def test_unrelated_words_stay_apart(self):
@@ -331,6 +345,33 @@ class TurkishStrictContextTest(VaultTestCase):
 
     def test_two_inflected_words_still_reach_strict_context(self):
         self.assertEqual(self.ids('kütüphanenin yedeklemeleri', strict=True), ['yedekleme'])
+
+
+class TurkishLocativeKiTest(VaultTestCase):
+    """Synthetic vault: "depodaki anahtar" and "telefonda" find the notes that say depo and telefon."""
+
+    def setUp(self):
+        super().setUp()
+        self.ingest('depo', 'Depo anahtarı mavi çekmecede duruyor.', 'knowledge/depo.md')
+        self.ingest('telefon', 'Telefon yedeği her pazar alınır.', 'knowledge/telefon.md')
+        self.ingest('bahce', 'Bahçe çiti salı günü boyanacak.', 'knowledge/bahce.md')
+
+    def context(self, query):
+        return [record['id'] for record in
+                self.store.context_for('claude', query, strict=True, budget_chars=2000)['records']]
+
+    def test_a_locative_with_ki_finds_the_root_note(self):
+        for passages in (True, False):
+            self.store.STRICT_PASSAGES = passages
+            with self.subTest(passages=passages):
+                self.assertEqual(self.context('depodaki anahtar nerede'), ['depo'])
+                self.assertEqual(self.context('telefondaki yedek ne zaman alınıyor'), ['telefon'])
+
+    def test_a_root_in_on_survives_the_locative(self):
+        for passages in (True, False):
+            self.store.STRICT_PASSAGES = passages
+            with self.subTest(passages=passages):
+                self.assertEqual(self.context('telefonda yedek var mı'), ['telefon'])
 
 
 class TurkishCaseAfterPossessiveTest(VaultTestCase):
