@@ -262,6 +262,37 @@ class KanitDenetcisiTest(unittest.TestCase):
                                capture_output=True, text=True, env=inherited_env(), timeout=30)
         self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
 
+    def komut(self, *args, girdi=''):
+        return subprocess.run([sys.executable, str(KANIT), *args, '--durum', str(self.durum)], input=girdi,
+                              capture_output=True, encoding='utf-8', env=inherited_env(), timeout=30)
+
+    def test_bozuk_dosyanin_adi_nedeni_ve_sonraki_adim_yazilir(self):
+        olay = json.dumps(self.dokum())
+        for veri, neden in ((b'', 'boş.'), (b'{"kurallar": [\n"gizli-metin', 'geçerli JSON değil (satır 2)'),
+                            ('{"a": "gizli-metin ş"}'.encode('cp1254'), 'UTF-8 değil'), (b'["gizli-metin"]', "'kurallar' listesi yok"),
+                            (b'{"kurallar": ["gizli-metin"]}', 'beklenen biçimde değil'),
+                            (b'{"kurallar": [{"ad": "gizli metin"}]}', "'kanit' alanı eksik"),
+                            (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["("]}]}', 'deseni'),
+                            (b'{"a":' * 60000 + b'1' + b'}' * 60000, 'çok derin'), (None, 'klasör')):
+            with self.subTest(neden):
+                if veri is None:
+                    self.kurallar.unlink()
+                    self.kurallar.mkdir()
+                else:
+                    self.kurallar.write_bytes(veri)
+                sonuc = self.komut('stop', '--kurallar', str(self.kurallar), girdi=olay)
+                self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
+                self.assertIn(f'{self.kurallar} ', sonuc.stderr)
+                self.assertIn(neden, sonuc.stderr)
+                self.assertNotIn('gizli', sonuc.stderr.replace(str(self.kurallar), ''))
+
+    def test_yazilamayan_kayit_iz_yigini_basmaz(self):
+        (self.durum / kanit.KANIT_DOSYASI).mkdir(parents=True)
+        sonuc = self.komut('kaydet', '--ad', 'posta-kontrol')
+        self.assertEqual(sonuc.returncode, 1)
+        self.assertNotIn('Traceback', sonuc.stderr)
+        self.assertIn('kanitlar.jsonl bir dosya değil, klasör.', sonuc.stderr)
+
     def test_buyuk_harfli_turkce_istek_ve_parca_adi_eslesir(self):
         self.yaz_kurallar('engelle', niyet=['geldi mi'])
         self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?'))['decision'], 'block')
