@@ -38,13 +38,13 @@ class PlainWordsTest(unittest.TestCase):
             self.assertEqual(found, [], name)
 
     def test_windows_without_the_launcher_is_told_python(self):
-        for name in ('beyin_entry', 'beyin_v3'):
+        for name in ('beyin_entry', 'beyin_v3', 'install_v3'):
             module = load(name)
             for found, expected in (('C:/Windows/py.exe', 'py -3'), (None, 'python')):
                 windows = (patch.object(module.sys, 'platform', 'win32') if name == 'beyin_entry'
                            else patch.object(module.os, 'name', 'nt'))
                 with windows, patch('shutil.which', lambda _name, found=found: found):
-                    command = module.python_command()
+                    command = (module.person_python if name == 'install_v3' else module.python_command)()
                 self.assertEqual(command, expected, name)
 
     def test_the_person_template_leaves_its_dates_to_obsidian(self):

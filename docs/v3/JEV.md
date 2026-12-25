@@ -318,7 +318,7 @@ $env:LAYA_HOST = "127.0.0.1"; $env:LAYA_PORT = "8765"; $env:LAYA_MODELS = "multi
 | `python3 beyin.py jev status --check --human` | Yalnız yerel sunucuyu yoklar |
 | `python3 beyin.py jev on --provider typesafe` | Jev'e döner |
 
-- `jev on --provider laya` reddedilir (`laya_shadow_only`). `jev.json` elle `on` yapılsa da gölge çalışır: `jev status` insan çıktısında `golge (yalniz)`, `doctor --human` çıktısında `gölge (yalnız)` görünür.
+- `jev on --provider laya` reddedilir (`laya_shadow_only`). `jev.json` elle `on` yapılsa da gölge çalışır: `jev status` ve `doctor --human` çıktısında `gölge (yalnız)` görünür.
 - Adres yalnız `127.0.0.1` veya `[::1]` olabilir, `localhost` kabul edilmez. Başka port için `--base-url http://127.0.0.1:PORT`.
 - `--model multilingual` (varsayılan) veya `english`. `english` çok kısa İngilizce içerik içindir, sıradan notlar sığmaz.
 - Sunucu `LAYA_API_KEY` ile çalışıyorsa aynı değişkeni Beyin'in ortamına da koy.

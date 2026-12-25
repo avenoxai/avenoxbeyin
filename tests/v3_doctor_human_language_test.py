@@ -511,7 +511,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         self.assertEqual(self.entry.turkish_to_ascii('State konumu (bilgi): '), 'State konumu (bilgi): ')
         self.assertIn('`Son bilgi damitmasi: ...`', (ROOT / 'docs/v3/PREFERENCES.md').read_text(encoding='utf-8'))
         self.assertIn('gölge (yalnız)', self.entry.human_result(dict(laya, features={}), 'jev'))
-        self.assertIn('`jev status` insan çıktısında `golge (yalniz)`', (ROOT / 'docs/v3/JEV.md').read_text(encoding='utf-8'))
+        self.assertIn('`jev status` ve `doctor --human` çıktısında `gölge (yalnız)`', (ROOT / 'docs/v3/JEV.md').read_text(encoding='utf-8'))
 
     def test_queue_line_names_the_step_for_each_waiting_record(self):
         lines = {label: self.entry.human_result(dict(healthy_report(), **overrides), 'doctor', '3.12.0')

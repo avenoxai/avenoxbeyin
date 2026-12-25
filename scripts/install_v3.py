@@ -31,6 +31,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -42,6 +43,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # Release archives embed these files in this checksum-listed module so older updaters
 # can validate the existing ZIP member allowlist before loading the new installer.
 HERMES_COMPAT_ASSETS = None
+
+
+def person_python():
+    """What a person types before a script here; Conda, uv and Scoop bring no py launcher."""
+    if os.name != "nt":
+        return "python3"
+    return "py -3" if shutil.which("py") else "python"
 
 
 def user_launcher():
@@ -1098,7 +1106,7 @@ def stop_for_yakala(vault, state, moved_from):
     command takes them out, so it has to run first; asked before the uninstall changes anything."""
     if not os.path.lexists(state / "yakala.json"):
         return
-    run = ("py -3" if os.name == "nt" else "python3") + " beyin.py yakala kaldir"
+    run = person_python() + " beyin.py yakala kaldir"
     if moved_from is not None:
         steps = ("Yakala eski yola bağlı: " + moved_from + "\nKlasöre eski adını ve yerini geri ver, o klasörde bu komutu "
                  "çalıştır:\n" + run)
@@ -1367,7 +1375,7 @@ def steps_after_rebind(vault, state, former=None):
             return False
         return former is None or any(json.dumps(path, ensure_ascii=ascii)[1:-1] in text
                                      for path in former for ascii in (True, False))
-    python, steps = "py -3" if os.name == "nt" else "python3", []
+    python, steps = person_python(), []
     if names_old("kapi-kur.json"):
         steps.append("Kapı eski yolu gösteriyor. Yenilemek için kasa klasöründe: " + python + " beyin.py kapi kur")
     elif former is None and not (state / "kapi-kur.json").is_file() and own_bridges(vault, state):
@@ -1382,7 +1390,7 @@ def installer_command(*arguments, script="scripts/install_v3.py"):
     """A command line of this package, ready to paste into the system's terminal."""
     words = [str(ROOT / script), *map(str, arguments)]
     if os.name == "nt":
-        return "py -3 " + subprocess.list2cmdline(words)
+        return person_python() + " " + subprocess.list2cmdline(words)
     return shlex.join([sys.executable, *words])
 
 
@@ -2972,7 +2980,7 @@ SAID_IN_LINES = frozenset((
 
 def install_lines(result, vault):
     """The install result in a few Turkish lines, for a person at a terminal."""
-    python = "py -3" if os.name == "nt" else "python3"
+    python = person_python()
     lines = [("Yarıda kalan kurulum tamamlandı: " if result.get("install_resumed") else "Beyin kuruldu: ") + str(vault)]
     if result.get("notice"):
         lines.append(result["notice"])
