@@ -73,6 +73,15 @@ class RecencyAliasTest(unittest.TestCase):
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(self.indexed('explicit-note')['updated_at'], '2026-01-02')
 
+    def test_a_day_first_updated_at_ranks_by_its_date(self):
+        path = self.write('notes/new.md', 'id: aaa-new-note\nproject: nebula\nupdated_at: 20.12.2026')
+        before = path.read_bytes()
+        self.write('notes/old.md', 'id: zzz-old-note\nproject: nebula\nupdated_at: 2020-01-01')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        ranked = self.engine.store.retrieve('Nebula calibration toplanti kararlari', project='nebula')['records']
+        self.assertEqual([record['id'] for record in ranked], ['aaa-new-note', 'zzz-old-note'])
+        self.assertEqual(path.read_bytes(), before)
+
     def test_alias_precedence_follows_the_declared_order(self):
         self.write('notes/order.md', 'id: order-note\nproject: nebula\n'
                                      'date_modified: 2011-01-01\nmodified: 2022-02-02\n'
