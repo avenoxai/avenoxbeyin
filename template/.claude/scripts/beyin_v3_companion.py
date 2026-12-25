@@ -2116,7 +2116,18 @@ def item_code_lines(lines):
                 if bare.startswith(fence) and not bare.strip(fence[0]):
                     fence, column = '', 0
                 continue
+            # Code left of its item's text: the block still ends at its own closing line, if one
+            # comes before the next heading or list item.
+            for last in range(index, len(lines)):
+                text = lines[last].strip()
+                if text.startswith(fence) and not text.strip(fence[0]):
+                    inside.update(range(index, last + 1))
+                    break
+                if re.match(r' {0,3}#{1,6} ', lines[last]) or RULE.match(text) or FENCE.match(lines[last]):
+                    break
             fence, column = '', 0
+        if index in inside:
+            continue
         mark = FENCE.match(line)
         if fence:
             if mark and mark[1].startswith(fence) and not line[mark.end():].strip():

@@ -236,6 +236,19 @@ class CheckpointTest(unittest.TestCase):
                 self.assertEqual(saved.count(f"### {heading}\n"), 1)
                 self.assertIn(f"- {heading} adımı\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
 
+    def test_a_block_indented_less_than_its_list_item_hides_no_topic(self):
+        path = self.comp / "Threads.md"
+        text = ("# Threads\n\n### Kurulum\n1. ```sh\n  pip install x\n  ```\n\n### Tez\n- ```sh\nmake tez\n```\n\n"
+                "### Bütçe\nbekliyor\n")
+        for heading in ("Kurulum", "Tez", "Bütçe"):
+            with self.subTest(heading):
+                path.write_text(text, encoding="utf-8")
+                run_checkpoint(self.sync, self.vault, self.state, {
+                    "threads": [{"heading": heading, "next_step": "yeni adım"}]}, session="s")
+                saved = path.read_text(encoding="utf-8")
+                self.assertEqual(saved.count(f"### {heading}\n"), 1)
+                self.assertIn("- yeni adım\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
+
     def test_a_closed_block_on_the_line_of_a_list_item_gets_no_second_end_in_a_card(self):
         path = self.comp / "Last-Session.md"
         body = "Yapılan:\n- ```sh\n  npm i\n  ```\nSonuç iyi."
