@@ -2705,6 +2705,11 @@ def main():
                 pinned = pin_data.get('state') if isinstance(pin_data, dict) else None
                 selected_state = Path(pinned).expanduser() if isinstance(pinned, str) and Path(pinned).expanduser().is_absolute() else defaults.default_state(args.vault.resolve())
             result = defaults.hook_reconcile(args.vault, selected_state)
+            if hasattr(sys.stdout, "reconfigure"):
+                try:
+                    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+                except (OSError, ValueError):
+                    pass
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         accepted = tuple(name.replace("\\", "/") for name in args.accept_customized_legacy)
