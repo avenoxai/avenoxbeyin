@@ -601,26 +601,16 @@ def _rule_count(lines):
 
 
 def _unfenced_thread_lines(lines):
-    """Yield thread source lines outside fenced examples and Obsidian %% comments."""
-    from beyin_v3_lint import _blank_comments
-    # Hidden in Obsidian's reading view, so neither a topic nor a date.
-    yield from _blank_comments(_outside_fences(lines))
-
-
-def _outside_fences(lines):
-    """Yield lines outside fenced examples, with strict closers."""
-    from beyin_v3_compact import FENCE
-    fence = None
-    for line in lines:
-        if fence:
-            if re.fullmatch(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*', line):
-                fence = None
-            continue
-        opened = FENCE.match(line)
-        if opened and not (opened[1][0] == '`' and '`' in line[opened.end():]):
-            fence = opened[1]
-            continue
-        yield line
+    """Yield thread source lines outside fenced examples and comments, as every other reader sees them."""
+    from beyin_v3_passage import visible_lines
+    lines = list(lines)
+    for raw, line in zip(lines, visible_lines(lines)):
+        if line and '\0' in line and '\0' not in raw:  # a file saved as UTF-16 holds NULs of its own: not text
+            line = re.sub('\0+', ' ', line)
+            if not line.strip():
+                continue
+        if line is not None:
+            yield line
 
 
 def _heading_title(lines, level=6):
@@ -671,12 +661,13 @@ def _bullet_topics(lines):
 def _thread_bullet_topics(lines):
     """Parse each active container separately so dates cannot cross headings."""
     active, section = True, []
+    from beyin_v3_passage import _heading
     for line in lines:
-        heading = re.match(r'^(#{1,6})[ \t]+(\S.*?)[ \t]*$', line)
-        if heading and len(heading[1]) <= 2:
+        heading = _heading(line) if line.startswith('#') else None  # an indented one is text of its item
+        if heading and heading[1] and heading[0] <= 2:  # "##" alone names no section
             yield from _bullet_topics(section)
             section = []
-            level, label = len(heading[1]), heading[2]
+            level, label = heading
             words = fold(label).split()
             word = words[0] if words else ''
             active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
@@ -691,6 +682,7 @@ def _thread_topics(text):
     in active containers, excluding fenced examples/history.
     """
     from beyin_v3_compact import _frontmatter_end
+    from beyin_v3_passage import _heading
     lines = text.splitlines()
     unfenced = list(_unfenced_thread_lines(lines[_frontmatter_end(lines):]))
 
@@ -698,13 +690,14 @@ def _thread_topics(text):
     hash_topics = []
     active, title, body = True, None, []
     for line in unfenced:
-        # A ### that held only a %% comment %% has no title: its lines belong to no topic.
-        heading = re.match(r'^(#{1,6})[ \t]+(\S.*?)[ \t]*$', line) or re.match(r'^(###)[ \t]{2,}()$', line)
-        if heading and len(heading[1]) <= 3:
+        # An indented one is text of its item. "##" alone names no section, but a ### that held only
+        # a comment ends the topic above it.
+        heading = _heading(line) if line.startswith('#') else None
+        if heading and (heading[1] or re.fullmatch(r'###[ \t]{2,}', line)) and heading[0] <= 3:
             if title is not None:
                 hash_topics.append((title, '\n'.join(body)))
             title, body = None, []
-            level, label = len(heading[1]), heading[2]
+            level, label = heading
             if level < 3:
                 words = fold(label).split()
                 word = words[0] if words else ''

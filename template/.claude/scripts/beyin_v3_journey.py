@@ -52,7 +52,7 @@ _COMPANION_STRUCTURAL_FILES = frozenset({
     'Core.md', 'Soul.md', 'Kurallar.md', 'Kurallar-Detay.md', 'Last-Session.md', 'Threads.md', 'Journal.md', 'Kararlar.md',
 })
 _NON_CONTENT_NOTES = frozenset({'knowledge/index.md', 'knowledge/log.md'})
-_CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan|Kapal[ıi])')
+_CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi])')
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
 # A Markdown divider or a whole-line HTML comment is layout or an example, never a thread.
 _THEMATIC_BREAK = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*')

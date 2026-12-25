@@ -46,7 +46,8 @@ from pathlib import Path
 # Motor bulunamazsa (kasa dışı, eski kurulum) özet yalnız bu maskeyle yazılır, Jev'e gönderim yapılmaz.
 GIZLI = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                    r"|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|\b\d{6,}\b)")
-HATIRLATMA = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+# En içteki çift: kullanıcının yazdığı "<system-reminder>" sözcüğü, istemcinin notuna kadarki kendi metnini silmesin.
+HATIRLATMA = re.compile(r"<system-reminder>(?:(?!<system-reminder>).)*?</system-reminder>", re.S)
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)
 # Kullanıcının "bunu saklama" işaretleri (weekly.PRIVATE ile aynı): mesaj da ona verilen cevap da özete girmez.
 KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]")
@@ -135,6 +136,9 @@ def sohbet_kaydi(row, previous):
         return None, None
     if row["type"] != "user":
         return row, None
+    origin = row.get("origin")
+    if yazilmadi(row) or isinstance(origin, dict) and origin.get("kind") in AJAN_KOKENI:
+        row = {**row, "kuyruk": True}  # kullanıcı yazmadı: önceki [kaydetme] işaretini kaldırmaz
     signature = (queued, row.get("sessionId"), govde(row), row.get("timestamp"))
     if previous and previous[0] != queued and previous[1:3] == signature[1:3] and _ayni_an(previous[3], signature[3]):
         return None, None

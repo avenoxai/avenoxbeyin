@@ -6,6 +6,7 @@ beside each cell, so a crash after a source write converges without repeating it
 import errno
 import html
 import hashlib
+from html.entities import html5
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from urllib.parse import quote
 
 from beyin_v3 import BLOCKED_SCOPE, _trusted_record, _status_allowed, read_project_scopes, record_scope, resolve_supersedes
 from beyin_v3_notes import NoteConflict, locked, source_path, require_utf8_values
-from beyin_v3_sync import atomic, parse, render
+from beyin_v3_sync import atomic, parse, render, rewrite_header
 try:
     from beyin_v3_preferences import read_settings_bytes
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
@@ -53,6 +54,17 @@ def _display(value):
     for character in '|`[]*':
         displayed = displayed.replace(character, '&#' + str(ord(character)) + ';')
     return displayed
+
+
+# A closed reference such as &amp; or &#124;, the only kind Markdown decodes.
+_REFERENCE = re.compile(r'&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|([A-Za-z][A-Za-z0-9]*));')
+
+
+def _shown(displayed):
+    """The value a cell shows. html.unescape alone also reads names without a semicolon: a pasted
+    link with &region=tr or &copy=2 would reach the source with a sign in place of the name."""
+    return _REFERENCE.sub(lambda match: html.unescape(match[0]) if not match[1] or match[1] + ';' in html5
+                          else match[0], displayed)
 
 
 def _markdown_text(value):
@@ -481,7 +493,7 @@ def _create_locked(engine, request):
             key = (binding.get('source'), binding.get('field'), binding.get('editable'))
             actual_cells.append(key)
             bindings[key] = binding
-            shown[key] = html.unescape(match[2])
+            shown[key] = _shown(match[2])
         if (target['content'].count('<!-- beyin-field:') != len(actual_cells) or
                 len(actual_cells) != len(expected_cells) or set(actual_cells) != expected_cells):
             raise NoteConflict('homepage selections changed')
@@ -573,11 +585,8 @@ def _create_locked(engine, request):
                CREATION.pattern.replace('([0-9a-f]{64})', fingerprint) + '\n\n' + '\n'.join(blocks))
     if target['exists']:
         newline = '\r\n' if '\r\n' in target['content'] else '\n'
-        new_header = render(home, '').replace('\n', newline)
-        if target['content'].startswith('\ufeff'):
-            new_header = '\ufeff' + new_header
-            if body.startswith('\ufeff'):
-                body = body[1:]
+        new_header = rewrite_header(target['content'], body, home)
+        body = body.removeprefix('\ufeff')
         # Keep the human body byte for byte, then append the new section. A
         # single SHA-checked anchor also handles an empty or header-only note.
         separator = newline * (0 if body.endswith(newline * 2) else 1 if body.endswith(newline) else 2)
@@ -664,7 +673,7 @@ def reconcile(engine, *, on_write=None):
                 value = _fact(metadata, field)
                 base = binding['base']
                 _display(base)
-                displayed = html.unescape(original[2])
+                displayed = _shown(original[2])
                 allowed = selected.get((source, binding['record_id'], field))
                 try:
                     proposed = displayed if isinstance(base, str) else _binding(displayed)
@@ -700,13 +709,10 @@ def reconcile(engine, *, on_write=None):
                     continue
                 if local_changed and not _same(proposed, value):
                     metadata['facts'][field[6:]] = proposed
-                    # Keep body and unrelated facts; use the existing CAS writer and backup.
-                    header = current['content'][:-len(body)] if body else current['content']
-                    newline = '\r\n' if '\r\n' in current['content'] else '\n'
-                    updated_header = render(metadata, '').replace('\n', newline)
-                    if current['content'].startswith('\ufeff'):
-                        updated_header = '\ufeff' + updated_header
-                    written = _edit(engine, current, header, updated_header)
+                    # Keep body and unrelated facts; use the existing CAS writer and backup. The whole
+                    # note is the anchor: a body may show the same front matter again as an example.
+                    written = _edit(engine, current, current['content'],
+                                    rewrite_header(current['content'], body, metadata) + body)
                     if on_write:
                         on_write(written)
                     value = proposed

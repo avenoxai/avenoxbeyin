@@ -255,7 +255,8 @@ def yaz_satir(metin=""):
 def temizle(metin):
     """Görünmez ve denetim karakterlerini çıkarır; (metin, çıkarılan sayı)."""
     kalan, atilan = [], 0
-    for harf in metin.replace("\r\n", "\n").replace(" ", "\n").replace(" ", "\n"):
+    # PDF'ten yapıştırılan sayfa sonu da satır biter; çıkarılsa iki yanındaki sözcükler birleşirdi.
+    for harf in re.sub("\r\n|[\u2028\u2029\x0b\x0c\x85]", "\n", metin):
         if harf in "\n\t":
             kalan.append(harf)
         elif unicodedata.category(harf) in ("Cc", "Cf", "Cs", "Co") or GORUNMEZ.match(harf):

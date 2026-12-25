@@ -456,7 +456,9 @@ junction yolları reddedilir.
 
 Vault içindeki hook dosyaları kurulumun mutlak yollarını taşır (Python, `beyin_v3_hook.py`, `--vault`,
 `--state`). Kurulu bir vault başka bir klasöre ya da başka bir Windows hesabına taşınınca
-(`C:\Users\<eski>\...`) her yaşam döngüsü hook'u genel bir hatayla düşer. `doctor` bunu
+(`C:\Users\<eski>\...`) hiçbir yaşam döngüsü hook'u çalışmaz: Claude Code ve Kiro sessizce Beyin
+hafızası olmadan sürer. Codex'te onarımdan önce hook'ları yeni klasörde onaylama; eski yolu taşıyan
+hook onaylanırsa Codex her istemi engeller. `doctor` bunu
 `hook_paths: stale` ve `needs_attention` olarak gösterir; her satır dosyayı, olayı ve eski
 yolu (`hook_script_missing`, `other_vault`, `python_missing`) verir ([#204](https://github.com/avenoxai/avenoxbeyin/issues/204)).
 

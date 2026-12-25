@@ -1367,18 +1367,23 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
     return inspect(state, vault=vault)
 
 
-def _hook_commands(argv):
-    """Build POSIX and Windows command strings for hook invocations."""
+def _hook_commands(argv, guard=False):
+    """Build POSIX and Windows command strings for hook invocations, the same as install_v3.commands."""
     import base64
     import shlex
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
     portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
     posix = shlex.join(portable_argv)
+    if guard:
+        posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
     # PowerShell recognizes typographic single quotes as delimiters too.
     quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
     script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
     script += "; exit $LASTEXITCODE"
+    if guard:
+        script = ("if (-not (Test-Path -LiteralPath '" + str(argv[1]).translate(quote_map)
+                  + "' -PathType Leaf)) { exit 0 }; " + script)
     encoded = base64.b64encode(script.encode("utf-16le")).decode()
     launcher = "powershell.exe"
     if os.name == "nt":
@@ -1583,7 +1588,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 if not any(a.replace("\\", "/").endswith("/beyin_v3_kiro.py") for a in args):
                     continue
                 posix, windows = _hook_commands([sys.executable, kiro_script, "--vault", vault, "--state", state,
-                                                  "--event", event])
+                                                  "--event", event], guard=True)
                 all_new_commands.extend([posix, windows])
                 target_cmd = windows if os.name == "nt" else posix
                 if old_cmd != target_cmd or force:
@@ -1631,7 +1636,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             hooks_map = data.get("hooks", {})
             if isinstance(hooks_map, dict):
                 posix, windows = _hook_commands([sys.executable, hook_script, "--vault", vault, "--state", state,
-                                                 "--harness", harness])
+                                                 "--harness", harness], guard=harness == "claude")
                 all_new_commands.extend([posix, windows])
                 target_cmd = windows if os.name == "nt" else posix
 

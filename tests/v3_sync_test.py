@@ -947,7 +947,7 @@ class SourceSyncTest(unittest.TestCase):
                 self.assertEqual({record['source'] for record in output['records']}, {'plain.md', 'flow.md', 'block.md'})
                 self.assertFalse(output['abstained'])
 
-    def test_block_list_task_update_writes_json_and_preserves_body(self):
+    def test_block_list_task_update_moves_only_changed_lines_and_preserves_body(self):
         for label, newline in (('LF', '\n'), ('CRLF', '\r\n')):
             with self.subTest(newline=label):
                 self._assert_block_list_task_update(newline)
@@ -973,14 +973,47 @@ class SourceSyncTest(unittest.TestCase):
         updated = self.engine.update_task('yaml-task', revision, {'status': 'waiting'})
         expected = dict(original, status='waiting', revision=revision + 1)
         rendered = source.read_bytes().decode('utf-8')
-        self.assertEqual(json.loads(rendered.split('---', 2)[1]), expected)
-        header = self.module.render(expected, '').replace('\n', newline)
-        self.assertEqual(source.read_bytes(), (header + body).encode('utf-8'))
         self.assertEqual(self.module.parse(rendered), (expected, body))
+        self.assertEqual(rendered, before.decode('utf-8').replace('status: active', 'status: "waiting"')
+                         .replace('revision: 1', 'revision: %d' % (revision + 1)))
         for key, value in expected.items():
             self.assertEqual(updated[key], value)
         source.unlink()
         self.engine.sync()
+
+    def test_task_update_keeps_the_persons_comments_bom_and_line_endings(self):
+        header = ('---\n# belgeler Drive klasöründe\nid: teklif\nkind: task\nrevision: 1\nproject:\nstatus: active  # cuma sor\n  # ya da pazartesi\n'
+                  "owner: 'ben # biz'  # Ayşe devralacak\ntags:\n  - iş\n  - teklif\nfacts:\n  kira: 5  # aylık\n  yer: Ankara\n---\n")
+        body = '# Teklif\n\nMetin.\n'
+        source = self.vault / 'teklif.md'
+        for bom, newline in (('', '\n'), ('\ufeff', '\r\n')):
+            with self.subTest(newline=newline):
+                source.write_bytes((bom + header + body).replace('\n', newline).encode('utf-8'))
+                self.engine.sync()
+                with self.engine.store._connect() as db:
+                    revision = json.loads(db.execute("SELECT payload FROM records WHERE id='teklif'").fetchone()[0])['revision']
+                self.engine.update_task('teklif', revision, {
+                    'owner': 'Ayşe', 'status': 'waiting', 'project': 'nebula', 'due_at': '2027-01-15',
+                    'facts': {'kira': 6, 'yer': 'Ankara', 'kat': 2}})
+                expected = header
+                for old, new in (("owner: 'ben # biz'", 'owner: "Ayşe"'), ('status: active', 'status: "waiting"'),
+                                 ('project:\n', 'project: "nebula"\n'), ('kira: 5', 'kira: 6'),
+                                 ('revision: 1', 'revision: %d' % (revision + 1)),
+                                 ('  yer: Ankara\n', '  yer: Ankara\n  kat: 2\ndue_at: "2027-01-15"\n')):
+                    expected = expected.replace(old, new)
+                self.assertEqual(source.read_bytes().decode('utf-8'), (bom + expected + body).replace('\n', newline))
+
+    def test_a_rewritten_header_never_reads_more_open(self):
+        for lines, changes in (('Visibility: private  # aile\ntitle: Kira', {'visibility': 'internal'}),
+                               ('gizli: evet\ntitle: Kira', {'title': 'Yeni'}),
+                               ('visibility: Private\ntitle: Kira', {'visibility': 'private', 'title': 'Yeni'}),
+                               ('trusted: hayır\ntitle: Kira', {'title': 'Yeni', 'facts': {'a': 1}})):
+            with self.subTest(lines=lines):
+                text = '---\n' + lines + '\n---\nmetin\n'
+                metadata, body = self.module.parse(text)
+                wanted = dict(metadata, **changes)
+                header = self.module.rewrite_header(text, body, wanted)
+                self.assertEqual(self.module.parse(header + body), self.module.parse(self.module.render(wanted, body)))
 
     def test_receipt_has_immutable_iso_created_at(self):
         self.write()

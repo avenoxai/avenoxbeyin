@@ -222,17 +222,25 @@ def _records(path, counts, wanted):
                 counts['unrecognized_records'] += 1
 
 
-def _clean(text):
-    """Drop closed client wrapper blocks in one linear pass; an unclosed one stays visible."""
-    kept, position, unclosed = [], 0, set()
+def _clean(text, innermost=True):
+    """Drop closed client wrapper blocks in one linear pass; an unclosed one stays visible. A block opens at the
+    last such tag before its end: one typed earlier in the message is text, and an opt-out may follow it.
+    With innermost=False it opens at the first one: the text of a block can name the tag as well."""
+    kept, position, unclosed, ends = [], 0, set(), {}
     while True:
         match = WRAPPER.search(text, position)
         if match is None:
             break
         tag = match.group(1)
-        end = -1 if tag in unclosed else text.find('</' + tag + '>', match.end())
+        end = -1 if tag in unclosed else ends.get(tag, -1)
+        if end < match.end() and tag not in unclosed:
+            end = ends[tag] = text.find('</' + tag + '>', match.end())
         if end < 0:
             unclosed.add(tag)  # no later block of this tag can close either
+            kept.append(text[position:match.end()])
+            position = match.end()
+            continue
+        if innermost and text.find('<' + tag + '>', match.end(), end) >= 0:
             kept.append(text[position:match.end()])
             position = match.end()
             continue
@@ -277,11 +285,13 @@ def _human(record, counts):
         counts['unrecognized_records'] += 1
         return None, False
     # Wrappers go first: a typed prompt may follow a reminder block in the same message.
-    text = _clean(content)
+    text, outside = _clean(content), _clean(content, innermost=False)
+    if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES + CLIENT_NOTES):
+        text = outside  # the first tag may open a block of the client that names it again
     if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES + CLIENT_NOTES):
         return None, False
     # The hook sees "/command [kaydetme] ..." as typed; the transcript keeps it in <command-args>.
-    opt_out = any(has_opt_out(part) for part in (text, *_typed(content)))
+    opt_out = any(has_opt_out(part) for part in (text, outside, *_typed(content)))
     if images:
         text = (text + '\n' if text else '') + '[görsel: %d]' % images
     return text or None, opt_out

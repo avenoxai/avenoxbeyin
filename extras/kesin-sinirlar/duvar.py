@@ -26,7 +26,8 @@ GUARDS = {
 }
 ISARET = re.compile(r'<!--[ \t]*beyin-guard:([^<>]*)-->')
 # Satır başındaki ```kod``` satır içi koddur: backtick çitin devamında backtick bulunmaz (#1713).
-CIT = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)')
+# Çit liste işaretinin satırında açılabilir (1. ```bash), orada kapanmaz. ~~~eski~~~ üstü çizili yazıdır.
+CIT = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(`{3,}(?=[^`]*$)|~{3,}(?!~|.*~~))(.*)')
 KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat .cmd .go .rs .java .kt .c .cc .cpp '
                 '.h .hpp .cs .rb .php .lua .swift .ipynb'.split())
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
@@ -52,17 +53,26 @@ YAMA_YOLU = re.compile(r'^\*\*\* (?:Add File|Update File|Move to):(?!.*\n\*\*\* 
 
 
 def isaretler(metin):
-    """(satır no, ad) listesi. Kod bloğundaki örnekler sayılmaz."""
-    sonuc, blok = [], ''
+    """(satır no, ad) listesi. Kod bloğundaki örnekler sayılmaz; kapanmamış blok hiçbir işareti gizlemez."""
+    sonuc, blok, girinti, bekleyen = [], '', 0, []
     for no, satir in enumerate(metin.splitlines(), 1):
         cit = CIT.match(satir)
-        if cit and not blok:
-            blok = cit.group(1)
-        elif cit and cit.group(1).startswith(blok) and not cit.group(2).strip():  # en az açılış kadar uzun
-            blok = ''
-        elif not blok:
-            sonuc += [(no, ad.strip()) for ad in ISARET.findall(satir)]
-    return sonuc
+        adlar = [(no, ad.strip()) for ad in ISARET.findall(satir)]
+        if blok and satir.lstrip().startswith(blok) and not satir.strip().strip(blok[0]):  # en az açılış kadar uzun
+            blok, bekleyen = '', []
+            continue
+        dolu = satir.expandtabs(4)
+        if blok and dolu.strip() and len(dolu) - len(dolu.lstrip()) < girinti:  # liste maddesi bitti, blok da
+            sonuc += bekleyen
+            blok, bekleyen = '', []
+        if blok:
+            bekleyen += adlar
+        elif cit:
+            blok = cit.group(2)
+            girinti = len(cit.group(1).expandtabs(4)) if cit.group(1).strip() else 0
+        else:
+            sonuc += adlar
+    return sonuc + bekleyen
 
 
 def kural_metni(yol):

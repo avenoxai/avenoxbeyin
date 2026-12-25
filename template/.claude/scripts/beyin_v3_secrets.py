@@ -314,6 +314,9 @@ _ASSIGNMENT = re.compile(
 # command or the label of another secret ("_authToken: redis-cli -a SECRET"), and one shared match
 # would leave that secret visible. A variable or a template (${NPM_TOKEN}) in its place stays text.
 _UNDERSCORE_ASSIGNMENT = re.compile(_ASSIGNMENT.pattern.replace(_SECRET_NAME, "_" + _SECRET_NAME))
+_LABEL = re.compile("(?i)" + _SECRET_NAME)
+# A mask an earlier write left, in the quotes of its value. An open quote means more of the value follows.
+_OLD_MASK = re.compile(r"""(\\{0,8}["'\x60]|)\[REDACTED\]\1""")
 _UNDERSCORE_HINT = re.compile(r"_[a-z][A-Za-z0-9]*[A-Z]")
 _ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
@@ -385,10 +388,9 @@ def _reads_as_prose(value):
 
 def _is_prose_token(match):
     """True when an assignment match is a bare token label that names a word, or a word after a
-    colon that reaches eight characters only because its letters are decomposed (`değişti`), or
-    a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
+    colon that reaches eight characters only because its letters are decomposed (`değişti`)."""
     value = match.group("value").strip("\\" + _VALUE_MARKS)
-    if value == '[REDACTED]' or match.re is _UNDERSCORE_ASSIGNMENT and _is_template(value.rstrip('.,;:!?)')):
+    if match.re is _UNDERSCORE_ASSIGNMENT and (value == '[REDACTED]' or _is_template(value.rstrip('.,;:!?)'))):
         return True
     if match.group("sep") != ":":
         return False
@@ -1437,7 +1439,30 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     return _restore_original(text, spans, collect)
 
 
+def _is_masked_field(match):
+    """True when an assignment match is a name and the mask an earlier write left there: `"parola": "[REDACTED]"`.
+
+    What stands before the label has to read as the start of a name (`github_token`): glued to one, a
+    secret is part of it (`DB=<secret>_password=[REDACTED]`)."""
+    name = match["name"].strip()
+    if not _OLD_MASK.fullmatch(match["value"]) or len(name) > 40:
+        return False
+    prefix = name[:max(at for at in range(len(name)) if at == 0 or _LABEL.fullmatch(name, at))]
+    return len(prefix) <= 12 and not any(letter.isdigit() for letter in prefix)
+
+
 def redact(text, state, *, preserve_status=False, late=True):
+    result, count = _redact_all(text, state, preserve_status=preserve_status, late=late)
+    # A note that holds nothing but masks has no secret: masking those again would drop the names of its
+    # fields, and refuse every edit of it. Only the whole result tells: beside one more masked character,
+    # an old mask left alone can keep the neighbouring secret visible.
+    if count and '[REDACTED]' in text and result == _ASSIGNMENT.sub(
+            lambda match: '[REDACTED]' if _is_masked_field(match) else match[0], text):
+        return text, 0
+    return result, count
+
+
+def _redact_all(text, state, *, preserve_status=False, late=True):
     # late=False leaves out the two rules of 3.34.0 that run last on what the others left (_redact_secrets).
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
@@ -1639,7 +1664,7 @@ def _numbered_key(name):
         isinstance(name, str) and _PHRASE_NUMBER.search(name) is not None)
 
 
-def recovery_phrase_spans(value, sequences=(list, tuple)):
+def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     """Recovery phrases split over the string values of a structured value.
 
     A phrase sent one word per list element, per numbered key or per object is in no
@@ -1659,6 +1684,10 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     does (see _PHRASE_LAYOUT): a number value, a string that is only a number, or a key that
     carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
     `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
+    prose: the value is the header of a note, where a map of one-word values is a word list to learn
+    and a number can be a year or a level. Unless the run, or its part in one field of the header, is as
+    long as a wallet makes it (12, 15, 18, 21 or 24 words), a number there counts once, as a place on a card (1 to 24), and more than four of them
+    stand between the words of a phrase.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
@@ -1667,9 +1696,18 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     # marks: numbers met so far in document order (number values, number-only strings, keys
     # with a number); each leaf keeps the count met up to it.
     leaves, stack, marks = [], [((), value, False, False, False, False)], 0
+    numbers = []  # the place each number names, None when it names none
+
+    def counts(number):
+        found = re.findall(r'\d+', unicodedata.normalize('NFKC', str(number))) if prose else ()
+        # `bip39_7` names place 7; 0.7 names none.
+        place = found and int(found[-1 if isinstance(number, str) else 0][-9:])
+        numbers.append(place if place and place <= 24 else None)
+        return 1
+
     while stack:
         path, item, named, numbered, in_list, entry = stack.pop()
-        marks += numbered
+        marks += numbered and counts(path[-1])
         if isinstance(item, str):
             # Read as the probe reads it: an invisible character, a Markdown escape or a
             # character reference turns neither a list number (`&#49;`, `1​`) nor an
@@ -1678,12 +1716,11 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             if len(bare) <= 64:
                 bare = _without_format(bare).strip()
             if bare and not _PHRASE_NUMBER.fullmatch(bare):
-                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1),
-                               marks))
+                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1), marks, numbered))
             elif bare:
-                marks += 1
+                marks += counts(bare)
         elif isinstance(item, (int, float)) and not isinstance(item, bool):
-            marks += 1
+            marks += counts(item)
         elif isinstance(item, dict):
             stack.extend(((*path, name), child,
                           named or (isinstance(name, str)
@@ -1719,8 +1756,17 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
 
     def whole(start, end):
         entries, first, last = 0, None, None
+        sizes = {}  # words of the run, whole and in each field: `type: note` beside a card is a list word too
+        for index, _, _ in touched(start, end) if prose else ():
+            size = len(_PHRASE_TOKEN.findall(probe, max(start, probe_starts[index]),
+                                             min(end, probe_starts[index + 1] - 1)))
+            for field in (None, leaves[index][0][:1]):
+                sizes[field] = sizes.get(field, 0) + size
+        words = prose and not set(sizes.values()) & set(_PHRASE_BIP39_SIZES)
         for index, _, _ in touched(start, end):
-            _, _, named, entry, _ = leaves[index]
+            _, _, named, entry, _, numbered = leaves[index]
+            if words:
+                entry = numbered
             if named:
                 return True
             if entry:
@@ -1731,7 +1777,8 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             last = index
         # A number between the first and the last string of the run.
         return entries >= _PHRASE_MIN_WORDS or (
-            first is not None and leaves[last][4] > leaves[first][4])
+            first is not None and (len(set(numbers[leaves[first][4]:leaves[last][4]]) - {None}) > 4 if words
+                                  else leaves[last][4] > leaves[first][4]))
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
             for match in _RECOVERY_PHRASE.finditer(probe, whole)]

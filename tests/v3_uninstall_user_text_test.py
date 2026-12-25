@@ -302,6 +302,128 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual(self.read_json('.claude/settings.local.json'),
                          dict(legacy, permissions={'allow': ['Bash(ls)', 'Bash(git status)']}))
 
+    def test_an_empty_hook_list_from_before_does_not_stop_the_uninstall(self):
+        mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
+        for name in ('.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json'):
+            for empty in ({}, {'Stop': []}, {'Stop': [{'hooks': []}]}):
+                with self.subTest(file=name, hooks=empty):
+                    self.fresh()
+                    path = self.vault / name
+                    path.parent.mkdir()
+                    path.write_text(json.dumps({'hooks': empty, 'model': 'm1'}), encoding='utf-8')
+                    self.install()
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    data.setdefault('hooks', {}).setdefault('Stop', []).append(mine)
+                    path.write_text(json.dumps(data), encoding='utf-8')
+                    self.uninstall()
+                    self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'model': 'm1', 'hooks': {'Stop': [mine]}})
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
+    def test_restored_files_keep_their_permissions(self):
+        files = {'.claude/settings.json': 0o644, 'AGENTS.md': 0o644, '.codex/config.toml': 0o600}
+        for name, mode in files.items():
+            path = self.vault / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text({'.json': '{"model": "m1"}', '.md': RULES, '.toml': 'model = "m1"\n'}[path.suffix], encoding='utf-8')
+            path.chmod(mode)
+        runner = self.vault / '.claude/hooks/session-start.sh'
+        runner.parent.mkdir()
+        runner.write_bytes((ROOT / 'template/.claude/hooks/session-start.sh').read_bytes())
+        runner.chmod(0o755)
+        self.install()
+        self.assertIn(b'LEGACY_RETIRED', runner.read_bytes())
+        self.uninstall()
+        self.assertEqual({name: (self.vault / name).stat().st_mode & 0o777 for name in files}, files)
+        self.assertEqual(runner.stat().st_mode & 0o777, 0o755)
+
+    def test_a_hook_entry_of_an_unknown_shape_is_not_dropped(self):
+        path = self.vault / '.claude/settings.local.json'
+        path.parent.mkdir()
+        flat = {'matcher': 'x', 'type': 'command', 'command': '/benim.sh'}
+        path.write_text(json.dumps({'hooks': {'Stop': [flat]}}), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': 'echo benim'}]})
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.assertIn(CONFLICT, self.uninstall_conflict())
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), data)
+
+    def test_an_edited_settings_file_keeps_its_key_order(self):
+        mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
+        path = self.vault / '.claude/settings.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps({'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1'}}), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['env']['B'] = '2'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.uninstall()
+        after = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(after, {'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1', 'B': '2'}})
+        self.assertEqual(list(after), ['model', 'hooks', 'env'])
+        # The same when the edit has to be merged with an empty list from before the install.
+        self.fresh()
+        path = self.vault / '.claude/settings.json'
+        path.parent.mkdir()
+        keys = ['z', 'model', 'env', 'b', 'y', 'c', 'x', 'd']
+        path.write_text(json.dumps(dict({key: 1 for key in keys}, hooks={'Stop': []})), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['z'] = 2
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.uninstall()
+        after = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual([key for key in after if key != 'hooks'], keys)
+        self.assertEqual(after['z'], 2)
+
+    def test_codex_config_with_hooks_already_on_is_left_alone(self):
+        for text in ('features = { hooks = true }\n', '[features]\n  hooks = true # benim\n', '[features]\n"hooks" = true\n', '[features]\nhooks = true # benim\n',
+                     '\ufeff[features]\r\n\thooks = true\r\nother = false\r\n', 'features.hooks = true\n'):
+            with self.subTest(text=text):
+                self.fresh()
+                path = self.vault / '.codex/config.toml'
+                path.parent.mkdir()
+                path.write_bytes(text.encode('utf-8'))
+                self.install()
+                self.assertEqual(path.read_bytes(), text.replace('\r\n', '\n').encode('utf-8'))
+                self.install()
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), text.encode('utf-8'))
+                self.install()
+                edited = path.read_bytes() + b'[tools]\nweb = true\n'
+                path.write_bytes(edited)
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), edited)
+        # Rewritten in the plain form since, the line is still the user's.
+        self.fresh()
+        path = self.vault / '.codex/config.toml'
+        path.parent.mkdir()
+        path.write_text('features = { hooks = true }\n', encoding='utf-8')
+        self.install()
+        path.write_bytes(b'[features]\nhooks = true\n')
+        self.uninstall()
+        self.assertEqual(path.read_bytes(), b'[features]\nhooks = true\n')
+
+    def test_codex_line_rewritten_by_an_older_version_comes_back(self):
+        for text, older in (('[features]\nhooks = true # benim\n', '[features]\nhooks = true\n'),
+                            ('\ufeff[features]\nhooks = true\n', '\ufeff[features]\nhooks = true\n\n[features]\nhooks = true\n')):
+            with self.subTest(text=text):
+                self.fresh()
+                path = self.vault / '.codex/config.toml'
+                path.parent.mkdir()
+                path.write_bytes(text.encode('utf-8'))
+                self.install()
+                # What 3.33.0 and older wrote, and recorded, for this file.
+                path.write_bytes(older.encode('utf-8'))
+                record = self.state / 'v3-install.json'
+                manifest = json.loads(record.read_text(encoding='utf-8'))
+                manifest['files']['.codex/config.toml'].update(
+                    installed_content=base64.b64encode(older.encode('utf-8')).decode('ascii'),
+                    installed_hash=hashlib.sha256(older.encode('utf-8')).hexdigest())
+                record.write_text(json.dumps(manifest), encoding='utf-8')
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), text.encode('utf-8'))
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()

@@ -1,0 +1,255 @@
+"""What must hold for every note a person could write, checked on seeded notes from note_generator.
+
+A failure names its seed. To look at one: `CHECK(random.Random(SEED))` with the name of the check. After a change to
+a parser, run more notes: BEYIN_PROPERTY_NOTES=20000 python -m unittest tests.v3_parser_properties_test
+"""
+import collections
+import os
+import random
+import re
+import sys
+import tempfile
+import unicodedata
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'template/.claude/scripts'), str(ROOT / 'tests')]
+import note_generator as gen
+import beyin_v3 as core
+import beyin_v3_compact as compact
+import beyin_v3_companion as companion
+import beyin_v3_lint as lint
+import beyin_v3_notes as notes
+import beyin_v3_passage as passage
+import beyin_v3_references as references
+import beyin_v3_sync as sync
+import beyin_v3_triage as triage
+import graf_kontrol as graf
+
+NOTES = int(os.environ.get('BEYIN_PROPERTY_NOTES', 0))
+OPEN = ('public', 'internal')
+START, END = lint.MOC_START_MARKER, lint.MOC_END_MARKER
+
+
+def nfc(text):
+    return unicodedata.normalize('NFC', text)
+
+
+def words(text, letter):
+    return set(re.findall(rf'(?<!\w){letter}\d+z', text))
+
+
+def finished(rng):
+    note = gen.note(rng, unfinished=0)
+    try:
+        return note, sync.parse(note.text)[1].removeprefix('\ufeff')
+    except ValueError:  # YAML that sync refuses with a warning: the text below is still a note
+        lines = note.text.splitlines(keepends=True)
+        end = next(index for index, line in enumerate(lines[1:], 1) if line.strip() == '---')
+        return note, ''.join(lines[end + 1:])
+
+
+def links_agree(rng):
+    """Lint, search, doctor and graf see each link a reader can click, and none in code or a comment."""
+    note, body = finished(rng)
+    unix = body.replace('\r\n', '\n')
+    live, dead = words(' '.join(note.links), 'h') & words(body, 'h'), words(' '.join(note.dead), 'h')
+    for name, found in (('lint', [link['raw'] for link in lint.extract_wikilinks(body)]),
+                        ('search', [raw for raw, _ in core._link_keys({'text': body, 'source': 'a.md'})]),
+                        ('doctor', [match[1] for match in references.WIKI.finditer(references._blank_code(unix))]),
+                        ('graf', graf.WIKILINK.findall(graf._wikilink_metni(unix)))):
+        found = words(' '.join(found), 'h')
+        assert not found & dead, (name, 'reads as a link', found & dead)
+        assert not live - found, (name, 'misses', live - found)
+
+
+def words_stay_under_their_heading(rng):
+    """Search finds each word under the heading it was written under."""
+    note, body = finished(rng)
+    want, heads = {}, []
+    for level, title, own in note.sections:
+        if level:
+            heads = [head for head in heads if head[0] < level] + [(level, nfc(title))]
+        want.update(dict.fromkeys(words(' '.join(own), 'm') & words(body, 'm'), ' > '.join(head for _, head in heads[-2:])))
+    got = collections.defaultdict(set)
+    for head, start, end in passage.split_blocks(body):
+        for word in words(body[start:end], 'm'):
+            got[word].add(nfc(head))
+    for word, head in want.items():
+        assert got[word] == {head}, (word, 'written under', head, 'found under', got[word])
+
+
+def an_unclosed_comment_hides_nothing(rng):
+    """`%% not: ...` or `<!-- ...` that nobody closed, above diagrams and whole comments that hold the closing mark."""
+    opener, mark, whole = rng.choice((('%% not: sonra', '%% düğüm', '%%borç%%'), ('<!-- sonra bak', 'A-->B', '<!-- borç -->')))
+    parts, want = [opener], {}
+    for number in range(rng.randint(1, 6)):
+        pad, first = rng.choice((('', ''), ('  ', '- '), ('> ', '> '), ('   ', '1. ')))
+        want[f'm{number}z'] = f'Bölüm {number}'
+        parts += [f'## Bölüm {number}', '', f'm{number}z' + rng.choice(('', ' ' + whole)), '',
+                  f'{first}```mermaid\n{pad}{mark}\n{pad}```', '']
+    text = '\n'.join(parts)
+    assert {word: head for head, start, end in passage.split_blocks(text) for word in words(text[start:end], 'm')} == want
+
+
+def open_topics_are_found(rng):
+    """The open topics of Threads.md are the ones under its open headings, with no text of code or comments."""
+    note = gen.threads(rng, unfinished=0)
+    want, active = [], True
+    for level, title, _ in note.sections[1:]:
+        if level <= 2:
+            active = level == 1 or title in ('Active', 'Aktif', 'Açık konular')
+        elif level == 3 and active:
+            want.append(nfc(title))
+    if want:
+        assert [nfc(title) for title, _ in triage._thread_topics(note.text.removeprefix('\ufeff'))] == want
+
+
+def private_is_private_everywhere(rng):
+    """Sync reads the front matter as written, and no other reader opens a note that sync keeps closed."""
+    note = gen.note(rng, unfinished=0, private=rng.random() < .4)
+    path = Path(FOLDER.name) / 'notes' / 'a.md'
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(note.text.encode())
+    try:
+        meta, body = sync.parse(note.text)
+    except ValueError:
+        hidden = True
+        assert not note.private or sync._header_says_private(note.text), 'the warning would name a private note'
+    else:
+        hidden = note.private
+        assert (core.effective_visibility(meta) not in OPEN) == note.private, meta
+        read = {nfc(key): [nfc(part) for part in value] if isinstance(value, list) else nfc(value) if isinstance(value, str)
+                else value for key, value in meta.items()}
+        assert all(read[key] == value or value is ... for key, value in note.properties.items()), (read, note.properties)
+        assert words(body, 'm') == words(note.text, 'm')
+    if not sync._has_conflict_markers(note.text):
+        assert companion._front_matter_withheld(path) == hidden
+        assert triage._scan_allowed(path, path.parents[1], frozenset()) == (not hidden)
+
+
+def a_cut_private_note_stays_private(rng):
+    """Cloud sync or a crash cut the file: a header that was closed still says private."""
+    text = gen.note(rng, private=True, unfinished=0).text
+    text = text[:rng.randrange(len(text) + 1)]
+    try:
+        meta = sync.parse(text)[0]
+    except ValueError:
+        return
+    lines = text.removeprefix('\ufeff').splitlines()
+    if lines and lines[0].strip() == '---':
+        assert core.effective_visibility(meta) not in OPEN, meta
+
+
+def a_header_keeps_what_the_person_wrote(rng):
+    """task-update and note_update change their own fields and nothing else, and then nothing at all."""
+    note = gen.note(rng, unfinished=0)
+    try:
+        meta, body, warnings, _ = sync._parse_frontmatter(note.text)
+    except ValueError:
+        return
+    if not meta:
+        return
+    wanted = dict(meta, **rng.choice(({}, {'status': 'waiting'}, {'title': 'Yeni: ad # 1'}, {'revision': 2, 'owner': 'Ayşe'})))
+    header = sync.rewrite_header(note.text, body, wanted)
+    read, rest, said, _ = sync._parse_frontmatter(header + body)
+    assert (read, rest) == (wanted, body) and set(said) <= set(warnings), (read, said)
+    assert sync.rewrite_header(header + body, body, wanted) == header
+    if wanted == meta:
+        assert header + body == note.text
+
+
+def an_edit_changes_only_its_place(rng):
+    """note-edit finds the text a person copied where it stands, and leaves the rest."""
+    text = gen.note(rng, unfinished=0).text
+    start = rng.randrange(len(text))
+    old = text[start:start + rng.choice((3, 20, 200))]
+    if old.startswith('\n') or old.endswith('\r'):
+        return
+    crlf = '\r\n' in text
+    found = notes._anchor_matches(text, old.replace('\r\n', '\n'), crlf)
+    assert (start, start + len(old)) in found or '\n' in text.replace('\r\n', '') and crlf, (old, found)
+    if len(found) == 1:
+        after = notes._replace_anchor(text, *found[0], 'yeni\nsatır', crlf)
+        assert after.startswith(text[:found[0][0]]) and after.endswith(text[found[0][1]:]), after
+
+
+def moc_writes_only_its_own_block(rng):
+    """Markers shown as an example in code are not the block; a second run writes nothing."""
+    writer = gen.Writer(rng, unfinished=0)
+    writer.header(False)
+    for _ in range(rng.randint(1, 4)):
+        rng.choice((writer.paragraph, writer.heading, writer.bullets, writer.fence, writer.item_fence, writer.table, writer.comment))()
+        writer.lines += rng.choice(([''], ['', '```', START, 'örnek', END, '```', ''], ['', f'`{START}` ile `{END}` arası', '']))
+    before = '\n'.join(writer.lines)
+    after = rng.choice(('', f'\nson `{START}`\n', f'\n- a\n  ```\n  {START}\n  {END}\n  ```\n'))
+    if rng.random() < .3:
+        before, after = before.replace('\n', '\r\n'), after.replace('\n', '\r\n')
+    with tempfile.TemporaryDirectory(dir=FOLDER.name) as vault:
+        target = Path(vault, 'knowledge', 'MOC.md')
+        target.parent.mkdir()
+        Path(vault, 'knowledge', 'Açık.md').write_text('# Açık\n', encoding='utf-8')
+        Path(vault, 'knowledge', 'Saklı.md').write_text('---\ngizli: evet\n---\n# Saklı\n', encoding='utf-8')
+        text = f'{before}{START}\neski\n{END}{after}'
+        target.write_bytes(text.encode())
+        try:
+            sync.parse(text)
+        except ValueError:
+            return
+        lint.generate_moc(vault)
+        new = target.read_bytes().decode()
+        assert new.startswith(before + START) and new.endswith(END + after), new
+        block = new[len(before):len(new) - len(after)]
+        assert 'Açık' in block and 'Saklı' not in block and 'eski' not in block, block
+        assert lint.generate_moc(vault)['status'] == 'unchanged'
+
+
+def compact_loses_no_line(rng):
+    """Every line of Threads.md and Last-Session.md stays or goes to the archive, once and in order; then it rests."""
+    name, make = rng.choice((('Threads.md', gen.threads), ('Last-Session.md', gen.last_session)))
+    text, pointer = make(rng).text, compact.POINTER.format('Arşiv/a.md')
+    limit = len(text) // rng.choice((2, 3))
+    plan = compact.plan(text, name, limit, pointer)
+    if plan is None:
+        return
+    split, ending = compact.LINE.findall, plan['newline']
+    lines, moved = split(text.removeprefix('\ufeff')), set(plan['moved_lines'])
+    added = {pointer + ending, compact.ADDED_HISTORY[name] + ending, ending}
+    for part, want, extra in (('live', [line for at, line in enumerate(lines) if at not in moved], added),
+                              ('archive', [line for at, line in enumerate(lines) if at in moved],
+                               {line if line.endswith('\n') else line + ending for line in lines if line.startswith('#')})):
+        for line in split(plan[part].removeprefix('\ufeff')):
+            if want and line in (want[0], want[0] + ending):
+                want.pop(0)
+            else:
+                assert line in extra, (part, 'has a new line', line)
+        assert not want, (part, 'lost', want[0])
+    assert companion.companion_chars(name, plan['live']) <= limit or compact.plan(plan['live'], name, limit, pointer) is None
+
+
+CHECKS = {links_agree: 600, words_stay_under_their_heading: 900, an_unclosed_comment_hides_nothing: 300,
+          open_topics_are_found: 700, private_is_private_everywhere: 700, a_cut_private_note_stays_private: 1500,
+          a_header_keeps_what_the_person_wrote: 900, an_edit_changes_only_its_place: 600,
+          moc_writes_only_its_own_block: 60, compact_loses_no_line: 300}
+
+
+class ParserPropertiesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global FOLDER
+        FOLDER = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(FOLDER.cleanup)
+
+    def test_generated_notes(self):
+        for check, count in CHECKS.items():
+            with self.subTest(check=check.__name__):
+                for seed in range(NOTES or count):
+                    try:
+                        check(random.Random(seed))
+                    except Exception as error:
+                        raise AssertionError(f'seed {seed}: {type(error).__name__}: {str(error)[:600]}') from error
+
+
+if __name__ == '__main__':
+    unittest.main()

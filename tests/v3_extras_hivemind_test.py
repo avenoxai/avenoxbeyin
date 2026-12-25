@@ -336,6 +336,10 @@ class HivemindPackTest(unittest.TestCase):
         self.assertEqual(self.body_lines(shown), ["görünengeri]0;baslik son"])
         self.assertIn("Not: bu mesajdan %d görünmez ya da denetim karakteri çıkarıldı." % (len(hidden) + 4 + 21), shown)
 
+    def test_a_page_break_of_a_pasted_pdf_ends_the_line(self):
+        self.by_hand("konular/hat/0001-bora.md", "birinci sayfa\x0cikinci sayfa\x85üçüncü")
+        self.assertEqual(self.body_lines(self.hive(self.a, "oku").stdout), ["birinci sayfa", "ikinci sayfa", "üçüncü"])
+
     def test_message_header_does_not_decide_the_sender(self):
         self.by_hand("konular/hat/0001-bora.md", "---\nkimden: ayse\nno: 7\n---\n\nBaşlık yalan söylüyor.")
         shown = self.hive(self.a, "oku").stdout

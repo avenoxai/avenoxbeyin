@@ -559,7 +559,7 @@ class IngestServerTest(unittest.TestCase):
         self.assertEqual((self.vault / response['file']).read_bytes().splitlines()[-1], body)
         # A JSON request with a wrong key hears about it instead of an "accepted" for nothing.
         before = sorted(self.vault.rglob('*.md'))
-        for body in ('{"metin": "Randevu salı 14:30"}', '{}'):
+        for body in ('{"metin": "Randevu salı 14:30"}', '{}', '{"text": null, "content": "süt al"}', '{"text": " "}'):
             with self.subTest(body=body):
                 status, response = self.post_in_memory(body.encode('utf-8'), 'application/json')
                 self.assertEqual((status, response['error']), (400, 'missing_fields'))

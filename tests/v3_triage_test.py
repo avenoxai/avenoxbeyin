@@ -114,6 +114,31 @@ class TriageTest(unittest.TestCase):
                 with self.subTest(value=value):
                     self.assertIsNone(triage_module._parse_timestamp(value))
 
+    def test_threads_in_comments_and_item_code_are_not_topics(self):
+        for hidden in ('<!--\n### Örnek konu\n2020-01-01\n-->', '%%\n### Eski konu\n\n### Daha eski\n%%',
+                       '- ```md\n  ### Örnek\n  ```'):
+            with self.subTest(hidden=hidden):
+                self.thread_source(f'# Threads\n## Active Threads\n### Taşınma ###\n{hidden}\n2026-10-10 anahtar\n'
+                                   '### Vergi <!-- kart -->\n2026-10-11\n')
+                report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=0, state=self.state)
+                self.assertEqual([(row['title'], row['last_date']) for row in report['stale_threads']],
+                                 [('Taşınma', '2026-10-10'), ('Vergi', '2026-10-11')])
+                self.assertEqual(triage_module.scan_companion(self.vault, self.state)['active_threads'], 2)
+
+    def test_indented_dates_and_headings_belong_to_their_topic(self):
+        self.thread_source('# Threads\n## Active Threads\n### Kira\n\t- 2026-10-02: ev sahibiyle konuşuldu\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=0, state=self.state)
+        self.assertEqual([(row['title'], row['last_date']) for row in report['stale_threads']], [('Kira', '2026-10-02')])
+        self.thread_source('# Threads\n## Active Threads\n- Kira\n  ### Alt not\n  2026-10-02\n- Vergi\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, stale_days=0, state=self.state)
+        self.assertEqual([row['title'] for row in report['stale_threads'] + report['undated_threads']], ['Kira', 'Vergi'])
+
+    def test_properties_comments_and_code_are_not_rules(self):
+        rules = self.thread_source('# Threads\n').with_name('Kurallar.md')
+        rules.write_text('---\ntags:\n- kural\n---\n- **kural:** Kısa yaz.\n  ```yaml\n  - örnek\n  ```\n'
+                         '%%\n- eski kural\n%%\n- **kural:** Önce oku.\n\n## Yazı\n\t- **kural:** Türkçe yaz.\n', encoding='utf-8')
+        self.assertEqual(triage_module.scan_companion(self.vault, self.state)['rules_count'], 3)
+
     def test_thread_dates_are_latest_valid_iso_mentions_never_mtime(self):
         source = self.thread_source('# Threads\n## Active Threads\n'
             '### Old topic (2026-09-01)\nUpdated 2026-09-27. Invalid 2026-99-01.\n'
@@ -892,6 +917,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('Tarih onceligi: created, yoksa updated, yoksa mtime', human)
         self.assertNotIn('Uretilen/guncellenen', human)
         self.assertFalse(any('uretildi/guncellendi' in item for item in report['recommendations']))
+
+    def test_the_heading_of_a_utf16_task_is_not_read(self):
+        # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        (self.vault / 'tasks/T2.md').write_text('---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')
+        self.assertNotIn('maas', json.dumps(triage_module.triage(self.vault, now=self.now), ensure_ascii=False))
 
 
 

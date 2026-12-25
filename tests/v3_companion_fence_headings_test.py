@@ -44,9 +44,14 @@ class FenceHeadingsTest(unittest.TestCase):
                     prose = companion.thread_prose(text)
                     self.assertIn('Devam.', prose)
                     self.assertNotIn('npm test', prose)
-        # At the margin the closing line closes nothing: it opens a block of its own.
+        # Code at the margin has left its item; the closing line still ends it and hides no topic.
         text = '### Kurulum\n- ```sh\nnpm test\n```\n### Fatura\n'
-        self.assertEqual(companion.headings(text, 3), [0])
+        self.assertEqual(companion.headings(text, 3), [0, text.index('### Fatura')])
+        # A list line or a comment inside the code is no end of it.
+        for code in ('- name: x', '# yorum'):
+            text = '### Eski\n- ```sh\nnpm test\n```\n- ```yaml\n' + code + '\n```\n\n### Tez\nYarın teslim.\n'
+            with self.subTest(code):
+                self.assertEqual(companion.headings(text, 3), [0, text.index('### Tez')])
 
     def test_latest_handoff_keeps_current_tail_after_a_suffixed_fence(self):
         for opener, invalid_close, closer in self.CASES:

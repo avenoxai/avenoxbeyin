@@ -208,10 +208,11 @@ class CheckpointTest(unittest.TestCase):
             self.assertEqual(text.count("Örnek kart:"), 1)
         self.assertIn("Tur 15.", text)
         path.write_text(text.replace("Tur 15.", "Tur 15, elle düzeltildi."), encoding="utf-8")
-        text = checkpoint("## Yapılan\n- bir\n\nTur 15.", "2026-12-25T15:20:00")  # an edited card is still replaced
+        text = checkpoint("## Yapılan\n- bir\n\nTur 15.", "2026-12-25T15:20:00")
+        self.assertEqual(text.count("Tur 15, elle düzeltildi."), 1)  # an edited card stays below the new one, once
         path.write_text(text.replace("- bir", "- [x] bir"), encoding="utf-8")
         text = checkpoint("## Yapılan\n- iki\n\nTur 15.", "2026-12-25T15:25:00")
-        self.assertEqual(text.count("## Yapılan"), 1)
+        self.assertEqual((text.count("- [x] bir"), text.count("- iki")), (1, 1))
         # A union merge can leave a hand-written card inside this one; it has no marker.
         merged = text.replace("Tur 15.", "Tur 15.\n\n## 2026-12-25 15:30 · elle\nElle yazılan not.")
         path.write_text(merged, encoding="utf-8")
@@ -227,6 +228,47 @@ class CheckpointTest(unittest.TestCase):
             text = checkpoint(f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
             self.assertIn("Elle yazılan fikir.", text)
         self.assertNotIn("Tur 18.", text)
+
+    def test_a_line_added_by_hand_to_a_card_survives_the_next_checkpoint(self):
+        path = self.comp / "Last-Session.md"
+
+        def checkpoint(body):
+            result = run_checkpoint(self.sync, self.vault, self.state,
+                                    {"card": {"label": "tez · 2", "body": body}}, session="open-session")
+            self.assertEqual(result["steps"]["card"], "written")
+            return path.read_bytes().decode("utf-8")
+
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                path.write_bytes(f"# Last-Session{newline}".encode())
+                for body in ("", "Rapor sürüyor.\n\n- a\n  ```\n  kod", "Rapor bitti."):
+                    text = checkpoint(body)
+                    self.assertEqual(text.count("## 20"), 1)  # an untouched card is replaced
+                added = "Ayşe 14:30'da arasın."
+                path.write_bytes(text.replace("Rapor bitti.", f"Rapor bitti.{newline}{added}").encode("utf-8"))
+                text = checkpoint("Rapor gönderildi.")
+                self.assertLess(text.index("Rapor gönderildi."), text.index(f"Rapor bitti.{newline}{added}{newline}"))
+                self.assertEqual(text.count("<!-- beyin-checkpoint:"), 1)
+                text = checkpoint("Kapandı.")
+                self.assertNotIn("Rapor gönderildi.", text)
+                self.assertEqual((text.count(added), text.count("## 20")), (1, 2))
+
+    def test_a_card_edited_in_its_heading_or_with_an_open_fence_hides_no_card(self):
+        path = self.comp / "Last-Session.md"
+        for old, new in ((" · is · ", " (Ayşe 14:30 ara) · is · "), ("A bir", "A bir\n```\nkopya")):
+            with self.subTest(new):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                send = lambda session, body: run_checkpoint(self.sync, self.vault, self.state, {
+                    "card": {"label": "is", "body": body}}, session=session)
+                send("bbb", "B bir")
+                send("aaa", "A bir")
+                path.write_text(path.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+                send("aaa", "A iki")
+                send("bbb", "B iki")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(new, text)
+                self.assertNotIn("B bir", text)
+                self.assertEqual(text.count("<!-- beyin-checkpoint:"), 2)
 
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"
@@ -339,6 +381,19 @@ class CheckpointTest(unittest.TestCase):
                 saved = path.read_text(encoding="utf-8")
                 self.assertEqual(saved.count(f"### {heading}\n"), 1)
                 self.assertIn("- ilk adım\n- ikinci adım\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
+
+    def test_a_block_indented_less_than_its_list_item_hides_no_topic(self):
+        path = self.comp / "Threads.md"
+        text = ("# Threads\n\n### Kurulum\n1. ```sh\n  pip install x\n  ```\n\n### Tez\n- ```sh\nmake tez\n```\n\n"
+                "### Bütçe\nbekliyor\n")
+        for heading in ("Kurulum", "Tez", "Bütçe"):
+            with self.subTest(heading):
+                path.write_text(text, encoding="utf-8")
+                run_checkpoint(self.sync, self.vault, self.state, {
+                    "threads": [{"heading": heading, "next_step": "yeni adım"}]}, session="s")
+                saved = path.read_text(encoding="utf-8")
+                self.assertEqual(saved.count(f"### {heading}\n"), 1)
+                self.assertIn("- yeni adım\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
 
     def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
         from beyin_v3_parallel import touch

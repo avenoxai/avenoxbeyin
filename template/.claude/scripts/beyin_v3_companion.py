@@ -1240,7 +1240,8 @@ def stamp(header):
 _LINE_START = r'(?:^|(?<=\A\ufeff))'
 _ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
                              r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
-_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
+# `Kapanması gereken işler` and `Kapanacaklar` are open work.
+_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan(?!ma\w|aca)|Kapalı)')
 # Topics the user put aside (#1284): not opened, not archived. Only a heading that says just that:
 # "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
 PARKED_THREADS = re.compile(
@@ -1553,15 +1554,18 @@ FENCE = re.compile(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 ITEM_LINE_FENCE = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(`{3,}(?=[^`\n]*$)|~{3,})')
 
 
-def item_line_fence():
-    """A test for one line after another: is it part of a code block that opens on the line of its list item?
+def item_line_fence(lines):
+    """A test for one index of lines after another: is it part of a code block that opens on the line of its list item?
 
     FENCE knows only the closing line of such a block, and would read it as the opening of a block over
     everything below. The block ends with its list item at the latest. Ask only outside other blocks."""
-    fence, column = '', 0
+    fence, column, end = '', 0, -1
 
-    def inside(line):
-        nonlocal fence, column
+    def inside(index):
+        nonlocal fence, column, end
+        line = lines[index] if index else lines[index].removeprefix('\ufeff')
+        if index <= end:
+            return True
         if not fence and '```' not in line and '~~~' not in line:
             return False
         if fence:
@@ -1570,7 +1574,22 @@ def item_line_fence():
                 if text.startswith(fence) and not text.strip(fence[0]) and indent < column + 4:
                     fence = ''
                 return True
+            # Code left of its item's text: the block still ends at its own closing line, if one
+            # comes before the next section or another such item; code can hold a list line (`- name: x`)
+            # and a comment (`# x`).
+            # An even number of them pairs up by itself.
+            ends = []
+            for last in range(index, len(lines)):
+                text = lines[last].strip()
+                if text.startswith(fence) and not text.strip(fence[0]):
+                    ends.append(last)
+                elif (re.match('#{2,6} ', lines[last]) or ends and FENCE.match(lines[last]) or ITEM_LINE_FENCE.match(lines[last])):
+                    break
+            if len(ends) % 2:
+                end = ends[0]
             fence = ''
+            if index <= end:
+                return True
         if opened := ITEM_LINE_FENCE.match(line):
             fence, column = opened[2], len(opened[1].expandtabs(4))
         return bool(opened)
@@ -1658,13 +1677,15 @@ def rule_starts(text):
     """Offsets of the top-level list items, the same markers REASON knows. Lines inside a
     fenced code block (an example command, a sample list) are not rules."""
     starts, fence, offset = [], None, 0
-    for line in text.split('\n'):
+    lines = text.split('\n')
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
-        elif match:
+        elif not in_item(index) and match:
             fence = match[1]
         elif RULE.match(line):
             starts.append(offset)
@@ -2178,10 +2199,11 @@ def headings(text, level, *, lf_only=False):
 
     A BOM at the start of the file is not part of the first line: its heading offset
     points just after the BOM (#1412)."""
-    found, fence, offset, in_item = [], None, 0, item_line_fence()
+    found, fence, offset = [], None, 0
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
         if not offset and line.startswith('\ufeff'):
             line, offset = line[1:], 1
         match = FENCE.match(line)
@@ -2189,7 +2211,7 @@ def headings(text, level, *, lf_only=False):
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
-        elif in_item(line):
+        elif in_item(index):
             pass
         elif match:
             fence = match[1]
@@ -2338,17 +2360,18 @@ def thread_view(text, budget, brief=False):
 
 def thread_prose(text, *, lf_only=False):
     """Overview input without fenced examples; full topic cards keep their source text."""
-    lines, fence, in_item = [], None, item_line_fence()
+    lines, fence = [], None
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
                 lines.append('\n')
-        elif in_item(line):
+        elif in_item(index):
             lines.append('\n')
         elif match:
             fence = match[1]
@@ -3169,7 +3192,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
-            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+                                            plain_notes=False)
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
             if due_fn is not None:

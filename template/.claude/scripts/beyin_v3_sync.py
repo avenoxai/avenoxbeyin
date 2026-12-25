@@ -1,6 +1,7 @@
 """Explicit, in-process Markdown synchronization. No services or model calls."""
 from __future__ import annotations
 
+from bisect import bisect_right
 import hashlib
 from contextlib import ExitStack
 import codecs
@@ -22,13 +23,13 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
-from beyin_v3_hygiene import sensitive_excluded, sensitive_source
+from beyin_v3_hygiene import FRONT_LIMIT, _nfc, read_head, sensitive_excluded, sensitive_source
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
@@ -85,12 +86,12 @@ def _shown_parts(given, masked):
     return parts
 
 
-def _recovery_phrase_spans(value):
+def _recovery_phrase_spans(value, prose=False):
     if _MODULE_DIR not in sys.path:
         sys.path.insert(0, _MODULE_DIR)
     from beyin_v3_secrets import recovery_phrase_spans
     # Only the containers the facts walk rebuilds, so every path can be masked in place.
-    return recovery_phrase_spans(value, sequences=list)
+    return recovery_phrase_spans(value, sequences=list, prose=prose)
 
 
 def _hash(data):
@@ -297,11 +298,22 @@ def _parse_yaml_value(value):
 # about the note, so a nested mapping reads exactly as in 3.18.0.
 GATE_KEYS = ('visibility', 'trust', 'trusted', 'remote_allowed')
 COMMA_LIST_KEYS = ('tags', 'aliases')
+# A property name starts with a letter. `\w` does not match the combining marks of a decomposed
+# (NFD) `görev`, as text pasted from a macOS file name or a PDF holds it.
+_KEY = r'[^\W\d][\w\u0300-\u036f-]*'
+_MARK = re.compile(r'[\u0300-\u036f]')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
-_SPACED_PROPERTY = re.compile(r'([^\W\d][\w-]*(?: +[\w-]+)+):(?=[ \t]|$)[ \t]*(.*)')
+_SPACED_PROPERTY = re.compile(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+# The same rows, at any depth, where the header as a whole cannot be read.
+_PROPERTY = re.compile(r'[ \t]*(%s(?: +[\w\u0300-\u036f-]+)*):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+_ITEM = re.compile(r'[ \t]*-[ \t]+(.*)')
 _GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
 _GATE_VALUES = ('private', 'gizli', 'untrusted')
+
+
+def _uncommented(value):
+    return re.split(r'[ \t]#', value, maxsplit=1)[0]
 
 
 def _spaced_property(line):
@@ -311,7 +323,7 @@ def _spaced_property(line):
     match = _SPACED_PROPERTY.fullmatch(line)
     if match:
         words = '_' + re.sub(r'[ _-]+', '_', _fold_privacy_token(match[1])) + '_'
-        value = _fold_privacy_token(re.split(r'[ \t]#', match[2], maxsplit=1)[0].strip(' \t"\''))
+        value = _fold_privacy_token(_uncommented(match[2]).strip(' \t"\''))
         if value in _GATE_VALUES or any('_' + word + '_' in words for word in _GATE_WORDS):
             return None
     return match
@@ -325,26 +337,49 @@ _PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confide
 _OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
 # Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
 _ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
+_VISIBILITY_NAME = re.compile(r'\b(?:gorun(?:ur|me)|gorebil|gorur\b|mahrem|sir\b|sakli\b|sahsi|hususi|kilitli\b|ic kullanim'
+                              r'|(?:yalniz|sadece) ben\b|dahili\b|kisitli\b|ifsa|yasak|kimlere acik)')
 _NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
 _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
 _PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
 
 
+def _plain(text):
+    text = unicodedata.normalize('NFKC', str(text))
+    return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
+
+
+def _plain_name(name):
+    return re.sub(r'[ _-]+', ' ', _plain(name))
+
+
 def _says_private(name, value):
     """Whether a property, read whole, marks its note as private or untrusted without being a gate."""
-    def plain(text):
-        text = unicodedata.normalize('NFKC', str(text))
-        return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
-    name = re.sub(r'[ _-]+', ' ', plain(name))
+    name = _plain_name(name)
     if _PRIVATE_NAME.search(name):
         return True
     if isinstance(value, dict):
         return any(_says_private(key, item) for key, item in value.items())
     # Each part without the quotes, braces or # around it; one greedy step keeps a long value linear.
     words = [found[0] for item in (value if isinstance(value, list) else [value])
-             for part in re.split(r'[,;|]', plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
+             for part in re.split(r'[,;|]', _plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
     return any(_PRIVATE_VALUE.fullmatch(word) or _OPENNESS_NAME.search(name) and word in _YES_NO
                or _ACCESS_NAME.search(name) and word in _NO for word in words)
+
+
+def _may_say_private(name, value):
+    """The same beside a decomposed letter, which kept the whole note out until 3.34.0: a name that speaks
+    of privacy or access is enough, whatever its value (`özel: çok gizli`, `görünürlük: hidden`)."""
+    names = [_plain_name(key) for key in (name, *(value if isinstance(value, dict) else ()))]
+    return (any(pattern.search(key) for key in names
+                for pattern in (_PRIVATE_NAME, _OPENNESS_NAME, _ACCESS_NAME, _VISIBILITY_NAME)) or
+            _says_private(name, value))
+
+
+def _applied_gate(key):
+    """Whether sync itself applies a top-level key of this name, so its value needs no second reading."""
+    return not _MARK.search(key) and _privacy_name(key) in ('visibility', 'trust', 'trusted', 'remoteallowed',
+                                                            'private', 'gizli', 'untrusted')
 
 
 def _mapping_value(sub_key, value):
@@ -387,7 +422,7 @@ def _json_nested_gate_key(metadata):
 def _repeated_field(lines, header_lines, again, key):
     """The refusal of a field written twice. Neither value may win silently: one `visibility` could
     hide the note and the other show it. Line numbers only, so the reason carries nothing of the note."""
-    first = next(i for i, line in enumerate(header_lines) if line.startswith(key + ':'))
+    first = next(i for i, line in enumerate(header_lines) if _nfc(line).startswith(_nfc(key) + ':'))
     offset = 1 + next(i for i, line in enumerate(lines) if i and line.strip())  # blank lines were stripped
     return ValueError(f'unsupported YAML metadata: line {again + offset} repeats the field of line {first + offset}; '
                       'keep the right one')
@@ -428,7 +463,7 @@ def _parse_frontmatter(text):
             raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
         normalized, warnings, conflict = _normalized_privacy(metadata, top_pairs)
         return normalized, body, warnings, conflict
-    metadata = {}
+    metadata, seen, decomposed = {}, set(), False
     header_lines = header.splitlines()
     index = 0
     while index < len(header_lines):
@@ -438,12 +473,14 @@ def _parse_frontmatter(text):
             continue
         # Python's Unicode-aware word class lets localized Obsidian property
         # names start with a letter while still rejecting digits/punctuation.
-        match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line) or _spaced_property(line)
+        match = re.fullmatch(r'(%s):[ \t]*(.*)' % _KEY, line) or _spaced_property(line)
         if not match:
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-        if match[1] in metadata:
+        if _nfc(match[1]) in seen:
             raise _repeated_field(lines, header_lines, index - 1, match[1])
         key, value = match.groups()
+        seen.add(_nfc(key))
+        decomposed = decomposed or _MARK.search(key)
         if not value.strip():
             # Obsidian writes empty properties as `key:` and lists as indented `- item` blocks.
             # Single-level nested mapping (e.g. Claude Code auto-memory `metadata:`) writes indented `key: val` lines.
@@ -455,7 +492,7 @@ def _parse_frontmatter(text):
                     raise ValueError('unsupported YAML metadata; use JSON frontmatter')
                 if mode is None:
                     list_match = re.fullmatch(r'( +)-[ ]+(.+)', cur)
-                    map_match = re.fullmatch(r'( +)([^\W\d][\w-]*):[ \t]*(.*)', cur)
+                    map_match = re.fullmatch(r'( +)(%s):[ \t]*(.*)' % _KEY, cur)
                     if list_match:
                         mode = 'list'
                         indent = list_match[1]
@@ -475,7 +512,7 @@ def _parse_frontmatter(text):
                     if not cur.startswith(indent) or cur.startswith(indent + ' ') or cur.startswith(indent + '\t'):
                         # Mismatched, deeper or tabbed indentation is rejected.
                         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-                    map_match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', cur[len(indent):])
+                    map_match = re.fullmatch(r'(%s):[ \t]*(.*)' % _KEY, cur[len(indent):])
                     if not map_match or map_match[1] in mapping:
                         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
                     mapping[map_match[1]] = _mapping_value(*map_match.groups())
@@ -483,6 +520,9 @@ def _parse_frontmatter(text):
             if mode == 'list':
                 metadata[key] = items
             elif mode == 'mapping':
+                if len({_nfc(name) for name in mapping}) < len(mapping):
+                    raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+                decomposed = decomposed or any(map(_MARK.search, mapping))
                 metadata[key] = mapping
             else:
                 metadata[key] = None
@@ -496,8 +536,11 @@ def _parse_frontmatter(text):
             if len(items) > 1:
                 parsed = items
         metadata[key] = parsed
-    # A name with a space was refused before it was read at all: what says "private" must not open now.
-    if any(' ' in key and _says_private(key, value) for key, value in metadata.items()):
+    # A header with a decomposed letter in any name, nested ones included, was refused before it was read
+    # at all, and so was a name with a space: what says "private" must not open now.
+    if any(' ' in key and _says_private(key, value) or
+           decomposed and (isinstance(value, dict) or not _applied_gate(key)) and _may_say_private(key, value)
+           for key, value in metadata.items()):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     normalized, warnings, conflict = _normalized_privacy(metadata)
     return normalized, body, warnings, conflict
@@ -516,6 +559,63 @@ def parse(text):
         raise ValueError(FRONTMATTER_TOO_DEEP) from None
     _check_record_depth(metadata, 'frontmatter')
     return metadata, body
+
+
+def _with_value(line, value):
+    """A `name: value` line with another value; the person's comment behind it stays."""
+    name, colon, old = line.partition(':')
+    text = old.rstrip('\r\n')
+    quoted = re.match(r'\s*(?:"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\')(?=\s+#)', text)
+    comment = quoted.end() if quoted else None
+    if not quoted and text.lstrip()[:1] not in tuple('"\'[{') and (found := re.search(r'\s#', text)):
+        comment = len(text[:found.start()].rstrip())
+    kept = text[comment:] if comment is not None else ''
+    return name + colon + ' ' + json.dumps(value, ensure_ascii=False) + kept + old[len(text):]
+
+
+def rewrite_header(text, body, wanted):
+    """The front matter of `text` holding the fields `wanted`; `body` is what parse() returned for it.
+
+    In a YAML header only the lines of changed and new fields move, so the person's comments, quotes
+    and order stay. It is used only if sync reads it exactly as the whole JSON header, with no warning
+    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written."""
+    lines = text[:len(text) - len(body)].splitlines(keepends=True)
+    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
+    newline = '\r\n' if '\r\n' in (lines[0] if end else text) else '\n'
+    whole = ('\ufeff' if text.startswith('\ufeff') else '') + render(wanted, '').replace('\n', newline)
+    if not end or ''.join(lines[1:end]).lstrip().startswith('{'):
+        return whole
+    current, _, warnings, conflict = _parse_frontmatter(text)
+    for key, value in wanted.items():
+        if key in current and _json(current[key]) == _json(value):
+            continue
+        end = next(i for i, line in enumerate(lines) if i and line.strip() == '---')
+        at = next((i for i in range(1, end) if lines[i].startswith(key + ':')), None)
+        if at is None:
+            lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
+            continue
+        stop = next(i for i in range(at + 1, end + 1) if not lines[i].startswith((' ', '\t')))
+        old, block = current.get(key), lines[at + 1:stop]
+        if value and isinstance(value, dict) and isinstance(old, dict) and block:
+            names = [line.partition(':')[0].strip() for line in block]
+            indent = block[0][:len(block[0]) - len(block[0].lstrip())]
+            lines[at + 1:stop] = [
+                line if name in old and _json(old[name]) == _json(value[name]) else _with_value(line, value[name])
+                for name, line in zip(names, block) if name in value
+            ] + [indent + name + ': ' + json.dumps(value[name], ensure_ascii=False) + newline
+                 for name in value if name not in names]
+        else:
+            lines[at:stop] = [_with_value(lines[at], value), *(line for line in block if line.lstrip().startswith('#'))]
+    header = ''.join(lines)
+    try:
+        read, rest, said, clash = _parse_frontmatter(header + body)
+        meant, _, whole_said, _ = _parse_frontmatter(whole + body)
+        if (_json(read) == _json(meant) and rest == body and clash <= conflict
+                and set(said) <= {*warnings, *whole_said}):
+            return header
+    except (ValueError, RecursionError):
+        pass
+    return whole
 
 
 NOTE_CREATE_RESERVED_ROOTS = frozenset({'tasks', 'receipts', 'daily', 'raw'})
@@ -537,23 +637,57 @@ _PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)|'
 def _header_says_private(text):
     """True when a refused note's header holds the word itself: `visibility: private` above a line
     sync cannot read, or `tags:` with an unindented `- gizli`; or a visibility that is neither
-    public nor internal (`visibility: hidden`). Its path is withheld the same way."""
+    public nor internal (`visibility: hidden`); or a property sync refuses because it says so: a name
+    with a space (`özel not: evet`) or any name beside a decomposed letter. Its path is withheld the same way."""
     lines = text.splitlines()
     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return False
     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), len(lines))
-    return any(_PRIVACY_WORD.search(_fold_privacy_token(line)) for line in lines[1:end])
+    parent, decomposed = '', _MARK.search('\n'.join(lines[1:end]))
+    for line in lines[1:end]:
+        if _PRIVACY_WORD.search(_fold_privacy_token(line)):
+            return True
+        if item := _ITEM.fullmatch(line):
+            name, value = parent, item[1]
+        elif row := _PROPERTY.fullmatch(line):
+            name, value = row.groups()
+            if line[0] not in ' \t':
+                parent = name
+        else:
+            continue
+        if ((' ' in name or ' ' in parent) and _says_private(name, _uncommented(value)) or
+                decomposed and not _applied_gate(name) and _may_say_private(name, _uncommented(value))):
+            return True
+    return False
 
 
-def _refused_says_private(path):
-    """The same question for a source refused at any step: its encoding, its header or a value in it (`id: 2024`)."""
+def _note_says_private(path, refused=False):
+    """Whether a file outside the index says private. What its header parses to decides; the words in it
+    count when it cannot be parsed or sync refused the note for anything else in it (`id: 2024`).
+    A file that is not UTF-8 is read as Windows wrote it."""
+    with open(path, 'rb') as handle:
+        utf16 = handle.read(2) in (b'\xff\xfe', b'\xfe\xff')
+    heads = [read_head(path, 'utf-16' if utf16 else 'utf-8-sig')]
+    if '\ufffd' in heads[0]:
+        heads.append(read_head(path, 'cp1254'))
+    for head in heads:
+        try:
+            private = effective_visibility(parse(head)[0]) not in ('public', 'internal')
+        except ValueError:
+            private, refused = False, True
+        if private or refused and (_header_says_private(head) or len(head) >= FRONT_LIMIT):  # not read to its end
+            return True
+    return False
+
+
+def _source_warning(source, reason, path, refused=False):
+    """A warning about a file the scan does not index as it stands; see _PRIVACY_REFUSAL."""
     try:
-        with path.open('rb') as handle:
-            raw = handle.read(1 << 16)
-    except OSError:
-        return False
-    encoding = 'utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8'
-    return _header_says_private(raw.decode(encoding, 'replace'))
+        private = _PRIVACY_REFUSAL.match(reason) or (
+            _is_regular_local_file(path, float('inf')) and _note_says_private(path, refused))
+    except (OSError, UnicodeError):
+        private = False
+    return {'source': source, **({'kind': 'privacy_refused'} if private else {}), 'reason': reason}
 
 
 def _check_source_size(size):
@@ -891,10 +1025,10 @@ class SyncEngine:
             raise OutsideSecretRefused(refusal('the text being written'))
         return original, 0
 
-    def _protect(self, text):
+    def _protect(self, text, late=True):
         if not self._screens():
             return text, 0
-        return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True))
+        return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True, late=late))
 
     def _protect_metadata(self, metadata):
         if not self._screens() or not metadata:
@@ -977,7 +1111,7 @@ class SyncEngine:
             # the part of every string a phrase covers is masked; the rest of a string stays.
             # The other fields are one map too (`kelime1: ...`, `kelime2: ...`); facts stay their own.
             for group in ([field for field in fields if field != 'facts'], [field for field in fields if field == 'facts']):
-                covered, readings = {}, []
+                covered, readings, seen = {}, [], set()
                 # One word of a list can pass for a secret of its own (`mnemonic: [..., acoustic, ...]`: eight letters
                 # under a secret's name). Its mask breaks the run, so the phrase is looked for in the values as given
                 # and as masked without their names too. A note without a secret reads the same all three times.
@@ -986,17 +1120,23 @@ class SyncEngine:
                     if reading in readings:
                         continue
                     readings.append(reading)
-                    for run in _recovery_phrase_spans(reading):
+                    shows = {}  # many phrases can stand in one string: read what its mask shows once
+                    for run in _recovery_phrase_spans(reading, prose='facts' not in group):
                         fresh = False
                         for path, start, end in run:
-                            given, text = reading, protected
-                            for part in path:
-                                given, text = given[part], text[part]
-                            for shown, at, length in _shown_parts(given, text):
+                            if path not in shows:
+                                given, text = reading, protected
+                                for part in path:
+                                    given, text = given[part], text[part]
+                                parts = _shown_parts(given, text)
+                                shows[path] = text, parts, [at for _shown, at, _length in parts]
+                            text, parts, starts = shows[path]
+                            for shown, at, length in parts[max(0, bisect_right(starts, start) - 1):bisect_right(starts, end)]:
                                 low, high = max(start, at), min(end, at + length)
                                 span = (shown + low - at, shown + high - at)
-                                if low < high and text[slice(*span)].strip() and span not in covered.setdefault(path, []):
-                                    covered[path].append(span)
+                                if low < high and text[slice(*span)].strip() and (path, span) not in seen:
+                                    seen.add((path, span))
+                                    covered.setdefault(path, []).append(span)
                                     fresh = True
                         total_redacted += fresh
                 for path, spans in covered.items():
@@ -1465,10 +1605,10 @@ class SyncEngine:
                     relative_directory = Path(directory).relative_to(self.root)
                     prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
-                    # Never read; a name that is not UTF-8 is shown printable, as below.
-                    warnings.append({'source': _printable_source(relative_directory, name),
-                                     'reason': 'file sync conflict copy; compare it with the original, '
-                                               'keep the right side and delete the other'})
+                    # Never indexed; a name that is not UTF-8 is shown printable, as below.
+                    warnings.append(_source_warning(_printable_source(relative_directory, name),
+                                                    'file sync conflict copy; compare it with the original, '
+                                                    'keep the right side and delete the other', Path(directory) / name))
                     continue
                 if not _utf8_name(name):
                     warnings.append({'source': _printable_source(relative_directory, name),
@@ -1478,9 +1618,9 @@ class SyncEngine:
                 original = numbered_copy_of(name, siblings)
                 if original is not None:
                     self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
-                    warnings.append({'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
-                                                                   'keep the right side and delete the other'})
-                proven = None  # the path, once it is known to be a plain file inside the vault
+                    warnings.append(_source_warning(relative, 'possible file sync copy; compare it with the original, '
+                                                              'keep the right side and delete the other',
+                                                    Path(directory) / name))
                 try:
                     id = self._settled_id(cache, relative, view_paths, view_identities) if plain_folder else None
                     if id is None:
@@ -1498,7 +1638,6 @@ class SyncEngine:
                         st = source_stat(resolved, follow_symlinks=False)
                         if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
                             raise ValueError('source changed while scanning')
-                        proven = path
                         if cache is not None:
                             id = cache.lookup(relative, st)
                     if id is not None:
@@ -1542,9 +1681,7 @@ class SyncEngine:
                     # Whatever this source's bytes cause stays this source's warning; deeply
                     # nested frontmatter JSON raises RecursionError, not ValueError.
                     reason = FRONTMATTER_TOO_DEEP if isinstance(exc, RecursionError) else str(exc)
-                    hidden = _PRIVACY_REFUSAL.match(reason) or (proven and _refused_says_private(proven))
-                    warnings.append({'source': relative, 'kind': 'privacy_refused', 'reason': reason}
-                                    if hidden else {'source': relative, 'reason': reason})
+                    warnings.append(_source_warning(relative, reason, Path(directory) / name, refused=True))
                     unreadable.add(relative)
         self.source_ids = source_ids
         for id in sorted(duplicate):
@@ -1651,6 +1788,13 @@ class SyncEngine:
                 completed.append(entry)
             except (ValueError, OSError, KeyError, NoteConflict) as exc:
                 conflicts.append({'journal': entry.name, 'reason': str(exc)})
+        for entry in self.journal.glob('*.diverged'):
+            try:  # a receipt's kept journal holds its whole summary: it goes with the receipt
+                intent = json.loads(entry.read_text(encoding='utf-8'))
+                if intent.get('kind') == 'receipt' and receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+                    completed.append(entry)
+            except (ValueError, OSError, KeyError, TypeError, AttributeError):
+                continue  # kept for inspection
         return completed, conflicts
 
     def _receipt_event(self, relative, expected_summary=None, *, raw=None):
@@ -2349,13 +2493,7 @@ class SyncEngine:
                     raise ValueError(issue)
                 self._canonical_refs(metadata)
             self.store._validate(dict(metadata, id=id, source=record['source'], text=body))
-            header = render(metadata, '')
-            # The body keeps its bytes; the rewritten header keeps the file's BOM and CRLF endings.
-            if text.partition('\n')[0].endswith('\r'):
-                header = header.replace('\n', '\r\n')
-            if text.startswith('\ufeff'):
-                header = '\ufeff' + header
-            intended = header + body
+            intended = rewrite_header(text, body, metadata) + body
             self._intent(record['source'], record['source_sha256'], intended, 'task')
         result = self.sync()
         if self._write_blockers(result, record['source'], (id,)):
@@ -2825,8 +2963,9 @@ class SyncEngine:
             refs = [self.store._source(ref) for ref in refs]
         if harness not in HARNESSES + ('manual',):
             raise ValueError('harness and refs required')
-        summary, redacted = self._protect(_receipt_lf(summary))
-        links = self._links(links)
+        given, given_links = _receipt_lf(summary), links
+        summary, redacted = self._protect(given)
+        links = self._links(links, stored=True)
         # Local wall time with its own offset (#1546): still one exact instant, and daily/v3 keeps showing
         # the hour it was where the work happened, whichever zone the vault is opened in later.
         created = datetime.now(timezone.utc).astimezone()
@@ -2852,10 +2991,20 @@ class SyncEngine:
                 row = (_json(old),)
             if row:
                 old = json.loads(row[0])
-                if not _receipt_same_summary(old['summary'], summary) or old['refs'] != refs or old.get('links', []) != links:
+                same = _receipt_same_summary(old['summary'], summary)
+                if self._path(source).exists():
+                    # An earlier release masked less: a retry of what it stored is still the same receipt.
+                    if not same:
+                        earlier, redacted = self._protect(given, late=False)
+                        same = _receipt_same_summary(old['summary'], earlier)
+                else:
+                    self._links(given_links)  # this writes the file anew, so today's rules count
+                if not same or old['refs'] != refs or old.get('links', []) != links:
                     raise ReceiptConflict('event id collision')
                 event = old
                 summary = old['summary']  # Preserve legacy source bytes and first-writer attribution.
+            else:
+                self._links(given_links)
             content = render_receipt(event)
             path = self._path(source)
             if path.exists():

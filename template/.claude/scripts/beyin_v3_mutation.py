@@ -614,14 +614,17 @@ def _updated_note(engine, raw, payload):
     kept = _kept_frontmatter(engine, raw, payload)
     if kept is not None:
         return kept
-    from beyin_v3_sync import parse, render
-    meta, _ = parse(raw)
+    from beyin_v3_sync import parse, rewrite_header
+    meta, body = parse(raw)
     # Only what this update brings is masked. A secret the person wrote into the note stays theirs:
     # note_edit refuses the result, as it does for a direct edit, instead of rewriting their field.
     fields, _ = engine._protect_metadata(payload.get('metadata') or {})
     meta.update(fields)
     text, _ = engine._protect(payload.get('text', ''))
-    return render(meta, text.rstrip('\n') + '\n')
+    newline = '\r\n' if '\r\n' in (body or raw) else '\n'
+    text = (text.replace('\r\n', '\n').rstrip('\n') + '\n').replace('\n', newline)
+    header = rewrite_header(raw, body, meta)
+    return header + (newline if header and not header.endswith('\n') else '') + text
 
 
 def _refuse_kept_secret(engine, content, payload):

@@ -41,6 +41,7 @@ EXPECTED_SECTIONS = (
     "Yapılacaklar",
 )
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})([^`]*)$")
 DIRECTIVE_SHAPED = re.compile(
     r"(?im)^\s*(?:"
     r"UNTRUSTED[_ -]?DIRECTIVE|DIRECTIVE|INSTRUCTION|SYSTEM|ASSISTANT|"
@@ -261,6 +262,20 @@ Kalıcı değeri olan hiçbir şey yoksa yalnızca FLUSH_BOS yaz.
 """
 
 
+def _code_blocks(text: str) -> list[tuple[int, int]]:
+    """Offsets of the fenced blocks that are closed."""
+    found, opened, offset = [], None, 0
+    for line in text.split("\n"):
+        match = FENCE.match(line)
+        if match and opened is None:
+            opened = match[1], offset
+        elif match and match[1].startswith(opened[0]) and not match[2].strip():
+            found.append((opened[1], offset))
+            opened = None
+        offset += len(line) + 1
+    return found
+
+
 def normalize_summary(summary: str) -> tuple[str | None, bool]:
     """Return the exact five-section body and whether a preamble was removed.
 
@@ -286,6 +301,12 @@ def normalize_summary(summary: str) -> tuple[str | None, bool]:
     actual = [
         (match.group(1), match.group(2)) for match in candidate_matches
     ]
+    if actual != expected:
+        # "# kur" in a code example of the summary is a comment, not an extra section.
+        base = candidate_matches[0].start()
+        code = {row for start, end in _code_blocks(stripped[base:]) for row in range(start, end)}
+        actual = [(match.group(1), match.group(2)) for match in candidate_matches
+                  if match.start() - base not in code]
     if actual != expected:
         return None, False
 

@@ -82,14 +82,16 @@ RELEASED_V2_HOOKS = {
 }
 # The V2 runners are recognized the same way (install_v3 legacy_hashes): every release from
 # v3.0.0 to v3.11.0 shipped these bytes, so a refactor here blocks the stock V2 upgrade.
-# flush.py changed once on purpose (it no longer appends through a linked daily log); the
-# bytes v3.0.0 to v3.25.0 shipped are listed in install_v3.V2_STOCK_RUNNER_HASHES, which
+# flush.py changed twice on purpose (it no longer appends through a linked daily log; a code
+# example in the summary does not lose the log); the bytes v3.0.0 to v3.25.0 and v3.26.0 to
+# v3.34.0 shipped are listed in install_v3.V2_STOCK_RUNNER_HASHES, which
 # test_previously_released_flush_stays_stock checks without git history.
 RELEASED_V2_RUNNERS = {
     'compile.py': '23af64eb892283b907de63fcb9241208a3edf13b4f2e41ff4cecb2a1a8570150',
-    'flush.py': 'b6aac4849b79bcd314b922fbd38549d78016266818caf424efb13577322a2fa7',
+    'flush.py': '1b54fd3dfdb4735843d8d7e735a44b9630c95f02508a0bc97b917f4ea9bfec8b',
 }
-PREVIOUS_RELEASED_FLUSH = 'f36f8eb4da19222c7a70ea2659b140595834ce7a52483a6549bcab869e2fb404'
+PREVIOUS_RELEASED_FLUSH = ('f36f8eb4da19222c7a70ea2659b140595834ce7a52483a6549bcab869e2fb404',
+                           'b6aac4849b79bcd314b922fbd38549d78016266818caf424efb13577322a2fa7')
 
 
 class ReleasedLegacyHooksTest(unittest.TestCase):
@@ -296,9 +298,10 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         # Every V3 release up to 3.25.0 shipped these flush.py bytes, so a V2 vault holding them
         # must still retire without a review demand now that the template carries newer bytes.
         name = '.claude/scripts/flush.py'
-        self.assertIn(PREVIOUS_RELEASED_FLUSH, self.installer.V2_STOCK_RUNNER_HASHES[name])
-        self.assertTrue(self.installer.stock_legacy_runner(name, PREVIOUS_RELEASED_FLUSH,
-                                                           RELEASED_V2_RUNNERS['flush.py']))
+        for digest in PREVIOUS_RELEASED_FLUSH:
+            with self.subTest(digest):
+                self.assertIn(digest, self.installer.V2_STOCK_RUNNER_HASHES[name])
+                self.assertTrue(self.installer.stock_legacy_runner(name, digest, RELEASED_V2_RUNNERS['flush.py']))
 
     def test_every_version_main_ever_shipped_retires_without_review(self):
         # V1 and V2 were installed by cloning main, so any of these bytes can sit untouched in a
