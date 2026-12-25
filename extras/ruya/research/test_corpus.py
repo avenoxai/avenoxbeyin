@@ -573,6 +573,16 @@ class TestCorpus(unittest.TestCase):
         self.assertNotIn("Eksik", sent)
         self.assertIn("Karar", sent)
 
+    def test_a_file_beside_the_note_of_the_same_name_does_not_withhold_the_line(self):
+        self.note("knowledge/Rapor.md", "# Rapor\nKoliler salı günü gelir.")
+        self.note("knowledge/Ana.md", "Karar ![[Rapor.pdf]] dosyasında.\n\nEksik [[Rapor.12 taslağı]] notunda.")
+        self.note("knowledge/Kaynakli.md", '---\nsources: ["Rapor.pdf"]\n---\nVana kapalı kalır.')
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertIn("Karar", sent)
+        self.assertIn("Vana kapalı kalır.", sent)
+        self.assertNotIn("Eksik", sent)
+
     def test_a_link_meets_a_file_name_written_with_split_letters(self):
         from unicodedata import normalize
         self.note(normalize("NFD", "projects/Gümüş Şehir.md"), "# Gündem\nKoliler salı günü gelir.")

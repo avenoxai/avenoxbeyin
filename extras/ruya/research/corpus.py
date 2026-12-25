@@ -28,6 +28,7 @@ from delivery import _ruya3_loose
 SCHEMA = 1
 INDEX_POLICY = 13
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
+FILE_SUFFIX = re.compile(r"\.(?:[a-z][a-z0-9]{1,3}|markdown|canvas)")  # ".pdf", but not the ".12 toplantısı" of a date
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
 HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
 OPT_OUT = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only)\]|"
@@ -1799,7 +1800,7 @@ class Corpus(Permissions):
             return docs
         name = fold(Path(link).name).removesuffix(".md")
         # The dot of "26.12 toplantısı" starts no extension: a note titled "26" is not meant.
-        title = Path(link).stem if Path(link).suffix.casefold() in NOTE_SUFFIXES else Path(link).name
+        title = Path(link).stem if FILE_SUFFIX.fullmatch(Path(link).suffix.casefold()) else Path(link).name
         rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path) LIKE ?",
                                     (title, "%/" + name + ".md")))
         # The file of that name is meant, not another note with the same title.
