@@ -251,7 +251,7 @@ def main(argv=None):
         return 0
     # Stop: kancanın kendi arızası turu asla durdurmaz; yalnız stderr'e yazar.
     try:
-        olay = json.loads(sys.stdin.buffer.read().decode('utf-8') or '{}')
+        olay = json.loads(sys.stdin.buffer.read().decode('utf-8-sig') or '{}')
         cikti = stop(olay, args.kurallar, args.durum)
     except Exception as hata:  # bozuk kural (liste yerine metin, sayı desen) dahil: iz yığını basılmaz
         print(f'kanit-denetcisi: {hata}', file=sys.stderr)
