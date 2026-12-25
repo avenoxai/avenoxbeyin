@@ -288,6 +288,25 @@ class OpenBotClientContractTest(unittest.TestCase):
                 openbot.uninstall_openbot_bridge([self.workspace], vault=self.vault)
                 self.assertEqual(agents.read_bytes(), original + suffix)
 
+    def test_uninstall_keeps_a_rule_added_below_the_block_on_its_own_line(self):
+        agents = self.workspace / 'AGENTS.md'
+        rule = b'- Yeni kural.'
+        for original, added, expected in (
+                (b'# Ajan\n- Eski kural.', rule + b'\n', b'# Ajan\n- Eski kural.\n' + rule + b'\n'),
+                (b'# Ajan\n- Eski kural.', rule, b'# Ajan\n- Eski kural.\n' + rule),
+                # Nothing to separate: these come back byte for byte.
+                (b'# Ajan\n- Eski kural.', b'', b'# Ajan\n- Eski kural.'),
+                (b'# Ajan\n- Eski kural.', b'\n' + rule, b'# Ajan\n- Eski kural.\n' + rule),
+                (b'# Ajan\n- Eski kural.\n', rule, b'# Ajan\n- Eski kural.\n' + rule),
+                (b'', rule, rule)):
+            for eol in (b'\n', b'\r\n'):
+                with self.subTest(original=original, added=added, eol=eol):
+                    agents.write_bytes(original)
+                    openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])
+                    agents.write_bytes((agents.read_bytes() + added).replace(b'\n', eol))
+                    openbot.uninstall_openbot_bridge([self.workspace], vault=self.vault)
+                    self.assertEqual(agents.read_bytes(), expected.replace(b'\n', eol))
+
     def test_installed_cli_validates_original_spelling_and_vault_for_every_action(self):
         entry = self._install_vault()
         for root in (self.workspace / '..' / self.workspace.name, self.vault / 'notes'):
