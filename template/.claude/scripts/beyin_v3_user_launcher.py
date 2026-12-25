@@ -3,6 +3,7 @@ import errno
 import argparse
 from contextlib import contextmanager
 import hashlib
+import importlib.util
 import io
 import json
 import ntpath
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from types import SimpleNamespace
 import zipfile
 
 CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
@@ -93,7 +95,7 @@ def update_path(directory, data, config, remove=False):
             head, tail = current.split(block)
             remaining = head + (b'\n' if head and tail and not head.endswith(b'\n') else b'') + tail
             if not remaining and data.get('created_profile'):
-                path.unlink()
+                _files().remove_file(path)
             else:
                 # One rename: an interrupted removal leaves the profile as it was, block included,
                 # and a rerun finishes it. A symlinked profile keeps its link and its mode.
@@ -243,7 +245,27 @@ def wrapper(vault):
     return stub + ('#!"' + sys.executable + '" -I\n').encode() + data.getvalue()
 
 
-def write_file(path, content, create=False, mode=None):
+def _files():
+    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
+    def load(name):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    try:
+        return load('beyin_v3_files')
+    except FileNotFoundError:  # interrupted update, rollback
+        return SimpleNamespace(write_file=lambda path, data, **_: load('beyin_v3_update').atomic(path, data),
+                               remove_file=lambda path: Path(path).unlink(missing_ok=True))
+
+
+def write_file(path, content, create=False, mode=0o600):
+    if not create:
+        _files().write_file(path, content, mode=mode)
+        return
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.beyin-launcher-')
     tmp = Path(name)
     try:
@@ -251,17 +273,12 @@ def write_file(path, content, create=False, mode=None):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        if mode is not None:
-            tmp.chmod(mode)
-        if create:
-            tmp.chmod(0o700)
-            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
-                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
-            os.link(tmp, path)
-        else:
-            os.replace(tmp, path)
+        tmp.chmod(0o700)
+        if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
+        os.link(tmp, path)  # never replaces a command that is already there
     finally:
-        tmp.unlink(missing_ok=True)
+        _files().remove_file(tmp)
 
 
 def save(path, data):
@@ -328,12 +345,12 @@ def manage_locked(vault, opt, directory, config, report):
         raise ValueError('Mevcut komut korundu: ' + str(command))
     if opt.action == 'uninstall':
         try:
-            command.unlink(missing_ok=True)
+            _files().remove_file(command)
         except PermissionError as exc:
             raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher uninstall') from exc
         if data.get('path_setup'):
             update_path(directory, data, config, remove=True)
-        config.unlink()
+        _files().remove_file(config)
         return 0
     data['vault'] = str(vault)
     data['default'] = opt.default or data['default']

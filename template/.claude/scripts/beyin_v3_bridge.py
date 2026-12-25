@@ -42,6 +42,13 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
+
+try:
+    from beyin_v3_files import remove_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # Edit observation for the Stop receipt reminder (#500). It is not an --event choice: the
 # installed command line stays the one older bridges parse, and they answer {} for this event.
@@ -660,7 +667,7 @@ def _backup_file(path, *, source=None):
                 out.flush()
                 os.fsync(out.fileno())
         except BaseException:
-            backup.unlink(missing_ok=True)
+            remove_file(backup)
             raise
         return backup
 
@@ -1263,7 +1270,7 @@ def remove_gemini_md(home=None):
     if new_content:
         _write_gemini_md(gemini_path, bom + new_content + eol)
     else:
-        gemini_path.unlink()
+        remove_file(gemini_path)
     return 1
 
 
@@ -1693,13 +1700,13 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
         # Preserve foreign or linked files. Scoped removal requires proof from the settings
         # before removing the adapter even when its managed marker is present.
         if settings_managed and not settings_path.is_symlink():
-            settings_path.unlink()
+            remove_file(settings_path)
             removed_count += 1
             snapshot = (snapshot[0], None)
         if plugin_managed and not target.is_symlink() and (state is None or removed_count):
             _check_snapshot(settings_path, snapshot)
             _check_snapshot(target, plugin_snapshot)
-            target.unlink()
+            remove_file(target)
             removed_count += 1
         return {
             'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': removed_count,
@@ -2093,7 +2100,7 @@ def _main(argv=None):
             if pending.is_file() and not is_synthetic_prompt(payload):
                 try:
                     reason = pending.read_text(encoding='utf-8').strip()
-                    pending.unlink()
+                    remove_file(pending)
                 except (OSError, UnicodeError):
                     reason = ''
                 if reason:
@@ -2113,7 +2120,7 @@ def _main(argv=None):
                 event in ('SessionEnd', 'PreCompact') or (event == 'SessionStart' and payload.get('source') == 'compact')):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
-            _prompt_marker(state, payload, '.pending-context-fill').unlink(missing_ok=True)  # the count is stale now
+            remove_file(_prompt_marker(state, payload, '.pending-context-fill'))  # the count is stale now
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
@@ -2125,7 +2132,7 @@ def _main(argv=None):
                         and _prompt_marker(state, payload, '.prompt').is_file()):
                     # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
                     try:
-                        _prompt_marker(state, payload, '.pending-context-fill').write_text(reminder['reason'], encoding='utf-8')
+                        write_file(_prompt_marker(state, payload, '.pending-context-fill'), reminder['reason'].encode('utf-8'), durable=False)
                         reminder = None
                     except (OSError, KeyError, TypeError):
                         pass

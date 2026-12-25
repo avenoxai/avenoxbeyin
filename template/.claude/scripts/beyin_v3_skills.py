@@ -8,6 +8,10 @@ import stat
 import tempfile
 import time
 import uuid
+try:
+    from beyin_v3_files import rename_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import rename as rename_file
 
 
 def _real(path):
@@ -285,7 +289,7 @@ def _relocate_parked(skills_root, vault):
             destination = _backup_root(skills_root, vault) / entry.name
             if destination.exists() or destination.is_symlink():
                 continue
-            entry.rename(destination)
+            rename_file(entry, destination)
             moved.append(entry.name)
         except ValueError:
             refused.append(entry.name)
@@ -308,11 +312,11 @@ def _copy(source, target, expected, vault, source_root=None, cache=None):
             if target.is_symlink() or _tree(target, vault, cache, True) != expected:
                 raise ValueError('skill changed concurrently')
             backup = backup_root / ('.v3-backup-' + target.name + '-' + uuid.uuid4().hex)
-            target.rename(backup)  # Preserved reversible original, never discarded.
-            try: stage.rename(target)
+            rename_file(target, backup)  # Preserved reversible original, never discarded.
+            try: rename_file(stage, target)
             except BaseException:
-                backup.rename(target);raise
-        else: stage.rename(target)
+                rename_file(backup, target);raise
+        else: rename_file(stage, target)
     finally:
         if cache is not None:cache.forget(target)
         if stage.exists():shutil.rmtree(stage)

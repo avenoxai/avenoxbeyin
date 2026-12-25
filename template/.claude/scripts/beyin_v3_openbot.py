@@ -16,6 +16,13 @@ import tempfile
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+try:
+    from beyin_v3_files import remove_file, replace_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
 
 from beyin_v3_bridge import _copy_global_json_metadata, _global_json_stamp, _same_directory, refused_root
 
@@ -298,7 +305,7 @@ def _stage(change, payload, cleanup):
         return None
     fd, name = tempfile.mkstemp(prefix=".beyin-openbot-", dir=change.path.parent)
     staged = Path(name)
-    cleanup.callback(staged.unlink, missing_ok=True)
+    cleanup.callback(remove_file, staged)
     with os.fdopen(fd, "wb") as out:
         out.write(payload)
         out.flush()
@@ -310,9 +317,9 @@ def _stage(change, payload, cleanup):
 
 def _apply(path, staged):
     if staged is None:
-        path.unlink()
+        remove_file(path)
     else:
-        os.replace(staged, path)
+        replace_file(staged, path)
 
 
 def _backup_paths(path):
@@ -332,7 +339,7 @@ def _backup(path, payload):
                 out.flush()
                 os.fsync(out.fileno())
         except OSError:
-            backup.unlink()
+            remove_file(backup)
             raise
         return backup
 
@@ -352,7 +359,7 @@ def _commit(workspaces, changes, vault, home):
             validate_workspace(ws, vault, home)
             lock = ws / ".beyin-openbot.lock"
             with lock.open("xb"):
-                locks.callback(lock.unlink)
+                locks.callback(remove_file, lock)
         try:
             with ExitStack() as temps:
                 staged = []
@@ -378,7 +385,7 @@ def _commit(workspaces, changes, vault, home):
                             raise ValueError("Concurrent workspace edit; inspect backups before retrying")
                         _apply(c.path, old)
                     for backup in backups:
-                        backup.unlink()
+                        remove_file(backup)
                     raise
         except (OSError, ValueError):
             for directory in reversed(created_dirs):

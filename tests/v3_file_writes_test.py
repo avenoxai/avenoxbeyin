@@ -591,6 +591,39 @@ def note_rewrite(state, vault, busy):
 
 
 @place()
+def private_observations(state, vault, busy):
+    import beyin_v3_observations as module
+    path = state / module.LEDGER
+    path.write_bytes(b'{}\n')
+    before = path.stat().st_ino
+    busy()
+    module._moved_to_private(path)
+    assert path.stat().st_ino != before
+    path.write_bytes(b'{}\n{}\n')  # what the caller does next
+    return path
+
+
+@place()
+def openbot_file(state, vault, busy):
+    import beyin_v3_openbot as module
+    path, staged = vault / 'AGENTS.md', vault / 'hazir'
+    path.write_bytes(b'eski')
+    staged.write_bytes(b'yeni')
+    busy()
+    module._apply(path, staged)
+    return path
+
+
+@place(operation='unlink')
+def openbot_removal(state, vault, busy):
+    import beyin_v3_openbot as module
+    (vault / 'AGENTS.md').write_bytes(b'eski')
+    busy()
+    module._apply(vault / 'AGENTS.md', None)
+    return vault / 'AGENTS.md'
+
+
+@place()
 def forgotten_receipt(state, vault, busy):
     import beyin_v3_receipt_forget as module
     path = vault / 'makbuz.md'
@@ -598,6 +631,51 @@ def forgotten_receipt(state, vault, busy):
     busy()
     module._remove_checked(path, hashlib.sha256(b'sentetik').digest(), vault / '.bekleyen')
     return path
+
+
+@place(operation='rename')
+def parked_skill(state, vault, busy):
+    import beyin_v3_skills as module
+    root = vault / '.claude/skills'
+    skill = root / (module.PARKED[0] + 'sentetik')
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_bytes(b'x')
+    busy()
+    module._relocate_parked(root, vault)
+    return skill / 'SKILL.md'
+
+
+@place(operation='rename')
+def installed_skill(state, vault, busy):
+    import beyin_v3_skills as module
+    source, target = vault / '.agents/skills/a', vault / '.claude/skills/a'
+    for folder, data in ((source, b'yeni'), (target, b'eski')):
+        folder.mkdir(parents=True)
+        (folder / 'SKILL.md').write_bytes(data)
+    expected = module._tree(target, vault, None, True)
+    busy()
+    module._copy(source, target, expected, vault)
+    return target / 'SKILL.md'
+
+
+@place()
+def launcher_settings(state, vault, busy):
+    import beyin_v3_user_launcher as module
+    module.save(state / 'beyin-launcher.json', {'a': 1})
+    busy()
+    module.save(state / 'beyin-launcher.json', {'a': 2})
+    return state / 'beyin-launcher.json'
+
+
+@place(operation='unlink')
+def gemini_rules(state, vault, busy):
+    import beyin_v3_bridge as module
+    home = vault.parent / 'ev'
+    module.global_gemini_md_path(home=home).parent.mkdir(parents=True)
+    module.update_gemini_md(home=home)
+    busy()
+    module.remove_gemini_md(home=home)
+    return module.global_gemini_md_path(home=home)
 
 
 class PlacesTest(Folder):
