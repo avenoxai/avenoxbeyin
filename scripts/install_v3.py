@@ -1806,13 +1806,19 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         merge_inputs.setdefault(path.resolve(), raw)
         if raw is None:
             return missing
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError as exc:  # an editor that saved Turkish text in the Windows code page
+            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8 text (" + str(exc) +
+                             "). Nothing was changed: save that file as UTF-8, then run this again") from exc
         # Preserve read_text's universal newlines while comparing the original bytes.
-        return io.StringIO(raw.decode(encoding), newline=None).read()
+        return io.StringIO(text, newline=None).read()
 
     def json_for_merge(path, missing=""):
         """A client's hook file as an object. A slip in a hand edit is reported with the file it is in."""
+        text = read_for_merge(path, "utf-8-sig", missing)
         try:
-            data = json.loads(read_for_merge(path, "utf-8-sig", missing))
+            data = json.loads(text)
             if not isinstance(data, dict):
                 raise ValueError("expected an object")
         except ValueError as exc:

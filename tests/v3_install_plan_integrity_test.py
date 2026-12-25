@@ -733,6 +733,21 @@ class DeletedManagedFilesTest(InstallerCase):
         self.assertEqual(result['excluded_components'], ['harnesses/antigravity'])
         self.assertTrue((vault / '.opencode').is_dir())
 
+    def test_a_shared_file_saved_in_the_windows_code_page_is_named(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        for name in ('AGENTS.md', '.codex/config.toml', '.claude/settings.local.json'):
+            with self.subTest(name=name):
+                path = vault / name
+                kept = path.read_bytes()
+                path.write_bytes('Türkçe çalış, ışığı aç'.encode('cp1254') + kept)
+                before = tree(vault)
+                message = self.refused(vault, state)
+                self.assertTrue(message.startswith(name + ' is not UTF-8 text'), message)
+                self.assertIn('save that file as UTF-8', message)
+                self.assertEqual(tree(vault), before)
+                path.write_bytes(kept)
+
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()
         self.installed(vault, state)
