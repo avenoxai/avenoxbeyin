@@ -1214,7 +1214,8 @@ class SyncEngine:
     def completion_health(self):
         """Report legacy done tasks and invalid strict contracts without editing sources."""
         with self.store._connect() as db:
-            records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')]
+            records = [record for row in db.execute('SELECT payload FROM records ORDER BY id')
+                       if not sensitive_source((record := json.loads(row[0])).get('source'))]
         legacy_done, strict_issues = [], []
         for record in records:
             if record.get('kind') != 'task':
@@ -1233,7 +1234,8 @@ class SyncEngine:
         """Report `validity: rejected` that has no effect because the record is not an inference or preference,
         and, for review only, current notes that link to a rejected inference or preference."""
         with self.store._connect() as db:
-            records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')]
+            records = [record for row in db.execute('SELECT payload FROM records ORDER BY id')
+                       if not sensitive_source((record := json.loads(row[0])).get('source'))]
         ignored = [{'id': record.get('id'), 'source': record.get('source'), 'kind': record.get('kind')}
                    for record in records
                    if record.get('validity') == 'rejected' and not _rejection_kind(record)]
@@ -1249,7 +1251,8 @@ class SyncEngine:
     def supersedes_health(self):
         """Report supersedes values that retire nothing: unresolved, ambiguous, the note itself or a cycle."""
         with self.store._connect() as db:
-            records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')]
+            records = [record for row in db.execute('SELECT payload FROM records ORDER BY id')
+                       if not sensitive_source((record := json.loads(row[0])).get('source'))]
         dead = resolve_supersedes(records)[1]
         return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
 
