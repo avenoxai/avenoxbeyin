@@ -10,7 +10,7 @@ Taban: `maint/train-20261225-3350` (`ecb400ac`). Ürün kodu değişmedi, yama y
 
 ## Gerçek Hermes'te kancanın gördüğü
 
-Hermes 1.1.1 (`4f198968`) ve 1.0.0 (`2e0157dd`), geçici HOME, sahte yerel model. Klasör her satırda kasa.
+Hermes 1.1.1 (`4f198968`) ve 1.0.0 (`2e0157dd`), geçici HOME, sahte yerel model. Klasör, webhook dışında her satırda kasa.
 
 | Tur | platform | turn_client | turn_origin | Bugün (3.35.0) | Deneme ayarı açık |
 | --- | --- | --- | --- | --- | --- |
