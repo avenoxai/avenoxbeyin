@@ -2601,7 +2601,8 @@ class AgentBridgeFilesTest(unittest.TestCase):
         for index, field in enumerate(('remote_allowed: false', 'remote_allowed: "false"',
                                        'remote_allowed: false # local only', 'remote_allowed: "false" # local only',
                                        'remote_allowed: \n  false',
-                                       'sensitivity: sensitive', 'kaynak_guveni: blocked')):
+                                       'sensitivity: sensitive', 'sensitivity: ozel', 'sensitivity: Yuksek',
+                                       'kaynak_guveni: blocked')):
             path = 'knowledge/item-%d.md' % index
             self.note(path, '---\n' + field + '\n---\nneedle that must remain local')
             with self.assertRaises(ValueError):

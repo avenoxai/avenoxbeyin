@@ -13138,7 +13138,7 @@ def _agent_read_note(path, own=False, trust=None):
                 metadata[key] = str(metadata[key]).strip().casefold().replace('\u0307', '')
         if (('remote_allowed' in metadata and metadata['remote_allowed'] not in ('true', 'yes', '1', 'on', 'evet')) or
                 metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'private', 'high',
-                                                'hassas', 'gizli', 'özel', 'yüksek') or
+                                                'hassas', 'gizli', 'özel', 'ozel', 'yüksek', 'yuksek') or
                 metadata.get('kaynak_guveni') in ('blocked', 'engellendi', 'yasak')):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
         if not own and _agent_index_private(metadata, text):
