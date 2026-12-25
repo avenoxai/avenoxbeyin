@@ -258,6 +258,30 @@ class TriageTest(unittest.TestCase):
                     self.assertEqual(triage_module.scan_companion(
                         self.vault, self.state, self.now)['active_threads'], 1)
 
+    def test_decorated_section_headings_open_and_close_like_plain_ones(self):
+        plain = '## Aktif Konular\n{}Old 2026-09-01\n{}No date\n## Kapalı Konular\n{}Done 2026-09-01\n'
+        for active in ('🟢 Aktif Konular', '🟢Aktif Konular', '**Aktif Konular**', '**Aktif** Konular',
+                       '1. Aktif Konular', '1️⃣ Açık Konular', '_Active_ threads', 'Open:'):
+            for closed in ('Kapalı Konular', '🔒 Kapalı Konular', '**Kapalı Konular**', '2. Kapalı Konular'):
+                for topic in ('### ', '- '):
+                    with self.subTest(active=active, closed=closed, topic=topic):
+                        text = plain.format(topic, topic, topic)
+                        text = text.replace('Aktif Konular', active).replace('Kapalı Konular', closed)
+                        self.thread_source('# Threads\n' + text, marker=True)
+                        report = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+                        self.assertEqual((report['open_count'], report['stale_count'], report['undated_count']),
+                                         (2, 1, 1))
+
+    def test_a_section_with_another_name_stays_ignored_when_decorated(self):
+        for other in ('Devam Eden Konular', '🟢 Devam Eden Konular', '**Notlar**', '3. Open-source projects', '🟢'):
+            for topic in ('### ', '- '):
+                with self.subTest(other=other, topic=topic):
+                    self.thread_source(f'# Threads\n## {other}\n{topic}Topic 2026-09-01\n', marker=True)
+                    report = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+                    self.assertEqual((report['status'], report['open_count']), ('ok', 0))
+        self.thread_source('# Threads\n## Aktif Konular\n### Topic\n# 🔒 Kapalı Konular\n### Done\n', marker=True)
+        self.assertEqual(triage_module.scan_stale_threads(self.vault, self.now, state=self.state)['open_count'], 1)
+
     def test_companion_legacy_status_records_take_precedence_over_action_bullets(self):
         self.thread_source(
             '# Threads\n## Active Threads\n**First topic**\n**Status:** active\n'

@@ -632,6 +632,12 @@ def _bullet_topics(lines):
         yield item_title, '\n'.join(item_body)
 
 
+def _heading_word(label):
+    """First word of a section heading, folded, without the emoji, number or bold marks around it."""
+    word = re.search(r'[^\W\d_](?:\S*[^\W\d_])?', fold(label))
+    return word[0] if word else ''
+
+
 def _thread_bullet_topics(lines):
     """Parse each active container separately so dates cannot cross headings."""
     active, section = True, []
@@ -641,8 +647,7 @@ def _thread_bullet_topics(lines):
             yield from _bullet_topics(section)
             section = []
             level, label = len(heading[1]), heading[2]
-            words = fold(label).split()
-            word = words[0] if words else ''
+            word = _heading_word(label)
             active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
                       else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
         elif not heading and active:
@@ -669,8 +674,7 @@ def _thread_topics(text):
             title, body = None, []
             level, label = len(heading[1]), heading[2]
             if level < 3:
-                words = fold(label).split()
-                word = words[0] if words else ''
+                word = _heading_word(label)
                 active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
                           else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
             elif active:

@@ -624,6 +624,12 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         for text in ('ikinci satır', 'gölgede kalan', 'Bitmiş', 'Benzer sözcük', 'kapalı konu'):
             self.assertNotIn(text, pending)
 
+    def test_a_topic_under_a_decorated_active_heading_reaches_the_summary(self):
+        pending = self._pending('# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
+                                '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n')
+        self.assertIn('"Taşınma" için sıradaki adım: kolileri say', pending)
+        self.assertNotIn('kapalı konu', pending)
+
     def test_every_item_companion_compact_carried_is_listed(self):
         carried = ''.join(f'- Açık: iş {n:02d} (ek: tablo) (kart: 2026-12-0{n % 9 + 1} 10:00; arşiv: `a/b.md`)\n'
                           for n in range(17))
