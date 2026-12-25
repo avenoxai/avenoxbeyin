@@ -521,11 +521,23 @@ class DeletedManagedFilesTest(InstallerCase):
             (vault / name).write_bytes(text.encode('utf-8'))
         self.installed(vault, state)
         whole = tree(vault)
-        self.lose(vault, *own)
-        self.assertEqual(self.installed(vault, state)['restored_deleted'], sorted(own))
+        self.lose(vault, 'CLAUDE.md', 'AGENTS.md', '.codex', '.claude')
+        self.assertLessEqual(set(own), set(self.installed(vault, state)['restored_deleted']))
         self.assertEqual({name: tree(vault)[name] for name in own}, {name: whole[name] for name in own})
         self.installed(vault, state, '--uninstall')
         self.assertEqual({name: (vault / name).read_bytes().decode('utf-8') for name in own}, own)
+
+    def test_settings_the_user_deleted_alone_stay_deleted_and_do_not_block_uninstall(self):
+        vault, state = self.fresh()
+        settings = vault / '.claude/settings.json'
+        settings.parent.mkdir()
+        settings.write_text('{"permissions": {"allow": ["Bash(ls)"]}}', encoding='utf-8')
+        self.installed(vault, state)
+        settings.unlink()
+        self.assertNotIn('restored_deleted', self.installed(vault, state))
+        self.assertFalse(settings.exists())
+        self.installed(vault, state, '--uninstall')
+        self.assertFalse(settings.exists())
 
     def test_a_rollback_after_deleted_files_came_back_leaves_a_vault_that_starts(self):
         vault, state = self.fresh()

@@ -1787,7 +1787,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     add(".kiro/hooks/beyin-v3.json", jbytes({"version": "v1", "hooks": kiro_hooks}))
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
-    if ".claude/settings.json" not in inactive and (path.exists() or recorded_content(path) is not None):
+    # Deleted together with Beyin's own file beside it, it is missing from the copy and comes back. Deleted alone,
+    # somebody took it (and its permissions) out: the record goes too, or it would block every uninstall.
+    taken_out = not path.exists() and (vault / ".claude/settings.local.json").exists()
+    if ".claude/settings.json" not in inactive and (path.exists() or not taken_out and recorded_content(path) is not None):
         data = json.loads(read_for_merge(path, "utf-8-sig"))
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
@@ -2013,6 +2016,8 @@ On an empty local context search, use a configured note-language hint to retry w
             preimage_hashes[name] = digest(current)
             seen[name] = current
             removed.append(name)
+    if taken_out:
+        next_manifest["files"].pop(".claude/settings.json", None)
     if "agents_block" in user_excluded:
         for name in ("AGENTS.md", "CLAUDE.md"):
             next_manifest["files"].pop(name, None)
