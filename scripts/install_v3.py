@@ -903,7 +903,8 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             return (managed.owned_text_unchanged(name, baseline, current, user_excluded) or
                     released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
-            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode("utf-8-sig")))
+            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode("utf-8-sig"))
+                        or hooks_already_on(toml_loads(current.decode("utf-8-sig"))))
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
@@ -1044,6 +1045,11 @@ def features_table(text):
     return section, end.start() if end else len(text)
 
 
+def hooks_already_on(config):
+    features = (config or {}).get("features")
+    return isinstance(features, dict) and features.get("hooks") is True
+
+
 def codex_hooks_enabled(text):
     """config.toml text with Codex hooks switched on under [features], every other value kept.
 
@@ -1053,6 +1059,8 @@ def codex_hooks_enabled(text):
     anything is written. A file that did not parse before is edited as it always was."""
     bom, text, _ = without_bom(text)
     before = toml_loads(text)
+    if hooks_already_on(before):
+        return bom + text  # in whatever form
     found = features_table(text)
     if found:
         section, stop = found
@@ -1128,10 +1136,14 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
                 return None
             return outside.encode("utf-8")
         if name == ".codex/config.toml":
+            if original is not None and line_endings_only(original, current):
+                return original
             prior = original.decode("utf-8") if original is not None else ""
             bom, text, doubled = without_bom(current.decode("utf-8"))
             reverted = text if doubled else unmanaged_toml(text, prior.removeprefix("\ufeff"))
             if reverted is None:
+                if hooks_already_on(toml_loads(prior.removeprefix("\ufeff"))):
+                    return current  # install added nothing, so all of it is the user's
                 raise ValueError("managed line missing")
             reverted = bom + reverted
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]

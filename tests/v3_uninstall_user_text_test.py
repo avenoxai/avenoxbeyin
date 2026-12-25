@@ -269,6 +269,25 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual(after, {'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1', 'B': '2'}})
         self.assertEqual(list(after), ['model', 'hooks', 'env'])
 
+    def test_codex_config_with_hooks_already_on_is_left_alone(self):
+        for text in ('features = { hooks = true }\n', '[features]\n  hooks = true # benim\n', '[features]\n"hooks" = true\n', '[features]\nhooks = true # benim\n',
+                     '\ufeff[features]\r\n\thooks = true\r\nother = false\r\n', 'features.hooks = true\n'):
+            with self.subTest(text=text):
+                self.fresh()
+                path = self.vault / '.codex/config.toml'
+                path.parent.mkdir()
+                path.write_bytes(text.encode('utf-8'))
+                self.install()
+                self.assertEqual(path.read_bytes(), text.replace('\r\n', '\n').encode('utf-8'))
+                self.install()
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), text.encode('utf-8'))
+                self.install()
+                edited = path.read_bytes() + b'[tools]\nweb = true\n'
+                path.write_bytes(edited)
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), edited)
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()
