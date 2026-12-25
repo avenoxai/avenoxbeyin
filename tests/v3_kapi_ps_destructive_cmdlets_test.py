@@ -21,12 +21,18 @@ class PsDestructiveCmdletsTest(unittest.TestCase):
             'powershell -NoProfile -Command "Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor"',
             "powershell.exe -Command \"remove-item 'C:/Users/ornek/not.md'\"",
             'pwsh -c "Get-ChildItem eski | Remove-Item"',
+            'powershell -Command "Clear-Content gunluk.txt"',
+            'pwsh -c "Remove-Item /tmp/a,C:/b"',
+            'cd /tmp && pwsh -c "Remove-Item C:/Users/ornek/not.md"',
+            r'cd /tmp && powershell -Command "del C:\Users\ornek\not.md"',
+            'pwsh -c "Remove-Item -WhatIf eski; Remove-Item eski"',
+            'pwsh -c "Remove-Item -ErrorAction Stop eski"',
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(kapi.neden(cmd, CWD), f'expected block for: {cmd}')
 
     def test_other_cmdlets_and_the_ruby_docs_command_pass(self):
-        for cmd in ('ri Array', 'kaydet "Git push --force kullanma"', 'kaydet "RM 500 odendi"', 'powershell -Command "Clear-Content gunluk.txt"',
+        for cmd in ('ri Array', 'kaydet "Git push --force kullanma"', 'kaydet "RM 500 odendi"',
                     'powershell -Command "Get-ChildItem | Select-Object Name"', 'grep -rn Remove-Item .'):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(kapi.neden(cmd, CWD), f'unexpected block for: {cmd}')
@@ -35,6 +41,10 @@ class PsDestructiveCmdletsTest(unittest.TestCase):
         for cmd in (
             'Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor -WhatIf',
             'Remove-Item /tmp/gecici.txt',
+            'powershell -Command "Remove-Item -Recurse eski -WhatIf"',
+            'pwsh -c "Remove-Item -Recurse -Force /tmp/deneme; Get-Date"',
+            'pwsh -c "if (Test-Path /tmp/x) { ri /tmp/x }"',
+            'pwsh -c "Remove-Item Env:FOO"',
             'echo "ri is not a delete here"',
         ):
             with self.subTest(cmd=cmd):

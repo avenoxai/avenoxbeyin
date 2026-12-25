@@ -539,29 +539,27 @@ def dd(args, d, giris):
         raise Durdu('dd ile disk/cihaz yazma')
 
 
-def ps_silme(args, d, giris):
-    """powershell -Command "Remove-Item ...": -WhatIf denemedir, /tmp serbesttir."""
-    if any(s.yazi.lower() == '-whatif' for s in args):
+def ps_silme(args, d, giris=None):
+    """Remove-Item ve kısa adlarının argümanları: -WhatIf denemedir, geçici klasör ve Env: serbesttir."""
+    yazilar = [s if isinstance(s, str) else s.yazi for s in args]
+    if any(y.lower() == '-whatif' for y in yazilar):
         return
     hedefler, i = [], 0
-    while i < len(args):
-        a = args[i].yazi
-        k = a.lower()
-        if k in PS_SILME_YOL:
-            if i + 1 < len(args):
-                hedefler.append(args[i + 1].yazi)
-            i += 2
-            continue
-        if k.startswith('-path:') or k.startswith('-literalpath:'):
-            hedefler.append(a.split(':', 1)[1])
+    while i < len(yazilar):
+        k = yazilar[i].lower()
+        if k.startswith(('-path:', '-literalpath:')):
+            hedefler.append(yazilar[i].split(':', 1)[1])
+        elif k in PS_SILME_YOL:
+            hedefler += yazilar[i + 1:i + 2]
             i += 1
-            continue
-        if k.startswith('-'):
-            i += 1 if k in PS_SILME_ANAHTAR or k.startswith('-whatif') else 2
-            continue
-        hedefler.append(a)
+        elif not k.startswith('-'):
+            hedefler.append(yazilar[i])
+        elif k not in PS_SILME_ANAHTAR and not k.startswith('-whatif'):
+            i += 1  # -Filter *.log, -ErrorAction Stop
         i += 1
-    if not hedefler or not all(silinebilir(h, d) for h in hedefler):
+    # Virgül birden çok hedef yazar, ters tırnak kaçıştır; C: ile başlayan yol bu klasöre göre okunmaz
+    if not hedefler or not all(re.match(r'(?:env|alias):', h, re.IGNORECASE)
+                               or not re.search(r'^[A-Za-z]:|[,`]', h) and silinebilir(h, d) for h in hedefler):
         raise Durdu('PowerShell ile silme')
 
 
@@ -777,17 +775,16 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind'
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(('docker-compose', 'podman-compose'), compose), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
 
 
+# İfadenin başındaki silme komutu ve ifadenin kalanı
 _PS_SILME = re.compile(
-    r'(?:^|[;\n|&{][^\S\n]*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)\b(?!\s+(?:env|alias):)',
-    re.IGNORECASE,
-)
+    r'(?:^|[;\n|&{][^\S\n]*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)(?![\w-])([^;\n|&}]*)', re.IGNORECASE)
 _PS_ENC_FLAG = re.compile(r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$', re.IGNORECASE)
 _PS_CMD_FLAG = re.compile(r'^-(?:c|co|com|comm|comma|comman|command)$', re.IGNORECASE)
 
 
 def _ps_metni_denetle(metin, d):
-    if _PS_SILME.search(metin):
-        raise Durdu('PowerShell silme')
+    for kalan in _PS_SILME.findall(metin):
+        ps_silme(bol(kalan.replace('\\', '/')), d)
     yaziyi_denetle(metin, d)
 
 
