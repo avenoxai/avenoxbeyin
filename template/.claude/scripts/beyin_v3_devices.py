@@ -435,6 +435,10 @@ def _conflict_steps(vault):
     if (git_dir / 'MERGE_HEAD').exists():
         return ['Run: git add <resolved-files> && git commit --no-edit',
                 'Or run git merge --abort to cancel the interrupted merge.']
+    for marker, command in (('CHERRY_PICK_HEAD', 'cherry-pick'), ('REVERT_HEAD', 'revert')):
+        if (git_dir / marker).exists():
+            return [f'Run: git add <resolved-files> && git {command} --continue',
+                    f'Or run git {command} --abort to cancel the interrupted {command}.']
     # Unmerged paths without either, for example after `git stash pop`.
     return ['Run: git add <resolved-files> && git commit -m "Resolve conflict" (there is no rebase or merge to continue).']
 

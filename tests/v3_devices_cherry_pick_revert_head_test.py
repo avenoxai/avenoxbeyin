@@ -93,6 +93,7 @@ class DevicesCherryPickRevertHeadTest(unittest.TestCase):
             result = devices.sync_once(vault, state)
             self.assertEqual(result['status'], 'conflict')
             self.assertEqual(result['phase'], 'preflight')
+            self.assertIn('git revert', ' '.join(result['recovery_steps']))
 
             _git(vault, env, 'revert', '--abort')
 
@@ -123,6 +124,7 @@ class DevicesCherryPickRevertHeadTest(unittest.TestCase):
             result = devices.sync_once(vault, state)
             self.assertEqual(result['status'], 'conflict')
             self.assertEqual(result['phase'], 'preflight')
+            self.assertIn('git cherry-pick', ' '.join(result['recovery_steps']))
 
             _git(vault, env, 'cherry-pick', '--abort')
 
