@@ -656,7 +656,10 @@ class WebKopruPackTest(unittest.TestCase):
         info = json.loads(self.run_cli(*args, "--json").stdout)
         self.assertEqual((info["count"], info["skipped_files"]), (1, [{"file": "iki.md", "reason": "unreadable_block:2"}]))
         self.assertIn("ATLANDI: iki.md (unreadable_block:2)", self.run_cli(*args).stdout)
-        source.write_text(good, encoding="utf-8")
+        source.write_text(good + "[BEYIN-NOTU]\ntarih: 2026-12-24\nözet: yarıda kes", encoding="utf-8")  # no closing tag
+        self.assertEqual(json.loads(self.run_cli(*args, "--json").stdout)["skipped_files"],
+                         [{"file": "iki.md", "reason": "unreadable_block:1"}])
+        source.write_text(good + "Her not bir [BEYIN-NOTU] bloğudur.\n", encoding="utf-8")
         self.assertEqual(json.loads(self.run_cli(*args, "--json").stdout)["skipped_files"], [])
 
     def test_custom_secret_patterns_in_state_dir(self):

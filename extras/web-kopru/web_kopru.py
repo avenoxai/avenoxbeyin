@@ -977,6 +977,8 @@ def parse_beyin_notu_blocks(
         parsed["trust"] = "untrusted"
         notes.append(parsed)
 
+    # Yarıda kesilen yanıtın bloğu kapanmaz; o da okunamamış sayılır. Cümle içinde geçen etiket sayılmaz.
+    unread += len(re.findall(r"^[ \t]*\\?\[BEYIN-NOTU\\?\]", block_re.sub("", norm), re.MULTILINE | re.IGNORECASE))
     return notes, redacted_total, unread
 
 
