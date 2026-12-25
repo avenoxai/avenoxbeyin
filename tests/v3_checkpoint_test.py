@@ -1224,6 +1224,39 @@ class CheckpointTest(unittest.TestCase):
                         named = retry.get("threads_not_written", [])
                         self.assertEqual([missing in text for text in named], [True] if missing else [])
 
+    def test_a_retry_never_edits_another_topic_and_names_what_is_missing(self):
+        threads = self.comp / "Threads.md"
+        a, b = "### A\n**Durum:** {}\n\n", "### B\n**Durum:** {}\n\n"
+        status = [{"old": "**Durum:** bekliyor", "new": "**Durum:** sürüyor"}]
+        swap = status + [{"old": "**Durum:** hazır", "new": "**Durum:** bekliyor"}]
+        titled = [{"old": a.format("bekliyor"), "new": a.format("sürüyor")}]
+        chain = status + [{"old": "**Durum:** sürüyor", "new": "**Durum:** bitti"}]
+        step = [{"heading": "A", "next_step": "Rapor yaz"}]
+        cases = (
+            ("the old text is another topic's now", status, a.format("bekliyor"), a.format("bitti") + b.format("bekliyor"), 1),
+            ("only the text is known, not the topic", status, a.format("bekliyor"), a.format("bekliyor"), 1),
+            ("back in two places", status, a.format("bekliyor"), a.format("bekliyor") + b.format("bekliyor"), 1),
+            ("replaced and then removed", titled, a.format("bekliyor"), "### A\n\n", 1),
+            ("statuses that changed places", swap, a.format("bekliyor") + b.format("hazır"), None, 0),
+            ("two edits of one line", chain, a.format("bekliyor"), None, 0),
+            ("a step left in another topic only", step, a.format("açık") + b.format("açık") + "- Rapor yaz\n",
+             a.format("açık") + b.format("açık") + "- Rapor yaz\n", 1),
+        )
+        for newline in ("\n", "\r\n"):
+            for number, (name, edits, start, since, missing) in enumerate(cases):
+                with self.subTest(case=name, newline=newline):
+                    threads.write_bytes(("# Threads\n\n" + start).replace("\n", newline).encode("utf-8"))
+                    run = lambda: run_checkpoint(self.sync, self.vault, self.state, {"threads": edits}, session=f"place-{number}")
+                    self.assertEqual(run()["steps"]["threads"], "written")
+                    if since is not None:
+                        marks = re.findall(r"<!-- beyin-checkpoint-thread:.*?-->", threads.read_text(encoding="utf-8"))
+                        threads.write_bytes(("# Threads\n" + "\n".join(marks) + "\n\n" + since).replace("\n", newline).encode("utf-8"))
+                    before = threads.read_bytes()
+                    retry = run()
+                    self.assertEqual(threads.read_bytes(), before)
+                    self.assertEqual(retry["steps"]["threads"], "unchanged")
+                    self.assertEqual(len(retry.get("threads_not_written", [])), missing)
+
     def test_a_removed_step_that_is_asked_for_again_is_named(self):
         threads = self.comp / "Threads.md"
         request = {"threads": [{"heading": "Aktif İşler", "next_step": "Raporu gönder"}]}

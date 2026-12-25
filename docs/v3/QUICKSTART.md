@@ -346,10 +346,12 @@ durumu `steps` alanındadır. `partial` sonucu bazı adımların tamamlandığı
 sonra aynı oturum kimliği ve aynı istekle tekrar çalıştır. Receipt için aynı
 `event_id` değerini koru. Kart ve Threads içindeki görünmez Markdown işaretleri
 tekrar denemede tamamlanan yazıların tanınmasını sağlar. Aynı oturumda eski metin geri
-gelmiş ve yeni metin dosyadan çıkmışsa aynı `old`/`new` isteği yeniden uygulanır (ör. durumu
-`bekliyor` ve `sürüyor` arasında gidip gelen konu). Daha önce yazılıp konudan çıkmış bir
-`next_step` ya da eski metni koruyup yalnız satır ekleyen bir `old`/`new` isteği ise geri eklenmez; sonuçtaki `threads_not_written` onu adıyla verir. Adım hala
-gerekiyorsa farklı sözcüklerle gönder.
+gelmiş ve yeni metin dosyadan çıkmışsa, `old` konunun `###` başlığını da içeriyorsa aynı
+`old`/`new` isteği yeniden uygulanır (ör. durumu `bekliyor` ve `sürüyor` arasında gidip gelen
+konu). Başlık yoksa metin artık başka bir konunun olabilir ve istek uygulanmaz. Daha önce
+yazılıp konudan çıkmış bir `next_step` ya da eski metni koruyup yalnız satır ekleyen bir
+`old`/`new` isteği de geri eklenmez. Yazılmayanı sonuçtaki `threads_not_written` adıyla verir;
+hala gerekiyorsa farklı sözcüklerle (durum değişikliğinde konu başlığıyla) gönder.
 
 Sıkıştırma adımı kart ve Threads yazımından sonra çalışır; yeni kart dosyayı
 sınırın üstüne çıkarırsa aynı çağrı bunu görür. Bu çağrının kartı, üstüne yeni

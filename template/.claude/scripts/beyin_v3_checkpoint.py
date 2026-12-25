@@ -434,20 +434,24 @@ def _prepare_threads(content, threads, session):
             key = _step_key(session, "thread-replace", old, new)
             anchor, result = old.replace("\n", newline), new.replace("\n", newline)
             # The mark says this session made this edit once. The same request is a retry while its
-            # result is in the file; with the old text back and the result gone it is a new edit.
+            # result is in the file; with the old text back and the result gone it is a new edit. That needs
+            # the topic's heading in the old text: without it the text may be another topic's by now.
             # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
             adds = old in new or _keeps_lines(old, new)
-            if key in applied and (adds or content.count(anchor) != 1 or result in content):
+            if key in applied and (adds or content.count(anchor) != 1 or result in content
+                                   or not re.search(r"^### ", old, re.MULTILINE)):
                 replayed = True
+                # Like a next step below: what is not in the file is named, unless this very request changed it.
+                others = [(other.get("old") or "", other.get("new") or "") for other in threads if other is not item]
                 if adds:
-                    # Like a next step below: what was removed or reworded since is named, not added back.
-                    # An added line that this very request reworded is not missing.
-                    reworded = [other.get("old") or "" for other in threads]
-                    if any(line.strip() and line not in old.split("\n") and line not in content
-                           and not any(line in text for text in reworded) for line in new.split("\n")):
-                        not_written.append(new)
-                elif content.count(anchor) == 1:
-                    not_written.append(new)  # the result stands elsewhere: a retry cannot be told apart
+                    named = any(line.strip() and line not in old.split("\n") and line not in content
+                                and not any(line in text for text, _ in others) for line in new.split("\n"))
+                elif result not in content:
+                    named = not any(text and (text in new or new in text) for text, _ in others)
+                else:  # the old text is back, but the result stands elsewhere: a retry cannot be told apart
+                    named = anchor in content and not any(old in text for _, text in others)
+                if named:
+                    not_written.append(new)
                 continue
             if old == new:
                 continue
@@ -463,17 +467,19 @@ def _prepare_threads(content, threads, session):
             if heading.splitlines() != [heading] or next_step.splitlines() != [next_step]:
                 raise ValueError("Threads heading and next step must each be one line")
             key = _step_key(session, "thread-next-step", heading, next_step)
-            if key in applied:
-                replayed = True
-                # A step that was done and removed, or reworded since, is not added back. The caller
-                # hears of it, unless this very request reworded it.
-                if (f"- {next_step}" not in content.splitlines()
-                        and not any(next_step in (other.get("old") or "") for other in threads)):
-                    not_written.append(next_step)
-                continue
             starts = _line_headings(content, 3)
             pattern = re.compile(rf"### {re.escape(heading)}[ \t]*(?:\r?\n|\Z)")
             matches = [match for start in starts if (match := pattern.match(content, start))]
+            if key in applied:
+                replayed = True
+                # A step that was done and removed, or reworded since, is not added back. The caller
+                # hears of it, unless this very request reworded it. The same step may stand in another topic.
+                topic = "".join(content[match.end():min((pos for pos in starts if pos >= match.end()), default=None)]
+                                for match in matches) or content
+                if (f"- {next_step}" not in topic.splitlines()
+                        and not any(next_step in (other.get("old") or "") for other in threads)):
+                    not_written.append(next_step)
+                continue
             if len(matches) > 1:
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
