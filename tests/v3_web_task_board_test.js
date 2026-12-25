@@ -57,8 +57,8 @@ const document = {
   body: new Element('body'),
 };
 const answers = {
-  '/api/gorevler': gorevler, '/api/durum': { kasa: 'sentetik' }, '/api/doktor': { durum: 'observed_metadata' },
-  '/api/makbuzlar': { makbuzlar: [], gun: 7 },
+  './api/gorevler': gorevler, './api/durum': { kasa: 'sentetik' }, './api/doktor': { durum: 'observed_metadata' },
+  './api/makbuzlar': { makbuzlar: [], gun: 7 },
 };
 const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
@@ -89,7 +89,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   const open = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
   assert.equal(open.children[1].textContent, '5');
 
-  answers['/api/gorevler'] = {
+  answers['./api/gorevler'] = {
     ...gorevler, toplam: 8, kisaltildi: true, gorevler: [gorevler.gorevler[0]],
     acik_sayilari: { toplam: 7, aktif: 3, engellenmis: 2 },
   };

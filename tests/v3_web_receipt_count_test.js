@@ -34,7 +34,7 @@ const document = {
 };
 // /api/makbuzlar counts every receipt of the window and sends only the newest ones.
 const answer = (toplam, sayi) => ({ gun: 14, toplam, makbuzlar: Array.from({ length: sayi }, () => ({ ozet: 'is' })) });
-const answers = { '/api/durum': { kasa: 'sentetik' }, '/api/makbuzlar': answer(35, 30) };
+const answers = { './api/durum': { kasa: 'sentetik' }, './api/makbuzlar': answer(35, 30) };
 const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
 document.DOMContentLoaded();
@@ -46,7 +46,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   const note = get('makbuz-notu');
   assert.match(note.textContent, /^Son 14 gün, 35 receipt\. En yeni 30 tanesi gösteriliyor\. Özetler/);
   for (const [toplam, sayi] of [[30, 30], [0, 0]]) {
-    answers['/api/makbuzlar'] = answer(toplam, sayi);
+    answers['./api/makbuzlar'] = answer(toplam, sayi);
     window.hashchange();
     await settle();
     assert.ok(note.textContent.startsWith(`Son 14 gün, ${toplam} receipt. Özetler`), note.textContent);

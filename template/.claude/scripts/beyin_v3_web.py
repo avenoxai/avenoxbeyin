@@ -47,16 +47,12 @@ import hashlib
 import hmac
 import html
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
 import re
 import secrets
-import socket
-import socketserver
 import sys
 import tempfile
 import threading
@@ -71,6 +67,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
+from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer
 import beyin_v3_releases as releases
 import beyin_v3_web_ui as ui
 
@@ -96,18 +93,16 @@ LAUNCH_FILES = 'ac-*.html'
 LINUX = sys.platform.startswith('linux')
 PROOF_LABEL = b'beyin-web-kimlik\0'
 LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
-              '<meta http-equiv="refresh" content="0;url=/"><title>Beyin</title></head>'
-              '<body><p><a href="/">Beyin web görünümüne geç</a></p></body></html>\n')
+              '<meta http-equiv="refresh" content="0;url={app}"><title>Beyin</title></head>'
+              '<body><p><a href="{app}">Beyin web görünümüne geç</a></p></body></html>\n')
 
 SECURITY_HEADERS = (
     ('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
                                 "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
-    ('X-Content-Type-Options', 'nosniff'),
     ('X-Frame-Options', 'DENY'),
     ('Referrer-Policy', 'no-referrer'),
     ('Cross-Origin-Resource-Policy', 'same-origin'),
     ('Cross-Origin-Opener-Policy', 'same-origin'),
-    ('Cache-Control', 'no-store'),
 )
 STATIC = {
     '/app.css': ('text/css; charset=utf-8', ui.APP_CSS),
@@ -497,30 +492,25 @@ class Core:
         return {'durum': _text(result.get('status')), 'dosyalar': moved, 'neden': _text(result.get('reason'))}
 
 
-class WebServer(ThreadingHTTPServer):
-    """Each connection reads its request in its own thread, so a client that sends slowly holds
-    only itself; the work (the CLI, sessions, tokens) then runs one request at a time under
-    work_lock, as in a single-threaded server."""
-    # SO_REUSEADDR lets a second Windows listener bind a port that is already in use.
-    allow_reuse_address = os.name != 'nt'
-    request_queue_size = 64  # a page load's burst never overflows the listen backlog
+class WebServer(LocalHTTPServer):
+    """Read requests in parallel, serialize CLI work and session changes under work_lock."""
+
+    def deadlines(self):
+        return REQUEST_SECONDS, REQUEST_SECONDS
 
     def __init__(self, port, core, read_only=False, token=None):
         self.core = core
         self.read_only = bool(read_only)
         self.token = token or secrets.token_urlsafe(32)
         self.launch_token = secrets.token_urlsafe(32)
+        # Browsers scope cookies by host and path, not by port.
+        self.app_path = '/s/' + secrets.token_urlsafe(18) + '/'
         self.sessions = {}
         self.last_activity = time.monotonic()
         self.work_lock = threading.Lock()
         self.closing = False
-        super().__init__((HOST, port), Handler)
-        self.port = self.server_address[1]
-
-    def server_bind(self):
-        # HTTPServer.server_bind asks getfqdn(), a DNS lookup that can stall startup.
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = HOST, self.server_address[1]
+        super().__init__((HOST, port), Handler, max_connections=32)
+        self.port = self.server_port
 
     def touch(self):
         self.last_activity = time.monotonic()
@@ -552,39 +542,14 @@ class WebServer(ThreadingHTTPServer):
         super().server_close()
 
 
-class _DeadlineSocketIO(socket.SocketIO):
-    """The request reader: every receive waits only for what is left of the request's deadline,
-    so a client that drips one byte at a time is cut off when the deadline passes."""
-
-    def __init__(self, handler):
-        super().__init__(handler.connection, 'rb')
-        self._handler = handler
-
-    def readinto(self, buffer):
-        left = self._handler.deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError('istek zamanında tamamlanmadı')
-        self._sock.settimeout(min(left, SOCKET_SECONDS))
-        try:
-            return super().readinto(buffer)
-        finally:
-            self._sock.settimeout(SOCKET_SECONDS)
-
-
-class Handler(BaseHTTPRequestHandler):
+class Handler(LocalHandler):
     server_version = 'BeyinWeb'
     sys_version = ''
-
-    def setup(self):
-        super().setup()
-        self.connection.settimeout(SOCKET_SECONDS)
-        self.deadline = time.monotonic() + REQUEST_SECONDS
-        self.rfile.close()  # the socket stays open; only the reader changes
-        self.rfile = io.BufferedReader(_DeadlineSocketIO(self))
-        self._working = False
+    response_headers = LocalHandler.response_headers + SECURITY_HEADERS
+    timeout = SOCKET_SECONDS
+    _working = False
 
     def handle_one_request(self):
-        self.deadline = time.monotonic() + REQUEST_SECONDS
         try:
             super().handle_one_request()
         finally:
@@ -598,7 +563,11 @@ class Handler(BaseHTTPRequestHandler):
         if not super().parse_request():
             return False
         if self.command == 'POST':
-            self._buffer_body()
+            try:
+                self.body = self.read_body(MAX_BODY)
+            except BodyError as exc:
+                self._fail(exc.status, 'İstek gövdesi çok büyük' if exc.status == 413 else 'Geçersiz istek gövdesi')
+                return False
         self.server.work_lock.acquire()
         self._working = True
         if self.server.closing:
@@ -606,29 +575,14 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _buffer_body(self):
-        """A body _read_body will accept is read now, within the request deadline; one it rejects
-        is left unread, as before."""
-        length = self.headers.get('Content-Length')
-        if (self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal()
-                or int(length) > MAX_BODY):
-            return
-        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(int(length)))
-        stream.close()
-
     def handle(self):
         try:
             super().handle()
-        except (ConnectionError, TimeoutError, socket.timeout):
+        except (ConnectionError, TimeoutError):
             pass
 
     def log_message(self, format, *args):
         pass  # a request line can carry the launch token
-
-    def end_headers(self):
-        for name, value in SECURITY_HEADERS:
-            self.send_header(name, value)
-        super().end_headers()
 
     # --- responses -------------------------------------------------------
     def _send(self, status, body, content_type='application/json; charset=utf-8', headers=()):
@@ -677,7 +631,11 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _session(self):
+    def _app_request(self, path):
+        """Only browser routes carry a session. CLI paths stay at the root."""
+        if not path.startswith(self.server.app_path):
+            return path, None
+        path = '/' + path[len(self.server.app_path):]
         name = f'beyin_web_{self.server.port}'
         for header in self.headers.get_all('Cookie') or []:
             for part in header.split(';'):
@@ -685,8 +643,8 @@ class Handler(BaseHTTPRequestHandler):
                 if key == name and value:
                     for known in list(self.server.sessions):
                         if hmac.compare_digest(known.encode(), value.encode()):
-                            return known
-        return None
+                            return path, known
+        return path, None
 
     def _runtime_changed(self):
         """Never serve the CLI and engine of one version against another version's files."""
@@ -701,24 +659,6 @@ class Handler(BaseHTTPRequestHandler):
         value = self.headers.get('Authorization', '')
         return value.startswith('Bearer ') and hmac.compare_digest(value[7:].encode(), self.server.token.encode())
 
-    def _read_body(self):
-        """A bounded body, read before any rejection: a Windows socket closed with unread bytes resets."""
-        length = self.headers.get('Content-Length')
-        if self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal():
-            self.close_connection = True
-            self._fail(411 if length is None else 400, 'Geçersiz istek gövdesi')
-            return None
-        if int(length) > MAX_BODY:
-            self.close_connection = True
-            self._fail(413, 'İstek gövdesi çok büyük')
-            return None
-        body = self.rfile.read(int(length)) if int(length) else b''
-        if len(body) != int(length):
-            self.close_connection = True
-            self._fail(400, 'Eksik istek gövdesi')
-            return None
-        return body
-
     # --- GET -------------------------------------------------------------
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
@@ -728,10 +668,12 @@ class Handler(BaseHTTPRequestHandler):
             content_type, text = STATIC[url.path]
             self._send(200, text.encode('utf-8'), content_type)
             return
-        if url.path == '/':
-            self._page(urllib.parse.parse_qs(url.query).get('token', [''])[0])
+        path, session = self._app_request(url.path)
+        if path == '/':
+            token = urllib.parse.parse_qs(url.query).get('token', [''])[0] if url.path == '/' else ''
+            self._page(token, session)
             return
-        if not url.path.startswith('/api/'):
+        if not path.startswith('/api/'):
             self._fail(404, 'Bulunamadı')
             return
         if url.path == '/api/kimlik':  # before any credential: the server proves itself first
@@ -743,7 +685,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, {'kanit': server_proof(self.server.token, nonce)})
             return
-        session = self._session()
         if not (session or self._bearer()):
             self._fail(401, 'Oturum yok; beyin.py web ac ile yeniden aç')
             return
@@ -767,9 +708,9 @@ class Handler(BaseHTTPRequestHandler):
             '/api/envanter/baglantilar': core.inventory_links,
             '/api/gozden-gecir': core.review,
         }
-        self._route(routes.get(url.path))
+        self._route(routes.get(path))
 
-    def _page(self, token):
+    def _page(self, token, session):
         if token:
             launch = self.server.launch_token
             if not launch or not hmac.compare_digest(token.encode(), launch.encode()):
@@ -779,16 +720,16 @@ class Handler(BaseHTTPRequestHandler):
             clear_launch_files(self.server.core.state)  # every token they hold is spent now
             cookie = self.server.new_session()
             self.server.touch()
-            set_cookie = ('Set-Cookie', f'beyin_web_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/')
+            app = self.server.app_path
+            set_cookie = ('Set-Cookie', f'beyin_web_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path={app}')
             if self._cross_site():
                 # A redirect would keep the cross-site start, and the Strict cookie would not go with
                 # it: the next load starts from this page, so it is same-origin.
-                self._send(200, LAUNCH_HOP.encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
+                self._send(200, LAUNCH_HOP.format(app=app).encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
                 return
             # The token leaves the address bar at once; the session lives only in the HttpOnly cookie.
-            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', '/')))
+            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', app)))
             return
-        session = self._session()
         if not session:
             self._send(401, ui.unlock_page(False).encode('utf-8'), 'text/html; charset=utf-8')
             return
@@ -809,8 +750,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- POST ------------------------------------------------------------
     def do_POST(self):
-        body = self._read_body()
-        if body is None or not self._guard():
+        if not self._guard():
             return
         path = urllib.parse.urlsplit(self.path).path
         if self._bearer() and self.headers.get('Origin') is None:
@@ -823,7 +763,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {'token': self.server.new_launch_token()})
                 return
-        session = self._session()
+        path, session = self._app_request(path)
         if not session:
             self._fail(401, 'Oturum yok; beyin.py web ac ile yeniden aç')
             return
@@ -837,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(403, 'CSRF belirteci geçersiz; sayfayı yenile')
             return
         try:
-            data = json.loads(body.decode('utf-8') or '{}')
+            data = json.loads(self.body.decode('utf-8') or '{}')
         except (UnicodeDecodeError, ValueError):
             data = None
         if not isinstance(data, dict):
@@ -953,6 +893,8 @@ def _proven(running):
     """True when the listener proves it holds the record's token; the token itself is not sent."""
     nonce = secrets.token_urlsafe(24)
     status, body = _request(running, 'GET', '/api/kimlik?n=' + nonce, bearer=False)
+    if status == 503:
+        raise BlockingIOError('Web görünümü meşgul')
     try:
         proof = json.loads(body).get('kanit') if status == 200 else None
     except (ValueError, AttributeError):
@@ -968,7 +910,7 @@ def alive(running):
 
 
 # A full listen backlog resets new connections on macOS instead of queueing them.
-_BUSY_ERRORS = (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
+_BUSY_ERRORS = (BlockingIOError, TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
 
 
 def server_state(running):

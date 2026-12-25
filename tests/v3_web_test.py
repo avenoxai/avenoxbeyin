@@ -98,6 +98,8 @@ class WebFixture(unittest.TestCase):
         try:
             sent = {'Host': self.host}
             sent.update(headers or {})
+            if 'Cookie' in sent and path not in web.STATIC:
+                path = self.server.app_path + path[1:]
             data = raw if raw is not None else (json.dumps(body).encode('utf-8') if body is not None else None)
             if method == 'POST' and 'Content-Length' not in sent:
                 sent['Content-Length'] = str(len(data or b''))
@@ -162,8 +164,10 @@ class WebGuardTest(WebFixture):
         token = self.server.launch_token
         response, _ = self.request('GET', '/?token=' + token)
         self.assertEqual(response.status, 303)
-        self.assertEqual(response.getheader('Location'), '/')
+        self.assertEqual(response.getheader('Location'), self.server.app_path)
+        self.assertRegex(self.server.app_path, r'^/s/[A-Za-z0-9_-]{16,}/$')
         cookie = response.getheader('Set-Cookie')
+        self.assertIn('Path=' + self.server.app_path, cookie)
         self.assertIn('HttpOnly', cookie)
         self.assertIn('SameSite=Strict', cookie)
         self.assertNotIn(self.server.token, cookie)
@@ -1026,6 +1030,8 @@ class WebLifecycleTest(unittest.TestCase):
         self.assertIsNone(web.read_running(self.state))
 
     def test_a_busy_server_is_not_read_as_dead(self):
+        with patch.object(web, '_request', return_value=(503, b'')), patch.object(web, '_owner_alive', return_value=True):
+            self.assertEqual(web.server_state({'pid': 1, 'token': 'test'}), 'busy')
         with patch.object(web, '_request', side_effect=TimeoutError), patch.object(web, '_owner_alive', return_value=True):
             self.assertEqual(web.server_state({'pid': 1}), 'busy')
 

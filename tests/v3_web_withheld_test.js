@@ -33,7 +33,7 @@ const document = {
   createTextNode: text => Object.assign(new Element(), { textContent: text }),
   addEventListener(name, handler) { this[name] = handler; },
 };
-const answers = { '/api/durum': { kasa: 'sentetik' } };
+const answers = { './api/durum': { kasa: 'sentetik' } };
 const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
 
@@ -48,15 +48,15 @@ const show = async (view, path, answer) => {
   document.DOMContentLoaded();
   // The inventory says how many files it leaves out, and nothing when it lists them all.
   const skills = { 'Skill’ler': [{ grup: 'Kasa', ad: 'rapor-yaz', yol: '/k/SKILL.md', bilgi: '10 bayt' }] };
-  await show('envanter', '/api/envanter', { kategoriler: skills, gizlenen: 3 });
+  await show('envanter', './api/envanter', { kategoriler: skills, gizlenen: 3 });
   assert.match(get('envanter-kategoriler').text(), /rapor-yaz.*\| 3 Markdown dosyası gösterilmiyor: /);
-  await show('envanter', '/api/envanter', { kategoriler: skills, gizlenen: 0 });
+  await show('envanter', './api/envanter', { kategoriler: skills, gizlenen: 0 });
   assert.match(get('envanter-kategoriler').text(), /rapor-yaz/);
   assert.doesNotMatch(get('envanter-kategoriler').text(), /gösterilmiyor/);
 
   // A receipt whose source was renamed or deleted hides its summary for that reason, not for a private source.
   const receipt = async gizlenen => {
-    await show('makbuzlar', '/api/makbuzlar', { gun: 14, toplam: 1, makbuzlar: [{ ozet: 'YER TUTUCU', ozet_gizli: true, gizlenen }] });
+    await show('makbuzlar', './api/makbuzlar', { gun: 14, toplam: 1, makbuzlar: [{ ozet: 'YER TUTUCU', ozet_gizli: true, gizlenen }] });
     return get('makbuz-listesi').text();
   };
   const moved = await receipt({ private: 0, missing: 1 });
