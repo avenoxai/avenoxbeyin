@@ -13237,8 +13237,7 @@ def _agent_alias_private(text):
         entries = list(data.items()) if isinstance(data, dict) else []
     else:
         def scalar(raw):
-            raw = raw.strip()
-            raw = re.split(r'\s+#', raw, maxsplit=1)[0].strip()
+            raw = re.split(r'\s#', raw.strip(), maxsplit=1)[0].strip()
             if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
                 return raw[1:-1]
             return raw
