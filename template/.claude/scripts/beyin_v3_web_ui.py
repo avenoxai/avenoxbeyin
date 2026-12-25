@@ -304,7 +304,10 @@ APP_JS = r"""
     (m.kaynaklar || []).slice(0, 6).forEach(function (k) { bilgi.append(el('span', { text: k })); });
     const gizli = m.gizlenen || {};
     if (gizli.private) { bilgi.append(el('span', { text: gizli.private + ' gizli kaynak gösterilmiyor' })); }
-    return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet gizli bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
+    // A renamed or deleted source is withheld too; do not call it private.
+    if (gizli.missing) { bilgi.append(el('span', { text: gizli.missing + ' kaynak artık yok' })); }
+    const neden = gizli.missing && !gizli.private ? 'artık bulunamayan' : 'gizli';
+    return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet ' + neden + ' bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
   }
   async function makbuzlar() {
     const liste = bosalt($('makbuz-listesi'));
