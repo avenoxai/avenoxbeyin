@@ -355,6 +355,7 @@ def _commit(workspaces, changes, vault, home):
             raise ValueError("OpenBot workspace changed; retry")
 
     created_dirs, backups, applied = [], [], []
+    backups_by_path = {}
     with ExitStack() as locks:
         for ws in workspaces:
             validate_workspace(ws, vault, home)
@@ -376,18 +377,34 @@ def _commit(workspaces, changes, vault, home):
                     for c, new, old in staged:
                         verify_original(c)
                         if c.needs_backup:
-                            backups.append(_backup(c.path, c.original))
+                            backup = _backup(c.path, c.original)
+                            backups.append(backup)
+                            backups_by_path[c.path] = backup
                         _apply(c.path, new, lambda: verify_original(c))
                         applied.append((c, old))
-                except (OSError, ValueError):
+                except (OSError, ValueError) as exc:
+                    rollback_error = None
+                    applied_paths = {c.path for c, _ in applied}
+                    restored_paths = set()
                     for c, old in reversed(applied):
-                        def verify_desired():
-                            if _read_target(c.path, vault)[0] != c.desired:
-                                raise ValueError("Concurrent workspace edit; inspect backups before retrying")
-                        verify_desired()
-                        _apply(c.path, old, verify_desired)
-                    for backup in backups:
-                        remove_file(backup)
+                        try:
+                            def verify_desired(target=c):
+                                if _read_target(target.path, vault)[0] != target.desired:
+                                    raise ValueError("Concurrent workspace edit; inspect backups before retrying")
+                            verify_desired()
+                            _apply(c.path, old, verify_desired)
+                            restored_paths.add(c.path)
+                        except (OSError, ValueError) as rb_exc:
+                            if rollback_error is None:
+                                rollback_error = rb_exc
+                    for target_path, backup in backups_by_path.items():
+                        if target_path not in applied_paths or target_path in restored_paths:
+                            try:
+                                remove_file(backup)
+                            except OSError:
+                                pass
+                    if rollback_error is not None:
+                        raise rollback_error from exc
                     raise
         except (OSError, ValueError):
             for directory in reversed(created_dirs):
