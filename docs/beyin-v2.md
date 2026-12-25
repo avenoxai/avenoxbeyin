@@ -1,11 +1,13 @@
 # beyin.md v2: Build Me a Second Brain That Remembers On Its Own
 
+> **V2 legacy guide.** V3 is the current product: for a new install, or for a vault stamped `3.x`, stop here and follow [`beyin.md`](../beyin.md) in the repo root.
+
 > You are Claude Code. The human in front of you wants their own AI-native "second brain" running
 > on Obsidian + Claude Code, with memory that survives across sessions **and writes itself**.
 > This file is your complete, self-contained build spec. Read it once, top to bottom, then execute
 > it phase by phase. You need no other context.
 >
-> Source: https://avenox.io/beyin.md · Repo: https://github.com/avenoxai/avenoxbeyin
+> Repo: https://github.com/avenoxai/avenoxbeyin
 
 ---
 
@@ -13,17 +15,12 @@
 
 Most people use an AI chat and it forgets them every session. A second brain fixes that: a local
 Obsidian vault for everything they know and do, driven by Claude Code, with a memory layer that
-survives across sessions. v1 of this system did that already, but it leaned on the model
-remembering to write its own memory files at the end of a session. Whenever it forgot, that day was
-gone.
+survives across sessions.
 
-v2's thesis: **memory must be a mechanism, not a discipline.** Session end and pre-compaction are
-caught by hooks, a small background call summarizes the conversation into a daily log, and once a
-day a compiler turns those logs into linked articles in a knowledge base. The next morning that
-knowledge base is already in context. Nobody has to remember anything.
-
-There is no video to watch and no tutorial to follow. This file is the tutorial, and you are the
-one executing it.
+**Memory must be a mechanism, not a discipline.** Session end and pre-compaction are caught by
+hooks, a small background call summarizes the conversation into a daily log, and in the evening
+a compiler turns those logs into linked articles in a knowledge base. The next session starts with
+that knowledge base's index in context. Nobody has to remember to write anything.
 
 ---
 
@@ -61,7 +58,7 @@ Placeholders you must resolve:
 | `{{COMPANION}}` | soru 3 | `Echo` |
 | `{{VAULT_PATH}}` | 0.3 | `~/Documents/AylinOS` |
 | `{{SCOPE}}` | soru 4 | `core+goals` |
-| `{{USE_MEM0}}` | soru 5 | `evet` |
+| `{{USE_MEM0}}` | soru 5 | `hayır` |
 | `{{TODAY}}` | `date +%F` | `2026-08-22` |
 
 ---
@@ -166,7 +163,8 @@ pick a path yet: fix the error first.
 | `TARAMA TAMAM: 0 aday` | Yeni kurulum. FAST PATH, sonra gerekirse from-scratch fallback |
 | Aday var, `.beyin-version` yok | **Yükseltme.** FAST PATH ile repoyu klonla, `SETUP.md` MODE B |
 | Aday var, sürüm `2.0.0`, `2.1.0` veya `2.2.0` | v2.3 yükseltmesini çalıştır |
-| Aday var, sürüm `2.3.0` | Güncel. Vault'ta agent'ı açıp `beyin doktor` çalıştır, bitir |
+| Aday var, sürüm `2.3.0` | V2'nin son sürümü. Vault'ta agent'ı açıp `beyin doktor` çalıştır, bitir. V3'e geçiş: [`beyin.md`](../beyin.md) |
+| Aday var, sürüm `3.x` | V3 kasası. Bu dosyayı bırak, [`beyin.md`](../beyin.md) dosyasını izle (`upgrade.sh` bu sürümü zaten reddeder) |
 
 The upgrade path is not optional politeness, it is the only correct move: a v1 vault holds months
 of the user's memory. Never build a fresh vault next to one that already exists without saying so
@@ -227,9 +225,9 @@ Propose `{{OS_NAME}}`, let the user override.
      `daily/`, `knowledge/`
    - `+goals` ⚔️ 200-Goals · `+money` 🔐 400-Vault · `+body` 💪 700-Body · `+mind` 🧘 800-Mind
    - `full`: hepsi
-5. **Semantik hafıza (mem0) ekleyelim mi?** Açıkla: dosya tabanlı hafıza API'siz çalışır ve
-   herkese yeter. mem0 üstüne anlamsal arama katmanı koyar, **temel sürümü tamamen ücretsiz**
-   (mem0.ai'den ücretsiz API key, kredi kartı yok). Önerilir. → `{{USE_MEM0}}` (varsayılan: evet)
+5. **mem0 kullanmak istiyor musun?** Açıkla: dosya tabanlı hafıza hesap ve anahtar istemeden
+   çalışır; mem0 ayrı bir üçüncü taraf servisidir ve V2 ona kendiliğinden bağlanmaz. →
+   `{{USE_MEM0}}` (varsayılan: hayır)
 
 ### 0.3 Pick the vault location → `{{VAULT_PATH}}`
 
@@ -337,6 +335,7 @@ And a `.gitignore` at the vault root:
 .DS_Store
 .obsidian/workspace*
 .obsidian/cache
+__pycache__/
 ```
 
 Write `.beyin-version` at the vault root containing exactly `2.3.0`.
@@ -387,8 +386,8 @@ Bu dosya bir yönlendiricidir. Projenin gerçeği için güncel dosyaları oku, 
 
 ## PHASE 4: The engine: hooks and scripts
 
-v2's engine is four bash hooks plus two python scripts. The scripts are too long to inline here
-without drift, so fetch them from the repo. Try this first:
+v2's engine is four bash hooks, their shared `lib.sh`, and the python scripts below. They are too
+long to inline here without drift, so fetch them from the repo. Try this first:
 
 ```bash
 V="{{VAULT_PATH}}"
@@ -396,7 +395,8 @@ RAW="https://raw.githubusercontent.com/avenoxai/avenoxbeyin/main/template/.claud
 mkdir -p "$V/.claude/hooks/.state" "$V/.claude/scripts/.state" "$V/.claude/skills"
 OK=1
 for F in hooks/lib.sh hooks/session-start.sh hooks/prompt-counter.sh hooks/session-end.sh \
-         hooks/pre-compact.sh scripts/flush.py scripts/compile.py settings.json; do
+         hooks/pre-compact.sh scripts/flush.py scripts/compile.py scripts/_portalock.py \
+         scripts/graf_kontrol.py settings.json; do
   curl -fsSL "$RAW/$F" -o "$V/.claude/$F" || OK=0
 done
 chmod +x "$V/.claude/hooks/"*.sh
@@ -406,6 +406,10 @@ if [ "$OK" = "1" ]; then
 fi
 echo "motor: $OK"
 ```
+
+`motor: 1` means every file arrived and compiles. On `motor: 0`, do not report the engine as
+installed: retry, or use the degraded mode below. `_portalock.py` is not optional, `flush.py` and
+`compile.py` import it and cannot start without it.
 
 Also fetch the two skills, they are what makes the system diagnosable and importable:
 
@@ -449,11 +453,12 @@ if [ -f "$STATE_DIR/needs_reflection" ]; then
   rm -f "$STATE_DIR/needs_reflection"
 fi
 
+NL=$'\n'
 CTX=""
-[ -n "$REFLECTION" ] && CTX="${CTX}${REFLECTION}\n\n"
-[ -n "$LAST_SESSION" ] && CTX="${CTX}[Hafıza: Son Oturum]\n${LAST_SESSION}\n\n"
-[ -n "$THREADS" ] && CTX="${CTX}[Hafıza: Aktif Threadler]\n${THREADS}\n\n"
-[ -n "$KURALLAR" ] && CTX="${CTX}[Hafıza: Kurallar]\n${KURALLAR}\n\n"
+[ -n "$REFLECTION" ] && CTX="${CTX}${REFLECTION}${NL}${NL}"
+[ -n "$LAST_SESSION" ] && CTX="${CTX}[Hafıza: Son Oturum]${NL}${LAST_SESSION}${NL}${NL}"
+[ -n "$THREADS" ] && CTX="${CTX}[Hafıza: Aktif Threadler]${NL}${THREADS}${NL}${NL}"
+[ -n "$KURALLAR" ] && CTX="${CTX}[Hafıza: Kurallar]${NL}${KURALLAR}${NL}${NL}"
 CTX="${CTX}[Hafıza] Kimlik: {{COMPANION}}, {{USER_NAME}}'in düşünme ortağı. Hafıza protokolü zorunludur."
 
 if [ -n "$CTX" ]; then
@@ -575,7 +580,7 @@ Açık kalan bir şey yok. Sonraki oturum: kullanmaya başla, yakala, sor, üst�
 İlk giriş. {{USER_NAME}} bugün beni kurdu. Bakalım nereye gidecek.
 ```
 
-**`Kurallar.md`** (new in v2, this is what stops the same correction from repeating)
+**`Kurallar.md`** (this is what stops the same correction from repeating)
 
 ```markdown
 ---
@@ -589,7 +594,7 @@ eklerim. Her oturum başında bu dosya bağlama girer.
 
 - **kural:** Uzun girişler yapma, cevaba ilk cümlede başla. **neden:** {{USER_NAME}} ısınma
   paragrafı istemiyor.
-- **kural:** Bir dosyayı değiştirmeden önce mevcut hâlini oku. **neden:** varsayımla yazmak
+- **kural:** Bir dosyayı değiştirmeden önce mevcut halini oku. **neden:** varsayımla yazmak
   içeriği bozuyor.
 - **kural:** (buraya ilk gerçek kuralın gelecek) **neden:** (sebebi)
 ```
@@ -726,18 +731,14 @@ with the default icon. Tell the user, do not block. Never point these steps at a
 
 ---
 
-## PHASE 8: mem0 semantic memory (optional, FREE, only if `{{USE_MEM0}}`)
+## PHASE 8: mem0 (optional, only if `{{USE_MEM0}}`)
 
-mem0's base tier is **completely free**, no credit card. It adds a semantic-search layer on top of
-the file-based memory.
+Skip this phase unless the user explicitly asked for mem0. The V2 engine has no mem0 adapter:
+storing an API key does not connect anything, so never report it as a working integration.
 
-1. `command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh`
-2. Get a free API key from https://mem0.ai and store it in `.claude/settings.local.json` under
-   `"env": { "MEM0_API_KEY": "..." }`. That file is gitignored. Never commit it.
-3. Tell the user this is an upgrade layer. The file-based memory and the whole v2 pipeline work
-   without it, with no key at all.
-
-If the user skips it, continue. The core system is fully functional.
+If they asked for it, follow the provider's current official instructions and tell the user first
+which data would leave the device. If a step wants a key, it belongs under `"env"` in
+`.claude/settings.local.json`, which is gitignored. Never put it in a note or commit it.
 
 ---
 
@@ -771,9 +772,8 @@ else
 fi
 ```
 
-Always pass the `-c` identity flags. On a machine with no git identity the commit fails, and the
-old `|| echo "commit atlandı"` line turns that failure into a success-looking message while every
-file stays staged. No remote, no push. Local and private by default.
+Always pass the `-c` identity flags: without a git identity the commit fails and every file stays
+staged. No remote, no push. Local and private by default.
 
 ---
 
@@ -827,18 +827,18 @@ Then give the user this report, in Turkish:
   kapatır: konuşma özetlenecek kadar uzun değildi (özetleyici `FLUSH_BOS` der ve hiçbir şey yazmaz,
   bu doğru davranıştır) ya da `python3` yok.
 - ⏱️ **Dürüst zamanlama:** Günlük log oturum kapanışında, saniyeler içinde, küçük bir Haiku
-  çağrısıyla yazılır. Bilgi derlemesi aynı dakikada olmaz: saat 18'den sonraki ilk oturum
-  kapanışında, günde bir kez çalışır ve bir Sonnet çağrısı olduğu için dakikalar sürebilir. O anda
-  `knowledge/` klasörünün boş olması normaldir. Ertesi sabah indeks kendiliğinden bağlama girer.
-  Makaleleri aynı dakikaya söz verme.
+  çağrısıyla yazılır. Bilgi derlemesi aynı dakikada olmaz: saat 18'den sonra,
+  günlüğe yeni özet yazan her oturum kapanışında başlar; oturum açılışında da başlar (18'den önce
+  yalnız derlenmemiş önceki günler, 18'den sonra bugünün değişen günlüğü için de). Değişen her günlük için bir Sonnet çağrısı yapar (tek çalışmada
+  en çok üç) ve dakikalar sürebilir. O ana kadar `knowledge/` klasörünün boş olması normaldir.
+  İndeks sonraki oturumda kendiliğinden bağlama girer. Makaleleri aynı dakikaya söz verme.
 - 🩺 **Bir şey ters giderse:** `beyin doktor` yaz. Tek tabloda tanı ve düzeltme komutu gelir.
 - 📦 **Eski geçmişin varsa:** `geçmiş import` yaz. ChatGPT, Claude veya Gemini dışa aktarımını
   yerel olarak günlük loglara çevirir, dosyanın kendisi yüklenmez. Bu loglar diğer günlük loglar
   gibi derlemede Claude'a ya da Antigravity'de seçili modele gider.
 - 💸 **Maliyet:** Ekstra ücret yok; arka plan özetleyici ve derleyici mevcut Claude aboneliğinin
-  günlük limitinden küçük bir pay kullanır (özet: her oturum sonunda küçük bir Haiku çağrısı;
-  derleme: günde bir Sonnet çağrısı).
-- 🔗 Bu sistemi sen de kurdun: bir arkadaşına `avenox.io/beyin.md` gönder.
+  kullanım limitinden pay alır (özet: her oturum sonunda ve sıkıştırma öncesinde bir Haiku
+  çağrısı; derleme: değişen her günlük için bir Sonnet çağrısı, akşam birden çok kez çalışabilir).
 
 ---
 
