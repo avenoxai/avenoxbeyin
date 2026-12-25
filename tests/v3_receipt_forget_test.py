@@ -169,6 +169,14 @@ class ReceiptForgetTest(unittest.TestCase):
         self.command('receipt-forget','--hash','0'*64,'--apply',failure=True)
         self.assertFalse((self.source.parent / ('0'*64+'.forgotten')).exists())
 
+    def test_record_local_preserves_previous_digests_with_utf8_bom(self):
+        previous = 'a' * 64
+        record = self.state / 'receipt-forget-local.json'
+        record.write_bytes(b'\xef\xbb\xbf' + json.dumps({'schema': 1, 'digests': [previous]}).encode('utf-8'))
+        self.assertEqual(self.command('receipt-forget', '--event-id', self.key, '--apply')['status'], 'forgotten')
+        saved = json.loads(record.read_text(encoding='utf-8'))
+        self.assertEqual(saved['digests'], [previous, self.digest])
+
 
 if __name__ == '__main__':
     unittest.main()
