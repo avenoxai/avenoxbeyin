@@ -54,6 +54,11 @@ from beyin_v3 import (
     sensitive_source as sensitive_source,
 )
 try:
+    from beyin_v3 import iso_date_text
+except ImportError:  # a 3.36.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def iso_date_text(value):
+        return value
+try:
     from beyin_v3_patterns import later as _pattern  # compiled on first use
 except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
@@ -952,7 +957,7 @@ def _capture_time(path):
     if values.get('tur') == 'yakala' and values.get('durum') == 'islendi':
         return None  # a capture card the agent already processed is no longer waiting
     created = values.get('created') or (values.get('yakalandi', '') if values.get('tur') == 'yakala' else '')
-    match = re.match(r'(\d{4})-(\d{2})-(\d{2})', created)
+    match = re.match(r'(\d{4})-(\d{2})-(\d{2})', iso_date_text(created) or '')  # 01.11.2026 too, as sync reads it
     if not match:
         return modified
     try:
