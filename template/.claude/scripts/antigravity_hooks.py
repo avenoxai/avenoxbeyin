@@ -332,6 +332,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         output = pre_invocation(payload) if args.action == "pre-invocation" else stop(payload)
     except (OSError, ValueError, RecursionError, json.JSONDecodeError):
         output = {} if args.action == "pre-invocation" else {"decision": "stop"}
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
     print(json.dumps(output, ensure_ascii=False))
     return 0
 

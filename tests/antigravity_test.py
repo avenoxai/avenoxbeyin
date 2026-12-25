@@ -220,6 +220,28 @@ class AntigravityTest(unittest.TestCase):
         payload2 = hooks._read_payload(bytes_stream)
         self.assertEqual(payload2, {"action": "stop"})
 
+    def test_main_outputs_utf8_json_under_cp1252_pipe(self) -> None:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        message = "kalıcı bağlam şimdi İstanbul"
+        code = (
+            "import sys; "
+            f"sys.path.insert(0, {str(SCRIPTS)!r}); "
+            "import antigravity_hooks as h; "
+            f"h.pre_invocation = lambda _p: {{'injectSteps': [{{'ephemeralMessage': {message!r}}}]}}; "
+            "sys.exit(h.main(['pre-invocation']))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            input=b"{}",
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr.decode("utf-8", errors="replace"))
+        decoded = json.loads(result.stdout.decode("utf-8"))
+        self.assertEqual(decoded, {"injectSteps": [{"ephemeralMessage": message}]})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
