@@ -57,18 +57,29 @@ def gate(c,home=HOME,now=None):
 def init(home=HOME):
     import queue_store
     home.mkdir(parents=True,exist_ok=True)
-    if (home/'trial.db').exists():raise RuntimeError('already initialized')
-    with closing(db(home,'rwc')) as c,c:
-        c.executescript("""
-        CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
-        CREATE TABLE events(at REAL,run TEXT,event TEXT,data TEXT);
-        CREATE TABLE runs(id TEXT PRIMARY KEY,day TEXT UNIQUE,started REAL,ended REAL,status TEXT,summary TEXT);
-        CREATE TABLE decisions(fingerprint TEXT PRIMARY KEY,run TEXT,kind TEXT);
-        """)
-        queue_store.init(c)
-        for k,v in dict(version=VERSION,bind=[str(VAULT.resolve()),str(STATE.resolve())],mode='quiet',
-                        previous_offer=0,start=0,end=0).items():put(c,k,v)
-        log(c,'trial','init',version=VERSION)
+    path=home/'trial.db'
+    if path.is_symlink():raise ValueError('file binding')
+    try:
+        os.close(os.open(path,os.O_CREAT|os.O_EXCL|os.O_RDWR,0o600))
+    except FileExistsError:
+        raise RuntimeError('already initialized') from None
+    try:
+        with closing(db(home,'rw')) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            for statement in (
+                'CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)',
+                'CREATE TABLE events(at REAL,run TEXT,event TEXT,data TEXT)',
+                'CREATE TABLE runs(id TEXT PRIMARY KEY,day TEXT UNIQUE,started REAL,ended REAL,status TEXT,summary TEXT)',
+                'CREATE TABLE decisions(fingerprint TEXT PRIMARY KEY,run TEXT,kind TEXT)',
+            ):
+                c.execute(statement)
+            queue_store.init(c)
+            for k,v in dict(version=VERSION,bind=[str(VAULT.resolve()),str(STATE.resolve())],mode='quiet',
+                            previous_offer=0,start=0,end=0).items():put(c,k,v)
+            log(c,'trial','init',version=VERSION)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 def begin(c,home=HOME,previous=0,now=None,*,continuous=False):
     c.execute('BEGIN IMMEDIATE')
     if get(c,'start') or get(c,'mode')!='quiet' or (home/'DUR').exists():raise ValueError('already started or closed')
