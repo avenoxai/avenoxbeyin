@@ -14,10 +14,19 @@ diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/s
  INLINE_RUN = re.compile(r'`+')
  
  
+@@ -1708,7 +1708,7 @@
+         match = ITEM_FENCE.match(line)
+         if match and not (match[1][0] == '`' and '`' in match[2]):
+             fence = match[1]
+-            yield raw_line, True
++            yield raw_line, line.lstrip()[0] in '`~'  # beside a list marker the line is read as before
+             continue
+         yield raw_line, False
+ 
 diff --git a/tests/v3_rules_scoping_test.py b/tests/v3_rules_scoping_test.py
 --- a/tests/v3_rules_scoping_test.py
 +++ b/tests/v3_rules_scoping_test.py
-@@ -147,6 +147,13 @@
+@@ -147,6 +147,15 @@
                  self.assertIn('scope: openid', text)
                  self.assertEqual('BETA-MARKER' in text, own)
  
@@ -27,6 +36,8 @@ diff --git a/tests/v3_rules_scoping_test.py b/tests/v3_rules_scoping_test.py
 +                text = f'{marker} ```\n  git push\n  ```\n  [kapsam: alpha] KURAL\n'
 +                self.assertNotIn('KURAL', companion.filter_scoped_rules(text, 'beta'))
 +                self.assertIn('KURAL', companion.filter_scoped_rules(text, 'alpha'))
++        text = '- ```sh [kapsam: alpha]\n  git push\n  ```\n  KURAL\n'
++        self.assertNotIn('KURAL', companion.filter_scoped_rules(text, 'beta'))
 +
      def test_code_beside_a_scope_tag_makes_no_new_tag(self):
          self.assertEqual(companion.rule_scopes('- Etikette kapsam: `proje` yaz'), set())

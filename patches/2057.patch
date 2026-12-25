@@ -1,5 +1,5 @@
 Sorun: "2000 model araba" ya da "2000 yılı" sorusu 2.000 TL yazan ilgisiz notu getiriyor.
-Düzeltme: arkasından "yıl" ya da "model" gelen sayı noktalı yazılışıyla aranmıyor; "aidat 2000 miydi" aranıyor.
+Düzeltme: arkasından "yıl" ya da "model" gelen 2000 noktalı yazılışıyla aranmıyor; "aidat 2000 miydi" ve "15000 yıldız" aranıyor.
 Denenmedi: bütün takım, Windows ve macOS.
 
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
@@ -12,14 +12,14 @@ diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/bey
 -# A year is not grouped; 2000 may also be a price.
 -_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
 +# A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
-+_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9]|[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))")
++_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
  
  
  def _grouped_numbers(query):
 diff --git a/tests/v3_turkish_test.py b/tests/v3_turkish_test.py
 --- a/tests/v3_turkish_test.py
 +++ b/tests/v3_turkish_test.py
-@@ -542,6 +542,13 @@
+@@ -542,6 +542,15 @@
          self.ingest('klima', 'Klima teklifi 24.750,00 TL.', 'knowledge/klima.md')
          self.assertEqual(self.context('teklif 24750 müydü'), ['klima'])
  
@@ -29,6 +29,8 @@ diff --git a/tests/v3_turkish_test.py b/tests/v3_turkish_test.py
 +        self.assertEqual(self.context('2000 model araba'), [])
 +        self.assertEqual(self.context('site 2000 yılında mı yapıldı'), [])
 +        self.assertEqual(self.context('aidat 2000 miydi'), ['aidat'])
++        self.ingest('kart', 'Üyelik kartı 15.000 yıldız verdi.', 'knowledge/kart.md')
++        self.assertEqual(self.context('kartta 15000 yıldız var mı'), ['kart'])
 +
      def test_coverage_needs_the_whole_number(self):
          runtime = evaluator.load_runtime()

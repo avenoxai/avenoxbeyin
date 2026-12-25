@@ -5,7 +5,7 @@ Denenmedi: bütün takım, Windows ve macOS.
 diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
-@@ -2086,19 +2086,35 @@
+@@ -2086,19 +2086,36 @@
      return text.translate(_ONE_LINE)
  
  
@@ -22,8 +22,9 @@ diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/s
 +            from beyin_v3_preferences import read
 +            if read(store.vault_root)['secret_filter']:
 +                from beyin_v3_secrets import redact
++                redact('', store.state_dir)  # a damaged secret-patterns.txt raises here, not in the opening
 +        except (ImportError, OSError, ValueError):
-+            record = {'due_at': record.get('due_at')}
++            redact, record = None, {'due_at': record.get('due_at')}
 +
      def field(name, limit):
          value = record.get(name)
@@ -38,14 +39,14 @@ diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/s
 -    due, action = field('due_at', 40)[:10], field('next_action', 200)
 -    parts = (field('title', 160), due and 'due ' + due, action and 'next: ' + action)
 +    title, action = field('title', 160), field('next_action', 200)
-+    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].strip('# \t\r'):
++    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].lstrip('# \t').rstrip():
 +        title = ''  # the body opens with it
 +    due = re.match(r'\d{4}-\d{2}-\d{2}', str(record.get('due_at')))
 +    parts = (title, due and 'due ' + due[0], action and 'next: ' + action)
      line = ' · '.join(filter(None, parts))
      return f'Task: {line}\n' if line else ''
  
-@@ -3180,7 +3196,7 @@
+@@ -3180,7 +3197,7 @@
          label = f'\n[Related source: {one_line(record["source"])}]\n'
          room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
          if room > 40:
@@ -57,7 +58,7 @@ diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/s
 diff --git a/tests/v3_task_due_priority_test.py b/tests/v3_task_due_priority_test.py
 --- a/tests/v3_task_due_priority_test.py
 +++ b/tests/v3_task_due_priority_test.py
-@@ -342,6 +342,24 @@
+@@ -342,6 +342,28 @@
                  self.assertEqual(companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko',
                                                             'due_at': '2026-10-20', 'status': status}), expected)
  
@@ -73,11 +74,15 @@ diff --git a/tests/v3_task_due_priority_test.py b/tests/v3_task_due_priority_tes
 +                self.assertIn('Panel notu.', output)
 +                self.assertNotIn(key[:20], output)
 +                self.assertIn(shown, output)
++        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
++        (self.state / 'secret-patterns.txt').write_text('ab\n', encoding='utf-8')  # too short: refused as a pattern
++        self.assertIn('Task: due 2026-10-20\nPanel notu.', companion_mod.context(self.store, 9000, 'session-12345678', 'claude'))
 +
 +    def test_the_task_line_repeats_no_title_and_prints_only_a_date(self):
 +        task = {'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko', 'text': '# Kasko\r\n\r\nPoliçe.', 'due_at': '2026-10-20'}
 +        self.assertEqual(companion_mod._task_line(task), 'Task: due 2026-10-20\n')
 +        self.assertEqual(companion_mod._task_line(dict(task, text='Poliçe.', due_at='yarın')), 'Task: Kasko\n')
++        self.assertEqual(companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'C', 'text': '# C#'}), 'Task: C\n')
 +
      def test_a_long_next_step_leaves_the_task_line_bounded(self):
          line = companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'b' * 500,
