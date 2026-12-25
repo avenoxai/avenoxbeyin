@@ -1639,7 +1639,9 @@ def komut_kare(args):
         hedef = hedef or yol.parent / "kareler"
     if not anlar:
         raise Hata("En az bir an ya da --bulgular ver.")
-    cikanlar = kare_cikar(args.video, sorted(set(anlar)), hedef or Path.cwd() / "kareler", args.cevre)
+    # Komut çoğu zaman kasanın içinde çalışır; kareler bulunulan klasöre değil iş klasörüne yazılır.
+    hedef = hedef or varsayilan_is_klasoru(Path(args.video).expanduser().resolve()) / "kareler"
+    cikanlar = kare_cikar(args.video, sorted(set(anlar)), hedef, args.cevre)
     if args.json:
         print(json.dumps(cikanlar, ensure_ascii=False, indent=1))
     else:
@@ -2094,7 +2096,9 @@ def ayristirici():
     kr.add_argument("video")
     kr.add_argument("anlar", nargs="*", help="3:12, 192 ya da 1:02:03 biçiminde anlar")
     kr.add_argument("--bulgular", help="bulgular.json; içindeki her bulgunun anı çıkarılır")
-    kr.add_argument("--is", dest="is_klasoru", help="karelerin yazılacağı klasör")
+    kr.add_argument("--is", dest="is_klasoru",
+                    help="karelerin yazılacağı klasör (varsayılan ~/kulak-goz-is/<ad>-<kimlik>/kareler, "
+                         "--bulgular ile bulgular.json'un yanındaki kareler)")
     kr.add_argument("--cevre", type=float, default=0.0, help="her anın bu kadar saniye öncesi ve sonrası da")
     kr.add_argument("--json", action="store_true")
     sn = alt.add_parser("sinav", help="cevabı bilinen sentetik malzemeyle bu makinede ölç")
