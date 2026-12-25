@@ -875,6 +875,16 @@ def reminder_opt_out(folder, digest, *, strict=False):
     return all(info is not None and info.st_size == 0 for info in legacy)
 
 
+def _waits_for_agent(payload):
+    """A Claude Stop that is a pause for a running subagent or workflow, not the end of the work.
+
+    A shell job, a monitor or a schedule can stay open for the whole session, so they do not count."""
+    tasks = payload.get("background_tasks")
+    return isinstance(tasks, list) and any(
+        isinstance(task, dict) and task.get("type") in ("subagent", "workflow") and task.get("status") == "running"
+        for task in tasks)
+
+
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
     if deferred and event == "Stop":
         # Empty, per-session markers carry neither transcript nor rendered text.
@@ -1007,6 +1017,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
             os.utime(edited, (shell["at"], shell["at"]))
             _queue_observed_edit(vault, state, payload, harness, "shell", grant_origin=grant_origin)
+        # The edit stays recorded for the Stop after the pause. A continued Stop still closes its window.
+        if event == "Stop" and harness == "claude" and not continued and _waits_for_agent(payload):
+            return None
         marker = json.loads(edited.read_text(encoding="utf-8"))
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value

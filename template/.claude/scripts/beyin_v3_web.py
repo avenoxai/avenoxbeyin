@@ -186,6 +186,10 @@ def _text(value):
     return value if isinstance(value, str) else None
 
 
+def _due(record):
+    return _text(record.get('due_at')) or _text(record.get('due'))
+
+
 def _is_open_task(record):
     """Open as triage and recap count it: not closed, and not retired (archived, superseded)."""
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
@@ -205,7 +209,7 @@ def task_view(record):
         'acik': _is_open_task(record),
         'proje': _text(record.get('project')), 'sorumlu': _text(record.get('owner')),
         'oncelik': None if priority is None or isinstance(priority, (dict, list)) else str(priority)[:40],
-        'bitis': _text(record.get('due_at')), 'revizyon': record.get('revision'),
+        'bitis': _due(record), 'revizyon': record.get('revision'),
         'kaynak': record.get('source'), 'guncelleme': _text(record.get('updated_at')),
         'kati': record.get('completion_contract') == 'strict',
         'ozet': ' '.join(str(record.get('text') or '').split())[:280],
@@ -305,9 +309,10 @@ class Core:
         from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order
         order = {status: index for index, status in enumerate(self.statuses)}
-        # Cut closed tasks before open ones, including open tasks with a custom status.
-        eligible.sort(key=lambda r: (not _is_open_task(r), order.get(_status_word(r), len(order)),
-                                     str(r.get('due_at') or '9999'), turkish_order(_title(r))))
+        # Cut closed tasks before open ones, including open tasks with a custom status, and among the
+        # open ones those without a near date: the home page takes its next tasks from this list.
+        eligible.sort(key=lambda r: (not _is_open_task(r), _due(r) or '9999',
+                                     order.get(_status_word(r), len(order)), turkish_order(_title(r))))
         open_counts = Counter(_status_word(r) for r in eligible if _is_open_task(r))
         return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
                 'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],

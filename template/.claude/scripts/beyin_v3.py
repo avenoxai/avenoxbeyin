@@ -68,13 +68,12 @@ PRIVACY_ALIAS_KEYS = ("private", "gizli", "özel", "ozel")
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
-PRIVACY_TAG_KEYS = ("tags", "tag")
+PRIVACY_TAG_KEYS = ("tags", "tag", "etiketler", "etiket")
 _PRIVACY_GATE_KEYS = frozenset(("visibility", *PRIVACY_ALIAS_KEYS, *PRIVACY_TAG_KEYS))
 _TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "untrusted"))
 # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
 _PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential", "secret", "sensitive", "hassas", "mahrem",
                                  "kişisel", "kisisel"))
-_PRIVACY_WISH_TAG_KEYS = {"etiket": "tag", "etiketler": "tags"}
 _PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
 _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
@@ -125,11 +124,14 @@ def _privacy_tag_match(entries):
         if _fold_privacy_token(key) not in PRIVACY_TAG_KEYS:
             continue
         if isinstance(value, str):
-            items = [part.strip() for part in value.split(",")] if "," in value else [value.strip()]
+            items = [value]
         elif isinstance(value, list):
-            items = [item.strip() for item in value if isinstance(item, str)]
+            items = [item for item in value if isinstance(item, str)]
         else:
             continue
+        items = [part.strip() for item in items for part in re.split("[,;]", item)]
+        # A quoted "#ev #gizli" is two tags. Without a second # the spaces belong to the label ("özel gün").
+        items += [word for item in items if "#" in item.lstrip("#") for word in item.split() if word[0] == "#"]
         for item in items:
             token = _fold_privacy_token(item.lstrip("#"))
             if token.partition("/")[0] in PRIVACY_ALIAS_KEYS:
@@ -162,9 +164,7 @@ def _unread_privacy_wish(metadata):
         if (name in _PRIVACY_WISH_FLAGS and _is_privacy_truthy(value)
                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
                 or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
-                or name in PRIVACY_TAG_KEYS and isinstance(value, str)
-                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())
-                or name in _PRIVACY_WISH_TAG_KEYS and _privacy_tag_match({_PRIVACY_WISH_TAG_KEYS[name]: value})):
+                or name in PRIVACY_TAG_KEYS and isinstance(value, str) and "gizli" in _fold_privacy_token(value).split()):
             return key
     return None
 
@@ -1569,7 +1569,8 @@ def _fold(text):
     text = str(text)
     if text.isascii():
         return text.lower()
-    text = unicodedata.normalize("NFKD", text.casefold())
+    # In this order: 𝐏𝐋𝐀𝐍, the bold letters of social media posts, becomes PLAN first and plan then.
+    text = unicodedata.normalize("NFKD", text).casefold()
     if text.isascii():
         return text
     # A long body usually repeats a handful of combining marks. Remove

@@ -26,7 +26,7 @@ class SmallWinsPerfTest(unittest.TestCase):
                 continue
             ch = chr(cp)
             ref = "".join(
-                c for c in unicodedata.normalize("NFKD", ch.casefold())
+                c for c in unicodedata.normalize("NFKD", ch).casefold()
                 if not unicodedata.combining(c)
             ).replace("ı", "i").replace("ə", "e")
             self.assertEqual(v3._fold(ch), ref, f"Mismatch at U+{cp:04X}")
@@ -38,7 +38,7 @@ class SmallWinsPerfTest(unittest.TestCase):
         ]
         for text in samples:
             ref = "".join(
-                c for c in unicodedata.normalize("NFKD", text.casefold())
+                c for c in unicodedata.normalize("NFKD", text).casefold()
                 if not unicodedata.combining(c)
             ).replace("ı", "i").replace("ə", "e")
             self.assertEqual(v3._fold(text), ref)

@@ -1515,6 +1515,18 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
+    def test_a_dated_open_task_survives_the_cut_also_when_written_with_due(self):
+        with ScratchDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for name, fields in (('a', 'status: active'), ('b', 'status: active\ndue_at: 2026-12-28'), ('c', 'status: waiting\ndue: 2026-12-25')):
+                (vault / 'tasks' / (name + '.md')).write_text(f'---\nid: {name}\nkind: task\n{fields}\n---\n# {name}\n', encoding='utf-8')
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                self.assertEqual([(row['id'], row['bitis']) for row in core.tasks()['gorevler']], [('c', '2026-12-25')])
+
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
         with tempfile.TemporaryDirectory() as temp:
@@ -1551,9 +1563,24 @@ NODE_TIMEOUT = 60
 
 
 class WebReviewNavigationTest(unittest.TestCase):
+    def test_page_opens_on_the_home_view_only(self):
+        page = ui.index_page('x', False)
+        sections = re.findall(r'<section id="gorunum-([a-z-]+)" class="[^"]+"( hidden)?>', page)
+        self.assertEqual([name for name, hidden in sections if not hidden], ['bugun'])
+        self.assertEqual(sorted(name for name, _ in sections), sorted(re.findall(r'data-gorunum="([a-z-]+)"', page)))
+
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=NODE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_home_page_shows_the_next_tasks_and_searches_while_typing(self):
+        script = Path(__file__).with_name('v3_web_home_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=NODE_TIMEOUT,
