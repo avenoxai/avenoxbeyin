@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from v3_package_helpers import inherited_env  # noqa: E402
@@ -71,6 +73,17 @@ class UzunCikti(unittest.TestCase):
         self.assertEqual(cikan + len(kalan), len(UZUN))  # söylenen sayı doğru
         self.assertEqual({k: v for k, v in self.yeni.items() if k != 'stdout'},
                          {k: v for k, v in yanit('', stderr='uyarı', bashEditDiff={'files': []}).items() if k != 'stdout'})
+
+    def test_windows_hook_command_works_without_the_py_launcher(self):
+        kisalt = runpy.run_path(str(KISALT))['windows_komutu']
+        betik = 'C:/Beyin/extras/uzun-cikti/kisalt.py'
+        store = r'C:\Users\ada\AppData\Local\Microsoft\WindowsApps\python.exe'
+        for py, python, beklenen in (
+                (r'C:\Windows\py.exe', store, 'py -3'),
+                (None, store, 'C:/Users/ada/AppData/Local/Microsoft/WindowsApps/python.exe'),
+                (None, r'C:\Users\Işıl Şen\miniconda3\python.exe', '"C:/Users/Işıl Şen/miniconda3/python.exe"')):
+            with patch('shutil.which', return_value=py), patch.object(sys, 'executable', python):
+                self.assertEqual(kisalt(betik), f'{beklenen} "{betik}"')
 
     def test_everything_else_passes_unchanged(self):
         for ad, durum in {

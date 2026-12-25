@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 import time
@@ -90,6 +91,8 @@ def kaydet(klasor, veri):
         with contextlib.suppress(OSError):
             os.unlink(yol)
         raise
+    if os.name == 'nt':  # Microsoft Store Python'u AppData'yı kendi klasörüne yönlendirir; ajan orayı açabilsin
+        yol = os.path.realpath(yol).removeprefix('\\\\?\\')
     return yol.replace('\\', '/')
 
 
@@ -129,6 +132,16 @@ def kanca():
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'updatedToolOutput': {**yanit, 'stdout': kisa}}}))
 
 
+def windows_komutu(betik):
+    """`py` her kurulumda yok (Microsoft Store, conda, uv); yoksa bu Python'un kendisi yazılır."""
+    python = 'py -3'
+    if not shutil.which('py'):
+        python = sys.executable.replace('\\', '/')
+        # PowerShell tırnaklı bir programı komut saymaz: tırnak yalnız gerekince.
+        python = python if re.fullmatch(r'[\w.:/-]+', python) else f'"{python}"'
+    return f'{python} "{betik}"'
+
+
 def ayarla(kur):
     """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
     yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
@@ -148,7 +161,7 @@ def ayarla(kur):
             gruplar.append({**grup, 'hooks': kalan})
     if kur:
         betik = os.path.abspath(__file__).replace('\\', '/')
-        komut = f'py -3 "{betik}"' if os.name == 'nt' else shlex.join([sys.executable, betik])
+        komut = windows_komutu(betik) if os.name == 'nt' else shlex.join([sys.executable, betik])
         gruplar.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'timeout': 5, 'command': komut}]})
     kancalar['PostToolUse'] = gruplar
     if not gruplar:
