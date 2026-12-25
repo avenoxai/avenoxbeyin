@@ -1,6 +1,6 @@
 Problem: automatic turns send only useless notes to 25-30 % of the questions that need one and to 75 % of those that need none; the explicit search takes 5.8 s at 20,000 notes.
 Fix: beyin_v3_search.py, a passage index in memory.sqlite3 with one scoring rule, behind BEYIN_SEARCH=new (off by default; nothing old is removed). Test: tests/v3_search_core_test.py.
-Untested: Windows, macOS, real vaults, network drives; with the switch on 27 test modules of the present search differ (SONUC.md).
+Untested: Windows, macOS, real vaults, network drives; with the switch on 18 test modules of the present search fail (SONUC.md).
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
 index 5cd4749..6b63f63 100644
 --- a/template/.claude/scripts/beyin_v3.py
@@ -458,10 +458,10 @@ index 59bb8d4..429680e 100644
              # governed by desired/tracked projection ownership instead.
 diff --git a/tests/v3_search_core_test.py b/tests/v3_search_core_test.py
 new file mode 100644
-index 0000000..150753a
+index 0000000..777161f
 --- /dev/null
 +++ b/tests/v3_search_core_test.py
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,185 @@
 +"""The search core behind BEYIN_SEARCH=new: right note, silence, privacy, and an index that repairs itself."""
 +from pathlib import Path
 +import os
@@ -541,6 +541,33 @@ index 0000000..150753a
 +        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["yeni"])
 +        (self.vault / "yeni.md").write_text("Başka bir şey.", encoding="utf-8")
 +        self.assertEqual(self.ids("kombi bakımı ne zamandı"), [])
++
++    def test_what_happens_while_it_searches_is_seen_before_delivery(self):
++        def private():
++            (self.vault / "private").mkdir()
++            os.replace(self.vault / "konu", self.vault / "private/konu")
++            try:
++                os.symlink(self.vault / "private/konu", self.vault / "konu", target_is_directory=True)
++            except OSError:
++                pass  # no links here (Windows): the folder is just gone
++        for name, change in (("deleted", lambda: (self.vault / "konu/k.md").unlink()), ("private", private),
++                             ("repository", lambda: (self.vault / "konu/.git").mkdir())):
++            with self.subTest(name):
++                self.setUp()
++                (self.vault / "konu").mkdir()
++                self.write("konu/k.md", "Sauna sobası Oulu'dan geldi.")
++                self.assertEqual(self.ids("sauna sobası oulu"), ["konu/k"])
++                original, calls = self.store._eligible, []
++
++                def eligible(*args, **kwargs):
++                    result = original(*args, **kwargs)
++                    if not calls:
++                        change()
++                    calls.append(1)
++                    return result
++                with patch.object(self.store, "_eligible", eligible):
++                    self.assertEqual(self.ids("sauna sobası oulu"), [])
++                self.assertGreater(len(calls), 1)
 +
 +    def test_one_letter_wrong_in_the_explicit_search(self):
 +        self.assertEqual(self.ids("bisklet zinciri", False)[0], "b")
