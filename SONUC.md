@@ -49,7 +49,10 @@ Open, also in the base: a folder excluded just now stays visible in the panel un
 - The passage cache is rebuilt once after the update.
 
 ## Tests
-Full suite on 3.13: base 647 modules, 1 failure (`v3_extras_kapak_codex_sandbox_test`, a signal test, also alone). This branch: still running, result follows.
+Full suite on 3.13: base 647 modules, 1 failure. This branch 651 modules, 2 failures:
+- `v3_extras_kapak_codex_sandbox_test` (a signal test): the same failure on the base, there also when run alone.
+- `v3_outside_secret_refusal_test`: mine, `hafta` was missing in its list of commands. Fixed in the test and passing;
+  after that I changed two test files only and did not repeat the full suite.
 `evaluate_v3.py` passes. The new and touched test files also pass on 3.11.
 
 ## Not checked
