@@ -255,6 +255,20 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual({name: (self.vault / name).stat().st_mode & 0o777 for name in files}, files)
         self.assertEqual(runner.stat().st_mode & 0o777, 0o755)
 
+    def test_an_edited_settings_file_keeps_its_key_order(self):
+        mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
+        path = self.vault / '.claude/settings.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps({'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1'}}), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['env']['B'] = '2'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.uninstall()
+        after = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(after, {'model': 'm1', 'hooks': {'Stop': [mine]}, 'env': {'A': '1', 'B': '2'}})
+        self.assertEqual(list(after), ['model', 'hooks', 'env'])
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()

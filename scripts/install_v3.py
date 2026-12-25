@@ -982,14 +982,16 @@ def unmanaged_json(name, data, previous, kept, vault=None, retired=()):
         data.pop("avenox-beyin", None)
         return data
     hooks = {}
-    for event, groups in data.pop("hooks", {}).items():
+    for event, groups in data.get("hooks", {}).items():
         rest = [dict(group, hooks=handlers) for group in groups
                 if (handlers := [h for h in group.get("hooks", []) if not managed_handler(h, previous, kept, vault, resolve=False)
                                  and json.dumps(h, sort_keys=True) not in retired])]
         if rest:
             hooks[event] = rest
     if hooks:
-        data["hooks"] = hooks
+        data["hooks"] = hooks  # in its old place: the user's key order stays
+    else:
+        data.pop("hooks", None)
     return data
 
 
