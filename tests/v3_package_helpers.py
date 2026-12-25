@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import weakref
 import zipfile
 from unittest.mock import patch
 
@@ -201,17 +202,18 @@ class ScratchDirectory(tempfile.TemporaryDirectory):
     _names = {}
 
     def __init__(self, suffix=None, prefix=None, dir=None, **options):
+        super().__init__(suffix, prefix, dir, **options)
         known = self._names.setdefault((suffix, prefix, str(dir or tempfile.gettempdir())), [])
         for name in known:
             try:
                 os.mkdir(name, 0o700)
             except OSError:
                 continue
-            # TemporaryDirectory cannot adopt a folder: let it make one, then hand it this one.
-            with patch.object(tempfile, 'mkdtemp', lambda *_args, **_options: name):
-                super().__init__(suffix, prefix, dir, **options)
+            os.rmdir(self.name)
+            self.name = name
+            self._finalizer.detach()  # it holds the first name
+            self._finalizer = weakref.finalize(self, shutil.rmtree, name, ignore_errors=True)
             return
-        super().__init__(suffix, prefix, dir, **options)
         known.append(self.name)
 
 
@@ -338,8 +340,11 @@ def warm_installed_runtime(vault, compile_missing=True):
         data = _checkout_bytecode().get(importlib.util.source_hash(source.read_bytes()))
         target = Path(importlib.util.cache_from_source(str(source)))
         if data is not None:
-            target.parent.mkdir(exist_ok=True)
-            target.write_bytes(data)
+            try:
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(data)
+            except OSError:
+                pass  # a too long Windows path: only slower
         elif compile_missing:
             py_compile.compile(str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
 
