@@ -3782,11 +3782,10 @@ def _com_call(obj, index, *args, argtypes=(), restype=None):
     return ctypes.WINFUNCTYPE(restype or ctypes.HRESULT, ctypes.c_void_p, *argtypes)(vtable[index])(obj, *args)
 
 
-def _uia_address_bar(window, class_name):
-    """Text of the control of `class_name` under `window`, via IUIAutomation in-process (no PowerShell)."""
+def _uia_types():
+    """COM structures shared by the UIA and MSAA readers; ctypes stays unloaded until one of them runs."""
     import ctypes
     import uuid
-    from ctypes import wintypes
 
     class GUID(ctypes.Structure):
         _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
@@ -3799,6 +3798,14 @@ def _uia_address_bar(window, class_name):
         u = uuid.UUID(text)
         return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
 
+    return GUID, VARIANT, guid
+
+
+def _uia_address_bar(window, class_name):
+    """Text of the control of `class_name` under `window`, via IUIAutomation in-process (no PowerShell)."""
+    import ctypes
+    from ctypes import wintypes
+    _, VARIANT, guid = _uia_types()
     out = ctypes.POINTER(ctypes.c_void_p)
     oleaut32 = ctypes.windll.oleaut32
     oleaut32.SysAllocString.restype = ctypes.c_void_p
@@ -3940,20 +3947,8 @@ def _uia_link_at_cursor(window, at=None, limit=4000, root=None, posts=False):
     first post link inside it, is returned; a second distinct one is the quoted post ('quote').
     """
     import ctypes
-    import uuid
     from ctypes import wintypes
-
-    class GUID(ctypes.Structure):
-        _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
-
-    class VARIANT(ctypes.Structure):
-        _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
-                    ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
-
-    def guid(text):
-        u = uuid.UUID(text)
-        return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
-
+    _, VARIANT, guid = _uia_types()
     user32 = ctypes.WinDLL('user32')
     try:
         user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -4167,18 +4162,9 @@ def _msaa_document(window):
     get_accRole=13 and get_accState=14 (Windows SDK oleacc.h).
     """
     import ctypes as C
-    import uuid
     from ctypes import wintypes as W
-
-    class GUID(C.Structure):
-        _fields_ = [('a', C.c_uint32), ('b', C.c_uint16), ('c', C.c_uint16), ('d', C.c_ubyte * 8)]
-
-    class VARIANT(C.Structure):
-        _fields_ = [('vt', C.c_ushort), ('r1', C.c_ushort), ('r2', C.c_ushort), ('r3', C.c_ushort),
-                    ('v1', C.c_void_p), ('v2', C.c_void_p)]
-
-    uid = uuid.UUID('618736e0-3c3d-11cf-810c-00aa00389b71')
-    iid = GUID(uid.time_low, uid.time_mid, uid.time_hi_version, (C.c_ubyte * 8)(*uid.bytes[8:]))
+    GUID, VARIANT, guid = _uia_types()
+    iid = guid('618736e0-3c3d-11cf-810c-00aa00389b71')
     out = C.POINTER(C.c_void_p)
     ole, auto, access = C.windll.ole32, C.windll.oleaut32, C.windll.oleacc
     ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [C.c_void_p, C.c_ulong], C.c_int32
@@ -4242,20 +4228,8 @@ def _uia_touch(window):
     MSAA document is there right after it. Nothing found here is read or returned.
     """
     import ctypes
-    import uuid
     from ctypes import wintypes
-
-    class GUID(ctypes.Structure):
-        _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
-
-    class VARIANT(ctypes.Structure):
-        _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
-                    ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
-
-    def guid(text):
-        u = uuid.UUID(text)
-        return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
-
+    _, VARIANT, guid = _uia_types()
     ole32 = ctypes.windll.ole32
     ole32.CoInitializeEx.argtypes, ole32.CoInitializeEx.restype = [ctypes.c_void_p, ctypes.c_ulong], ctypes.c_int32
     started = ole32.CoInitializeEx(None, 0)
