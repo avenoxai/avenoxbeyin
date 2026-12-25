@@ -99,6 +99,19 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 self.assertEqual(self.records(), [])
                 self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
 
+    def test_a_private_note_sync_reads_no_text_from_is_not_named_or_served(self):
+        forms = {'utf-16': lambda text: text.encode('utf-16'),
+                 'latin-5': lambda text: text.encode('iso-8859-9'), 'too large': lambda text: text.encode() + b'x' * (16 * 1024 * 1024)}
+        for name, form in forms.items():
+            for front, shown in (('visibility: private\n', False), ('tags: [gizli]\n', False), ('', True)):
+                with self.subTest(name, front=front):
+                    self.write_note('notes/dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY ığdır.\n')
+                    self.engine.sync()
+                    (self.vault / 'notes/dava.md').write_bytes(form(f'---\nid: dava\n{front}---\nZirkon HISTORY_CANARY ığdır.\n'))
+                    warning = next(w for w in self.engine.sync()['warnings'] if w['source'] == 'notes/dava.md')
+                    self.assertEqual(warning.get('kind') != 'privacy_refused', shown)
+                    self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
+
     def test_private_looking_property_that_hides_nothing_is_said(self):
         hinted = {
             'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',

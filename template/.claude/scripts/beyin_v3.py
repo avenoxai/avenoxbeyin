@@ -2601,9 +2601,9 @@ class MemoryStore:
                 return []
         elif "private" not in allowed:
             try:  # sync dropped the note but its file stands: the header it cannot read may say private
-                from beyin_v3_sync import _header_says_private
+                from beyin_v3_sync import _file_says_private
                 source = self.vault_root / self._source(boundary.get("source"))
-                if _header_says_private(source.read_text(encoding="utf-8", errors="replace")):
+                if _file_says_private(source):
                     return []
             except (ImportError, ValueError, OSError, TypeError):
                 pass  # a removed source keeps its audit trail

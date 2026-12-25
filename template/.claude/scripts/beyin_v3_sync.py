@@ -546,6 +546,15 @@ def _header_says_private(text):
     return any(_PRIVACY_WORD.search(_fold_privacy_token(line)) for line in lines[1:end])
 
 
+def _file_says_private(path):
+    """_header_says_private for a file sync reads no text from: over the size limit, or saved in another
+    encoding. The start of it, by its byte order mark, with what does not decode left out."""
+    with open(path, 'rb') as stream:
+        raw = stream.read(64 * 1024)
+    encoding = 'utf-16' if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else 'utf-8'
+    return _header_says_private(raw.decode(encoding, errors='replace'))
+
+
 def _check_source_size(size):
     if size > SOURCE_MAX_BYTES:
         raise ValueError(SOURCE_TOO_LARGE)
@@ -1252,10 +1261,14 @@ class SyncEngine:
     @staticmethod
     def _read_source(path, st):
         """Bytes and frontmatter of one source, with the checks every source gets before indexing."""
-        _check_source_size(st.st_size)
-        raw = path.read_bytes()
-        _check_source_size(len(raw))  # grew after the stat
-        text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
+        try:
+            _check_source_size(st.st_size)
+            raw = path.read_bytes()
+            _check_source_size(len(raw))  # grew after the stat
+            text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
+        except ValueError as exc:
+            exc.header_says_private = _file_says_private(path)
+            raise
         try:
             metadata, body, privacy_warnings, _ = _parse_frontmatter(text)  # refuses git conflict markers too
         except (ValueError, RecursionError) as exc:
