@@ -124,9 +124,16 @@ class ProfileRemovalTest(unittest.TestCase):
         rollback = [sys.executable, self.vault / 'beyin.py', 'rollback', '--json']
         refused = subprocess.run(rollback, env=self.env, cwd=self.home, capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('Bu dosyayı başka yere taşıyıp yeniden deneyin.', json.loads(refused.stderr)['message'])
         self.assertTrue((self.vault / 'beyin.py').exists())
-        command.write_bytes(content)
+        launcher = [sys.executable, self.vault / 'beyin.py', 'launcher']
+        kept = self.home / 'eski-beyin'
+        command.rename(kept)  # the step it names works for repair, and for the rollback below
+        self.run_ok(*launcher, 'repair')
+        self.assertEqual(command.read_bytes(), content)
+        command.unlink()
         self.assertEqual(json.loads(self.run_ok(*rollback).stdout)['status'], 'uninstalled')
+        self.assertEqual(kept.read_bytes(), content + b'# user edit\n')
         self.assertFalse(command.exists())
         self.assertFalse((self.home / '.local/beyin-launcher.json').exists())
         self.assertEqual(profile.read_bytes(), b'alias ll="ls -l"\n')
