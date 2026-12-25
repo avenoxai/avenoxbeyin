@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 
 # Never add a name here without a rollback plan: the vault-local .beyin-exclusions.json is read by
 # every installed version (rollback, another device on the same vault), and released 3.12.0 and
@@ -79,6 +80,28 @@ def read_exclusions(vault):
     return validate_exclusions(items)
 
 
+def _read_only(path):
+    """True when the Windows read-only attribute is set on path; False elsewhere."""
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _safe_replace(source, destination):
+    """os.replace, retried briefly only for a Windows sharing violation."""
+    attempts = 5 if os.name == 'nt' else 1
+    for attempt in range(attempts):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
+                    or _read_only(destination)):
+                raise
+            time.sleep(0.015 * (2 ** attempt))
+
+
 def save_exclusions(vault, items):
     path = exclusions_path(vault)
     valid = validate_exclusions(items)
@@ -90,7 +113,7 @@ def save_exclusions(vault, items):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _safe_replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             try:
