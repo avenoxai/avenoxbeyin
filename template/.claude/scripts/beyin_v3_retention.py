@@ -205,9 +205,9 @@ def _parameters(cutoff, limit=None):
     return values
 
 
-def prune_events(db, now, limit, record_mark=True):
+def prune_events(db, now, limit):
     """Delete at most `limit` prunable events; the caller holds a write transaction."""
-    cutoff = _record_mark(db, now) if record_mark else _cutoff(_marks(db), now)
+    cutoff = _record_mark(db, now)
     removed = db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
                          ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
     return removed
