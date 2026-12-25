@@ -310,7 +310,8 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         (vault / 'tasks').mkdir(parents=True, exist_ok=True)
         for name, field in (('Kira öde', 'due_at: 24.12.2020'), ('Dişçiyi ara', 'due: 24 Aralık 2020'),
                             ('Balkonu boya', 'due_at: yakında'), ('Rafı tak', 'due_at:'),
-                            ('Şablon', 'due_at: "{{date:YYYY-MM-DD}}"'), ('Pasaport', 'due_at: 2999-01-31')):
+                            ('Şablon', 'due_at: "{{date:YYYY-MM-DD}}"'), ('Pasaport', 'due_at: 2999-01-31'),
+                            ('Vize', 'due_at: <% tp.date.now("YYYY-MM-DD", 7) %>')):
             (vault / 'tasks' / (name + '.md')).write_text(
                 f'---\nkind: task\ntitle: {name}\nstatus: active\n{field}\n---\nGövde.\n', encoding='utf-8')
         done = self._run_entry(vault, ['recap', '--human'], env)

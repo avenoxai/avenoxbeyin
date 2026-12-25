@@ -321,7 +321,7 @@ def _unreadable_day(raw) -> str | None:
     """A due date the user wrote that is no date here (24.12.2026). Words without a digit ("yakında"),
     an empty property and a template placeholder name no day to get wrong."""
     value = '' if raw is None else ' '.join(str(raw).split())
-    if not re.search(r'\d', value) or value.startswith('{{') or _parse_iso_day(value) is not None:
+    if not re.search(r'\d', value) or value.startswith(('{{', '<%')) or _parse_iso_day(value) is not None:
         return None
     return plain_text(value[:40])
 
