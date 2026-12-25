@@ -272,15 +272,23 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         upcoming = stamp(next_time) if active and next_time < end else "Plan yok"
         if not meta.get("render_pending") and (trial / "INCELEME.md").exists():
             rows["reports"].append(_report(trial / "INCELEME.md", "Araştırma kartlarını aç"))
+        usage_by_run = defaultdict(list)
+        for run_id, raw in c.execute("SELECT run,data FROM events WHERE event='model'"):
+            usage_by_run[run_id].append(json.loads(raw))
+        counts_by_run = defaultdict(dict)
+        for run_id, kind, total in c.execute(
+                "SELECT json_extract(data,'$.run'),kind,count(*) FROM delivery_log "
+                "WHERE kind IN ('quarantined','published') AND json_extract(data,'$.run') IS NOT NULL "
+                "GROUP BY json_extract(data,'$.run'),kind"):
+            counts_by_run[run_id][kind] = total
         runs = c.execute("SELECT id,started,status,summary FROM runs ORDER BY started DESC")
         for run, started, state, summary in runs:
             data = json.loads(summary or "{}")
-            usage = [json.loads(v) for (v,) in c.execute(
-                "SELECT data FROM events WHERE run=? AND event='model'", (run,))]
+            usage = usage_by_run.get(run, ())
             release = data.get("release", meta["version"])
             if not re.fullmatch(r"\d+\.\d+\.\d+", release):
                 release = "?"
-            counts = dict(c.execute("SELECT kind,count(*) FROM delivery_log WHERE kind IN ('quarantined','published') AND json_extract(data,'$.run')=? GROUP BY kind",(run,)))
+            counts = counts_by_run.get(run, {})
             delivered = max(int(data.get("published") or 0), counts.get("published",0))
             held = counts.get("quarantined",0)
             rows["runs"].append(f"{stamp(started)} · {release} · {STATUS.get(state,'bilinmiyor')} · "
