@@ -439,15 +439,45 @@ def parse_pages(text):
 PR_FIELDS = 'number,title,author,headRefOid,createdAt,labels,isCrossRepository,isDraft,additions,deletions,changedFiles'
 
 
+_REPO_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$')
+_SAFE_LABEL_PATTERN = re.compile(r'^[^\s\x00-\x1f\x7f].{0,99}$')
+
+
+def _validate_repo(repo):
+    if not isinstance(repo, str) or not _REPO_PATTERN.fullmatch(repo):
+        raise ValueError(f'invalid repository name: {repo!r}')
+    owner, name = repo.split('/', 1)
+    if owner in ('.', '..') or name in ('.', '..'):
+        raise ValueError(f'invalid repository name: {repo!r}')
+    return repo
+
+
+def _validate_pr_number(number):
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        raise ValueError(f'invalid pull request number: {number!r}')
+    return number
+
+
+def _validate_label(label):
+    if not isinstance(label, str) or label.startswith('-') or not _SAFE_LABEL_PATTERN.fullmatch(label):
+        raise ValueError(f'invalid label name: {label!r}')
+    return label
+
+
 def fetch_live(repo=None, runner=subprocess.run, limit=1000):
     """Raw open PRs, each with its full file list. Read-only gh calls only."""
+    if repo is not None:
+        repo = _validate_repo(repo)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError(f'invalid limit: {limit!r}')
     repo_args = ['--repo', repo] if repo else []
     pulls = json.loads(run_gh(['pr', 'list', *repo_args, '--state', 'open', '--limit', str(limit),
                                '--json', PR_FIELDS], runner))
     api_repo = repo or '{owner}/{repo}'  # gh fills the placeholders from the current checkout
     for pull in pulls:
+        pr_num = _validate_pr_number(pull.get('number'))
         pull['files'] = parse_pages(run_gh(['api', '--paginate',
-                                            f"repos/{api_repo}/pulls/{pull['number']}/files?per_page=100"], runner))
+                                            f"repos/{api_repo}/pulls/{pr_num}/files?per_page=100"], runner))
     return pulls
 
 
@@ -457,20 +487,24 @@ def resolve_repo(runner=subprocess.run):
 
 def apply_labels(report, repo=None, runner=subprocess.run):
     """Add missing lane labels and return failures. Stop with RateLimited on a rate limit."""
+    if repo is not None:
+        repo = _validate_repo(repo)
     repo_args = ['--repo', repo] if repo else []
     failures = []
     for record in report['pulls']:
         label = record['label_to_add']
         if not label:
             continue
+        pr_num = _validate_pr_number(record.get('number'))
+        label = _validate_label(label)
         try:
-            run_gh(['pr', 'edit', str(record['number']), *repo_args, '--add-label', label], runner)
-            print(f"#{record['number']}: added {label}", file=sys.stderr)
+            run_gh(['pr', 'edit', str(pr_num), *repo_args, '--add-label', label], runner)
+            print(f"#{pr_num}: added {label}", file=sys.stderr)
         except RateLimited as error:
-            raise RateLimited(f"#{record['number']}: could not add {label}: {error}") from error
+            raise RateLimited(f"#{pr_num}: could not add {label}: {error}") from error
         except GhError as error:
-            failures.append(record['number'])
-            print(f"#{record['number']}: could not add {label}: {error}", file=sys.stderr)
+            failures.append(pr_num)
+            print(f"#{pr_num}: could not add {label}: {error}", file=sys.stderr)
     return failures
 
 
