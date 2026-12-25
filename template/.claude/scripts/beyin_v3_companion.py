@@ -1656,7 +1656,7 @@ def rule_starts(text):
 
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
 PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
-ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+ITEM_FENCE = re.compile(r'^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$')
 INLINE_RUN = re.compile(r'`+')
 
 

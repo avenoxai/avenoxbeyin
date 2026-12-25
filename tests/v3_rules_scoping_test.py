@@ -147,6 +147,13 @@ class RulesScopingTest(unittest.TestCase):
                 self.assertIn('scope: openid', text)
                 self.assertEqual('BETA-MARKER' in text, own)
 
+    def test_a_tag_after_a_fence_on_the_marker_line_counts(self):
+        for marker in ('-', '1.', '*'):
+            with self.subTest(marker):
+                text = f'{marker} ```\n  git push\n  ```\n  [kapsam: alpha] KURAL\n'
+                self.assertNotIn('KURAL', companion.filter_scoped_rules(text, 'beta'))
+                self.assertIn('KURAL', companion.filter_scoped_rules(text, 'alpha'))
+
     def test_code_beside_a_scope_tag_makes_no_new_tag(self):
         self.assertEqual(companion.rule_scopes('- Etikette kapsam: `proje` yaz'), set())
         self.assertEqual(companion.rule_scopes('- `not` [kapsam: alpha] `scope: beta` kuralı'), {'alpha'})
