@@ -103,7 +103,7 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.record('yeni-not', updated_at='2026-10-21T09:00:00Z')
         self.record('eski-not', updated_at='2026-10-01T09:00:00Z')
         order = [r['id'] for r in self.store.snapshot_context(limit=6, today=today)['records']]
-        self.assertEqual(order, ['vergi', 'dis', 'kasko', 'kargo', 'yeni-not', 'eski-not'])
+        self.assertEqual(order, ['vergi', 'dis', 'kargo', 'kasko', 'yeni-not', 'eski-not'])
         self.assertEqual(order[:4], [r['id'] for r in self.store.due_tasks_context(today=today)['records']])
 
     def test_forgotten_tasks_do_not_hide_what_is_due_today(self):
@@ -118,7 +118,7 @@ class TaskDuePriorityTest(unittest.TestCase):
                 shown = [r['id'] for r in call(budget_chars=1500, today=today)['records']]
                 self.assertEqual(shown[:2], ['eski-0', 'disci'])
                 self.assertEqual([r['id'] for r in call(limit=6, budget_chars=6000, today=today)['records']],
-                                 ['eski-0', 'disci', 'eski-1', 'eski-4', 'eski-2', 'eski-3'])
+                                 ['eski-0', 'disci', 'eski-4', 'eski-3', 'eski-2', 'eski-1'])
 
     def test_scoped_and_automatic_queries_rank_relevance_before_due_date(self):
         import beyin_v3_passage as passage

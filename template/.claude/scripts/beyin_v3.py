@@ -690,12 +690,12 @@ def _is_closed_task(record):
 
 
 def _due_order(records):
-    """Due tasks for an opening that holds two or three: the longest overdue, then the one due last, and so on.
+    """Due tasks for an opening that holds two or three: the longest overdue one, then today's and back in time.
 
     By date alone two forgotten tasks would fill every opening and today's appointment would never show."""
     oldest = sorted(records, key=lambda r: (str(r["due_at"])[:10], r["id"]))
     newest = sorted(oldest, key=lambda r: str(r["due_at"])[:10], reverse=True)  # one day keeps its order
-    return list({r["id"]: r for pair in zip(oldest, newest) for r in pair}.values())
+    return oldest[:1] + [r for r in newest if r["id"] != oldest[0]["id"]]
 
 
 def is_due_task(record, today=None):
