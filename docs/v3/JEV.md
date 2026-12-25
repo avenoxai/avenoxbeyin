@@ -193,6 +193,8 @@ python3 beyin.py context "kısa notlar" --project demo --jev --json
 
 `on` modunda puanı 1,0 altında kalan adaylar düşer, kalanlar puana göre sıralanır; yerelde kalması gereken güçlü eşleşmeler araya eklenir. Noktalı virgülle en çok üç alt soru sorulabilir. Adaylar tek isteğe sığmazsa en çok üç isteğe bölünür; biri başarısız olursa yerel sıra kullanılır. `--no-sync`, `--list` ve `--also` ile birlikte kullanılamaz.
 
+`daily/` altındaki oturum notları sağlayıcıya gönderilmez, bu yüzden yerel aramada çıkan bir oturum notu `--jev` ile sonuçtan düşebilir. Bir sohbette konuştuğun şeyi arıyorsan `--jev` olmadan da dene.
+
 ### `jev-review` ve `jev-memory`
 
 Kaydetmeden önce bir bilgi adayının kaynağıyla desteklenip desteklenmediğine bakar. `record_id` ve `source_sha256` değerlerini `context --json` çıktısındaki `id` ve `source_sha256` alanlarından al, `proposal.json` hazırla:
