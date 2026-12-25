@@ -127,6 +127,19 @@ def _update_note(sync, source, previous, updated):
     return note_apply(sync, request)["status"]
 
 
+def _fresh_read(step, *args):
+    """Run a card or Threads step again when another session saved the note after this step read it.
+
+    The step rebuilds its edit from a new read and recognizes its own finished write, so the caller
+    has nothing to resolve: a checkpoint request carries no hash or anchor to correct."""
+    for _ in range(3):
+        try:
+            return step(*args)
+        except NoteConflict as exc:
+            conflict = exc
+    raise conflict
+
+
 def _confirm_replayed_note(sync, source, previous):
     # The key and source bytes commit together. A crash can still precede the
     # SQLite projection, so verify or repair the readback without rewriting the note.
@@ -579,8 +592,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         else:
             try:
                 last_session_rel = (companion_dir / "Last-Session.md").relative_to(vault).as_posix()
-                card_status, written_owner, previous_card_archived = _update_card(
-                    sync, last_session_rel, card_data, session, now_dt)
+                card_status, written_owner, previous_card_archived = _fresh_read(
+                    _update_card, sync, last_session_rel, card_data, session, now_dt)
                 steps["card"] = card_status
                 if written_owner:
                     protected_owners.add(written_owner)
@@ -606,7 +619,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         else:
             try:
                 threads_rel = (companion_dir / "Threads.md").relative_to(vault).as_posix()
-                steps["threads"] = _update_threads(sync, threads_rel, threads_data, session)
+                steps["threads"] = _fresh_read(_update_threads, sync, threads_rel, threads_data, session)
             except HiddenThread as exc:
                 steps["threads"] = _hidden_thread(exc)
             except Exception as exc:

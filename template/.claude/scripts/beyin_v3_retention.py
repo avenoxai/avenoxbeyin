@@ -231,12 +231,24 @@ def prune_events(db, now, limit, due=None):
     return removed
 
 
+def window_start(db, table, column, now):
+    """Rows dated before this are past the window; 0 keeps them all for one day.
+
+    Every append prunes, so a clock a year ahead would empty the log with its first write. After
+    a gap that long the rows wait until the new date has held for a day, as in maintain()."""
+    start = now - EVENT_RETENTION_DAYS * 86400
+    older = db.execute(f'SELECT MAX({column}) FROM {table} WHERE {column} < ?', (start,)).fetchone()[0]
+    newer = db.execute(f'SELECT MIN({column}) FROM {table} WHERE {column} >= ?', (start,)).fetchone()[0]
+    newer = now if newer is None else newer
+    return 0 if older is not None and newer - older > CLOCK_JUMP_SECONDS and now - newer < 86400 else start
+
+
 def prune_write_log(db, now, limit=None):
     """Delete at most `limit` write_log rows older than the event window (#771 item 4); return the count."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
         return 0
     return db.execute('DELETE FROM write_log WHERE rowid IN (SELECT rowid FROM write_log WHERE at < ? LIMIT ?)',
-                      (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+                      (window_start(db, 'write_log', 'at', now), -1 if limit is None else int(limit))).rowcount
 
 
 def _write_log_retention(store, now, limit=None, dry_run=False):
