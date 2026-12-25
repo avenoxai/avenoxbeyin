@@ -75,7 +75,7 @@ Bu örnek için açma.
   {"id":"etiket-kontrol","expected_revision":1,"changes":{"status":"waiting"}}
   ```
 
-- Çakışmada numarayı artırıp deneme. Kaynağı tekrar oku, niyet hâlâ geçerliyse
+- Çakışmada numarayı artırıp deneme. Kaynağı tekrar oku, niyet hala geçerliyse
   güncel sürümle yeniden hazırla. Başarılı işlemden sonra kaydı geri oku.
   İptal edilen işi tamamlandı yapma. [Sıkı tamamlama sözleşmesi](../../MARKDOWN.md)
   varsa bitişte gerçek sonuç ve görev kimliğini taşıyan kaynağı göster.

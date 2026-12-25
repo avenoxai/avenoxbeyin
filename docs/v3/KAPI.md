@@ -2,213 +2,134 @@
 
 Bilmen gereken tek cümle: **projen yerinde kalır, Beyin ona bağlanır.**
 
-Proje klasörü taşınmaz, kopyalanmaz, vault'a girmez; kendi git deposunda kalır. Beyin proje
-klasörüne hiçbir dosya yazmaz. Bağ, bu bilgisayardaki Beyin durum klasöründe tek bir satırdır
-(`kapi.json`). Bağlı klasörde açılan oturum Beyin'i tanır, oturum özetleri Beyin'e yazılır, kod
-depoda kalır.
+Proje klasörü taşınmaz, kopyalanmaz ve Beyin oraya hiçbir dosya yazmaz. Bağ, bu bilgisayardaki Beyin durum klasöründe duran `kapi.json` dosyasındaki bir kayıttır.
 
 ## Bir kez: kurulum
 
-Vault klasöründe:
+Kasa klasöründe çalıştır (Windows'ta `python3` yerine `py -3`):
 
 ```sh
 python3 beyin.py kapi kur
 ```
 
-Windows'ta `python3` yerine `py -3`. Komut, bu bilgisayarda bulduğu istemcilere (Claude Code,
-Codex, Antigravity, OpenCode) iki şey ekler ve ne yaptığını tek tek yazar:
+Bu bilgisayarda bulduğu Claude Code, Codex, Antigravity ve OpenCode'a iki şey ekler:
 
-- Genel köprü kancaları ([GLOBAL-BRIDGE.md](GLOBAL-BRIDGE.md) ile aynı köprü), bu kez proje kökü
-  olmadan: köprü hangi klasöre hizmet edeceğini Kapı kaydından okur. Kayıt boşken her yerde sessizdir.
-- Küçük bir `beyin-bagla` skill'i: `~/.claude/skills`, `~/.agents/skills` (Codex),
-  `~/.gemini/config/skills` (Antigravity), `~/.config/opencode/skills`. Her oturumun gördüğü kısa
-  açıklamada yol yoktur; vault komutu yalnız skill kullanıldığında okunan gövdededir.
+- [Genel köprünün](GLOBAL-BRIDGE.md) kancaları. Yalnız bağladığın klasörlerde çalışır, başka yerde sessizdir.
+- `beyin-bagla` adlı küçük bir skill: `~/.claude/skills`, `~/.agents/skills` (Codex), `~/.gemini/config/skills` (Antigravity), `~/.config/opencode/skills`.
 
-Yalnız bazı istemciler için: `--istemci claude --istemci codex`. Başka bir vault'un köprüsü kurulu
-olan istemciye dokunulmaz. Kurulumdan sonra istemciyi yeniden başlat. Codex'te kanca özelliği açık
-olmalı ve yeni kancaları `/hooks` ile onaylaman gerekir.
+Sonra istemciyi yeniden başlat. Codex'te kanca özelliği açık olmalı ve kancaları `/hooks` ile onaylamalısın. Yalnız bazı istemciler için `--istemci claude --istemci codex` ekle.
 
-`kapi kur --json` çıktısında her istemcinin kanca ve skill sonucu bulunur. Seçtiğin istemcilerin
-tümü hazırsa komut 0 döndürür. Yalnız bir kısmı hazırsa sonuç `partial`, hiçbiri hazır değilse
-`unavailable` olur ve komut 1 döndürür.
+Komut her istemcinin sonucunu yazar. Hepsi hazırsa çıkış kodu 0, biri bile hazır değilse 1 olur:
 
-Daha önce bu vault'tan `bridge --install` ile kendi proje köklerini kurduysan o kancalar olduğu
-gibi kalır ve artık Kapı kaydındaki klasörlere de hizmet eder. Köprü başka bir betiği çalıştırıyorsa
-(kaynak klasöründen ya da eski bir düzenle kurulmuş) `kur` onu bildirir ve o istemciye skill yazmaz;
-önce `beyin.py bridge --harness ... --project-root ... --install` ile bu vault'tan yeniden kur.
+| Sonuç | Ne yapmalı |
+| --- | --- |
+| `kancalar zaten bu kasanın` | Bir şey yapma. `bridge --install` ile verdiğin kökler de durur |
+| `başka bir kasanın köprüsü var, dokunulmadı` | Bir istemciye tek kasa hizmet eder. Bu kasaya geçirmek için o kasada `kapi kaldir` (o kasanın bütün bağlarını da siler; köprüyü kökle kurduysan [`bridge --uninstall`](GLOBAL-BRIDGE.md#kaldır)) çalıştır, sonra yinele |
+| `bu kasanın eski bir köprü komutu var` | Bu kasadan `bridge --harness ... --project-root ... --install` çalıştır, sonra yinele |
+| `ayar dosyası okunamadı, dokunulmadı` | İstemcinin ayar dosyasını düzelt, yinele |
+| `ikinci profil desteklenmiyor` | Kapı istemci başına tek ayar klasörüyle çalışır (ör. tek `CLAUDE_CONFIG_DIR`) |
+| `aynı yerde başka bir skill var, dokunulmadı` | O skill senin ya da elle değiştirilmiş. Kaldırırsan `kur` yenisini yazar |
 
-**Bu sürümde Kapı yalnız şunlarda çalışır:** her istemci için tek ayar klasörü (ikinci bir
-`CLAUDE_CONFIG_DIR` profili, ilk profildeki köprü zaten kurulu olsa da `kapi kur` tarafından reddedilir), Claude Code, Codex, Antigravity ve OpenCode'un genel
-köprüsü. Pi ve Hermes Kapı bağlarına hizmet etmez; `durum` bunu söyler.
+Güncellemeden sonra `kapi kur` komutunu yineleyebilirsin; kancalar ve skill yenilenir, bağların kalır. Kendi köklerinle kurduğun köprüyü yenilemek için `bridge --install` komutunu aynı seçeneklerle yinele.
 
 ## Bağlama
 
-Proje klasöründe ajana **"hafızamı burada kullan"** de. Ajan `beyin.py bagla` komutunu çalıştırır,
-bilgisayarında bir onay penceresi açılır:
+Proje klasöründe ajana **"hafızamı burada kullan"** de. Bir onay penceresi açılır ve bağlanacak klasörü, Beyin'deki proje adını, oturumların ne alacağını ve ne yazacağını gösterir. **Bağla** dersen kaydedilir; **Vazgeç** ya da pencereyi kapatmak hiçbir şey değiştirmez. Sonra o klasörde yeni bir oturum aç.
 
-- bağlanacak klasör (içinde olduğun git deposunun kökü, yoksa bulunduğun klasör),
-- Beyin'deki proje adı (klasör adı; aynı adlı ikinci klasör `ad 2` olur, `--ad` ile seçilebilir),
-- bu klasördeki oturumların Beyin'den ne alacağı ve Beyin'e ne yazılacağı,
-- proje özeti açıksa (`preferences --project-context on`) bağın neyi içerdiği: yalnız bu bağ altında
-  bırakılan son oturum özeti. Görev ya da başka bir projenin özeti gitmez.
+Kendin de yapabilirsin:
 
-**Bağla** dersen bağ kaydedilir; **Vazgeç** ya da pencereyi kapatmak hiçbir şey değiştirmez.
-Bağ, pencerede gördüğün paylaşımla sınırlıdır: proje özeti o an kapalıysa sonradan açmak bu
-klasöre özet göndermez; özet için klasörü ayırıp yeniden bağla. Her bağ yeni bir proje kimliğidir:
-gönderilen her şey o kimlikle eşleşir, bu yüzden ayırıp yeniden bağlanan klasör (aynı istemci
-oturumu sürse bile) eski bağın özetini almaz. Bu klasörde zaten açık olan konuşmalar da bağdan
-sonra Beyin'e kayıt bırakabilir; açılış notunu yeni oturum alır. Kendin de çalıştırabilirsin: proje klasöründe
-`python3 /tam/yol/Beynim/beyin.py bagla`.
+| Komut | Ne yapar |
+| --- | --- |
+| `python3 /tam/yol/Beynim/beyin.py bagla` | Bulunduğun klasörü bağlar |
+| `python3 /tam/yol/Beynim/beyin.py bagla "/kod/mağaza" --ad "Mağaza"` | Yolunu verdiğin klasörü bu adla bağlar |
 
-Pencere açılamazsa (Codex sandbox'ı, uzak bağlantı, tkinter yok) komut bağlamaz ve kendi
-terminalinde çalıştıracağın komutu yazar. Terminalden "evet" yazarak bağlama yoktur.
-Windows'ta bu komutu PowerShell'de çalıştır.
+- Bir Git deposunun içindeysen deponun kökü bağlanır. Alt klasörleri de aynı projedir.
+- Proje adı klasör adıdır; aynı adlı ikinci klasör `ad 2` olur.
+- Pencere açılamazsa (ajan sandbox'ı, uzak bağlantı, tkinter yok) bağ kurulmaz; komut, kendi terminalinde çalıştıracağın satırı yazar. Terminalden "evet" yazarak bağlama yoktur. Windows'ta o satırı PowerShell'de çalıştır.
+
+### Son oturum özeti
+
+Yeni oturumun projedeki son makbuz özetiyle açılmasını istiyorsan **bağlamadan önce** şunu çalıştır:
+
+```sh
+python3 beyin.py preferences --project-context on
+```
+
+Bağ, pencerede gördüğün paylaşımla sınırlıdır. Ayarı sonradan açtıysan klasörü `ayir` ile ayırıp yeniden bağla. Yeni bağ eski bağın özetini almaz. Yalnız bu bağ altında yazılan son özet gelir (en çok 700 karakterlik blok, sığmazsa hiç); görevler ve başka projelerin özetleri gelmez.
+
+Bu ayar bütün bilgisayar için geçerlidir: `bridge --install` ile verdiğin köklerdeki oturumlar da kendi projelerinin son özetini ve tarihi gelmiş görevlerini almaya başlar. Kapatmak için aynı komutu `off` ile çalıştır.
+
+Özeti elle görmek için proje klasöründe `kapi baglam` çalıştır ya da ajana "bu projenin son özetini göster" de.
 
 ## Bağlı klasördeki oturum ne alır, ne yazar
 
 | Yön | Ne |
-|---|---|
-| Beyin'den oturuma | Beyin komutu (vault'un bu bilgisayardaki yeriyle), kısa kayıt bırakma talimatı, tarihi gelmiş gözden geçirmelerin sayısı. Bağ proje özetini içeriyorsa yalnız bu bağ altında bırakılan son oturum özeti, tek parça; sığmazsa hiç |
-| Ajanın isteğiyle | Beyin komutunun kendisi: arama bütün Beyin'i kapsar, yalnız bu projeyi değil (`visibility: private` notlar aramada çıkmaz); yolunu bildiği notu `note-read` ile okuyabilir |
-| Oturumdan Beyin'e | Oturum özetleri (receipt) ve ajanın kaydettiği notlar |
-| Proje klasörüne | Hiçbir şey. Git deposu temiz kalır |
+| --- | --- |
+| Beyin'den oturuma | Beyin komutu (kasanın bu bilgisayardaki yeriyle), proje adı, kısa kayıt talimatı, tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi. Bağ içeriyorsa son oturum özeti |
+| Ajan isterse | **Bütün Beyin'de arama**, yalnız bu projede değil (`visibility: private` notlar aramada çıkmaz). Yolunu bildiği notu, `private` olsa da, `note-read` ile okuyabilir |
+| Oturumdan Beyin'e | Oturum özetleri (makbuz) ve ajanın kaydettiği notlar |
+| Proje klasörüne | Hiçbir şey |
 
-Projeye özel bir notu `context --project` ile bulabilmek için `note-create` isteğinde
-`metadata.project` alanına bağdaki proje adını yaz. Açılış örneği bu adı gösterir.
-Örneğin klasörün adı `app`, bağdaki adı `Mavi Çizgi` ise kayıt şöyle olabilir:
+Bağlandığında açık olan konuşmalar da Beyin'e kayıt bırakabilir; açılış notunu yalnız yeni oturum alır.
+
+Projeye özel bir not, `context --project` ile bulunabilmesi için bağdaki proje adını taşımalıdır. Ajan bu örneği açılış notunda görür:
 
 ```json
 {"source":"knowledge/concepts/renk.md","text":"Fener mor olacak.","metadata":{"project":"Mavi Çizgi"}}
 ```
 
-Bağlantı, mevcut notların etiketini değiştirmez. Ortak notlara proje adı eklemek gerekmez.
-
-Alt klasörde açılan oturum da aynı projedir. Bağlı deponun git worktree'leri de öyledir; Claude
-Code'un `.claude/worktrees/` altında açtığı ya da `git worktree add ../kopya` ile projenin dışına
-koyduğun ağaç aynı bağı kullanır, her oturum kendi makbuzunu yazar. 3.33.0'dan önce onayladığın bağ
-worktree'leri kapsamaz, çünkü o pencerede yazmıyorlardı; kapsasın istersen projeyi ayırıp yeniden
-bağla. Projenin içindeki ayrı bir git deposu (alt modül, içeri klonlanmış başka depo) ayrı sayılır
-ve bir şey almaz. Bağlar iç içe olmaz: bağlı bir klasörün içi ya da içinde bağlı klasör olan bir
-üst klasör ayrıca bağlanamaz.
+Bağlamak eski notlarının etiketini değiştirmez.
 
 ## Birden çok Git deposuyla çalışma
 
-Örneğin kodun iki ayrı depoda, Beyin ise ayrı bir klasörde olsun. Aşağıdaki komutları
-Beyin klasöründe çalıştır. Tırnak içindeki yolları kendi depolarının yollarıyla değiştir.
-Windows'ta `python3` yerine `py -3` kullan.
+Kasa klasöründe çalıştır, yolları kendininkilerle değiştir. Her depoyu ayrı bağla; her biri kendi penceresini açar:
 
 ```sh
-python3 beyin.py preferences --project-context on
 python3 beyin.py bagla "../kod/mağaza" --ad "Mağaza"
 python3 beyin.py bagla "../kod/ödeme" --ad "Ödeme"
 python3 beyin.py durum --hepsi
 python3 beyin.py kapi baglam "../kod/ödeme"
 ```
 
-Önceden Kapı kuruluysa güncellemeden sonra `kapi kur` komutunu aynı istemcilerle
-yeniden çalıştır. Böylece ajanın kullandığı komut açıklaması güncellenir. Mevcut bağlar
-ve Beyin’deki kayıtlar korunur.
+- **Worktree:** bağlı deponun `git worktree` ile açılan ağaçları, projenin dışında dursa da aynı bağı kullanır. Elle kopyalanmış klasör veya ayrı klon kullanmaz. 3.33.0'dan önceki bağ worktree'leri kapsamaz; kapsaması için ayırıp yeniden bağla. Worktree ayrı bir proje yapılamaz: orada `bagla` bir şey değiştirmez, `ayir` ise projenin bağını kaldırır.
+- **İçerideki ayrı depo** (alt modül, içeri klonlanmış depo) bir şey almaz.
+- **Bağlar iç içe olmaz:** bağlı klasörün içi ya da onu içeren üst klasör ayrıca bağlanamaz.
 
-Her yeni proje için pencerede kendi bağını onayla. Projeyi klasör yolu seçer. Depoda veya
-alt klasöründeyken ajana “bu projenin son özetini göster” diyebilirsin. Ajan o klasörde
-`kapi baglam` çalıştırır. Bağın onayladığı son oturum özetini okur. Henüz özet
-yazılmadıysa veya paylaşım kapalıysa bunu bildirir. Kaynak kodunu taramaz.
-Başka projenin bağını etkilemeden çıkmak için `python3 beyin.py ayir "../kod/ödeme"` çalıştır.
-Bağlı deponun git worktree'si yeni bir bağ istemez (3.33.0'dan önceki bağlar için yukarıya bak).
-Orada `bagla` çalıştırmak bir şey değiştirmez; bağlı deponun worktree'si ayrı bir proje yapılamaz.
-Beyin bunu Git'in iki yönlü kaydından okur: klasörün `.git` dosyası depoyu, deponun `.git/worktrees`
-kaydı da klasörü göstermelidir. Aynı adlı klasör, aynı uzak adres, ayrı klon ya da kopyalanmış klasör
-yetmez. Worktree'de çalıştırılan
-`ayir` projenin bağını kaldırır. Projenin adı veya yeri değişirse eski yolu `ayir` ile kaldırıp
-yeni yolu `bagla` ile onayla.
+### Proje ve Beyin iç içeyse
 
-### Proje ve Beyin zaten iç içeyse
+İç içe duran proje ve kasa bağlanamaz.
 
-`git -C "projenin/yolu" rev-parse --show-toplevel` depo kökünü gösterir.
-Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin içindeyse
-`bagla` bağlantıyı reddeder. Beyin’in kendi Git deposu olabilir.
-
-- **Depo Beyin’in içindeyse** Beyin eşitlemesi iç deponun `.git` klasörünü veya
-  worktree dosyasını gördüğünde o ağacı atlar. Önceden indekslenmiş Markdown
-  kayıtlarını temizlemek için Beyin klasöründe `python3 beyin.py sync` çalıştır.
-  Kaynak dosyalar yerlerinde kalır.
-- **Beyin proje deposunun içindeyse** proje kökünü veya onun alt klasörünü bağlama.
-  Normalde kullandığın bağımsız bir çalışma kopyası varsa onu seç. Yoksa dosyalarını,
-  kaydedilmemiş değişikliklerini ve Git geçmişini kendi taşıma/yedekleme yönteminle
-  koruyarak iki klasörü ayır. Bağlantı komutları klasör taşımaz. Bir worktree
-  taşınacaksa Git’in worktree taşıma yöntemini kullan.
-- Ayrı konumlar hazır olduğunda depoda `git status` ile önceki değişikliklerinin
-  durduğunu doğrula. Beyin’in yeri değiştiyse yeni yerden `kapi kur` çalıştır.
-  Projeyi kendi yolunda `bagla`, ardından `durum` ve `kapi baglam` ile kontrol et.
+- **Depo kasanın içindeyse** kasanın kendi kancaları orada zaten çalışır. Beyin, kendi `.git` kaydı olan iç klasörü notlarına katmaz. Önceden katılmış notları indeksten çıkarmak için `python3 beyin.py sync` çalıştır; dosyalar yerinde kalır.
+- **Kasa deponun içindeyse** deponun hiçbir alt klasörü bağlanamaz. İkisini ayrı yerlere al (kaydedilmemiş değişikliklerini ve Git geçmişini önce yedekle; Beyin klasör taşımaz). Kasayı taşıdıysan [taşıma adımlarını](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak) izle. Sonra yeni yerden `kapi kur`, projede `bagla` çalıştır.
 
 ## Görmek ve geri almak
 
-- `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler. Köprü
-  komutundaki Python kaldırıldıysa o istemciyi ayrıca söyler; `kapi kur` onu yeniden yazar.
-  Bütün bağlı klasörlerin yollarıyla listesi yalnız `beyin.py durum --hepsi` ile (sana göre;
-  skill bunu ajana önermez).
-- `beyin.py ayir`: bulunduğun klasörün Kapı bağını kaldırır: Beyin'in kendiliğinden gönderdiği
-  durur. Ajanın daha önce öğrendiği Beyin komutu elle kullanılabilir kalır. Beyin'e yazılmış
-  kayıtlar yerinde kalır. Silinmiş bir klasörün bağı için kaydedilen yolu aynen ver:
-  `beyin.py ayir "/eski/yol"`. Klasör ayrıca `bridge --install` ile verilmiş bir proje kökünün
-  altındaysa `ayir` ve `durum` istemciyi ve kaldırma komutunu (`bridge --harness <istemci>
-  --uninstall`) söyler; yalnız bu ortamın genel ayarlarına bakılır, Pi'nin kendi kökleri ve başka bir
-  ayar klasörü denetlenmez.
-- `beyin.py kapi kaldir`: `kapi kur`un yazdığı kancaları ve skill dosyalarını ve bütün bağları
-  kaldırır; istemci seçeneği yoktur. Elle değiştirdiğin skill dosyası ve kendi proje kökleriyle
-  kurulmuş köprü kalır. `kur` özel bir `CLAUDE_CONFIG_DIR`, `CODEX_HOME` ya da `XDG_CONFIG_HOME`
-  ile yapıldıysa `kaldir` o istemciye dokunmaz ve aynı ortamla yeniden çalıştırmanı söyler.
-  Ayar dosyası okunamıyorsa veya ilk kurulumdaki profil kullanılmıyorsa sonuç `partial` olur ve
-  komut 1 döndürür. Klasör bağları o anda kaldırılır. Kalan dosyalar için sorunu giderip komutu
-  yinele. Yalnız elle düzenlediğin dosyalar veya kendi proje kökleriyle kurulan köprüler kaldığında
-  sonuç `uninstalled` olur ve komut 0 döndürür.
+Tablodaki komutları proje klasöründe tam yolla yaz: `python3 /tam/yol/Beynim/beyin.py durum`.
 
-## Kurallar (öğrenmen gerekmez, `durum` söyler)
+| Komut | Ne yapar |
+| --- | --- |
+| `beyin.py durum` | Bulunduğun klasör bağlı mı, köprü hangi istemcilerde kurulu. Köprünün kullandığı Python silindiyse söyler; `kapi kur` onarır |
+| `beyin.py durum --hepsi` | Bütün bağlı klasörler, yollarıyla |
+| `beyin.py ayir` | Bu klasörün bağını kaldırır. Klasör silindiyse kayıtlı yolu ver: `beyin.py ayir "/eski/yol"` |
+| `beyin.py kapi kaldir` | Kapı'nın kancalarını, skill dosyalarını ve **bütün** bağları kaldırır |
 
-- Ev klasörün, onun üst klasörleri, disk ya da bağlı birim kökü, vault'u içeren klasör ve vault'un
-  içi bağlanamaz. Vault'u ya da durum klasörünü içeren bir git deposunun hiçbir alt klasörü de
-  bağlanamaz; ev klasörünü kapsayan bir git deposu (dotfiles) vault'u içeriyorsa ev altındaki
-  hiçbir klasör bağlanamaz. Vault'u içermeyen böyle bir depo bağı genişletmez; bulunduğun klasör
-  bağlanır.
-- Ağ sürücüsü ya da exFAT gibi klasöre kalıcı kimlik vermeyen bir diskteki klasör bağlanamaz.
-- Bağ klasörün kendisine aittir: klasör taşınırsa ya da aynı yola başka bir klasör konursa (geri
-  yükleme, yeniden klonlama) bağ çalışmaz ve üst klasörün bağı da oraya geçmez. Yeniden bağla.
-- macOS'ta birim UUID'si okunabiliyorsa yeni bağ, yeniden başlatmada aygıt numarası değişse
-  bile aynı klasörü tanır. Eski bağ yeniden başlatmadan sonra geçersiz görünüyorsa klasörün
-  içinde bir kez daha `bagla` çalıştırıp doğru klasörü onayla.
-- Vault'u taşıdıysan `kapi kur`u yeni yerden yeniden çalıştır; kancalar ve skill yenilenir. Eski
-  vault hala kuruluysa (kopyalanmış vault) kopyadan `kur`, `kaldir`, `bagla` ve `ayir` reddedilir:
-  kopya kendi durum klasörüyle kurulmalı.
+- `ayir` Beyin'e yazılmış kayıtları silmez. Açık konuşma aldığı açılış notunu tutar. Klasör ayrıca `bridge --install` ile verilmiş bir kökün altındaysa Beyin orada çalışmayı sürdürür; `ayir` ve `durum` bunu ve kaldırma komutunu söyler.
+- `kapi kaldir` elle değiştirdiğin skill dosyasını ve kendi kökleriyle kurulmuş köprüyü bırakır.
+- `kapi kaldir` kısmen biterse (çıkış kodu 1) bağlar yine kaldırılmıştır. Kalanlar için ayar dosyasını düzelt ya da kurulumdaki `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME` değerleriyle yinele.
+- Beyin'i kaldırınca Kapı da istemcilerden kalkar. Elle değiştirdiğin ya da başka bir ayar klasöründe duran dosyalar kalır, sonuç onları adıyla yazar. 3.37.0'dan önceki sürüm bunu yapmaz: orada kaldırmadan **önce** `kapi kaldir` çalıştır. Ayrıntı: [UPDATE.md](UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).
+
+## Bağlanamayan ve geçersizleşen klasörler
+
+- Ev klasörün ve onun üst klasörleri, disk ya da bağlı birim kökü, kasanın içi ve kasayı ya da durum klasörünü içeren klasörler bağlanamaz.
+- Ağ sürücüsündeki veya exFAT gibi kalıcı klasör kimliği vermeyen diskteki klasör bağlanamaz.
+- Klasör taşınır, yeniden klonlanır veya yedekten dönerse bağ çalışmaz. Yeniden bağla. macOS'ta yeniden başlatmadan sonra eski bir bağ geçersiz görünürse de aynısını yap.
+- Kasayı taşıdıysan önce [taşıma adımlarını](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak) tamamla, sonra yeni yerden `kapi kur` çalıştır; bağların kalır. Kopyalanmış kasa asıl kasanın bağlarını değiştiremez, kendi durum klasörüyle kurulmalıdır.
 
 ## Dürüst sınırlar
 
-- **Kapsam bir güvenlik duvarı değil, kaza korumasıdır.** Kabuğu olan bir ajan vault dosyalarını
-  doğrudan okuyabilir ya da `kapi.json`u düzenleyebilir. Kapı, Beyin'in kendi kapılarından neyin
-  çıktığını yönetir.
-- **Onay penceresi yerel bir açık onaydır**, tıklayanın insan olduğunun kanıtı değildir: masaüstünü
-  kontrol etme izni verilmiş yazılım o pencereyi de kullanabilir. Linux'ta yalnız `/usr/bin`
-  altındaki zenity ya da kdialog kullanılır.
-- Pencere yalnız `bagla` içindir. Sahibin eski komutu `bridge --install --project-root` ve istemci
-  ayarlarını doğrudan düzenlemek pencere sormaz; kabuğu olan bir ajan bunlarla bir klasörü
-  penceresiz paylaşıma açabilir. Bu komut mevcut kurulumlarla uyum için korunur.
-- Açık bir konuşma, `ayir`dan önce aldığı açılış notunu tutar (OpenCode onu her turda yeniden
-  ekler); `ayir` yeni oturumlarda ve sonraki olaylarda geçerlidir.
-- Aynı klasör boşaltılıp başka bir iş için kullanılırsa Kapı bunu fark edemez. Oturum notunun ilk
-  satırı her zaman proje adını söyler; yanlışsa `ayir`.
-- Kapı istemcinin metni modele ulaştırdığını göremez. Yeni oturumda ajan "Beyin bridge active"
-  notunu görüyorsa çalışıyor demektir.
-- Pi ([PI.md](PI.md)) ve Hermes ([HERMES.md](HERMES.md)) Kapı bağlarına hizmet etmez; Pi'nin kendi
-  `--beyin-project-root` kökleri ayrı bir paylaşımdır.
+- **Kapsam bir güvenlik duvarı değil, kaza korumasıdır.** Kabuğu olan bir ajan kasa dosyalarını doğrudan okuyabilir, `kapi.json` dosyasını düzenleyebilir ya da pencere sormayan `bridge --install` komutunu çalıştırabilir.
+- **Pencere, tıklayanın sen olduğunu kanıtlamaz.** Masaüstünü kontrol etme izni verdiğin yazılım da tıklayabilir.
+- Bağlı klasörü boşaltıp başka bir iş için kullanırsan Beyin fark etmez. Açılış notunun ilk satırı proje adını söyler; yanlışsa `ayir`.
+- Beyin, notun modele ulaştığını göremez. Yeni oturumda ajan `Beyin bridge active` notunu görüyorsa çalışıyordur.
+- [Pi](PI.md) ve [Hermes](HERMES.md) Kapı bağlarını kullanmaz. Pi'nin kendi `--beyin-project-root` ayarı vardır.
 - Windows ve Linux'ta canlı istemci oturumunda denenmedi.
-
-## Eski sürüme dönmek
-
-Kancalar istemci ayarında kalır; Kapı'dan önceki köprü proje kökü olmayan bu komutu sessizce
-geçer, oturumlar etkilenmez. Skill'deki komutlar eski sürümde hata verir. Temiz dönmek için önce
-`beyin.py kapi kaldir`.
-
-Vault'u kaldırınca (`install_v3.py --uninstall`, ya da temiz bir kurulumda `uninstalled` diyen
-`rollback`) Kapı da istemcilerden kaldırılır. Elle değiştirdiğin ya da başka bir ayar klasöründe
-duran dosyalar kalır, sonuç onları adıyla yazar. 3.37.0'dan önceki kurucu bunu yapmaz: orada
-önce `beyin.py kapi kaldir` çalıştır. Sıra için
-[UPDATE.md](UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).

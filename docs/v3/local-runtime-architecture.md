@@ -1,5 +1,7 @@
 # Public V3 infrastructure audit
 
+Historical record of the runtime that came before V3. The files and line numbers below are not in the current code.
+
 Scope: approved infrastructure source and test source only. No personal notes, registry data, transcripts, credentials, account configs, or live runtime state read. No production changes. A synthetic temporary Runtime was used for one targeted test.
 
 ## Confirmed structural benefits
