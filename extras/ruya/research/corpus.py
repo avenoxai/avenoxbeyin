@@ -193,7 +193,8 @@ def fragment(lines, start, end, offset, stop):
 
 def path_link(target):
     try:
-        url = urlsplit(target.split("|", 1)[0].strip().strip("<>"))
+        # In a table the bar of [[Note\|label]] is escaped.
+        url = urlsplit(re.split(r"\\?\|", target, maxsplit=1)[0].strip().strip("<>"))
         return "" if url.scheme or url.netloc else unquote(url.path)
     except ValueError:
         return ""
@@ -797,7 +798,7 @@ class Survey:
         if near.startswith(("../", "/")) or ":" in near:
             return set()
         paths = {canonical(near), canonical(link).lstrip("/")}
-        if not Path(link).suffix:
+        if Path(link).suffix.casefold() not in NOTE_SUFFIXES:  # "v1.2 plan" has no suffix
             paths |= {path + ".md" for path in paths}
         found = set().union(*(self._paths[path] for path in paths if path in self._paths))
         if found or "/" in link or "\\" in link:
@@ -978,7 +979,6 @@ class Permissions:
             readable = readable and not conflict
         except (ValueError, RecursionError):
             meta, readable = {}, False
-        lines = text.splitlines()
         title = meta.get("title") or meta.get("baslik") or next(
             (name for _, _, name in _ruya3_headings(text.splitlines()) if name), Path(rel).stem)
         found = Note(stamp, len(raw) == info.st_size and max(info.st_mtime_ns, info.st_ctime_ns) < started - 2 * 10**9,
@@ -1766,18 +1766,24 @@ class Corpus(Permissions):
                 return []
         except ValueError:
             return []
-        as_paths = {normalized.casefold(), link.casefold().lstrip("/")}
-        if not Path(link).suffix:
+        # SQLite folds ASCII letters only and macOS may store "Özet" decomposed: ask for each spelling.
+        def spelled(value):
+            return {unicodedata.normalize(form, text) for form in ("NFC", "NFD") for text in (value, value.casefold())}
+        as_paths = spelled(normalized) | spelled(link.lstrip("/"))
+        if Path(link).suffix.casefold() not in NOTE_SUFFIXES:  # "v1.2 plan" has no suffix
             as_paths.update(path + ".md" for path in tuple(as_paths))
         docs = list(self.db.execute("SELECT * FROM docs WHERE lower(path) IN (%s)" %
-                                    ", ".join("?" for _ in as_paths), tuple(as_paths)))
+                                    ", ".join("lower(?)" for _ in as_paths), tuple(as_paths)))
         if docs or "/" in link or "\\" in link:
             return docs
-        name = Path(link).name.casefold().removesuffix(".md")
-        rows = list(self.db.execute("SELECT * FROM docs WHERE lower(title)=lower(?) OR lower(path) LIKE ?",
-                                    (Path(link).stem, "%/" + name + ".md")))
+        name = re.sub(r"(?i)\.md$", "", Path(link).name)
+        forms = spelled(name)
+        rows = list(self.db.execute("SELECT * FROM docs WHERE " + " OR ".join(
+            "lower(title)=lower(?) OR path LIKE ? OR path LIKE ?" for _ in forms),
+            tuple(value for form in forms for value in (form, "%/" + form + ".md", "%/" + form))))
         # The file of that name is meant, not another note with the same title.
-        return [row for row in rows if Path(row["path"]).stem.casefold() == name] or rows
+        return ([row for row in rows if canonical(name) in (canonical(Path(row["path"]).stem), canonical(Path(row["path"]).name))]
+                or [row for row in rows if canonical(row["title"]) == canonical(name)])
 
     def safe_line(self, doc_id, line, session):
         """Preserve plain source text and suppress lines with unverifiable linked provenance."""
@@ -1807,8 +1813,8 @@ class Corpus(Permissions):
             for candidate in self._link_targets(doc, target):
                 candidates[candidate["id"]] = (candidate, "linked")
         for candidate in self.db.execute("SELECT * FROM docs WHERE links <> '[]' AND id <> ?", (doc_id,)):
-            names = {Path(doc["path"]).stem.casefold(), doc["title"].casefold()}
-            if any(Path(path_link(link)).stem.casefold() in names for link in json.loads(candidate["links"])):
+            names = {canonical(Path(doc["path"]).stem), canonical(doc["title"])}
+            if any(canonical(Path(path_link(link)).name).removesuffix(".md") in names for link in json.loads(candidate["links"])):
                 for link in json.loads(candidate["links"]):
                     matches = self._link_targets(candidate, link)
                     if any(target["id"] == doc_id for target in matches):

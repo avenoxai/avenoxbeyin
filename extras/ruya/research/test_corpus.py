@@ -86,6 +86,26 @@ class TestCorpus(unittest.TestCase):
         self.assertEqual([self.corpus.get_chunk(self.key(word).id).title for word in ("Vanakur", "Vanaadsiz")],
                          ["Sera kurulumu", "Adsiz"])
 
+    def test_links_to_turkish_and_dotted_names_and_from_a_table_are_followed(self):
+        import unicodedata
+        self.note("knowledge/Çalışma Özeti.md", "# Plan\n\nSulama planı.\n")
+        self.note(unicodedata.normalize("NFD", "knowledge/Ölçüm.md"), "# Tablo\n\nÖlçüm tablosu.\n")
+        self.note("knowledge/v1.2 Sürüm.md", "# Notlar\n\nSürüm notları.\n")
+        for name in ("Pano.canvas", "Liste.txt", "Eski.markdown"):  # the full name of a file in another folder
+            self.note("daily/" + name, "{}")
+        self.note("knowledge/Dosyalar.md", "# Dosyalar\n\nVanapano [[Pano.canvas|a]].\n\nVanaliste [[Liste.txt|b]].\n\n"
+                  "Vanaeski [[Eski.markdown|c]].\n", sources=["[[Pano.canvas]]"])
+        lines = ("Ayrıntı [[Çalışma Özeti|özet]] içinde.", "Ayrıntı [[knowledge/Çalışma Özeti|özet]] içinde.",
+                 "Ayrıntı [[Ölçüm|tablo]] içinde.", "Ayrıntı [[knowledge/v1.2 Sürüm|sürüm]] içinde.",
+                 "| Ayrıntı | [[Çalışma Özeti\\|özet]] |")
+        self.note("knowledge/Kaynak.md", "# Kaynak\n\n" + "\n\n".join(lines) + "\n\nAyrıntı [[Olmayan Özet]] içinde.\n")
+        self.corpus.refresh()
+        files = [c.text for c in self.corpus.chunks(remote=True) if c.title == "Dosyalar" and "Vana" in c.text]
+        self.assertEqual(files, ["Vanapano a.", "Vanaliste b.", "Vanaeski c."])
+        shown = [c.text for c in self.corpus.chunks(remote=True) if c.title == "Kaynak" and "yrıntı" in c.text]
+        self.assertEqual(shown, ["Ayrıntı özet içinde."] * 2 + ["Ayrıntı tablo içinde.", "Ayrıntı sürüm içinde.",
+                                                                 "| Ayrıntı | özet |"])
+
     def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
         from unittest.mock import patch
         c = self.corpus
