@@ -1,0 +1,56 @@
+Sorun: Son kayıt JSON başlığıyla gösteriliyordu; çok kaynaklı kayıtta yalnız dosya adları görünüyor, sonuç metni düşüyordu.
+Çözüm: Başlık tek satırdır (tarih, en çok beş kaynak, kalanların sayısı), ardından sonuç metni gelir.
+Denenmedi: Canlı istemciler, gerçek Windows ve macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index d4b925d9..c662023b 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -606,7 +606,11 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
+                         learning_review['session'] = indexed.get('session')
+                 except Exception:
+                     pass  # Optional, like the opening's other review hints.
+-            content = inert_labels(content)
++            # The file's header alone could fill this room: a claim with many refs came without its text.
++            refs = [ref for ref in indexed['refs'] if isinstance(ref, str)]
++            head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
++            content = one_line(head + (f' (+{len(refs) - 5})' if len(refs) > 5 else '')) + '\n'
++            content += inert_labels(indexed['summary']) + '\n'
+     if indexed.get('session'):
+         from beyin_v3 import MemoryStore
+         from beyin_v3_writelog import snapshot_status
+diff --git a/tests/v3_hook_test.py b/tests/v3_hook_test.py
+index 870e4b21..68561ed2 100644
+--- a/tests/v3_hook_test.py
++++ b/tests/v3_hook_test.py
+@@ -389,7 +389,7 @@ class HookInstallerTest(unittest.TestCase):
+             with self.subTest(case=case):
+                 path.write_bytes(data)
+                 context = self.hook.receipt_context(str(self.vault), str(self.state))
+-                self.assertIn(original.decode('utf-8'), context)
++                self.assertIn(' · refs: notes/task.md\n' + summary + '\n', context)
+                 self.assertNotIn('Receipt source', context)
+ 
+     def test_receipt_read_failure_reports_unavailable_source(self):
+@@ -406,15 +406,19 @@ class HookInstallerTest(unittest.TestCase):
+         engine.receipt('short', 'Short summary.', ['notes/task.md'], 'codex')
+         short = 'receipts/' + hashlib.sha256(b'short').hexdigest() + '.md'
+         context = self.hook.receipt_context(str(self.vault), str(self.state))
+-        self.assertIn((self.vault / short).read_text(encoding='utf-8'), context)
++        self.assertIn(' · refs: notes/task.md\nShort summary.\n', context)
+         self.assertNotIn('[truncated:', context)
++        self.assertNotIn('event_id', context)
+         self.assertIn(f'Latest receipt ({short}; ', context)
+ 
+         refs = []
+         for i in range(60):
+             (self.vault / f'notes/ref_{i:03d}.md').write_text(f'Ref {i}.\n', encoding='utf-8')
+             refs.append(f'notes/ref_{i:03d}.md')
+-        engine.receipt('long', 'Long summary.', refs, 'codex')
++        engine.receipt('refs', 'Many notes, one claim.', refs, 'codex')
++        context = self.hook.receipt_context(str(self.vault), str(self.state))
++        self.assertIn('notes/ref_004.md (+55)\nMany notes, one claim.\n', context)
++        engine.receipt('long', 'Long summary. ' * 100, refs, 'codex')
+         long = 'receipts/' + hashlib.sha256(b'long').hexdigest() + '.md'
+         self.assertGreater(len((self.vault / long).read_text(encoding='utf-8')), 1200)
+         context = self.hook.receipt_context(str(self.vault), str(self.state))
