@@ -149,6 +149,43 @@ class CheckpointTest(unittest.TestCase):
                 self.assertNotIn("Bitti.", text)
                 self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
 
+    def test_only_a_card_that_changed_since_its_save_is_kept_beside_the_new_one(self):
+        path = self.comp / "Last-Session.md"
+
+        def checkpoint(body, now):
+            run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": "is-pc", "body": body}, "now": now}, session="is-pc")
+            return path.read_text(encoding="utf-8")
+
+        other = "a" * 64
+        quoted = (f"Örnek kart:\n\n```\n## 2026-12-24 10:00 · ev · 12345678 <!-- beyin-checkpoint:{other}:{other} -->\n"
+                  f"metin\n<!-- /beyin-checkpoint:{other} -->\n```\n\n## Sonuç\n")
+        path.write_text("# Last-Session\n", encoding="utf-8")
+        for hour in range(12, 16):  # its own headings and a quoted marker add no copy
+            text = checkpoint(quoted + f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
+            self.assertEqual(text.count("Örnek kart:"), 1)
+        self.assertIn("Tur 15.", text)
+        path.write_text(text.replace("Tur 15.", "Tur 15, elle düzeltildi."), encoding="utf-8")
+        text = checkpoint("## Yapılan\n- bir\n\nTur 15.", "2026-12-25T15:20:00")  # an edited card is still replaced
+        path.write_text(text.replace("- bir", "- [x] bir"), encoding="utf-8")
+        text = checkpoint("## Yapılan\n- iki\n\nTur 15.", "2026-12-25T15:25:00")
+        self.assertEqual(text.count("## Yapılan"), 1)
+        # A union merge can leave a hand-written card inside this one; it has no marker.
+        merged = text.replace("Tur 15.", "Tur 15.\n\n## 2026-12-25 15:30 · elle\nElle yazılan not.")
+        path.write_text(merged, encoding="utf-8")
+        text = checkpoint("Bitti.", "2026-12-25T16:00:00")
+        self.assertIn("Elle yazılan not.", text)
+        self.assertLess(text.index("Bitti."), text.index("Elle yazılan not."))
+        text = checkpoint("Yayınlandı.", "2026-12-25T17:00:00")
+        self.assertNotIn("Bitti.", text)
+        # It can also leave two opening lines of this session around somebody's text.
+        opening = next(line for line in text.splitlines(True) if line.startswith("## "))
+        path.write_text(text.replace(opening, opening + "\n## Fikir\nElle yazılan fikir.\n\n" + opening, 1), encoding="utf-8")
+        for hour in (18, 19):
+            text = checkpoint(f"Tur {hour}.", f"2026-12-25T{hour}:00:00")
+            self.assertIn("Elle yazılan fikir.", text)
+        self.assertNotIn("Tur 18.", text)
+
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"
         original = path.read_bytes().replace(b"\r\n", b"\n")  # Windows writes the fixture with CRLF

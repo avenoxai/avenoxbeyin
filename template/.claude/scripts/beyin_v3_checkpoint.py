@@ -232,12 +232,12 @@ def _closed_fence(body):
     return f"{body}\n{fence}" if fence else body
 
 
-# A card's opening heading or closing line; the group is the owner.
-_CARD_MARKER = re.compile(r"^(?:## [^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->"
+# A card's opening heading or closing line. A hand-written card has only a date.
+_CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->|\d{4}-\d{2}-\d{2}[^\r\n]*)"
                           r"|<!-- /beyin-checkpoint:([a-f0-9]{64}) -->)\r?$", re.MULTILINE)
 
 
-def _card_span(content, owner):
+def _card_span(content, owner, session):
     """(start, end, revision) of the live card this session wrote whole, or None."""
     # Only match at verified line starts, including the first heading after a BOM.
     pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
@@ -251,7 +251,11 @@ def _card_span(content, owner):
     # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
     # the other card's text, so it is left as it is and the new card goes on top.
     inside = content[opening.end():opening.end() + ending.start()]
-    if any((found[1] or found[2]) != owner for found in _CARD_MARKER.finditer(inside)):
+    # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
+    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
+    if label and opening.group(1) == _step_key(session, "card", label[1], inside.replace("\r\n", "\n").strip("\n")):
+        return opening.start(), opening.end() + ending.end(), opening.group(1)
+    if _CARD_MARKER.search(inside):
         return None
     return opening.start(), opening.end() + ending.end(), opening.group(1)
 
@@ -279,7 +283,7 @@ def _prepare_card(content, card, session, now):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
-    if span := _card_span(content, owner):
+    if span := _card_span(content, owner, session):
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
         return content[:span[0]] + card_text + content[span[1]:], owner, marker, end, "replace"
@@ -328,7 +332,7 @@ def _update_card(sync, source, card, session, now, seen):
     previous = note_read(sync, source)
     content = previous["content"] or ""
     updated, owner, marker, end, mode = _prepare_card(content, card, session, now)
-    span = _card_span(content, owner)
+    span = _card_span(content, owner, session)
     seen.append(span and content[span[0]:span[1]])
     if mode == "replayed":
         # A retry after an interrupted or needs_rewrite run finds its card live. While no newer
