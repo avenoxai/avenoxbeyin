@@ -983,6 +983,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 marker = json.loads(edited.read_text(encoding="utf-8"))
                 if marker.get("knowledge") is not True:
                     atomic(edited, dict(marker, knowledge=True))
+            # The file's own time is the last edit: parallel edits need no read and rewrite for it.
+            now = time.time()
+            os.utime(edited, (now, now))
             return None
         # A continued Stop gives no reminder, but it still closes a window that has its receipt.
         continued = payload.get("stop_hook_active") is True
@@ -996,12 +999,19 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if shell is None:
                 return None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
+            os.utime(edited, (shell["at"], shell["at"]))
             _queue_observed_edit(vault, state, payload, harness, "shell", grant_origin=grant_origin)
         marker = json.loads(edited.read_text(encoding="utf-8"))
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
         receipts = _get_session_receipts(db_path, harness, session, since, session_id)
+        # An edit after the last receipt is work no receipt names. A continued Stop, the note a learning
+        # reminder asked for or a window already reminded closes as before: one left open would keep
+        # the next window's reminder from coming.
+        if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
+                not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
+            receipts = []
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
