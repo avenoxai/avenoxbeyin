@@ -136,6 +136,22 @@ class LearningReviewTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(receipt_learning(summary), expected)
 
+    def test_no_lesson_with_a_reason_on_its_own_line_is_no_lesson(self):
+        """The hint asks for a line of its own; there "yok, rutin iş." became a lesson to distill."""
+        from beyin_v3_learning import receipt_learning
+        for answer, expected in (
+                ('yok, rutin iş.', ('none', ())), ('Yok - rutin iş', ('none', ())), ('yok; rutin iş', ('none', ())),
+                ('**yok** — rutin iş.', ('none', ())), ('none, routine work', ('none', ())),
+                ('yok. Rutin iş.', ('bare_none', ())), ('yok (rutin iş).', ('none', ())),
+                ('yok, ama kilidi önce almak gerekiyormuş', ('declared', ('yok, ama kilidi önce almak gerekiyormuş',))),
+                ('Yok sayılan dosya da kilitli.', ('declared', ('Yok sayılan dosya da kilitli.',))),
+                ('Yok-sayma listesi büyük harfe duyarlı', ('declared', ('Yok-sayma listesi büyük harfe duyarlı',))),
+                ('No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):
+            with self.subTest(answer=answer):
+                self.assertEqual(receipt_learning('Yedek alındı.\nÖğrenilen: ' + answer), expected)
+        self.submit('rutin', 'Yedek alındı.\nÖğrenilen: yok, rutin iş.')
+        self.assertEqual((self.review()['declared'], self.review()['pending']), (0, 0))
+
     def test_school_words_in_the_line_are_no_lesson(self):
         from beyin_v3_learning import receipt_learning
         self.assertEqual(receipt_learning('Haftalık plan hazır. Dersler: matematik, fizik. Öğrenilen: yok (rutin)'),

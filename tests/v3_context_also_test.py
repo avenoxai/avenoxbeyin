@@ -37,6 +37,21 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_a_plain_number_finds_the_note_that_writes_it_with_dots(self):
+        """The hook found 18.500 for 18500 and the command did not."""
+        for rid, text in (('kira', 'Ofis kira bedeli aylık 18.500 TL.'), ('cati', 'Çatı teklifi 18.500.000 TL, 500 kiremit.'),
+                          ('kiler', 'Pirinç 45 TL, 500 gram.'), ('defter', 'Defterin 18 yaprağı, 500 satırı var.')):
+            self.note(rid, text)
+        for query, ids in (('18500', ['kira']), ('18500000', ['cati']), ('28500', []), ('2000 yılı', [])):
+            with self.subTest(query=query):
+                found = self.search(query)
+                self.assertEqual([r['id'] for r in found['records']], ids)
+                self.assertEqual(found['unmatched_terms'], [] if ids else sorted(query.replace('ı', 'i').split()))
+        found = self.search('18500 TL')
+        self.assertEqual((found['records'][0]['id'], found['unmatched_terms']), ('kira', []))
+        found = self.search('ofis aidatı', '--also', 'ofis 18500')
+        self.assertEqual((found['unmatched_terms'], found['also_unmatched_terms']), (['aidati'], []))
+
     def test_reported_boiler_search_and_single_query_contract(self):
         self.note('schedule', 'The boiler is serviced in October.')
         primary, alternate = 'Kombi bakımı ne zaman', 'boiler service'

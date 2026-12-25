@@ -119,6 +119,23 @@ class MemoryAuditorTest(unittest.TestCase):
                                  ('knowledge/eski.md', 'knowledge/guncel.md'))
                 self.assertEqual(finding['conflict']['direction'], 'positive_to_negative')
 
+    def test_day_first_and_tarih_dates_order_a_pair_like_iso_dates(self):
+        """Read as undated, both notes were equally old and the path decided which one was called new."""
+        body = 'Örnek seranın sulama pompası bu sabah yeniden denendi ve pompa şu anda {}. Yedek parça rafta duruyor.\n'
+        for older, newer in (('created: 2026-11-01', 'created: 2026-12-20'),
+                             ('created: 01.11.2026', 'created: 20.12.2026'),
+                             ('date: 01/11/2026', 'date: 20-12-2026'),
+                             ('created: 2026-11-01', 'created: 20.12.2026'),
+                             ('tarih: 2026-11-01', 'tarih: 2026-12-20')):
+            with self.subTest(older=older, newer=newer):
+                (self.knowledge / 'z-eski.md').write_text(
+                    f'---\ntitle: Pompa durumu\n{older}\n---\n' + body.format('çalışmıyor'), encoding='utf-8')
+                (self.knowledge / 'a-yeni.md').write_text(
+                    f'---\ntitle: Pompa durumu\n{newer}\n---\n' + body.format('çalışıyor'), encoding='utf-8')
+                findings = audit_module.audit_memory(self.vault, self.state)['findings']
+                self.assertEqual([(f['type'], f['older_note'], f['newer_note']) for f in findings],
+                                 [('status_contradiction', 'knowledge/z-eski.md', 'knowledge/a-yeni.md')])
+
     def test_status_contradiction_detection(self):
         """Detect temporal conflict when older note states unverified/failed and newer note states verified/active."""
         note_old = self.knowledge / 'postgres-baglanti-v1.md'

@@ -644,6 +644,12 @@ class InboxReportTest(unittest.TestCase):
         (folder / 'bozuk.md').write_text('---\ncreated: 2026-13-40\n---\n# bozuk\n', encoding='utf-8')
         rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
         self.assertEqual((rows['Inbox']['notes'], rows['Inbox']['oldest_days']), (2, 20))
+        for form in ('%d.%m.%Y', '%d/%m/%Y', '%Y/%m/%d', '%d.%m.%Y 08:30'):  # as Turkish templates write it
+            with self.subTest(form=form):
+                day = time.strftime(form, time.localtime(self.now - 20 * 86400))
+                (folder / 'kopya.md').write_text(f'---\ncreated: {day}\n---\n# kopya\n', encoding='utf-8')
+                rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
+                self.assertEqual((rows['Inbox']['oldest_days'], rows['Inbox']['attention']), (20, True))
         (folder / 'kopya.md').unlink()
         rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
         self.assertEqual(rows['Inbox']['oldest_days'], 0, 'a malformed date falls back to the mtime')

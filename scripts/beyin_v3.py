@@ -4964,16 +4964,20 @@ def main(argv=None, return_result=False, outside_check=True):
                     return ' '.join(delivered_text(item) for item in value)
                 return str(value) if value is not None else ''
 
-            covered = set()
+            covered, delivered = set(), []
             for record in result.get('records', []):
+                delivered.append(delivered_text([record.get('text', ''), record.get('title', '')]))
                 keys = ('text', 'title', 'facts', 'aliases')
                 if not args.jev and engine._is_task(record):
                     keys += engine.TASK_SEARCH_FIELDS
                 covered.update(engine._tokens(' '.join(
                     delivered_text(record.get(key, '')) for key in keys)))
             def unmatched(wording):
-                return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
-                               if engine._stem(word) not in engine.STOPWORDS | covered})
+                words = set(re.findall(r'[a-z0-9]+', engine._fold(wording)))
+                written = {number for number, (_, spells) in engine.grouped_number_tests(wording, words).items()
+                           if any(map(spells, delivered))}  # 18500 where the text says 18.500
+                return sorted(word for word in words - written
+                              if engine._stem(word) not in engine.STOPWORDS | covered)
 
             hints = [STATE_NOT_WRITABLE_CONTEXT] if context_refusal is not None else []
             if not args.jev and also is None and result.get('abstained'):

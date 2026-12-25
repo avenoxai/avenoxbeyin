@@ -55,11 +55,15 @@ def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) ->
         except Exception:
             return {}
     from beyin_v3_hygiene import flat_front_value
+    from beyin_v3_sync import _BLOCK_START, _block_text
     found = {}
-    for line in lines[1:end]:
+    for number, line in enumerate(lines[1:end], 2):
         m = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line.rstrip())
         if m and m[1] in keys and m[1] not in found:
-            value = flat_front_value(m[2])
+            if _BLOCK_START.fullmatch(m[2]):  # `title: >-` with its text on the lines below
+                value = ' '.join((_block_text(lines[:end], number, m[2][0] == '>')[0] or '').split())
+            else:
+                value = flat_front_value(m[2])
             if value is not None:
                 found[m[1]] = fold(value).strip() if fold_values else value.strip()
     return found
@@ -373,6 +377,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     """
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _path_redirected, _status_word
     from beyin_v3_index import dir_key
+    from beyin_v3_lint import is_moc
     from beyin_v3_sync import parse
     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
     vault = Path(vault).resolve()
@@ -451,6 +456,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     front, body = _front_values(text, ('status', 'durum'), fold_values=False), text
                 if not isinstance(front, dict):
                     front = {}
+                if front.get('kind') != 'task' and is_moc(f, body):
+                    continue
                 record = dict(front, kind='task')
                 status = _status_word(record) or 'open'
                 closed = status in not_open
@@ -672,7 +679,7 @@ def _thread_bullet_topics(lines):
             section = []
             level, label = heading
             word = _heading_word(label)
-            active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
+            active = (word.startswith('aktif') or word in ('active', 'acik', 'open') if level == 2
                       else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
         elif not heading and active:
             section.append(line)
@@ -702,7 +709,7 @@ def _thread_topics(text):
             level, label = heading
             if level < 3:
                 word = _heading_word(label)
-                active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
+                active = (word.startswith('aktif') or word in ('active', 'acik', 'open') if level == 2
                           else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
             elif active:
                 title, body = label or None, [label]

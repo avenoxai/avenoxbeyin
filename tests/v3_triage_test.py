@@ -288,7 +288,7 @@ class TriageTest(unittest.TestCase):
         self.assertEqual((source.read_bytes(), source.stat().st_mtime_ns), before)
 
     def test_bullet_counters_share_active_section_gates(self):
-        for active in ('Active Threads', 'Open topics', 'Aktif konular', 'Açık konular'):
+        for active in ('Active Threads', 'Open topics', 'Aktif konular', 'Açık konular', 'Aktifler', '🟢 Aktifler (2)'):
             for closed in ('Closed Threads', 'Kapalı konular', 'Kapananlar', 'Other'):
                 with self.subTest(active=active, closed=closed):
                     self.thread_source(
@@ -329,7 +329,7 @@ class TriageTest(unittest.TestCase):
                 triage_module.scan_companion(self.vault, self.state, self.now)['active_threads'])
 
     def test_both_counts_of_a_report_close_at_a_decorated_closed_heading(self):
-        for active in ('Aktif Konular', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
+        for active in ('Aktif Konular', 'Aktifler', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
             for closed in ('Kapalı Konular', '🔒 Kapalı Konular', '2. Kapalı', '**Closed**', '📦 Arşiv', '🔒 KAPALI'):
                 for topic in ('### ', '- '):
                     with self.subTest(active=active, closed=closed, topic=topic):
@@ -735,6 +735,20 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.set_age(note, 1)
         digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
         self.assertEqual([item['title'] for item in digest['items']], ['Kavram'])
+
+    def test_a_title_written_as_a_text_block_names_the_note(self):
+        header = '---\ntitle: {}\n  Kira artış oranı\n  nasıl hesaplanır\nstatus: active\nupdated_at: 2026-09-17\n---\nmetin\n'
+        for folder in ('tasks', 'knowledge'):
+            (self.vault / folder).mkdir(parents=True)
+            for number, sign in enumerate(('>-', '|')):
+                note = self.vault / folder / f'n{number}.md'
+                note.write_text(header.format(sign), encoding='utf-8')
+                self.set_age(note, 1)
+        title = 'Kira artış oranı nasıl hesaplanır'
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual([task['title'] for task in report['stale_tasks']], [title] * 2)
+        digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=30)
+        self.assertEqual([item['title'] for item in digest['items']], [title] * 2)
 
     def test_body_status_is_only_a_legacy_fallback(self):
         tasks = self.vault / 'tasks'

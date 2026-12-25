@@ -843,8 +843,10 @@ def _note_title(stem, metadata, body, content):
             for line in header.splitlines():
                 if line.startswith("title:"):
                     raw = line.partition(":")[2].strip()
-                    # A quoted label is a YAML string: the parser already removed its quotes and escapes.
-                    if not (raw[:1] in ('"', "'") and isinstance(title, str)):
+                    # A quoted label or a text block (`>-`) is a YAML string: the parser already read it.
+                    if re.fullmatch(r'[|>][-+]?', raw):
+                        title = title or ""
+                    elif not (raw[:1] in ('"', "'") and isinstance(title, str)):
                         title = raw.strip('"').strip("'")
                     break
     if isinstance(title, (int, float)) and not isinstance(title, bool):
@@ -1034,6 +1036,12 @@ def _moc_region(text, body):
     if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
         return None
     return starts[0], ends[0] + len(MOC_END_MARKER)
+
+
+def is_moc(relative, body):
+    """A map `moc` keeps up to date: it lists the notes of its folder and is no task itself."""
+    return (relative.replace("\\", "/").casefold().rpartition("/")[2] == "moc.md"
+            or (MOC_START_MARKER in body and _moc_region(body, body) is not None))
 
 
 def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):

@@ -268,6 +268,39 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertNotIn("Daha eski", text)
         self.assertEqual(info["skipped"], [])
 
+    def test_ozet_lists_tasks_in_subfolders_and_leaves_out_replaced_ones(self):
+        """`beyin.py recap` shows the first and drops the second; the summary did the opposite."""
+        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        from beyin_v3_sync import SyncEngine
+        tasks = self.vault / "tasks"
+        for name, extra, title in (("Bahçe/etiket-kontrol", "", "Etiketi kontrol et"),
+                                   ("Bahçe/2027/sera", "", "Serayi hazirla"),
+                                   ("Bahçe/gizli", "visibility: private\n", "GIZLI_KANARYA"),
+                                   ("Finans/kira", "", "HASSAS_KANARYA"),
+                                   (".taslak/deneme", "", "NOKTA_KANARYA"),
+                                   ("eski-teklif", "id: eski-teklif\n", "Eski teklifi gonder"),
+                                   ("yeni-teklif", "supersedes: eski-teklif\n", "Yeni teklifi gonder")):
+            (tasks / name).parent.mkdir(parents=True, exist_ok=True)
+            (tasks / f"{name}.md").write_text(
+                f"---\nkind: task\nstatus: active\ntitle: {title}\n{extra}---\nGovde.\n", encoding="utf-8")
+        (tasks / "MOC.md").write_text("# HARITA_KANARYA\n", encoding="utf-8")  # `moc --folder tasks` writes it
+        state = self.base / "state"
+        out = self.base / "out" / "BEYIN-OZET.md"
+
+        def listed():
+            self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--out", str(out), "--json")
+            text = out.read_text(encoding="utf-8")
+            self.assertNotIn("KANARYA", text)
+            return set(re.findall(r"^- \[active\] (.+?) \(`", text, re.M))
+
+        state.mkdir()
+        # Without an index nothing tells which note replaces which, so both stay, as before.
+        both = {"Etiketi kontrol et", "Serayi hazirla", "Eski teklifi gonder", "Yeni teklifi gonder"}
+        self.assertEqual(listed(), both)
+        SyncEngine(self.vault, state).sync()
+        self.assertEqual(listed(), both - {"Eski teklifi gonder"})
+
     def test_ozet_never_counts_a_hidden_or_closed_task_past_the_limit(self):
         out = self.base / "out" / "BEYIN-OZET.md"
         for i in range(20):
