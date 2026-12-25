@@ -568,14 +568,16 @@ def _empty_step(name, data):
     """True when a step's data holds nothing its writer would save, as after a misspelled field:
     an empty card would replace the session's own card, and empty items are skipped in silence.
     Data of another type is left to the step, which reports it."""
-    if name == "card":
-        return isinstance(data, dict) and not any(data.get(field) for field in _STEP_FIELDS["card"])
+    def given(item, *fields):
+        return all(value.strip() if isinstance(value, str) else value for value in map(item.get, fields))
+
+    if name == "card":  # include_goal adds to a card; alone it would leave an empty one when no goal is set
+        return isinstance(data, dict) and not any(given(data, field) for field in ("label", "title", "body"))
     if name not in _STEP_NEEDS or not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
         return False
     if name == "learn":
-        return not any(item.get("candidate") for item in data)
-    return not any((item.get("old") and item.get("new")) or (item.get("heading") and item.get("next_step"))
-                   for item in data)
+        return not any(given(item, "candidate") for item in data)
+    return not any((item.get("old") and item.get("new")) or given(item, "heading", "next_step") for item in data)
 
 
 def _ignored_fields(request, state):
@@ -628,6 +630,13 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     empty = [name for name in _STEP_NEEDS if request.get(name) and _empty_step(name, request[name])]
     for name in empty:
         steps[name] = {"status": "needs_attention", "message": _STEP_NEEDS[name] + "; nothing was written"}
+    card = request.get("card")
+    unknown = [name for name in ignored if name.startswith("card.")]
+    if "card" not in empty and unknown and isinstance(card, dict) and not str(card.get("body") or "").strip():
+        # Probably a misspelled body: the card would replace the session's own card without its text.
+        empty.append("card")
+        steps["card"] = {"status": "needs_attention", "message": 'card has no "body" but has unknown fields ('
+                         + ", ".join(unknown) + "); nothing was written"}
     request = {name: value for name, value in request.items() if name not in empty}
     requested = any(request.get(name) for name in (*_STEP_FIELDS, "chat_trace"))
 

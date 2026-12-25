@@ -109,6 +109,13 @@ class CheckpointTest(unittest.TestCase):
                 ({"summary": "özet", "note": "x"}, ["note", "summary"]),
                 # A misspelled field: the empty card replaced this session's own card.
                 ({"card": {"text": "yeni gövde"}}, ["card.text"]),
+                ({"card": {"label": "İyi kart", "bdy": "YENİ"}}, ["card.bdy"]),
+                ({"card": {"label": "İyi kart", "body": " ", "bdy": "YENİ"}}, ["card.bdy"]),
+                ({"card": {"label": "  "}}, None),
+                ({"card": {"title": "", "body": "\n"}}, None),
+                ({"card": {"include_goal": True}}, None),
+                ({"threads": [{"heading": "Aktif İşler", "next_step": " "}]}, None),
+                ({"learn": [{"candidate": "  "}]}, None),
                 ({"threads": [{"heading": "Aktif İşler", "step": "adım"}]}, ["threads.step"]),
                 ({"learn": [{"text": "ders"}]}, ["learn.text"])):
             for dry_run in (True, False):
@@ -122,7 +129,7 @@ class CheckpointTest(unittest.TestCase):
 
         # What can be saved still is: an unknown field is named, never a reason to refuse.
         result = run_checkpoint(self.sync, self.vault, self.state, {
-            "session": session, "card": {"title": "yalnız başlık", "extra": 1},
+            "session": session, "card": {"title": "başlık", "body": "gövde", "extra": 1},
             "threads": [{"heading": "Aktif İşler", "next_step": "gerçek adım"}, {"heading": "eksik"}]},
             harness="claude", session=session)
         self.assertEqual((result["status"], result["steps"]["card"], result["steps"]["threads"]),
@@ -130,8 +137,12 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(result["ignored_fields"], ["session", "card.extra"])
         self.assertNotIn("message", result)
         result = run_checkpoint(self.sync, self.vault, self.state, {
-            "card": {"label": "kart"}, "learn": [{"text": "ders"}]}, harness="claude", session=session)
-        self.assertEqual((result["status"], result["steps"]["learn"]["status"]), ("partial", "needs_attention"))
+            "card": {"label": "yalnız etiket"}, "learn": [{"text": "ders"}]}, harness="claude", session=session)
+        self.assertEqual((result["status"], result["steps"]["card"], result["steps"]["learn"]["status"]),
+                         ("partial", "written", "needs_attention"))
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            "card": {"label": "kart", "bdy": "YENİ"}}, harness="claude", session=session)
+        self.assertIn("unknown fields (card.bdy)", result["steps"]["card"]["message"])
 
         # A name that may be a misplaced value is counted, not repeated.
         secret = "AKIA" + "SYNTHETICKEY0042"
