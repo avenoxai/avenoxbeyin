@@ -287,8 +287,10 @@ Syncthing gibi servislerde de `daily/v3/` ve `knowledge/v3/` eşitlenmemelidir. 
 2. Uyarının göründüğü makinede bir kez `python3 beyin.py sync --recover-views` çalıştır. Eski görünümler yanlarındaki
    `.archive/` klasörüne taşınır, yenileri üretilir.
 
-Servis tek bir klasörü dışarıda bırakamıyorsa (OneDrive gibi) bu sayfaları kapat: `python3 beyin.py preferences
---daily-layout off`. Kayıtların kalır, aynı özeti `python3 beyin.py recap --human --days 7` gösterir.
+Servis tek bir klasörü dışarıda bırakamıyorsa (OneDrive gibi) bu sayfaları kapat:
+`python3 beyin.py preferences --daily-layout off`. Ardından her makinede bir kez
+`python3 beyin.py sync --recover-views` çalıştır. Kayıtların kalır, aynı özeti
+`python3 beyin.py recap --human --days 7` gösterir.
 
 Dosya eşitleme servisi kurulum dosyalarını da taşır. Servis `.gitignore` listesindeki yolları dışlayamıyorsa Beyin'i
 yalnız bir makinede çalıştır.

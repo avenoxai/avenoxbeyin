@@ -361,6 +361,8 @@ class SourceSyncTest(unittest.TestCase):
         self.note('Companion/Threads-DESKTOP-4F7K2QX.md', 'Nebula fatura, yalniz burada.\n')
         self.note('Companion/Threads-LAPTOP-9QW3ER7T-2.md', 'Nebula boya.\n')
         self.note('Companion/Threads-eski.md', 'Nebula eski.\n')
+        self.note('Companion/Threads-Laptop-Ayarlar.md', 'Nebula ayar, bir insanin verdigi ad.\n')
+        self.note('Companion/Threads-desktop-kurulum.md', 'Nebula kurulum, bir insanin verdigi ad.\n')
         self.note('Companion/kurulum-DESKTOP-4F7K2QX.md', 'Nebula kurulum, yaninda asil not yok.\n')
         report = self.engine.sync()
         self.assertEqual(report['status'], 'succeeded')

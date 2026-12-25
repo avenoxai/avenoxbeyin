@@ -1167,7 +1167,7 @@ def _without_link_targets(summary):
 # listed, with its sibling and whether the two hold the same bytes. OneDrive adds the name of the
 # computer ("Threads-DESKTOP-4F7K2QX.md"); only the names Windows gives by itself are known here.
 _NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\)'
-                          r'|-(?:DESKTOP|LAPTOP)-[0-9A-Z]{7,8}(?:-[1-9][0-9]?)?)\.md', re.IGNORECASE)
+                          r'|-(?-i:DESKTOP|LAPTOP)-(?-i:[0-9A-Z]{7,8})(?:-[1-9][0-9]?)?)\.md', re.IGNORECASE)
 
 
 def numbered_copy_of(name, siblings):
