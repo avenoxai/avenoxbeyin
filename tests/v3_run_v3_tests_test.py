@@ -100,9 +100,21 @@ class TestRunnerCli(unittest.TestCase):
         self.assertIn('[v3_a_test.py]', output)
         self.assertEqual([part.keys() for part in json.loads(record.read_bytes()).values()], [seconds.keys()] * 2)  # the others keep their time
 
+        # What others did on the base after this branch started is not a change of this branch.
+        self.git('checkout', '-q', '-b', 'dal')
+        self.git('commit', '-qam', 'ours')
+        self.git('checkout', '-q', '-b', 'taban', 'HEAD~1')
+        self.make_test('v3_b_test.py', '"others"')
+        self.git('commit', '-qam', 'theirs')
+        self.git('checkout', '-q', 'dal')
+        code, output = self.invoke('--changed', 'taban')
+        self.assertEqual(code, 0, output)
+        self.assertNotIn('[v3_b_test.py]', output)
+        self.assertEqual(self.invoke('--changed', '')[0], 2)  # an unset shell variable does not run everything
+
         self.make_test('v3_c_test.py', '"third"  # edited')
         self.make_test('v3_yeni_test.py', '"new"')
-        code, output = self.invoke('--changed')
+        code, output = self.invoke('--changed', 'taban')
         self.assertEqual(code, 0, output)
         for name in ('v3_a_test.py', 'v3_c_test.py', 'v3_yeni_test.py'):  # an edited or new module always runs
             self.assertIn(f'[{name}]', output)

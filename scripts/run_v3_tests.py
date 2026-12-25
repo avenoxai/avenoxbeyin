@@ -100,10 +100,11 @@ def split(names, seconds, count):
 
 
 def changes(base):
-    """The files that differ from BASE, new ones included, and the text of their changed lines."""
+    """The files changed since this branch left BASE, new ones included, and the text of their changed lines."""
     def git(*args):
         return subprocess.run(['git', *args], cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout.decode('utf-8', 'replace')
 
+    base = git('merge-base', base, 'HEAD').strip()  # what others pushed to BASE since is not our change
     new = [name for name in git('ls-files', '--others', '--exclude-standard', '-z').split('\0') if name]
     files = [name for name in git('diff', '--name-only', '--no-renames', '-z', base, '--').split('\0') if name]
     lines = git('diff', '-U0', '--no-ext-diff', '--no-color', base, '--').splitlines()
@@ -190,7 +191,7 @@ def main():
     # Longest first, so that no long module starts when the other workers are done.
     recorded = recorded_seconds()
     seconds = recorded.get(SYSTEM, {})
-    if args.changed:
+    if args.changed is not None:
         try:
             files, text = changes(args.changed)
         except (OSError, subprocess.CalledProcessError):
@@ -201,6 +202,8 @@ def main():
         for path in (ROOT / 'tests').rglob(PATTERN):
             sources[path.name] = sources.get(path.name, '') + path.read_text(encoding='utf-8', errors='replace')
         chosen = related(sources, files, text, seconds)
+        if not chosen:
+            parser.error('no test module fits the changed files; run all of them')
         sizes = {name: size for name, size in sizes.items() if name in chosen}
     index, count = args.shard or (1, 1)
     if not 1 <= index <= count <= len(sizes):

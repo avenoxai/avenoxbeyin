@@ -1199,7 +1199,7 @@ class NoteEditTest(unittest.TestCase):
         original_replace = os.replace
         def change_after(src, dst):
             original_replace(src, dst)
-            if Path(dst) == path:  # not the backup
+            if Path(dst).name == path.name:  # not the backup
                 path.write_bytes(b'external after')
         with patch.object(os, 'replace', side_effect=change_after):
             with self.assertRaisesRegex(NoteConflict, 'after replace'):
