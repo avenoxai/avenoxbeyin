@@ -104,6 +104,11 @@ class Vault:
         text = (json.loads(out).get("hookSpecificOutput") or {}).get("additionalContext", "") if out.strip() else ""
         at = text.find("{", text.find("V3 source-backed context")) if "V3 source-backed context" in text else -1
         records = json.JSONDecoder().raw_decode(text, at)[0].get("records", []) if at >= 0 else []
+        # "Where were we" questions get their notes in a second shape, as plain text under the file name.
+        for source, body in re.findall(r"(?s)\[Related source: ([^\n]+)\]\n(.*?)(?=\n\[Related |\Z)", text):
+            head = (self.path / source).read_text(encoding="utf-8")[:2000] if (self.path / source).is_file() else ""
+            found = re.search(r'(?m)^id: "?([^"\n]+)', head)
+            records.append(dict(id=found[1] if found else source, title="", text=body))
         return records, len(text) if records else 0, ms
 
     def ask(self, question, way, run):
