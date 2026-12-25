@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -335,6 +336,31 @@ class TraceTest(unittest.TestCase):
             self.assertEqual(self.hint(2), '')
         self.assertEqual(marker.read_bytes(), before)
         self.assertIn(NOTICE, self.hint(2))
+
+    def test_write_waits_for_another_sessions_write_and_names_the_reason_when_it_cannot(self):
+        self.enable()
+        held, release = threading.Event(), threading.Event()
+
+        def other_session():
+            with self.trace._lock(self.state):
+                held.set()
+                release.wait(30)
+
+        thread = threading.Thread(target=other_session)
+        thread.start()
+        try:
+            self.assertTrue(held.wait(30))
+            with patch.object(self.trace, 'WRITER_WAIT', 0.2, create=True):
+                with self.assertRaisesRegex(TimeoutError, 'another session is still writing'):
+                    self.write()
+            self.assertFalse((self.vault / 'knowledge').exists())
+            timer = threading.Timer(0.5, release.set)
+            timer.start()
+            self.assertEqual(self.write()['status'], 'written')
+            timer.join()
+        finally:
+            release.set()
+            thread.join(30)
 
     def test_existing_foreign_monthly_source_is_preserved(self):
         from datetime import date

@@ -1,0 +1,32 @@
+Problem: a block inside a table cell now breaks the row: <td><div>12</div>%</td><td>7</td> was "12% | 7" and becomes two lines, so the numbers leave their row.
+Fix: inside a row whose cells are single lines two words are kept apart with a space instead of a line break.
+Untested: real sites; the agent's own page reader is unchanged.
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -2673,3 +2673,10 @@
+     parser.feed(html)
+-    read = re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', '\n', ''.join(parser.parts))
++    # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
++    # of its own (code, paragraphs) keeps them apart as elsewhere.
++    def gap(row):
++        cells = [cell.strip('\x03 \t\r\n') for cell in row.split(_CELL)]
++        return ' ' if len(cells) > 1 and not any('\n' in cell for cell in cells) else '\n'
++
++    read = _ROW.join(re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', gap(row), row)
++                     for row in ''.join(parser.parts).split(_ROW))
+     parser.parts = [read.replace(_EDGE, '')]
+diff --git a/tests/v3_yakala_agent_fetch_test.py b/tests/v3_yakala_agent_fetch_test.py
+--- a/tests/v3_yakala_agent_fetch_test.py
++++ b/tests/v3_yakala_agent_fetch_test.py
+@@ -377,2 +377,10 @@
+ 
++    def test_a_block_in_a_table_cell_does_not_break_its_row(self):
++        page = (f'<html><body><p>{"Uzun makale metni. " * 15}SON</p><table><tr><td><div>Ankara</div><span>Merkez</span></td>'
++                '<td><div>12</div>%</td></tr><tr><td>x</td><td><pre>a = 1\nb = 2 # not</pre><pre>c = 3</pre></td></tr></table><h5>Ek</h5>Son</body></html>')
++        with patch.object(yakala, '_fetch_html', return_value=page):
++            text = yakala.via_stdlib('https://kaynak.example/sayfa')
++        self.assertEqual([line.strip() for line in text.split('SON', 1)[1].splitlines() if line.strip()],
++                         ['Ankara Merkez | 12 %', 'x | a = 1', 'b = 2 # not', 'c = 3', 'Ek', 'Son'])
++
+     def test_blocks_of_a_minified_page_do_not_run_together(self):

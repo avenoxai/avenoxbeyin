@@ -2305,7 +2305,8 @@ class SyncEngine:
             raw = path.read_bytes()
             if _hash(raw) != record['source_sha256']:
                 raise RevisionConflict('source changed; sync and reread')
-            metadata, body = parse(raw.decode('utf-8'))
+            text = raw.decode('utf-8')
+            metadata, body = parse(text)
             if metadata.get('id') != id or type(metadata.get('revision')) is not int or metadata['revision'] > expected_revision:
                 raise RevisionConflict('source revision conflict')
             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
@@ -2346,7 +2347,13 @@ class SyncEngine:
                     raise ValueError(issue)
                 self._canonical_refs(metadata)
             self.store._validate(dict(metadata, source=record['source'], text=body))
-            intended = render(metadata, body)
+            header = render(metadata, '')
+            # The body keeps its bytes; the rewritten header keeps the file's BOM and CRLF endings.
+            if text.partition('\n')[0].endswith('\r'):
+                header = header.replace('\n', '\r\n')
+            if text.startswith('\ufeff'):
+                header = '\ufeff' + header
+            intended = header + body
             self._intent(record['source'], record['source_sha256'], intended, 'task')
         result = self.sync()
         if self._write_blockers(result, record['source'], (id,)):

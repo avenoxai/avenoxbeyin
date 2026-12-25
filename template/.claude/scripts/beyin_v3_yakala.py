@@ -2397,6 +2397,8 @@ def _fetch_html(url, complete=False, budget=None):
                     return None
                 part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
                 if not part:
+                    if getattr(response, 'length', None):
+                        return None  # closed before the announced Content-Length: a cut page
                     break
                 parts.append(part)
                 size += len(part)
@@ -2579,6 +2581,9 @@ def _completeness_check(html, markdown):
 
 
 _ROW, _CELL = '\x1e', '\x1f'  # marks an HTML reader leaves at a table row and between its cells
+_EDGE = '\x03'  # the start or end of a block: a line break only where two words would touch
+_BLOCKS = frozenset(('address', 'article', 'blockquote', 'dd', 'details', 'div', 'dl', 'dt', 'figcaption', 'figure', 'h1',
+                     'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'main', 'ol', 'p', 'pre', 'section', 'summary', 'ul'))
 
 
 def _table_text(parts):
@@ -2591,6 +2596,20 @@ def _table_text(parts):
     return '\n'.join(lines)
 
 
+# Spaces and tabs inside <pre> stand aside while the page's runs of blanks are folded.
+_KEEP = str.maketrans(' \t', '\x01\x02')
+_KEPT = str.maketrans('\x01\x02', ' \t')
+
+
+def _code_kept(fetch):
+    """Give the blanks of <pre> back once the fetched page's text is folded."""
+    def read(url):
+        text = fetch(url)
+        return text and text.translate(_KEPT)
+    return read
+
+
+@_code_kept
 def via_stdlib(url):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text."""
     from html.parser import HTMLParser
@@ -2603,14 +2622,19 @@ def via_stdlib(url):
             super().__init__()
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
             self.row_open = False
+            self.pre = 0
 
         def handle_starttag(self, tag, attrs):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip:
                 self.depth += 1
             if tag == 'svg':
                 self.svg += 1
             if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
+            if tag == 'pre':
+                self.pre += 1
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
             if tag == 'tr':
@@ -2622,6 +2646,8 @@ def via_stdlib(url):
                 self.row_open = True
 
         def handle_endtag(self, tag):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip and self.depth:
                 self.depth -= 1
             if tag == 'table':
@@ -2630,19 +2656,23 @@ def via_stdlib(url):
                 self.svg -= 1
             if tag == 'title':
                 self.in_title = False
+            if tag == 'pre' and self.pre:
+                self.pre -= 1
 
         def handle_data(self, data):
             if self.in_title:
                 if self.title or not data.isspace():  # a blank <title> names nothing
                     self.title += data
             elif not self.depth:
-                self.parts.append(data)
+                self.parts.append(data.translate(_KEEP) if self.pre else data)
 
     html = _fetch_html(url, budget=FETCH_BUDGET)
     if html is None:
         return None
     parser = Text()
     parser.feed(html)
+    read = re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', '\n', ''.join(parser.parts))
+    parser.parts = [read.replace(_EDGE, '')]
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     title = ' '.join(parser.title.split())  # a heading is one line
     return (('# ' + title + '\n\n') if title else '') + text if len(text) > 200 else None

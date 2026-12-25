@@ -1379,12 +1379,20 @@ def _short_root(stem):
 # Only a question tries the second stem; notes and their index stay as they are.
 _CASE_AFTER_POSSESSIVE = re.compile(
     "(?<![\\w\u2010-])((?:[^\\W\\d_]{1,30}[\u2010-])*)([^\\W\\d_]{2,60}[aeıioöuü])(s[ıiuü])n[ıiuüae](?!\\w)")
+# The genitive of a four-letter vowel root is one letter short of the "nin" floor: kiranın -> "kiran",
+# beside kira. Folded it also reads as a consonant stem (balonun, balon+un), so the passage search
+# tries the root only where more passages use it than the inflected stem (as _query_roots does).
+_GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
 
 
 def _case_roots(query):
     """{stem: (second stem, spelled root)}: sitesini -> {"sites": ("site", "site")}, e-postasını spells "e-posta"."""
     text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
     found = {}
+    for match in _GENITIVE_ON_FOUR.finditer(text):
+        stem, second = _stem(_fold(match.group())), _stem(_fold(match[1]))
+        if stem == second + "n":
+            found[stem] = second, match[1]
     for match in _CASE_AFTER_POSSESSIVE.finditer(text):
         name, root, possessive = match.groups()
         stem, second = _stem(_fold(match.group()[len(name):])), _stem(_fold(root + possessive))

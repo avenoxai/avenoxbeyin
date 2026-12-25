@@ -1307,6 +1307,11 @@ def rollback(vault, state):
             # Preserve edits (and deletions) through rollback just like companion notes.
             if item.get('scope') == 'vault' and item['name'] == '📋 Templates/Kisi.md':
                 restore = actual
+            # The update left Codex's config as it was: nothing to put back, and what the user added
+            # since (an MCP server) is theirs to keep.
+            if item['scope'] == 'vault' and item['name'] == '.codex/config.toml' and unchanged(
+                    decode(item['old']), decode(item['new'])):
+                restore = actual
             if not unchanged(actual, decode(item['new']), restore):
                 try:
                     if item['scope'] == 'vault' and routers.get(item['name']) is not None:

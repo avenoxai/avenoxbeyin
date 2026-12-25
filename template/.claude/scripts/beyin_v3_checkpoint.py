@@ -232,8 +232,13 @@ def _closed_fence(body):
     return f"{body}\n{fence}" if fence else body
 
 
+# A card's opening heading or closing line; the group is the owner.
+_CARD_MARKER = re.compile(r"^(?:## [^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->"
+                          r"|<!-- /beyin-checkpoint:([a-f0-9]{64}) -->)\r?$", re.MULTILINE)
+
+
 def _card_span(content, owner):
-    """(start, end, revision) of the live card this session wrote, or None."""
+    """(start, end, revision) of the live card this session wrote whole, or None."""
     # Only match at verified line starts, including the first heading after a BOM.
     pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
@@ -243,6 +248,11 @@ def _card_span(content, owner):
     ending = re.search(rf"^{re.escape(f'<!-- /beyin-checkpoint:{owner} -->')}\r?\n?", content[opening.end():], re.MULTILINE)
     if not ending:
         raise ValueError("checkpoint card end marker missing")
+    # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
+    # the other card's text, so it is left as it is and the new card goes on top.
+    inside = content[opening.end():opening.end() + ending.start()]
+    if any((found[1] or found[2]) != owner for found in _CARD_MARKER.finditer(inside)):
+        return None
     return opening.start(), opening.end() + ending.end(), opening.group(1)
 
 

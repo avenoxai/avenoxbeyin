@@ -414,6 +414,21 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
     def context(self, query):
         return [record['id'] for record in self.store.context_for('claude', query, strict=True)['records']]
 
+    def test_the_genitive_of_a_four_letter_root_finds_the_note(self):
+        # "kiranın" stems to "kiran": the automatic context found nothing beside a note that says "kira".
+        self.ingest('kira', 'Ofis kira bedeli aylık 18.500 lira.', 'knowledge/ofis.md')
+        self.ingest('vade', 'Vergi vade tarihi ayın sonu.', 'knowledge/vergi.md')
+        for question, note in (('kiranın bedeli ne', 'kira'), ('KİRANIN BEDELİ', 'kira'), ('vadenin tarihi', 'vade')):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [note])
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime.query_term_coverage('kiranın bedeli', [{'text': 'Ofis kira bedeli'}])[1], [])
+        # balonun is also balo+nun: where the vault says balon at least as often, balo stays out.
+        self.ingest('balo', 'Mezuniyet balo salonu tutuldu.', 'knowledge/okul.md')
+        self.ingest('balon', 'Sıcak hava balon turu iptal.', 'knowledge/gezi.md')
+        self.assertEqual(self.context('balonun turu'), ['balon'])
+        self.assertEqual(self.context('balonun salonu'), [])
+
     def test_a_case_ending_after_the_possessive_finds_the_newer_note_too(self):
         # "sitesini" stems to "sites": only the old plan, which repeats that very form, was delivered.
         self.ingest('plan', 'Kestane kafenin sitesini Ghost üzerine kuruyoruz.', 'projects/kestane/plan.md')

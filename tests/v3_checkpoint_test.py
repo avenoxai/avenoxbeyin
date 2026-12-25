@@ -116,6 +116,39 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn("İlk gövde.", last_session_text)
         self.assertIn("12345678", last_session_text)
 
+    def test_a_card_interleaved_by_a_union_merge_is_not_overwritten(self):
+        path = self.comp / "Last-Session.md"
+
+        def checkpoint(session, body, now):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": session, "body": body}, "now": now}, session=session)
+            self.assertEqual(result["steps"]["card"], "written")
+            return path.read_text(encoding="utf-8")
+
+        def card(text, label):
+            start = text.rindex("## ", 0, text.index(f"· {label} ·"))
+            return text[start:text.index("\n", text.index("<!-- /beyin-checkpoint:", start)) + 1]
+
+        shared = "\n\n**Açık kalan**\n- yok\n\n**Kaynaklar**\n- knowledge/index.md\n\n"
+        for session, other in (("is-pc", "ev-pc"), ("ev-pc", "is-pc")):
+            with self.subTest(refreshed=session):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                text = checkpoint("is-pc", f"Rapor taslağı.{shared}Raporu gönder.", "2026-12-25T12:00:00")
+                first = card(text, "is-pc")
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                second = card(checkpoint("ev-pc", f"Fatura kesildi.{shared}Faturayı öde.", "2026-12-25T13:00:00"), "ev-pc")
+                # What `git merge-file --union` writes: the shared lines appear once, inside both cards.
+                a, b = first.splitlines(True), second.splitlines(True)
+                merged = "# Last-Session\n\n" + "".join(a[:2] + b[:-2] + a[-2:] + b[-2:])
+                path.write_text(merged, encoding="utf-8")
+                text = checkpoint(session, "Bitti.", "2026-12-25T14:00:00")
+                self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
+                self.assertLess(text.index("Bitti."), text.index("Rapor taslağı."))
+                # The new card is whole, so the next save replaces it in place.
+                text = checkpoint(session, "Yayınlandı.", "2026-12-25T15:00:00")
+                self.assertNotIn("Bitti.", text)
+                self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
+
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"
         original = path.read_bytes().replace(b"\r\n", b"\n")  # Windows writes the fixture with CRLF

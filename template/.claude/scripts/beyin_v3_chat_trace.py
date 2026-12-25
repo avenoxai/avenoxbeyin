@@ -20,6 +20,7 @@ SESSIONS = 'chat-trace-sessions'
 MAX_PARAGRAPH = 450
 MAX_NOTE_BYTES = 256_000
 ANTIGRAVITY_META_LIMIT = 65_536
+WRITER_WAIT = 15  # seconds an explicit write waits for another session's write
 
 
 def _read(path, limit=4096):
@@ -178,8 +179,9 @@ def human_turn(harness, payload):
 
 
 @contextmanager
-def _lock(state):
-    """Non-blocking process lock; a busy writer can never hold up a prompt hook."""
+def _lock(state, wait=None):
+    """Process lock. An explicit writer waits for its turn; the prompt hook passes wait=0, so a
+    busy writer can never hold it up."""
     from beyin_v3_notes import _unlinked
     folder = Path(state) / SESSIONS
     _unlinked(folder)
@@ -187,13 +189,22 @@ def _lock(state):
     lock = folder / 'writer.lock'
     _unlinked(lock)
     with lock.open('a+b') as handle:
-        handle.seek(0)
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + (WRITER_WAIT if wait is None else wait)
+        while True:
+            try:
+                handle.seek(0)
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('another session is still writing a chat trace; '
+                                       'nothing was written, run the command again') from None
+                time.sleep(0.05)
         try:
             yield folder
         finally:
@@ -271,7 +282,7 @@ def hint(state, harness, payload):
         from beyin_v3_hook import reminder_opt_out
         # [kaydetme] said while chat trace was off: the receipt reminder hook marked it.
         suppress = suppress or reminder_opt_out(Path(state) / 'receipt-reminders', digest, strict=True)
-        with _lock(state) as folder:
+        with _lock(state, wait=0) as folder:
             now = time.time()
             path, value = _marker(folder, harness, session, now)
             if value['suppressed']:
