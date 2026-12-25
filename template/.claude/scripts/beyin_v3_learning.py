@@ -283,6 +283,8 @@ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) 
     file_path.parent.mkdir(parents=True, exist_ok=True)
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
     with _ledger_lock(file_path.parent):
+        if file_path.is_symlink():
+            raise OSError("learning ledger must not be a symlink")
         if deduplicate:
             try:
                 with file_path.open(encoding="utf-8") as ledger:
@@ -659,6 +661,10 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
                      max_bytes=None, first_only=False):
     """Yield the rows list_candidates returns, one at a time; a failed read raises _LedgerReadError."""
     ledger = Path(state) / LEARNING_STATE_FILE
+    if ledger.is_symlink():
+        if strict:
+            raise OSError('learning candidate listing failed')
+        return
     if strict:
         # is_file suppresses more IO errors on newer Python versions. Keep absent
         # and nonregular ledgers empty without hiding explicit read failures.
@@ -813,6 +819,10 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
         if not scope:
             raise ValueError('learning scope cannot be empty')
     ledger = Path(state) / LEARNING_STATE_FILE
+    if ledger.is_symlink():
+        if strict:
+            raise OSError('learning candidate resolution failed')
+        return 0
     if strict:
         # is_file suppresses more IO errors on newer Python versions. An explicit
         # request must distinguish an absent/nonregular ledger from an unreadable one.
@@ -851,6 +861,8 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
                 count += 1
             # Same byte-preserving resolver contract as the independent #493 fix.
             temp = ledger.parent / (ledger.name + ".tmp")
+            if temp.is_symlink():
+                raise OSError("learning ledger temp file must not be a symlink")
             with open(temp, "w", encoding="utf-8", newline="") as out:
                 out.writelines(records)
                 out.flush()
