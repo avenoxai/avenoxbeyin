@@ -1313,6 +1313,10 @@ _SUFFIXES = (
     ("mis", 4, "verb"), ("mus", 4, "verb"),
     ("ir", 5, "aorist"), ("ur", 5, "aorist"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
+    # 3sg possessive + buffer-n accusative/dative in one step so peeling the final vowel
+    # cannot expose a root-final n to the -nin/-nun genitive rule (veritabanini -> veritap,
+    # kalkanini -> kalk, dukkanini -> dukk, cuzdanini -> cuzd, hayvanini -> hayv).
+    ("ini", 4, "consonant"), ("ina", 4, "consonant"), ("ine", 4, "consonant"), ("unu", 4, "consonant"), ("una", 4, "consonant"),
     ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
     ("nin", 5, "vowel"), ("nun", 5, "buffer"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
@@ -1359,9 +1363,9 @@ _VOWEL_LOSS = {
 # devrim (revolution) in im; burnu and burnundan come from burun, while English burn takes
 # no suffix; karni comes from karin, karne (report card) ends in e.
 _VOWEL_LOSS_AFTER = {
-    "devr": ("devir", frozenset(("i", "in", "iniz"))),
-    "burn": ("burun", frozenset(("u", "un", "um", "umuz", "unuz"))),
-    "karn": ("karin", frozenset(("i", "in", "im", "imiz", "iniz"))),
+    "devr": ("devir", frozenset(("i", "in", "ini", "ine", "iniz"))),
+    "burn": ("burun", frozenset(("u", "un", "unu", "una", "um", "umuz", "unuz"))),
+    "karn": ("karin", frozenset(("i", "in", "ini", "ina", "im", "imiz", "iniz"))),
 }
 
 

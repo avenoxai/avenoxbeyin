@@ -861,7 +861,8 @@ def _passages(record):
 # No earlier probe word has the Azerbaijani ə, so its folding needs məktəb. An identifier with a
 # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
 # The rules for -ki and what follows it need kutudakini.
-_PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
+# The 3sg possessive + buffer-n accusative/dative rules need veritabanını.
+_PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini, veritabanını; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
           " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
