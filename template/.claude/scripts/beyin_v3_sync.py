@@ -1063,8 +1063,18 @@ class SyncEngine:
             raise ValueError('source outside vault')
         cursor = path
         while cursor != self.root:
-            if cursor.is_symlink():
+            try:
+                info = os.lstat(cursor)
+            except FileNotFoundError:
+                pass
+            except OSError:
                 raise ValueError('symlink source rejected')
+            else:
+                if (stat.S_ISLNK(info.st_mode)
+                        or getattr(info, 'st_reparse_tag', 0)
+                        or (getattr(info, 'st_file_attributes', 0)
+                            & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))):
+                    raise ValueError('symlink source rejected')
             cursor = cursor.parent
         if inside_nested_checkout(self.root, resolved):
             raise ValueError('source belongs to a nested Git repository')
@@ -1424,7 +1434,11 @@ class SyncEngine:
             if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
                 dirs.clear()
                 continue
-            dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
+            dirs[:] = sorted(
+                d for d in dirs
+                if not scan_skips_dir(d, sensitive_excluded)
+                and (not _utf8_name(d) or not _path_redirected(Path(directory) / d))
+            )
             # A name that is not UTF-8 can be neither stored nor cited by a receipt: one warning,
             # under a printable name, and nothing below it is read.
             for name in [d for d in dirs if not _utf8_name(d)]:
