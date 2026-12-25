@@ -66,7 +66,7 @@ kez yakalarsan yeni kart açılmaz, notun aynı karta eklenir. Kart daha önce i
 
 Dosyanın bir kopyası kart klasörünün `dosyalar/` alt klasörüne yazılır. Addaki `[ ] | # ^ \ :`
 karakterleri `_` olur (`rapor #3.pdf`, `rapor _3.pdf` olarak kopyalanır). Sembolik bağlantı (kısayol)
-reddedilir; asıl dosyayı seç.
+reddedilir; asıl dosyayı seç. Mac ve Linux'ta kısayol tek seferde en çok 20 dosya alır.
 
 ### Penceredeki seçenekler
 
@@ -77,7 +77,8 @@ Kaynağı satıra tıklayarak ya da tuşla açıp kapatırsın:
 | İmlecin altındaki bağlantı | **Alt+I** | **Option+I** | **Alt+I** |
 | Etkin sayfa | **Alt+S** | **Option+S** | **Alt+S** |
 | Alıntılanan gönderi | **Alt+A** | yok | yok |
-| Pano bağlantısı / metni / görüntüsü | **Alt+P** / **Alt+M** / **Alt+G** | **Tab** | **Tab** |
+| Pano bağlantısı | **Alt+P** | **Option+P** (yalnız sayfa ve imleç bağlantısı birlikteyken) | **Alt+P** (aynı koşulla) |
+| Pano metni / görüntüsü | **Alt+M** / **Alt+G** | **Tab** | **Tab** |
 | Pencere görüntüsü | **Alt+W** | yok | yok |
 
 - Fare bir bağlantının üstündeyse varsayılan kaynak odur; açık sayfa ikinci seçenek olarak durur.
@@ -92,7 +93,7 @@ Kaynağı satıra tıklayarak ya da tuşla açıp kapatırsın:
   tüketmez.
 - Windows'ta pencere görüntüsü sen seçmeden karta eklenmez. Küçük resme tıklamak onu büyük gösterir.
 - Mac ve Linux'ta sayfa ile imleç bağlantısı birlikte geldiğinde pano bağlantısı kapalı bir satır olur
-  (tıkla), pano metni sunulmaz; not kutusuna yapıştırabilirsin. Linux'ta kopyalanmış dosya listesi tarayıcı sayfasından önce gelir.
+  (tıkla ya da Option/Alt+P), pano metni sunulmaz; not kutusuna yapıştırabilirsin. Linux'ta kopyalanmış dosya listesi tarayıcı sayfasından önce gelir.
 
 **X ve Instagram:** Windows'ta imleç bir gönderinin üstündeyse o gönderinin bağlantısı seçilir;
 alıntılanan gönderi ayrı ve kapalı bir seçenektir.
@@ -124,6 +125,8 @@ python3 beyin.py yakala isle
 python3 beyin.py yakala bitti KART_ID --bilgi knowledge/concepts/ornek.md --ozet "Tek satır sonuç"
 ```
 
+`KART_ID`, kartın `.md` uzantısız dosya adıdır; `yakala liste --json` da gösterir.
+
 `isle` bekleyen kartların metnini çıkarır. Ajan dersleri `knowledge/` notlarına bağlar ve kartı `bitti`
 ile kapatır. Hatalı kartları da yeniden denemek için `isle --tekrar`, tek kart için `isle KART_ID`
 kullan. Bir kart hata verirse sıradakiler işlenmeye devam eder.
@@ -134,7 +137,7 @@ kullan. Bir kart hata verirse sıradakiler işlenmeye devam eder.
 | YouTube | [Defuddle](https://github.com/kepano/defuddle) transkripti; uygun değilse `yt-dlp` altyazısı; o da yoksa ya da bozuksa ses indirilir, yerel Whisper ile yazıya dökülür ve silinir |
 | X, Reddit, GitHub, makale | Defuddle; yoksa düz HTTP ile metin |
 | Mail | Seçili metin; tamamı için ajanın Gmail/Outlook bağlantısı |
-| PDF | `pdftotext`; görselleri ajan açar |
+| PDF dosyası | `pdftotext`; görselleri ajan açar. PDF bağlantısı bu yolla okunmaz: dosyayı indirip dosya olarak yakala |
 | Metin dosyası | `.md`, `.txt`, `.csv`, `.json`, `.html`, `.srt`, `.vtt`; UTF-8 olmalı |
 | DOCX | Metin ve tablo hücreleri; eksik kalan kısım kartın `uyari` alanında yazar |
 
@@ -193,7 +196,8 @@ bölümü panoya alır ve pencere kapanır.
   görünür; kopyalamadan önce bak. Ajanların kullandığı `beyin.py context` gizli notları vermez.
 - Hassas klasörler (kasa, şifre gibi adlar), güvenilmeyen ve reddedilmiş kayıtlar çıkmaz.
 - Pencere boş açılır; son arama ya da öneri göstermez.
-- Dizin arka planda güncellenir, az önce yakaladığın kart da bulunur. "Dizin güncellenemedi" ya da
+- Dizin arka planda güncellenir, az önce yakaladığın kart da bulunur. Web Clipper kartları
+  güvenilmeyen sayıldığı için burada çıkmaz. "Dizin güncellenemedi" ya da
   "Dizin kısmen güncellendi" yazarsa arama eldeki dizinle sürer; ayrıntıyı `beyin.py sync` gösterir.
 - Not bulunduktan sonra değiştiyse kopyalanmaz; yeniden ara.
 
@@ -210,7 +214,7 @@ geçmişi tutan araç alıntıyı saklar. Linux'ta `wl-copy`, `xclip` ya da `xse
 erişebilen bir program (bir ajanın kabuğu dahil) onları doğrudan okuyabilir. Gerçek bir sınır istiyorsan
 vault'u o programın erişemediği bir yerde tut.
 
-Pencere tkinter ister. Yoksa Hatırla "burada kullanılamıyor" der. O zaman terminalde
+Pencere tkinter ister. Yoksa Hatırla açılmaz ve nedenini söyler. O zaman terminalde
 `python3 beyin.py context "iki kelime"` ile ara; orada gizli notlar çıkmaz.
 
 ### İsteğe bağlı (Windows): Yakala açık kalsın, Hatırla yanında açılsın
@@ -256,7 +260,7 @@ python3 beyin.py yakala kur --klasor "Notlar/Yakala"
 Klasör seçmezsen sıra şudur: kullanılan `📥 000-Inbox/Yakala`; içinde `Yakala/` olan tek gelen kutusu;
 `📥 000-Inbox`; vault'un en üstünde adı gelen kutusu olan tek klasör (`000-Inbox`, `Gelen Kutusu`). Karar
 verilemiyorsa başlangıç yolu açılır. Arşiv ve kasa türü adlar gelen kutusu sayılmaz. Kayıtlı klasör silinir
-ya da adı değişirse bu sıraya dönülür; `durum` kullanılan klasörü söyler.
+ya da adı değişirse bu sıraya dönülür; `durum --json` kullanılan klasörü söyler.
 
 ### Kart işleme tercihlerin
 
@@ -279,8 +283,8 @@ ajan sonuçları, indirilen dosyalar, receipt'ler ve tanı kayıtları kalır. �
 
 ## Çalışmıyorsa
 
-`python3 beyin.py yakala durum` ile başla: kart klasörünü, tuşu, dinleyiciyi ve araçları gösterir. Sonra
-`yakala kur` ile yenile. Vault'u taşıdıysan ya da Python değiştiyse `kur` yeni konumda yeniden çalışmalıdır.
+`python3 beyin.py yakala durum` ile başla: dinleyiciyi, bekleyen kart sayısını ve araçları gösterir.
+Kart klasörü için sonuna `--json` ekle; tuş için `yakala kisayol` çalıştır. Sonra `yakala kur` ile yenile. Vault'u taşıdıysan ya da Python değiştiyse `kur` yeni konumda yeniden çalışmalıdır.
 
 - **Mac:** hata çıktısı `~/Library/Logs/beyin-yakala.log` dosyasındadır. Dinleyici kapanırsa sistem onu
   yeniden başlatır.
@@ -288,8 +292,8 @@ ajan sonuçları, indirilen dosyalar, receipt'ler ve tanı kayıtları kalır. �
   olursa dinleyici kapanır; `kur` ile yenile.
 - **Linux:** aşağıdaki bölüme bak.
 
-Kısayol tek bir vault'a hizmet eder. Başka bir vault'ta `kur` çalıştırırsan kısayol ona geçer; çıktıdaki
-`onceki_vault` eskisini söyler. Bir oturumda tek yakalama penceresi vardır: ikinci basış açık pencereyi
+Kısayol tek bir vault'a hizmet eder. Başka bir vault'ta `kur` çalıştırırsan kısayol ona geçer;
+`kur --json` çıktısındaki `onceki_vault` eskisini söyler. Bir oturumda tek yakalama penceresi vardır: ikinci basış açık pencereyi
 öne getirir, yazdığın notu silmez.
 
 ## Platform ayrıntıları
@@ -531,7 +535,7 @@ Genel kabuk ve dosya aracı yoktur. Ajan yalnız şu sekiz aracı kullanır:
 - Linux ve macOS'ta Codex izinleri yönetici ya da kullanıcı ayarıyla kısıtlıysa iş başlamadan durur.
 
 Windows 11'de Claude Code 2.1.296 ve Codex 0.155.1 ile iki görünümde de gerçek işler tamamlandı. macOS'ta
-Claude'un yalnız araç listesi ve kısıtlı ağı denendi. Gerçek modelle henüz ölçülmeyenler: Linux'ta Claude, macOS'ta Codex'in izin profili, müzik araçları ve toplu
+Claude'un yalnız araç listesi ve kısıtlı ağı denendi. Gerçek modelle henüz ölçülmeyenler: Linux'ta Claude ve Codex, macOS'ta Codex'in izin profili, müzik araçları ve toplu
 gönderim. İlk kullanımda zararsız bir notla dene.
 
 ### Gelişmiş JSON ayarı
