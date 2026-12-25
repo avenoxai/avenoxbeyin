@@ -255,8 +255,8 @@ def told_kinds(previous):
     """The issue kinds the user was told about. An older release's record has no such list: its last run stands in."""
     told = previous.get('told_issues', previous.get('issues'))
     kinds = {kind for kind in ISSUE_KINDS if isinstance(told, (list, dict)) and kind in told}
-    # A conflict also fails the sync of the hooks, which leaves hook-error.json: one fault, said once.
-    return kinds | {'hook'} if 'sync_conflict' in kinds else kinds
+    # A conflict or a damaged index also fails the sync of the hooks, which leaves hook-error.json: one fault, said once.
+    return kinds | {'hook'} if kinds & {'sync_conflict', 'damaged_files'} else kinds
 
 
 def decide(previous, status, now, found=()):
