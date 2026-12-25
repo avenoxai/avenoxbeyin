@@ -195,7 +195,9 @@ def summary(rows):
             tasks=len(tasks), **{arm: interval(share[arm]) for arm in ARMS},
             hooks_minus_none=interval([a - b for a, b in zip(share['hooks'], share['none'])]),
             hooks_minus_search=interval([a - b for a, b in zip(share['hooks'], share['search'])]),
-            delivered=round(100 * sum(g['hooks'].get('delivered', False) for g in part) / len(part), 1))
+            delivered=round(100 * sum(g['hooks'].get('delivered', False) for g in part) / len(part), 1),
+            delivered_and_right=round(100 * sum(g['hooks'].get('delivered', False) and g['hooks']['grade'] == 'pass'
+                                                for g in part) / len(part), 1))
         for field in ('seconds', 'turns', 'usd'):
             if all(field in g[arm] for g in part for arm in ARMS):
                 result[source][field] = {arm: round(sum(g[arm][field] for g in part) / len(part), 3) for arm in ARMS}

@@ -32,7 +32,9 @@ Son iki grup beynin zararını ölçer: fazladan metin ya da eski not ajanı yan
 
 `pass`, hedef dosyanın beklenen düzenlemeye tam uyması ve başka hiçbir dosyanın değişmemesidir. Rapordaki üç sayı
 yüzde olarak ortalama ve %95 aralığın iki ucudur. Aralık görevler yeniden örneklenerek bulunur, çünkü bir görevin
-üç tekrarı üç bağımsız gözlem değildir. `delivered`, kancanın doğru notu getirme oranıdır. Hatalı çağrılar yanlış
+üç tekrarı üç bağımsız gözlem değildir. `delivered`, kancanın doğru notu getirme oranıdır.
+Kanca bir şey bulamazsa ajan proje klasöründeki kasayı kendisi de okuyabilir; `delivered_and_right` yalnız kancanın
+getirdiği notla doğru biten payı verir. Hatalı çağrılar yanlış
 sayılmaz, o görevin üç koşulu birlikte dışarıda kalır.
 
 ## Neyi ölçmez
