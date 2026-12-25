@@ -18,7 +18,7 @@ import beyin_v3_openbot as openbot
 class OpenBotVaultTildeTest(unittest.TestCase):
     def test_plan_install_and_uninstall_expand_tilde_vault_and_state(self):
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp) / "home"
+            home = Path(tmp).resolve() / "home"  # macOS: the temporary folder is behind a link
             vault = home / "kasa-\u015eule"
             state = home / "state"
             workspace = home / "proje-1"
