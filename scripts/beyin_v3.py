@@ -4560,6 +4560,8 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.harness is not None:
                 # An explicit harness needs no preflight read for client selection.
                 payload = request_json(args.file if args.file is not None else "-")
+            if not isinstance(payload, dict):
+                raise ValueError("receipt payload must be a JSON object")
             _ensure_scripts_path()
             # A bare receipt in Claude Code must still resolve this session's learning candidates.
             # Keep client and write-log attribution together. Never lend Claude's ID to named Codex.
@@ -4581,7 +4583,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if isinstance(session, str) and session.strip() and not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', session):
                 from beyin_v3_parallel import receipt_session
                 session = receipt_session(session)
-            result = sync.receipt(payload["event_id"], payload["summary"],
+            result = sync.receipt(payload.get("event_id"), payload.get("summary"),
                                   payload.get('refs'), harness, session=session,
                                   links=payload.get('links'), write_session=log_key,
                                   evidence=payload.get('evidence'), reason=payload.get('reason'))
