@@ -679,9 +679,10 @@ class HygieneCliTest(unittest.TestCase):
                 self.assertEqual(found(line + '\n' + after), [line])
 
     def test_a_dated_update_below_a_decision_list_is_not_part_of_the_decision(self):
-        text = ('### Teklif\n**Karar:**\n- Fiyat sabit\n- 2026-09-03: Ayşe hastalandı\n')
+        decision = '**Karar:**\n- Fiyat 12 Ekim 2026 gününe kadar sabit'  # a date inside the text stays
+        text = '### Teklif\n' + decision + '\n- 2026-09-03: Ayşe hastalandı\n'
         moved = range(len(compact_module.LINE.findall(text)))
-        self.assertEqual(compact_module.decisions(text, moved), [('### Teklif', '**Karar:**\n- Fiyat sabit')])
+        self.assertEqual(compact_module.decisions(text, moved), [('### Teklif', decision)])
         # A Last-Session card has no dated updates in its body: there the date is part of the decision.
         self.assertIn('Ayşe', compact_module.decisions(text, moved, checkpoint_cards=True)[0][1])
 

@@ -929,7 +929,8 @@ def _decision_block(lines, index, line, moved, dated=False):
             break
         bullet = ITEM.match(body)
         if len(line) - len(line.lstrip(' \t')) <= column and (
-                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip()) or dated and stamp(line)):
+                listed or not bullet or CARD_FIELD.match(body[bullet.end():].lstrip())
+                or dated and LEADING.match(unicodedata.normalize('NFC', body))):
             break
         block += blank + [line]
         blank = []
