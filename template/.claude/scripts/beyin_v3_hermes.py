@@ -95,7 +95,7 @@ def read_platforms(state=None, vault=None):
     path = None
     if state:
         path = Path(state) / SETTINGS_FILE
-    if not path or not path.exists():
+    if not path or (not path.exists() and not path.is_symlink()):
         return {"attended": [], "unattended": []}, True
     if path.is_symlink():
         return {"attended": [], "unattended": []}, False
