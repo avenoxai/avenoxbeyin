@@ -159,9 +159,15 @@ def onizle(a):
                       "gonderilen": 0}, ensure_ascii=False))
 
 
+def _duz_dosya_dogrula(yol, etiket):
+    if os.path.lexists(yol) and not ozet._duz_dosya(yol):
+        sys.exit(f"{etiket} düz bir dosya değil, işlem yapılmadı: {yol}")
+
+
 def gonder(a):
     """Yalnız önizleme dosyasındaki satırları gönderir; dökümü yeniden okumaz."""
     klasor, isaret = ozet.kosu_klasoru(a.gonder)
+    _duz_dosya_dogrula(klasor / ozet.JEV_ONIZLEME, "Önizleme dosyası")
     eski_suzgec(isaret)
     with open(klasor / ozet.JEV_ONIZLEME, encoding="utf-8") as akis:
         kayitlar = [json.loads(l) for l in akis if l.strip()]
@@ -172,14 +178,18 @@ def gonder(a):
     hedef = klasor / ozet.JEV_SONUC
     if (hedef.exists() or hedef.is_symlink()) and not a.yeniden:
         sys.exit(f"Sonuç zaten var: {hedef}. Yeniden göndermek için --yeniden ver.")
-    if hedef.is_symlink():
-        sys.exit(f"Sonuç yolu bir bağlantı, yazılmadı: {hedef}")
+    if hedef.is_symlink() or (hedef.exists() and not ozet._duz_dosya(hedef)):
+        sys.exit(f"Sonuç yolu düz bir dosya değil, yazılmadı: {hedef}")
     key, adres, acici = ayarlar()
     # Önizleme elle düzenlenebilir: sır filtresine takılan satır gönderilmez (çekirdek Jev kuralı).
     gidecek = [k for k in kayitlar if not (ozet.gizli_var(k["metin"]) or ozet.gizli_var(k["onceki"]))]
     with ThreadPoolExecutor(max_workers=6) as ex:
         sonuc = list(ex.map(lambda k: sor(key, adres, k, acici), gidecek))
-    fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    out_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(hedef, out_flags, 0o600)
+    except OSError:
+        sys.exit(f"Sonuç yolu düz bir dosya değil, yazılmadı: {hedef}")
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         for s in sonuc:
             s.pop("onceki", None)
