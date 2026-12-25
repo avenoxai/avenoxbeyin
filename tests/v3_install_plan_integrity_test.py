@@ -564,6 +564,22 @@ class DeletedManagedFilesTest(InstallerCase):
         self.installed(vault, state, '--uninstall')
         self.assertFalse(settings.exists())
 
+    def test_a_vault_without_its_scripts_points_at_the_installer(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        def said(*args):
+            result = subprocess.run([sys.executable, str(vault / 'beyin.py'), *args], env=self.env, cwd=str(vault),
+                                    capture_output=True, text=True, encoding='utf-8', timeout=300)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            return result.stderr
+        self.lose(vault, '.claude/scripts/beyin_v3_update.py')
+        self.assertIn('install_v3.py', json.loads(said('--json', 'rollback'))['hint'])
+        self.lose(vault, '.claude')
+        for command in ('doctor', 'update'):
+            self.assertIn('install_v3.py', json.loads(said('--json', command))['hint'])
+            self.assertIn('install_v3.py', said('--human', command))
+        self.installed(vault, state)
+
     def test_a_damaged_machine_file_is_named_and_comes_back_after_it_is_deleted(self):
         vault, state = self.fresh()
         self.installed(vault, state)

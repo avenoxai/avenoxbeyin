@@ -2447,13 +2447,18 @@ _RECOVERY_REQUIRED_HINT = ('Tamamlanmamis guncelleme veya geri alma var; Beyin d
                            'Kurtarmak icin: beyin.py recover')
 
 
+_MISSING_FILES_HINT = ("Kasadaki .claude/scripts klasorunde Beyin dosyalari eksik. Geri getirmek icin resmi paketin kurucusunu "
+                       "(scripts/install_v3.py) ayni --vault ve --state ile calistirin; notlariniza dokunmaz.")
+
+
 def with_recovery_hint(error):
     """An import failure while an update or rollback journal is pending names the recovery step.
 
     Files are replaced one at a time, so until recover finishes, a module of one release can import
     a name the other release's module lacks. The CLI adds this itself; here it covers the modules
     this entry imports and an older CLI. The state is the absolute one the installer pins."""
-    if not isinstance(error, dict) or error.get('error') not in ('ImportError', 'ModuleNotFoundError') or error.get('hint'):
+    if (not isinstance(error, dict) or error.get('hint')
+            or error.get('error') not in ('ImportError', 'ModuleNotFoundError', 'FileNotFoundError')):
         return error
     try:
         config = read_runtime_pin(Path(__file__).resolve().parent)  # bounded, never blocks, BOM accepted
@@ -2464,6 +2469,12 @@ def with_recovery_hint(error):
     except (OSError, ValueError, RuntimeError):
         pending = False
     if not pending:
+        # A deleted .claude folder, or a vault copied without its hidden files.
+        scripts = Path(__file__).resolve().parent / '.claude/scripts'
+        if all((scripts / name).is_file() for name in ('beyin_v3.py', 'beyin_v3_cli.py', 'beyin_v3_update.py')):
+            return error
+        return dict(error, hint=_MISSING_FILES_HINT)
+    if error['error'] == 'FileNotFoundError':
         return error
     return dict({'status': 'recovery_required', 'command': 'beyin.py recover'}, **error, hint=_RECOVERY_REQUIRED_HINT)
 
