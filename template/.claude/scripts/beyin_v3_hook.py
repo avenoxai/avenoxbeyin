@@ -2280,12 +2280,13 @@ def main(*, grant_origin=None, gate=None):
                         marker, payload.get("lastUserInput"), latest_checkpoint=latest_cp)
                 else:
                     event = "SessionStart"
-                if event is None:
-                    # The opening already answered this prompt; only its [kaydetme] opt-out still applies.
-                    # (A marker exists only when the hook serves, so skipped runs never get here.)
+                if serves and event != "UserPromptSubmit":
+                    # An opening, or a prompt the opening already answered, is not a UserPromptSubmit
+                    # below; its [kaydetme] opt-out still applies. A skipped run records nothing.
                     receipt_reminder(dict(payload, session_id=conversation, hook_event_name="UserPromptSubmit",
                                           prompt=payload.get("lastUserInput") or ""),
                                      state, args.harness, "UserPromptSubmit", vault=vault)
+                if event is None:
                     print(json.dumps(output_context("antigravity", "PreInvocation", pending_notice)) if pending_notice else "{}")
                     return
                 if pending_notice:
