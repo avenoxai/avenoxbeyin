@@ -2666,10 +2666,16 @@ class MemoryStore:
         return self._retrieve(query, project, audience, statuses, limit, 0,
                               strict=strict, candidate_only=True, today=today, due_tiebreak=due_tiebreak)
 
-    def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None):
-        """Explicit bounded current-state snapshot; normal empty queries abstain."""
+    def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None,
+                         plain_notes=True):
+        """Explicit bounded current-state snapshot; normal empty queries abstain.
+
+        plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
+        those but their id, the hash of the path: every session would open with the same few old ones.
+        """
         return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                              limit=limit, budget_chars=budget_chars, snapshot=True, today=today)
+                              limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
+                              today=today)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
@@ -3458,6 +3464,9 @@ class MemoryStore:
             vocabulary = set(term_counts[record["id"]])
             vocabularies[record["id"]] = vocabulary
             score = len(terms & vocabulary)
+            if snapshot == "marked" and not (record.get("updated_at") or record.get("status") or _is_task(record)
+                                             or record.get("kind", "note") != "note"):
+                continue
             if score or record["id"] in name_scores or scoped_listing or snapshot:
                 ranked.append((score, record))
         # Typo tolerance: a query word that appears in no record ("zmaan", "anketii") also
