@@ -242,6 +242,54 @@ class AntigravityTest(unittest.TestCase):
         decoded = json.loads(result.stdout.decode("utf-8"))
         self.assertEqual(decoded, {"injectSteps": [{"ephemeralMessage": message}]})
 
+    def test_worker_and_state_files_handle_utf8_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root / "state"
+            vault = root / "vault"
+            scripts = vault / ".claude" / "scripts"
+            scripts.mkdir(parents=True)
+            transcript = root / "transcript.jsonl"
+            transcript.write_text(
+                json.dumps({"type": "USER_INPUT", "content": "karar"})
+                + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "content": "uygulandı"})
+                + "\n",
+                encoding="utf-8",
+            )
+            calls = []
+
+            def fake_run(command, **_kwargs):
+                calls.append(command)
+                hook_path = Path(command[command.index("--hook-input") + 1])
+                session_id = json.loads(hook_path.read_text(encoding="utf-8"))["session_id"]
+                flush_state = hooks._flush_state_path(session_id)
+                flush_state.write_bytes(b'\xef\xbb\xbf{"status":"ok"}\n')
+                return subprocess.CompletedProcess(command, 0)
+
+            payload = {"conversationId": "c-bom", "transcriptPath": str(transcript)}
+            with (
+                mock.patch.object(hooks, "STATE_DIR", state),
+                mock.patch.object(hooks, "VAULT_ROOT", vault),
+                mock.patch.object(hooks, "SCRIPT_DIR", scripts),
+                mock.patch.object(hooks.subprocess, "run", side_effect=fake_run),
+            ):
+                hooks._run_worker(payload)
+                state_path = hooks._conversation_state_path("c-bom")
+                self.assertTrue(state_path.is_file())
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
+                state_path.write_bytes(b"\xef\xbb\xbf" + json.dumps(saved).encode("utf-8"))
+                hooks._run_worker(payload)
+
+            self.assertEqual(len(calls), 1)
+
+            worker_payload = root / "worker-bom.json"
+            worker_payload.write_bytes(b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8"))
+            with mock.patch.object(hooks, "_run_worker") as run_worker:
+                self.assertEqual(hooks._worker_from_path(worker_payload), 0)
+            run_worker.assert_called_once_with(payload)
+            self.assertFalse(worker_payload.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

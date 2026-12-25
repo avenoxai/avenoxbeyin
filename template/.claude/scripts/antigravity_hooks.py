@@ -195,7 +195,7 @@ def _run_worker(payload: dict[str, Any]) -> None:
     with lock_path.open("a+b") as lock_file:
         with _portalock.exclusive(lock_file):
             try:
-                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state = json.loads(state_path.read_text(encoding="utf-8-sig"))
             except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
                 state = {}
             if isinstance(state, dict) and state.get("last_turn_digest") == digest:
@@ -251,7 +251,7 @@ def _run_worker(payload: dict[str, Any]) -> None:
                 )
                 try:
                     flush_state = json.loads(
-                        _flush_state_path(session_id).read_text(encoding="utf-8")
+                        _flush_state_path(session_id).read_text(encoding="utf-8-sig")
                     )
                 except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
                     flush_state = {}
@@ -305,7 +305,7 @@ def stop(payload: dict[str, Any]) -> dict[str, str]:
 
 def _worker_from_path(path: Path) -> int:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
         if isinstance(payload, dict):
             _run_worker(payload)
     except (OSError, ValueError, json.JSONDecodeError):
