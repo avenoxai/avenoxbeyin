@@ -114,20 +114,91 @@ def _strip_inline_code(line: str) -> str:
 
 
 def _wikilink_metni(text: str) -> str:
-    """Remove regions where Obsidian does not create graph edges."""
-    kept: list[str] = []
+    """Remove regions where Obsidian does not create graph edges.
+
+    Fences, inline code spans, Obsidian ``%%...%%`` comments and HTML
+    ``<!--...-->`` comments are resolved in document order so a ``%%`` inside
+    code never opens a comment and a fence marker inside a comment never
+    swallows the rest of the file.
+    """
+    lines = text.split("\n")
+    line_starts: list[int] = []
+    offset = 0
+    for line in lines:
+        line_starts.append(offset)
+        offset += len(line) + 1
+
+    spans: list[tuple[int, int]] = []
+
+    # 1. Comment candidates (%%...%% and <!--...-->), forward-only so unmatched openers stay linear.
+    for opener, closer in (("%%", "%%"), ("<!--", "-->")):
+        pos = text.find(opener)
+        close = -1
+        while pos != -1:
+            after = pos + len(opener)
+            if close < after:
+                close = text.find(closer, after)
+                if close == -1:
+                    break
+            spans.append((pos, close + len(closer)))
+            pos = text.find(opener, after)
+
+    # 2. Inline code spans per line (without modifying text yet).
+    for line_idx, line in enumerate(lines):
+        if "`" not in line:
+            continue
+        base = line_starts[line_idx]
+        last_run_ends = {
+            m.end() - m.start(): m.end() for m in re.finditer(r"`+", line)
+        }
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if ch == "\\" and i + 1 < n and line[i + 1] in ("\\", "`"):
+                i += 2
+                continue
+            if ch == "`":
+                run = 1
+                while i + run < n and line[i + run] == "`":
+                    run += 1
+                cursor = i + run
+                matched_end: int | None = None
+                last_possible = last_run_ends.get(run, cursor)
+                while cursor < last_possible:
+                    if line[cursor] == "`":
+                        close_run = 1
+                        while cursor + close_run < n and line[cursor + close_run] == "`":
+                            close_run += 1
+                        if close_run == run:
+                            matched_end = cursor + close_run
+                            break
+                        cursor += close_run
+                    else:
+                        cursor += 1
+                if matched_end is not None:
+                    spans.append((base + i, base + matched_end))
+                    i = matched_end
+                    continue
+                i += run
+                continue
+            i += 1
+
+    # 3. Fenced code block candidates (respecting callout quotes and list indentation).
     fence_character: str | None = None
     fence_length = 0
+    fence_start = 0
     quoted = False
-    column = 0  # where the text of the list item that holds the fence starts
+    column = 0
     blank = False
-    # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
-    for line in text.split("\n"):
+    for line_idx, line in enumerate(lines):
         if quoted and not line.lstrip().startswith(">"):
-            fence_character, quoted = None, False  # the callout is over, and its code with it
+            spans.append((fence_start, line_starts[line_idx]))
+            fence_character, quoted = None, False
         if column and blank and line.strip() and not line[:column].isspace():
             if not re.match(r"[ \t]*[`~]{3,}[ \t]*$", line):
-                fence_character, column = None, 0  # the same for a list item
+                spans.append((fence_start, line_starts[line_idx]))
+                fence_character, column = None, 0
         blank = not line.strip()
         match = OPEN_FENCE.match(line)
         if match:
@@ -137,27 +208,45 @@ def _wikilink_metni(text: str) -> str:
                 if character == "~" or "`" not in trailing:
                     fence_character = character
                     fence_length = len(marker)
+                    fence_start = line_starts[line_idx]
                     quoted = ">" in prefix
                     column = len(prefix) if prefix.strip(" \t") and not quoted else 0
-                    continue
             elif (
                 character == fence_character
                 and len(marker) >= fence_length
                 and quoted == (">" in prefix)
                 and not trailing.strip(" \t")
             ):
+                end = line_starts[line_idx] + len(line) + (1 if line_idx + 1 < len(lines) else 0)
+                spans.append((fence_start, end))
                 fence_character = None
                 fence_length = 0
-                continue
-        if fence_character is None:
-            kept.append(line)
-    # Comments last: a mermaid "%%" line or a "%%" in inline code opens none.
-    text = "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
-    first, *rest = OBSIDIAN_COMMENT.sub("", text).split("<!--")
-    for part in rest:
-        comment, closed, after = part.partition("-->")
-        first += after if closed else "<!--" + comment
-    return first
+    if fence_character is not None:
+        spans.append((fence_start, len(text)))
+
+    if not spans:
+        return text
+
+    # Earliest opener wins; keep brackets separated when a masked span lies between them.
+    spans.sort(key=lambda item: (item[0], -item[1]))
+    out: list[str] = []
+    kept = 0
+    for start, end in spans:
+        if start < kept:
+            continue
+        segment = text[kept:start]
+        out.append(segment)
+        if "\n" in text[start:end]:
+            out.append("\n")
+        elif (
+            end < len(text)
+            and ((segment and segment[-1] + text[end] in ("[[", "]]"))
+                 or (not segment and out and out[-1][-1:] + text[end] in ("[[", "]]")))
+        ):
+            out.append(" ")
+        kept = end
+    out.append(text[kept:])
+    return "".join(out)
 
 
 def _hedef(raw: str) -> str:
