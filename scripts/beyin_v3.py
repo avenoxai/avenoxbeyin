@@ -386,8 +386,10 @@ def _sibling_state_roots(pinned: Path) -> list:
         return []
     index = lowered.index("beyin-v3")
     base = parts[:index]
-    if "packages" in lowered[:index]:
-        base = parts[:lowered.index("packages")]
+    # An ancestor (e.g. a sandbox's temp root) may itself be under Packages.
+    # Strip only the redirect immediately before beyin-v3/<key>.
+    if index >= 4 and lowered[index - 4] == "packages" and lowered[index - 2:index] == ["localcache", "local"]:
+        base = parts[:index - 4]
     if not base:
         return []
     local, key = Path(*base), parts[index + 1]

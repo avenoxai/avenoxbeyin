@@ -131,6 +131,17 @@ class StateLocationTest(unittest.TestCase):
         self.assertEqual(report["sibling_state_roots"], [str(plain), str(contained)])
         self.assertIn("state_split", self.codes(report))
 
+    def test_an_earlier_packages_directory_does_not_hide_the_split(self):
+        local = self.state.parent / "Packages" / "Sandbox" / "Temp" / "Local"
+        plain = self.default_root(local, "ab12")
+        contained = self.default_root(local, "ab12", package="Client_pzs8sxrjxfjjc")
+        for root in (plain, contained):
+            with self.subTest(root=root):
+                self.pin(str(root))
+                report = self.report(root)
+                self.assertEqual(report["sibling_state_roots"], [str(plain), str(contained)])
+                self.assertIn("state_split", self.codes(report))
+
     def test_a_split_is_found_from_the_contained_side_too(self):
         local = self.state.parent / "Local"
         plain = self.default_root(local, "ab12")
