@@ -16,6 +16,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import tempfile
 import time
 import re
@@ -75,9 +76,21 @@ def receipt_session(session_id):
     return hashlib.sha256(str(session_id).encode()).hexdigest()[:24]
 
 
+def _is_reparse(path):
+    """True for symlinks and Windows NTFS junctions / reparse points."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, 'st_reparse_tag', 0))
+            or bool(getattr(info, 'st_file_attributes', 0)
+                    & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)))
+
+
 def _folder(state, create=False):
     folder = Path(state) / MARKERS
-    if folder.is_symlink():
+    if _is_reparse(folder):
         return None
     if create:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -88,7 +101,7 @@ def _presence_folder(vault, create=False):
     if vault is None:
         return None
     folder = Path(vault) / PRESENCE_DIR
-    if folder.is_symlink():
+    if _is_reparse(folder):
         return None
     if create:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -195,14 +208,14 @@ def touch(state, harness, session_id, now=None, vault=None):
         session_key = receipt_session(session_id)
         current_state_key = _state_key(state, create=True) if vault is not None else None
         own = folder / name
-        saved = None if own.is_symlink() else _load(own)
+        saved = None if _is_reparse(own) else _load(own)
         announced = [key for key in (saved or {}).get('announced', []) if isinstance(key, str)][-MAX_MARKERS:]
 
         # Maintain vault/.presence/<session_key>.json for cross-machine awareness (#205)
         pfolder = _presence_folder(vault, create=True) if vault is not None and current_state_key else None
         if pfolder is not None and session_key:
             pown = pfolder / f"{session_key}.json"
-            psaved = None if pown.is_symlink() else _load_presence(pown)
+            psaved = None if _is_reparse(pown) else _load_presence(pown)
             # Throttle writes to at most once per 300 seconds if file exists and is recent
             if psaved is None or not 0 <= (now - psaved.get('last_at', 0)) < 300:
                 pmarker = {
@@ -218,7 +231,7 @@ def touch(state, harness, session_id, now=None, vault=None):
         with os.scandir(folder) as listing:
             for entry in listing:
                 temporary = entry.name.startswith('.marker-') and entry.name.endswith('.tmp')
-                if entry.name == name or not (entry.name.endswith('.json') or temporary) or entry.is_symlink():
+                if entry.name == name or not (entry.name.endswith('.json') or temporary) or _is_reparse(entry.path):
                     continue
                 try:
                     if not entry.is_file():
@@ -256,7 +269,7 @@ def touch(state, harness, session_id, now=None, vault=None):
             try:
                 with os.scandir(pfolder) as plisting:
                     for pentry in plisting:
-                        if not pentry.name.endswith('.json') or pentry.is_symlink():
+                        if not pentry.name.endswith('.json') or _is_reparse(pentry.path):
                             continue
                         if pentry.name == f"{session_key}.json":
                             continue
@@ -390,7 +403,7 @@ def _sessions(state, vault, now):
         try:
             with os.scandir(folder) as listing:
                 for entry in listing:
-                    if entry.name.endswith('.json') and not entry.is_symlink() and entry.is_file():
+                    if entry.name.endswith('.json') and not _is_reparse(entry.path) and entry.is_file():
                         val = _load(entry.path)
                         if val is not None:
                             all_sessions[val['session']] = val
@@ -404,7 +417,7 @@ def _sessions(state, vault, now):
             try:
                 with os.scandir(pfolder) as plisting:
                     for pentry in plisting:
-                        if pentry.name.endswith('.json') and not pentry.is_symlink() and pentry.is_file():
+                        if pentry.name.endswith('.json') and not _is_reparse(pentry.path) and pentry.is_file():
                             pval = _load_presence(pentry.path)
                             if pval is not None:
                                 peer = pval['session']
