@@ -84,10 +84,21 @@ def _clean_yaml_str(value: str) -> str:
 
 
 def _slugify(text: str, max_length: int = 40) -> str:
-    text = unicodedata.normalize('NFKD', text)
+    # NFKD splits the mark off ş, ç, ğ, ö, ü and İ; ı has none, so it is mapped by hand.
+    text = unicodedata.normalize('NFKD', text).replace('ı', 'i')
     text = re.sub(r'[^\w\s-]', '', text).strip().lower()
     text = re.sub(r'[-\s]+', '-', text)
     return text[:max_length].strip('-') or 'not'
+
+
+def _clean_tag(value) -> str:
+    """An Obsidian tag as the client wrote it: letters, digits, _, - and the / of a nested tag.
+
+    Every character YAML could read as syntax is dropped; '' when nothing is left.
+    """
+    text = re.sub(r'\s+', '-', unicodedata.normalize('NFC', str(value)).strip())
+    parts = [part.strip('-') for part in re.sub(r'[^\w/-]', '', text).split('/')]
+    return '/'.join(part for part in parts if part)[:100].strip('-/')
 
 
 def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> tuple[Path, int]:
@@ -96,7 +107,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     inbox_dir = _find_inbox_dir(vault)
 
     now = now or datetime.now(timezone.utc)
-    stamp = now.strftime("%Y%m%d-%H%M%S")
+    stamp = now.astimezone().strftime("%Y%m%d-%H%M%S")  # the user's own day, as Yakala names its cards
 
     if isinstance(data, str):
         text = data.strip()
@@ -129,17 +140,13 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     ]
     if url:
         lines.append(f"url: {_clean_yaml_str(url)}")
-    if tags:
-        if isinstance(tags, list):
+    if isinstance(tags, list):
+        clean_tags = [tag for tag in map(_clean_tag, tags) if tag]
+        if clean_tags:
             lines.append("tags:")
-            for t in tags:
-                clean_tag = _slugify(str(t), max_length=30)
-                if clean_tag:
-                    lines.append(f"  - {clean_tag}")
-        else:
-            clean_tag = _slugify(str(tags), max_length=30)
-            if clean_tag:
-                lines.append(f"tags: [{clean_tag}]")
+            lines.extend(f"  - {tag}" for tag in clean_tags)
+    elif clean_tag := _clean_tag(tags):
+        lines.append(f"tags: [{clean_tag}]")
     lines.append("---\n")
     if title and not titled:
         lines.append(f"# {title}\n")
