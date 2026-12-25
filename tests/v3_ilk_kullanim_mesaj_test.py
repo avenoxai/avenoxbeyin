@@ -635,6 +635,8 @@ class RollbackMessageTest(InstalledCase):
             record.write_text(json.dumps({'direction': direction, 'operations': [
                 {'name': '.beyin-version', 'old': old, 'new': new}]}), encoding='utf-8')
             self.assertIs(entry.rollback_removes_beyin(self.state), removes, (direction, old, new))
+            record.write_bytes(b'\xef\xbb\xbf' + record.read_bytes())  # the rollback itself reads it with a BOM too
+            self.assertIs(entry.rollback_removes_beyin(self.state), removes, 'BOM')
         record.write_text('{', encoding='utf-8')
         self.assertFalse(entry.rollback_removes_beyin(self.state))
 

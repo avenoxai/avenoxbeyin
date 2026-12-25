@@ -195,7 +195,7 @@ def paket_sorunu(tanim):
     if os.path.isdir(tanim):
         return "bir dosya değil, klasör"
     try:
-        json.loads(tanim.read_text(encoding="utf-8"))
+        json.loads(tanim.read_text(encoding="utf-8-sig"))
     except PermissionError:
         return "için okuma izni yok"
     except UnicodeError:

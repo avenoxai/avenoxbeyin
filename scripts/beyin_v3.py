@@ -925,12 +925,12 @@ def moved_vault_hint(state, vault):
         old = row[0] if row else None
     except (OSError, ValueError, sqlite3.Error):
         try:  # before the first sync there is no index: the install record names the folder
-            old = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8")).get("vault")
+            old = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8-sig")).get("vault")
         except (OSError, ValueError, AttributeError):
             pass
     stopped = False
     try:  # an unfinished update, rollback or uninstall accepts only the folder it was working on
-        journal = json.loads((Path(state) / "update-journal.json").read_text(encoding="utf-8")).get("vault")
+        journal = json.loads((Path(state) / "update-journal.json").read_text(encoding="utf-8-sig")).get("vault")
         if isinstance(journal, str) and journal != str(vault):
             old, stopped = journal, True
     except (OSError, ValueError, AttributeError):

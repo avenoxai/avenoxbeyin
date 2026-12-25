@@ -115,7 +115,7 @@ def installed_vault(state, vault):
     if bound is not None:
         return bound
     try:
-        record = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8"))
+        record = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8-sig"))
         bound = record.get("vault") if isinstance(record, dict) else None
         if not isinstance(bound, str) or bound == str(vault):
             return bound if isinstance(bound, str) else None

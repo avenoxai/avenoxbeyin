@@ -3263,7 +3263,7 @@ def rollback_removes_beyin(state):
     """True when undoing the last operation leaves no Beyin: no release was installed before it."""
     for name in ('update-journal.json', 'last-update.json'):  # the order updater.rollback reads them in
         try:
-            record = json.loads((Path(state) / name).read_text(encoding='utf-8'))
+            record = json.loads((Path(state) / name).read_text(encoding='utf-8-sig'))
         except FileNotFoundError:
             continue
         except (OSError, ValueError):
