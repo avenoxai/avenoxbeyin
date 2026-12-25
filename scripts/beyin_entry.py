@@ -1209,6 +1209,12 @@ def missing_companion_lines(report):
 
 def update_conflict_text(message):
     """Turkish view of the installer's refusal: every blocked file and the next step (#995)."""
+    outside = 'Managed destination escapes vault: '
+    if isinstance(message, str) and message.startswith(outside) and ' leads outside the vault' in message:
+        return ('Güncelleme durdu, kasada hiçbir dosya değişmedi. Bir bağlantı kasanın dışına çıkıyor: ' +
+                plain_text(message[len(outside):].split(' leads outside the vault', 1)[0]) +
+                '. Beyin yalnız kasanın içindeki dosyaları yönetir; bağlantının gösterdiği dosyayı ya da '
+                'klasörü kasanın içine alıp güncellemeyi yeniden çalıştırın.')
     if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
     rows, unmanaged = [], False
@@ -1225,6 +1231,9 @@ def update_conflict_text(message):
              'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
+    if any(row.endswith(' (silinmiş)') for row in rows):
+        lines.append('Silinmiş dosyaları geri getirmek için resmi paketin kurucusunu (scripts/install_v3.py) aynı '
+                     '--vault ve --state ile çalıştırın; notlarınıza dokunmaz.')
     if unmanaged:
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
         if any('.beyin-runtime.json' in row for row in rows):

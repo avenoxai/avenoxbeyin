@@ -406,9 +406,15 @@ class ChangedTextTest(Case):
         self.assertIn('beyin-v3:end', rows['AGENTS.md']['hint'])
         package = build_package(self.base / 'ayni.zip', VERSION, self.env)
         self.assertEqual(self.call_update(self.old, package)['status'], 'noop')
-        self.assertEqual(self.call_update(self.old, package, preview=True, restore_changed=True)['restore_changed'],
-                         ['.agents/skills/beyin/SKILL.md', 'AGENTS.md'])
-        self.copies(self.call_update(self.old, package, restore_changed=True))
+        lost = self.old / '.pi/extensions/beyin-v3.ts'
+        lost.unlink()
+        plan = self.call_update(self.old, package, preview=True, restore_changed=True)
+        self.assertEqual((plan['restore_changed'], plan['restored_deleted']),
+                         (['.agents/skills/beyin/SKILL.md', 'AGENTS.md'], ['.pi/extensions/beyin-v3.ts']))
+        done = self.call_update(self.old, package, restore_changed=True)
+        self.copies(done)
+        self.assertEqual(done['restored_changed']['put_back'], ['.pi/extensions/beyin-v3.ts'])
+        self.assertTrue(lost.is_file())
         self.assertEqual(self.ok(self.old / 'beyin.py', '--json', 'doctor', cwd=self.old)['katman']['degisen_yonetilen'], [])
 
     def test_the_block_says_where_own_rules_go(self):
