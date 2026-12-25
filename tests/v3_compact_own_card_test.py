@@ -130,6 +130,13 @@ class CompactHookTest(unittest.TestCase):
         self.assertEqual(text.count(MARKER), 1)
         self.assertNotIn(HEADER, text)
 
+    def test_a_card_in_a_crlf_file_is_not_repeated_either(self):
+        # The opening shows the file with LF line ends (#1847); the card has to be compared the same way.
+        self.write(last_session(filler=2).replace('\n', '\r\n'))
+        text = self.opening('compact')
+        self.assertEqual(text.count(MARKER), 1)
+        self.assertNotIn(HEADER, text)
+
     def test_a_card_the_opening_already_shows_costs_no_opening_room(self):
         # #1409: the room reserved for the copy came back only after the opening was drawn,
         # so a later card was cut shorter than in a fresh start.
