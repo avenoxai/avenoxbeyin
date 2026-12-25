@@ -486,10 +486,33 @@ def ssh(args, d, giris):
         giris.calissin(d)
 
 
+KAP_SILME_GRUP = {'container', 'image', 'volume', 'network'}
+KAP_PRUNE_GRUP = KAP_SILME_GRUP | {'system', 'builder', 'buildx'}
+
+
+def kap_silme_nedeni(args):
+    """docker/podman rm, rmi, volume rm ve prune alt komutlarını yakalar."""
+    kalan = ayir(args, KAP_DEGERLI)[1]
+    if not kalan or any(s.yazi in ('--help', '-h') for s in kalan):
+        return None
+    alt = kalan[0].yazi
+    if alt in ('rm', 'rmi'):
+        return f'kapsayıcı {alt}'
+    ikinci = kalan[1].yazi if len(kalan) > 1 else ''
+    if alt in KAP_SILME_GRUP and ikinci == 'rm':
+        return f'kapsayıcı {alt} rm'
+    if alt in KAP_PRUNE_GRUP and ikinci == 'prune':
+        return f'kapsayıcı {alt} prune'
+    return None
+
+
 def kap(args, d, giris):
     """docker, podman, kubectl exec: kapsayıcının içinde komut."""
     yer = next((i for i, s in enumerate(args[:12]) if s.yazi == 'exec'), None)
     if yer is None:
+        sorun = kap_silme_nedeni(args)
+        if sorun:
+            raise Durdu(sorun)
         return argumanlari_denetle(args, d)
     kalan = ayir(args[yer + 1:], KAP_DEGERLI)[1][1:]
     ayrac = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
@@ -701,6 +724,28 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
             **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
+
+
+RSYNC_SILME = re.compile(r'^--(?:delete(?:-(?:before|during|delay|after|excluded))?|del|remove-(?:source|sent)-files)$')
+
+
+def tar(args, d, giris):
+    son = next((i for i, s in enumerate(args) if s.yazi == '--'), len(args))
+    if any(s.yazi == '--remove-files' for s in args[:son]):
+        raise Durdu('tar --remove-files')
+    argumanlari_denetle(args, d)
+
+
+def rsync(args, d, giris):
+    son = next((i for i, s in enumerate(args) if s.yazi == '--'), len(args))
+    once = args[:son]
+    deneme = any(s.yazi == '--dry-run' or re.match(r'-[a-zA-Z]*n', s.yazi) for s in once)
+    if not deneme and any(RSYNC_SILME.match(s.yazi) for s in once):
+        raise Durdu('rsync ile silme')
+    argumanlari_denetle(args, d)
+
+
+KOMUTLAR.update({'tar': tar, 'rsync': rsync})
 
 
 def neden(komut, cwd=None):
