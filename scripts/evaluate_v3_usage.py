@@ -304,12 +304,14 @@ class Scope:
         self.names = collections.defaultdict(row)
 
 
-def _record_context_items(items, event, prompt, position, scope, injections, injected):
+def _record_context_items(items, event, prompt, position, scope, injections, injected, seen_prompt_sources=None):
     synthetic = False
     if event == 'UserPromptSubmit':
         if prompt is None:
             scope.counts['contexts_without_prompt'] += 1
         synthetic = prompt is not None and synthetic_turn(prompt)
+    elif event == 'SessionStart' and seen_prompt_sources is not None:
+        seen_prompt_sources.clear()
     label = 'UserPromptSubmit_synthetic' if synthetic else event
     scope.counts['contexts_' + label] += 1
     if not any(item[0] == 'ranked' for item in items):
@@ -320,6 +322,12 @@ def _record_context_items(items, event, prompt, position, scope, injections, inj
             keys = ['synthetic_turns']
         elif item_kind == 'ranked':
             keys = ['ranked', 'ranked.' + event, 'ranked.rank_' + (str(detail) if detail <= 3 else '4+')]
+            if event == 'UserPromptSubmit' and seen_prompt_sources is not None:
+                scope.counts['repeated_suggested'] += 1
+                if source in seen_prompt_sources:
+                    scope.counts['repeated_hits'] += 1
+                else:
+                    seen_prompt_sources.add(source)
         elif item_kind == 'companion':
             name = posixpath.basename(source)
             keys = ['companion.' + detail, f'companion.{detail}.{name}']
@@ -383,6 +391,7 @@ def analyse(path, roots, scope, errors):
     last = {'read_grep': {}, 'with_shell': {}}  # source -> last open position
     last_note_read = {}
     injected = set()
+    seen_prompt_sources = set()
     has_context = False
     prompt = None
     position = 0
@@ -390,7 +399,7 @@ def analyse(path, roots, scope, errors):
     with open(path, encoding='utf-8', errors='replace') as handle:
         for line in handle:
             position += 1
-            if not ('hook_additional_context' in line or 'tool_use' in line or '"user"' in line):
+            if not ('hook_additional_context' in line or 'tool_use' in line or '"user"' in line or 'compact_boundary' in line):
                 continue
             try:
                 record = json.loads(line)
@@ -401,6 +410,9 @@ def analyse(path, roots, scope, errors):
                 errors['unrecognized_records'] += 1
                 continue
             kind = record.get('type')
+            if kind == 'system' and record.get('subtype') == 'compact_boundary':
+                seen_prompt_sources.clear()
+                continue
             cwd = record.get('cwd') if isinstance(record.get('cwd'), str) else None
             attachment = record.get('attachment')
             if isinstance(attachment, dict) and attachment.get('type') == 'hook_additional_context':
@@ -419,9 +431,12 @@ def analyse(path, roots, scope, errors):
                         errors['unrecognized_contexts'] += 1
                         continue
                     has_context = True
-                    _record_context_items(items, event, prompt, position, scope, injections, injected)
+                    _record_context_items(items, event, prompt, position, scope, injections, injected,
+                                          seen_prompt_sources)
                 continue
             if kind == 'user':
+                if record.get('isCompactSummary') is True:
+                    seen_prompt_sources.clear()
                 message = record.get('message')
                 content = message.get('content') if isinstance(message, dict) else None
                 if isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
@@ -502,6 +517,9 @@ def scope_report(scope, names):
         'ranked': {'all': pick('ranked'),
                    'by_event': {event: pick('ranked.' + event) for event in EVENTS},
                    'by_rank': {rank: pick('ranked.rank_' + rank) for rank in ('1', '2', '3', '4+')}},
+        'repeated_sources': {'suggested': scope.counts['repeated_suggested'],
+                             'repeated': scope.counts['repeated_hits'],
+                             'rate_repeated': rate(scope.counts['repeated_hits'], scope.counts['repeated_suggested'])},
         'companion': companion,
         'knowledge_map': pick('knowledge_map'),
         'latest_receipt': pick('latest_receipt'),
@@ -568,6 +586,8 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
     last = {'read_grep': {}, 'with_shell': {}}
     last_note_read = {}
     injected = set()
+    seen_prompt_sources = set()
+    prev_compacted = False
     has_context = False
     position = 0
     scope.counts['transcripts'] += 1
@@ -578,6 +598,10 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
     )
     for row in rows:
         position += 1
+        is_compacted = bool(row['compacted'])
+        if prev_compacted and not is_compacted:
+            seen_prompt_sources.clear()
+        prev_compacted = is_compacted
         role = row['role']
         if role not in HERMES_KNOWN_ROLES:
             errors['unrecognized_records'] += 1
@@ -596,7 +620,7 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
             start = text.find(MARKER)
             event = 'SessionStart' if 'companion protocol' in text[start:start + 200] else 'UserPromptSubmit'
             prompt = {'prompt': content_text} if content_text is not None else None
-            _record_context_items(items, event, prompt, position, scope, injections, injected)
+            _record_context_items(items, event, prompt, position, scope, injections, injected, seen_prompt_sources)
             continue
         if role != 'assistant' or not row['tool_calls']:
             continue
@@ -960,6 +984,9 @@ def human(report):
         lines += [table_row('bilgi haritası (index)', scope['knowledge_map']),
                   table_row('son receipt', scope['latest_receipt']),
                   table_row('sentetik turlar (ayrı)', scope['synthetic_turns'])]
+        rep = scope['repeated_sources']
+        lines.append(f"  Oturum içi tekrar (mesaj başı kaynaklar): {rep['repeated']} / {rep['suggested']} "
+                     f"({percent(rep['rate_repeated'])})")
         rev = scope['unsuggested_opened']
         lines.append(f"  Önerilmeden açılan notlar: Read/Grep {rev['read_grep']['opens']} açılış / "
                      f"{rev['read_grep']['distinct_notes']} not; kabuk dahil {rev['with_shell']['opens']} / "
@@ -987,6 +1014,9 @@ def human(report):
                 lines.append(f"  [{'Ana oturumlar' if name == 'main' else 'Alt ajanlar'}] oturum {scope['transcripts']}, "
                              f"V3 bağlamlı {scope['transcripts_with_v3_context']}")
                 lines.append(table_row('  sıralı kaynaklar (toplam)', scope['ranked']['all']))
+                rep = scope['repeated_sources']
+                lines.append(f"    Oturum içi tekrar (mesaj başı kaynaklar): {rep['repeated']} / {rep['suggested']} "
+                             f"({percent(rep['rate_repeated'])})")
     return '\n'.join(lines)
 
 

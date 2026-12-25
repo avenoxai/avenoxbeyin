@@ -416,6 +416,53 @@ class UsageReport(unittest.TestCase):
         # Lone surrogate with surrogatepass
         self.assertEqual(usage.utf16_units('\ud800'), [0xd800])
 
+    def test_repeated_sources_counts_within_session_and_resets_on_compaction(self):
+        # Empty scope reports zero counts and None ratio.
+        empty = self.report()
+        self.assertEqual(empty['main']['repeated_sources'], {'suggested': 0, 'repeated': 0, 'rate_repeated': None})
+        self.assertIn('Oturum içi tekrar (mesaj başı kaynaklar): 0 / 0 (-)', usage.human(empty))
+
+        t1 = Transcript(self.vault)
+        # SessionStart opening context and receipts are out of scope.
+        t1.records('SessionStart', 'knowledge/a.md', receipt='receipts/r1.md')
+        # Turn 1: a.md (seen only in SessionStart, so not repeated) + b.md -> +2 suggested, +0 repeated.
+        t1.prompt('ilk soru', origin={'kind': 'human'})
+        t1.records('UserPromptSubmit', 'knowledge/a.md', 'knowledge/b.md', receipt='receipts/r1.md')
+        # Synthetic turn must neither count nor seed the seen set.
+        t1.prompt('otomatik', origin={'kind': 'peer'})
+        t1.records('UserPromptSubmit', 'knowledge/a.md', 'knowledge/c.md')
+        # Turn 2: a.md repeats, c.md is first human prompt -> +2 suggested (4), +1 repeated (1).
+        t1.prompt('ikinci soru', origin={'kind': 'human'})
+        t1.records('UserPromptSubmit', 'knowledge/a.md', 'knowledge/c.md', receipt='receipts/r1.md')
+        # Turn 3: b.md and c.md both repeat -> +2 suggested (6), +2 repeated (3).
+        t1.prompt('ucuncu soru', origin={'kind': 'human'})
+        t1.records('UserPromptSubmit', 'knowledge/b.md', 'knowledge/c.md')
+        # Compaction boundary resets the per-session seen set.
+        t1.raw(line({'type': 'system', 'subtype': 'compact_boundary', 'cwd': str(self.vault)}))
+        # Turn 4 after compaction: a.md and b.md are fresh again -> +2 suggested (8), +0 repeated (3).
+        t1.prompt('sikistirma sonrasi', origin={'kind': 'human'})
+        t1.records('UserPromptSubmit', 'knowledge/a.md', 'knowledge/b.md')
+        t1.write(self.folder / 's1.jsonl')
+
+        rep1 = self.report()
+        self.assertEqual(rep1['main']['repeated_sources'], {'suggested': 8, 'repeated': 3, 'rate_repeated': 0.375})
+        self.assertIn('Oturum içi tekrar (mesaj başı kaynaklar): 3 / 8 (%37,5)', usage.human(rep1))
+        self.assertEqual(rep1['main']['repeated_sources']['suggested'],
+                         rep1['main']['ranked']['by_event']['UserPromptSubmit']['suggested'])
+
+        # Separate transcript starts a fresh seen set; isCompactSummary also resets within a session.
+        t2 = Transcript(self.vault)
+        t2.prompt('baska oturum', origin={'kind': 'human'})
+        t2.records('UserPromptSubmit', 'knowledge/a.md')
+        t2.raw(line({'type': 'user', 'isCompactSummary': True, 'cwd': str(self.vault),
+                     'message': {'role': 'user', 'content': 'ozet'}}))
+        t2.prompt('ozet sonrasi', origin={'kind': 'human'})
+        t2.records('UserPromptSubmit', 'knowledge/a.md')
+        t2.write(self.folder / 's2.jsonl')
+
+        rep2 = self.report()
+        self.assertEqual(rep2['main']['repeated_sources'], {'suggested': 10, 'repeated': 3, 'rate_repeated': 0.3})
+
 
 def snapshot(root):
     return {str(p.relative_to(root)): (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
@@ -808,6 +855,37 @@ class HermesUsageReport(unittest.TestCase):
             self.assertEqual(with_foreign[scope], alone[scope])
         dumped = json.dumps(with_foreign, ensure_ascii=False)
         self.assertNotIn('DISARI_', dumped)
+
+    def test_hermes_repeated_sources_resets_after_compacted_messages(self):
+        _, conn = self._wal_db()
+        now = time.time()
+        conn.execute('INSERT INTO sessions(id, source, started_at, ended_at, cwd) VALUES (?, ?, ?, ?, ?)',
+                     ('cli-rep', 'cli', now - 100, now - 10, str(self.vault)))
+        def turn_ctx(*sources):
+            return 'soru\n\n' + JSON_PREFIX + json.dumps(
+                {'records': [{'id': f'r{i}', 'source': s, 'text': 'x'} for i, s in enumerate(sources)]}
+            )
+        # SessionStart opening context (compacted=1): out of scope for repeated_sources.
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, active, compacted, api_content) "
+                     "VALUES ('cli-rep', 'user', 'merhaba', ?, 0, 1, ?)",
+                     (now - 90, 'merhaba\n\n' + COMPANION_HEADER + '\n[Related source: knowledge/a.md]\nx\n'))
+        # Compacted turns: a,b then a -> 3 suggested, 1 repeated.
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, active, compacted, api_content) "
+                     "VALUES ('cli-rep', 'user', 's1', ?, 0, 1, ?)", (now - 80, turn_ctx('knowledge/a.md', 'knowledge/b.md')))
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, active, compacted, api_content) "
+                     "VALUES ('cli-rep', 'user', 's2', ?, 0, 1, ?)", (now - 70, turn_ctx('knowledge/a.md')))
+        # Post-compaction active turns (compacted=0): a is fresh, then a repeats -> +2 suggested (5), +1 repeated (2).
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, active, compacted, api_content) "
+                     "VALUES ('cli-rep', 'user', 's3', ?, 1, 0, ?)", (now - 60, turn_ctx('knowledge/a.md')))
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, active, compacted, api_content) "
+                     "VALUES ('cli-rep', 'user', 's4', ?, 1, 0, ?)", (now - 50, turn_ctx('knowledge/a.md')))
+        conn.commit()
+        conn.close()
+
+        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
+        self.assertEqual(report['hermes']['main']['repeated_sources'],
+                         {'suggested': 5, 'repeated': 2, 'rate_repeated': 0.4})
+        self.assertIn('Oturum içi tekrar (mesaj başı kaynaklar): 2 / 5 (%40,0)', usage.human(report))
 
 
 if __name__ == '__main__':
