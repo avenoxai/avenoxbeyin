@@ -166,17 +166,32 @@ def git_nedeni(argumanlar):
     if i >= len(argumanlar):
         return None
     alt, kalan = argumanlar[i], argumanlar[i + 1:]
-    if '--' in kalan and alt != 'push':  # sonrası dosya adıdır; push'ta '+dal' yine zorlar
-        kalan = kalan[:kalan.index('--')]
+    if '--' in kalan:
+        kes = kalan.index('--')
+        secenekler, sonrasi = kalan[:kes], kalan[kes + 1:]
+    else:
+        secenekler, sonrasi = kalan, []
+    deger_alan = ({'-e', '--exclude'} if alt == 'clean'
+                  else {'-o', '--push-option', '--repo', '--receive-pack', '--exec'} if alt == 'push'
+                  else set())
+    temiz, j = [], 0
+    while j < len(secenekler):
+        a = secenekler[j]
+        if a in deger_alan:
+            j += 2
+            continue
+        temiz.append(a)
+        j += 1
     # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
-    kisa = ''.join(re.split('e' if alt == 'clean' else 'o', a[1:])[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
-    if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:
+    kisa = ''.join(re.split('e' if alt == 'clean' else 'o', a[1:])[0] for a in temiz if re.match(r'-[a-zA-Z]', a))
+    if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in temiz:
         return None
-    if alt == 'push' and ('f' in kisa or any(re.match(r'--force(?:-with-lease(?:=|$)|$)|--mirror$|\+.', a) for a in kalan)):
+    push_kalan = temiz + sonrasi
+    if alt == 'push' and ('f' in kisa or any(re.match(r'--force(?:-with-lease(?:=|$)|$)|--mirror$|\+.', a) for a in push_kalan)):
         return 'zorla push'
-    if alt == 'reset' and '--hard' in kalan:
+    if alt == 'reset' and '--hard' in temiz:
         return 'git reset --hard'
-    if alt == 'clean' and ('f' in kisa or '--force' in kalan):
+    if alt == 'clean' and ('f' in kisa or '--force' in temiz):
         return 'git clean -f'
     if alt in ('filter-branch', 'filter-repo'):
         return f'git {alt}'
