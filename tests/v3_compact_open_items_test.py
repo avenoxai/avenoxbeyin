@@ -86,6 +86,27 @@ class OpenItemCarryTest(unittest.TestCase):
             self.assertNotIn(absent, threads)
         self.assertEqual(report['open_items_carried'], 3)
 
+    def test_a_task_box_before_the_label_keeps_open_work_and_decisions(self):
+        cards = ('# Son oturum\n\n' + card(24, 18, 'a0000001', 'En yeni kart.')
+                 + card(23, 10, 'b0000002', '- [ ] **Açık:** BOXED_OPEN render the second shot again.',
+                        '- [x] **Açık:** TICKED_DONE was finished.', '- [ ] **Açık:** yok',
+                        '- [ ] **Karar:** BOXED_DECISION keep the first take.',
+                        '- [x] **Decision:** TICKED_DECISION use the short intro.')
+                 + card(22, 9, 'c0000003', '* [ ] **Open**: HELD_OPEN is in Threads already.'))
+        self.write(self.last, cards)
+        self.write(self.threads, THREADS.replace('**Durum:** sürüyor.\n',
+                                                 '**Durum:** sürüyor.\n- [ ] HELD_OPEN is in Threads already.\n'))
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual((report['open_items_carried'], report['decisions_added']), (1, 2))
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertIn('- Açık: BOXED_OPEN render the second shot again. (kart:', threads)
+        self.assertNotIn('TICKED_DONE', threads)
+        self.assertNotIn('yok', threads)
+        self.assertEqual(threads.count('HELD_OPEN'), 1)
+        ledger = (self.directory / 'Kararlar.md').read_text(encoding='utf-8')
+        self.assertIn('- [ ] **Karar:** BOXED_DECISION', ledger)
+        self.assertIn('- [x] **Decision:** TICKED_DECISION', ledger)
+
     def test_a_carried_item_is_not_a_dated_entry_that_threads_compaction_would_move(self):
         line = ('- Açık: OPEN_B render the second shot again. '
                 '(kart: 2026-09-23 10:00 · iş b0000002 · b0000002; arşiv: `a.md`)')

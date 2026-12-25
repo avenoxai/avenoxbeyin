@@ -356,7 +356,8 @@ Düzeltme dört parçadır:
   raporlanır. `--dry-run` hiçbir şey yazmadan planı gösterir. Komut model çağırmaz ve
   bitince yeni boyutları indekslemek için `sync` çalıştırır.
 - **Karar defteri.** Taşınan metindeki karar satırları (`**Karar:**`, `**Karar (Ad):**`,
-  `**Karar 2 (Ad):**`, `**Decision:**`; liste maddesi olabilir, kod bloğu içindekiler sayılmaz)
+  `**Karar 2 (Ad):**`, `**Decision:**`; liste maddesi ya da görev kutulu madde `- [ ]`/`- [x]` olabilir,
+  kod bloğu içindekiler sayılmaz)
   ayrıca companion klasöründeki `Kararlar.md` dosyasına, geldikleri kartın başlığı ve arşiv
   yoluyla kelimesi kelimesine eklenir; alt satıra sarılan karar açık işteki kuralla tek satırda
   bütün yazılır. Aynı satır ikinci kez eklenmez; dosya yalnız eklenerek
@@ -366,7 +367,8 @@ Düzeltme dört parçadır:
 - **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
   `**Open:**`; etiketi yalnız `iş`, `işler`, `is`, `isler`, `kalan`, `item(s)`, `work`, `task(s)`, `görevler`,
   `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi
-  olabilir, kod bloğu içindekiler, `**Açıklama:**` ve `**Açık kaynak:**` sayılmaz) kart canlı
+  olabilir, boş görev kutusu `- [ ]` de taşıyabilir, işaretli `- [x]` bitmiş sayılır; kod bloğu içindekiler,
+  `**Açıklama:**` ve `**Açık kaynak:**` sayılmaz) kart canlı
   dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
   başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Değer alt satıra sarılıyorsa girintili
   devam satırları da alınır; girintisiz satır yalnız virgülden sonra alınır. Arşiv aramaya ve açılışa girmediği için
