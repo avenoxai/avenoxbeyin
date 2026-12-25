@@ -505,6 +505,8 @@ class WebKopruPackTest(unittest.TestCase):
         )
         dup_res = self.run_cli("ayristir", "--file", str(gelen / "c-dup.md"), "--vault", str(self.vault), "--json")
         self.assertEqual(json.loads(dup_res.stdout)["count"], 0)
+        # ... and named, so the note is not lost unnoticed.
+        self.assertEqual(json.loads(dup_res.stdout)["skipped_blocks"], [{"file": "c-dup.md", "reason": "duplicate_field"}])
 
         # Multiline escaped Google Docs block must preserve colons in values and continuations
         (gelen / "d-gdocs-multiline.md").write_text(
