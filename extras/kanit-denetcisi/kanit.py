@@ -55,6 +55,8 @@ def dosya_hatasi(yol, hata):
         neden = 'bir dosya değil, klasör. Klasörü başka yere taşı.'
     elif isinstance(hata, FileNotFoundError):
         neden = 'bulunamadı. Yolu denetle.'
+    elif isinstance(hata, PermissionError) and not os.path.exists(yol):
+        neden = f'açılamadı, klasörüne izin yok. Klasörün iznini düzelt: {next(p for p in Path(yol).parents if os.path.exists(p))}'
     elif isinstance(hata, PermissionError):
         neden = 'için izin yok. Dosyanın iznini düzelt.'
     elif isinstance(hata, UnicodeError):
@@ -154,10 +156,15 @@ def kurallari_oku(yol):
     try:
         with open(yol, encoding='utf-8') as girdi:
             veri = json.load(girdi)
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as hata:
+        raise dosya_hatasi(yol, hata) from None
+    except ValueError as hata:
+        raise DosyaHatasi(f'{yol} kullanılamıyor: {hata}. ornek-kurallar.json dosyasına bakıp düzelt.') from None
+    try:
         return _kurallar(veri)
-    except re.error:
+    except (re.error, RecursionError, OverflowError):  # çok derin ya da çok büyük tekrarlı desen
         raise DosyaHatasi(f'{yol} içinde geçersiz bir niyet ya da haric deseni var. Düzenli ifadeyi düzelt.') from None
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError, AttributeError, TypeError) as hata:
+    except (AttributeError, TypeError) as hata:
         raise dosya_hatasi(yol, hata) from None
     except ValueError as hata:
         raise DosyaHatasi(f'{yol} kullanılamıyor: {hata}. ornek-kurallar.json dosyasına bakıp düzelt.') from None

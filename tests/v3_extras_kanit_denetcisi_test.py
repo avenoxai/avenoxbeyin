@@ -293,6 +293,21 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertNotIn('Traceback', sonuc.stderr)
         self.assertIn('kanitlar.jsonl bir dosya değil, klasör.', sonuc.stderr)
 
+    def test_kapali_klasorde_olmayan_dosyanin_izni_suclanmaz(self):
+        self.durum.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(kanit, 'open', side_effect=PermissionError(13, 'x'), create=True), \
+                self.assertRaises(kanit.DosyaHatasi) as hata:
+            kanit.ekle(self.durum, 'yeni.jsonl', {})
+        self.assertIn(f'Klasörün iznini düzelt: {self.durum}', str(hata.exception))
+
+    def test_cok_derin_desen_json_hatasi_sayilmaz(self):
+        self.kurallar.write_text('{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["x"]}]}', encoding='utf-8')
+        with mock.patch.object(kanit.re, 'compile', side_effect=RecursionError), \
+                self.assertRaises(kanit.DosyaHatasi) as hata:
+            kanit.kurallari_oku(self.kurallar)
+        self.assertIn('deseni', str(hata.exception))
+        self.assertNotIn('JSON', str(hata.exception))
+
     def test_buyuk_harfli_turkce_istek_ve_parca_adi_eslesir(self):
         self.yaz_kurallar('engelle', niyet=['geldi mi'])
         self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?'))['decision'], 'block')
