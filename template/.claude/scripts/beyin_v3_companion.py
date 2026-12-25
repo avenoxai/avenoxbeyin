@@ -1662,7 +1662,7 @@ INLINE_RUN = re.compile(r'`+')
 
 def _inline_spans(line):
     """(start, end) of each Markdown inline code span (`...`, ``...``) on one line. A backtick
-    run with no run of the same length after it is a literal.
+    run with no run of the same length after it is a literal, and so is one after a backslash.
 
     Each run's next run of the same length is found once, from the right, so a line of runs
     that never close (lengths k, k-1, ..., 1) is not rescanned to its end for every opener."""
@@ -1674,8 +1674,8 @@ def _inline_spans(line):
         nearest[size] = index
     spans, index = [], 0
     while index < len(runs):
-        close = following[index]
-        if close is None:
+        close, start = following[index], runs[index][0]
+        if close is None or (start - len(line[:start].rstrip('\\'))) % 2:
             index += 1
         else:
             spans.append((runs[index][0], runs[close][1]))

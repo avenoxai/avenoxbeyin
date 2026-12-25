@@ -158,6 +158,8 @@ class RulesScopingTest(unittest.TestCase):
         self.assertEqual(companion.rule_scopes('- Etikette kapsam: `proje` yaz'), set())
         self.assertEqual(companion.rule_scopes('- `not` [kapsam: alpha] `scope: beta` kuralı'), {'alpha'})
         self.assertEqual(companion.rule_scopes('- Kapanmayan ` işareti [kapsam: alpha]'), {'alpha'})
+        self.assertEqual(companion.rule_scopes('- Kural \\`[kapsam: alpha]\\`'), {'alpha'})  # escaped: not code
+        self.assertEqual(companion.rule_scopes('- Yol `C:\\` ve `[kapsam: alpha]`'), set())
 
     def test_path_traversal_project_is_safely_ignored(self):
         self.seed('# Kurallar\n- Global kural\n')
