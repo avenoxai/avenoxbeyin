@@ -120,21 +120,24 @@ def _heading_rows(text):
         # Match the raw line: a masked `a` span must not pass for heading indentation.
         match = HEADING_PATTERN.fullmatch(line)
         if match:
-            title = _blank_inline_code(line)[match.start(1):]
+            title = _blank_inline_code(re.sub(" +", " ", line[match.start(1):]))
             yield line.count("#", 0, match.start(1)), title, raw[line_idx - 1][match.start(1):]
 
 
-def _loose_heading(title):
+def _loose_heading(title, blanked=False):
     """A heading as Obsidian compares it: a link cannot hold "Toplantı: bütçe" or "`config`", so it writes a
-    space for each such mark, and "Toplantı bütçe" reaches the heading."""
+    space for each such mark, and "Toplantı bütçe" reaches the heading. In a `blanked` text the place of
+    inline code stays visible: a link that leaves the code out does not open."""
+    if blanked:
+        title = re.sub(" {3,}", " \0 ", title)
     return " ".join(_norm_key(HEADING_MARKS_PATTERN.sub(" ", title)).split())
 
 
 def _headings(text):
     headings = set()
     for _level, title, raw in _heading_rows(text):
-        for value in (title, raw):
-            headings |= {_norm_key(CLOSING_HASHES_PATTERN.sub("", value)), _loose_heading(value)}
+        headings |= {_loose_heading(title, blanked=True), _loose_heading(raw)}
+        headings |= {_norm_key(CLOSING_HASHES_PATTERN.sub("", value)) for value in (title, raw)}
     return headings - {""}
 
 
@@ -635,7 +638,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
             return False
         if _norm_key(heading) in entry[1]:
             return True
-        loose = _loose_heading(heading)
+        loose = _loose_heading(heading, blanked=True)
         if loose and not heading.startswith('^') and not heading.endswith('\\'):  # the odd pipe escape
             if loose in entry[1]:
                 return True

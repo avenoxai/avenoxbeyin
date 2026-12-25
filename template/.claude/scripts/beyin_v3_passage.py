@@ -592,8 +592,10 @@ def _windows(text, start, end, target, overlap):
 def visible_lines(lines):
     """Each line with its comments as NULs, None for a line of a fenced block. `lines` have no line ends.
 
-    A fence may stand in a list item or a callout and ends with it. A %% or <!-- --> comment runs over blank
-    lines only when it opens its line; one that is never closed is text. Indented text is never hidden: a tab
+    A fence may stand in a list item or a callout and ends with it. A <!-- --> comment runs over blank
+    lines only when it opens its line, and a %% comment over several lines only then: "50%%" in one sentence and
+    "20%%" in the next are no pair, and below such a loose %% nobody knows which belong together, so there a
+    %% comment ends on its own line. One that is never closed is text. Indented text is never hidden: a tab
     under a heading is how many people write a list.
     """
     marks = None  # lines with a fence run
@@ -652,6 +654,7 @@ def visible_lines(lines):
         return None
 
     fence = comment = None  # comment: (its last line, its closing mark)
+    loose = False
     for index, line in enumerate(lines):
         start = 0
         if comment:
@@ -692,7 +695,9 @@ def visible_lines(lines):
             closer = "%%" if mark == "%%" else "-->"
             stop = line.find(closer, at + len(mark))
             if stop < 0:
-                end = closing(closer, index, not line[:at].strip(" \t>\0"))
+                opens = not line[:at].strip(" \t>\0")
+                end = closing(closer, index, opens) if mark != "%%" or opens and not loose else None
+                loose = loose or mark == "%%" and not opens
                 if end is None:
                     del found[mark]
                     continue
