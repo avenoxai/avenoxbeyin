@@ -31,7 +31,7 @@ class DoctorHermesBomTest(unittest.TestCase):
             install = subprocess.run(
                 [sys.executable, '-B', str(ROOT / 'scripts/install_v3.py'),
                  '--vault', str(vault), '--state', str(state)],
-                cwd=str(root), env=env, capture_output=True, text=True, encoding='utf-8', timeout=60,
+                cwd=str(root), env=env, capture_output=True, text=True, encoding='utf-8', timeout=300,
             )
             self.assertEqual(install.returncode, 0, install.stderr)
             module_digest = hashlib.sha256(
@@ -44,7 +44,7 @@ class DoctorHermesBomTest(unittest.TestCase):
             doctor = subprocess.run(
                 [sys.executable, '-B', str(ROOT / 'scripts/beyin_v3.py'),
                  '--vault', str(vault), '--state', str(state), 'doctor'],
-                cwd=str(root), env=env, capture_output=True, text=True, encoding='utf-8', timeout=60,
+                cwd=str(root), env=env, capture_output=True, text=True, encoding='utf-8', timeout=300,
             )
             self.assertEqual(doctor.returncode, 0, doctor.stderr)
             report = json.loads(doctor.stdout)

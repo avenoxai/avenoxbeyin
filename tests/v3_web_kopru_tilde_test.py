@@ -51,6 +51,12 @@ class WebKopruTildeTest(unittest.TestCase):
             self.assertTrue(data["vault_ok"], f"stdout={proc.stdout} stderr={proc.stderr}")
             self.assertEqual(data["config"], "valid", f"stdout={proc.stdout} stderr={proc.stderr}")
 
+    def test_unknown_user_home_is_still_answered_as_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self._run(["ozet", "--vault", "~yokboylebiri/kasa", "--dry-run", "--json"],
+                             cwd=Path(tmp), home=Path(tmp))
+            self.assertEqual(json.loads(proc.stdout), {"status": "error", "error": "invalid_vault"}, proc.stderr)
+
     def test_ozet_expands_tilde_vault_and_fails_past_invalid_vault(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

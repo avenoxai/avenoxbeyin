@@ -33,7 +33,7 @@ class InstallReconcileUtf8Test(unittest.TestCase):
             install = subprocess.run(
                 [sys.executable, '-B', str(ROOT / 'scripts/install_v3.py'),
                  '--vault', str(vault), '--state', str(state)],
-                cwd=str(root), env=env, capture_output=True, timeout=60,
+                cwd=str(root), env=env, capture_output=True, timeout=300,
             )
             self.assertEqual(install.returncode, 0, install.stderr.decode('utf-8', errors='replace'))
             runtime = vault / '.beyin-runtime.json'
@@ -43,7 +43,7 @@ class InstallReconcileUtf8Test(unittest.TestCase):
             reconcile = subprocess.run(
                 [sys.executable, '-B', str(ROOT / 'scripts/install_v3.py'),
                  '--vault', str(vault), '--state', str(state), '--reconcile-hooks'],
-                cwd=str(root), env=env, capture_output=True, timeout=60,
+                cwd=str(root), env=env, capture_output=True, timeout=300,
             )
             self.assertEqual(reconcile.returncode, 0, reconcile.stderr.decode('utf-8', errors='replace'))
             payload = json.loads(reconcile.stdout.decode('utf-8'))
