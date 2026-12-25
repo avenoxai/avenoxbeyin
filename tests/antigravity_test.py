@@ -220,6 +220,32 @@ class AntigravityTest(unittest.TestCase):
         payload2 = hooks._read_payload(bytes_stream)
         self.assertEqual(payload2, {"action": "stop"})
 
+    def test_renderer_cli_prints_turkish_vault_path_under_cp1252_pipe(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            vault = Path(temporary) / "kasa-Şule"
+            scripts = vault / ".claude" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "antigravity_hooks.py").write_text("# adapter\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["PYTHONIOENCODING"] = "cp1252"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "render_antigravity_hooks.py"),
+                    "--vault",
+                    str(vault),
+                    "--platform",
+                    "windows",
+                ],
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr.decode("utf-8", errors="replace"))
+            expected = (vault.resolve() / ".agents" / "hooks.json").resolve()
+            self.assertEqual(Path(result.stdout.decode("utf-8").strip()).resolve(), expected)
+            self.assertTrue(expected.is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
