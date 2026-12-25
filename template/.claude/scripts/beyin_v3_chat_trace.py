@@ -394,8 +394,11 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
             else:
                 if len(content.encode('utf-8')) > MAX_NOTE_BYTES:
                     raise ValueError('monthly trace note is full; review it before adding more')
+                from beyin_v3 import _untrusted, effective_visibility
                 current, body = parse(content)
-                if any(current.get(k) != metadata[k] for k in ('chat_trace', 'visibility', 'remote_allowed')):
+                if (any(current.get(k) != metadata[k] for k in ('chat_trace', 'visibility', 'remote_allowed'))
+                        or effective_visibility(current) != metadata['visibility']
+                        or _untrusted(current)):
                     raise ValueError('existing monthly note has different ownership/privacy; preserved')
                 paragraphs = [part.strip() for part in body.replace('\r\n', '\n').split('\n\n')]
                 if paragraph in paragraphs:
