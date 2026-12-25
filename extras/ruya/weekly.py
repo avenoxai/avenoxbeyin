@@ -263,6 +263,11 @@ def preview(project, state, *, enabled=False, now=None, allow_large=False):
 KINDS = ("rule", "stale", "merge", "learning", "link", "open", "skill", "finding")
 
 
+def asked_again(messages):
+    """The person wrote these on three local days. Repeated wording is evidence for a skill, in one long session too."""
+    return len({_timestamp(m["at"]).astimezone().date() for m in messages if m["role"] == "user"}) >= 3
+
+
 def _label(raw, limit):
     if not isinstance(raw, str) or not 0 < len(raw) <= limit:
         raise ValueError("Kısa konu ve gerekçe gerekli.")
@@ -317,7 +322,8 @@ def _decisions(view, decisions, note_ids):
         if choice != "reject" and (
             (kind == "rule" and len(human) < 2)
             or (kind == "stale" and not (docs and human))
-            or (kind in ("link", "skill") and len(sessions) + len(docs) < 2)
+            or (kind in ("link", "skill") and len(sessions) + len(docs) < 2
+                and not (kind == "skill" and asked_again(refs[i] for i in ids if i in refs)))
             or (kind == "merge" and not (docs and len(set(ids)) >= 2))
             or not (human or docs)
         ):
