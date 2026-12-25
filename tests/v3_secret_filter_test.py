@@ -1475,6 +1475,19 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn(token, content)
         self.assertIn('atlas', content)
 
+    def test_a_word_list_in_a_note_header_is_not_a_recovery_phrase(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'music art garden history school travel science sport kitchen coffee family winter river city'.split()
+        keys = 'müzik sanat bahçe tarih okul gezi bilim spor mutfak kahve aile kış nehir şehir'.split()
+        for name, metadata in (('harita', {'kelimeler': dict(zip(keys, words))}),
+                               ('satirlar', {'kelimeler': [{key: word} for key, word in zip(keys, words)]}),
+                               ('etiketler', {'tags': words[:7], 'yil': 2024, 'aliases': words[7:]})):
+            with self.subTest(name=name):
+                result = self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata=metadata)
+                self.assertEqual(result['secrets_redacted'], 0)
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if word not in content], [])
+
     def test_field_name_that_completes_a_secret_and_note_source_are_redacted(self):
         save(self.vault, {'secret_filter': True})
         value = 'Xy7kL9am2pQ4zR8w'
