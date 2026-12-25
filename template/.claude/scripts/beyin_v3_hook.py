@@ -1006,9 +1006,10 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
         receipts = _get_session_receipts(db_path, harness, session, since, session_id)
-        # An edit after the last receipt is work no receipt names. A continued Stop, or the note a
-        # learning reminder asked for, answers a reminder and closes the window as before.
-        if (receipts and not continued and not _reminded(kdone, since) and
+        # An edit after the last receipt is work no receipt names. A continued Stop, the note a learning
+        # reminder asked for or a window already reminded closes as before: one left open would keep
+        # the next window's reminder from coming.
+        if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
                 not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
             receipts = []
         if not receipts:

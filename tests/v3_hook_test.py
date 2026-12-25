@@ -692,6 +692,17 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('late-2', 'Edited it again.', ['notes/task.md'], 'claude', session=session)
         self.assertEqual(self.lifecycle('Stop', 'late', 'claude'), {})
 
+    def test_an_unanswered_late_edit_reminder_does_not_silence_the_next_window(self):
+        engine = self.seed()
+        session = hashlib.sha256(b'unanswered').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'unanswered', 'claude')
+        engine.receipt('unanswered-1', 'Edited the task note.', ['notes/task.md'], 'claude', session=session)
+        self.lifecycle('PostToolUse', 'unanswered', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'unanswered', 'claude').get('decision'), 'block')
+        self.assertEqual(self.lifecycle('Stop', 'unanswered', 'claude'), {})
+        self.lifecycle('PostToolUse', 'unanswered', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'unanswered', 'claude').get('decision'), 'block')
+
     def test_the_note_a_learning_reminder_asked_for_needs_no_second_receipt(self):
         engine = self.seed()
         for name, stops in (('continued-note', {'stop_hook_active': True}), ('fresh-note', {})):
