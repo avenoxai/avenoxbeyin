@@ -982,9 +982,11 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         wider.pop(ident, None)
         if broad is not None:
             wider[ident] = broad
-    ranked_remote = sorted([r for r in keep if allowed(r)],
-                           key=lambda r: (-by_record.get(r['id'], 0), r['id']))
-    ranked_local = [r for r in keep if not allowed(r) and r['id'] in known]
+    # Keep every unscored strict record (policy local-only, secret-withheld or pool overflow)
+    # interleaved in its original strict order instead of sorting it at score 0 in ranked_remote.
+    ranked_remote = sorted([r for r in keep if r['id'] in by_record],
+                           key=lambda r: (-by_record[r['id']], r['id']))
+    ranked_local = [r for r in keep if r['id'] not in by_record and r['id'] in known]
     packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars,
                           extensions=extensions)
     selected_ids = {r['id'] for r in packed['records']}
