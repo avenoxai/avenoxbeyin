@@ -599,6 +599,28 @@ class WebWriteTest(WebFixture):
         self.assertEqual(response.status, 200, body)
         self.assertEqual(json.loads(body)['gorev']['durum'], 'active')
 
+    def test_a_task_file_without_id_or_revision_says_why_its_status_cannot_change_here(self):
+        for name, fields in (('hicbiri', ''), ('yalniz-id', 'id: el-id\n'), ('yalniz-revision', 'revision: 1\n')):
+            self.write(f'tasks/{name}.md', f'---\n{fields}kind: task\ntitle: {name}\nstatus: active\n---\nKira.\n')
+        self.core.run('sync')
+        cookie, csrf = self.login()
+        headers = self.write_headers(cookie, csrf)
+        tasks = {g['kaynak']: g for g in self.get_json('/api/gorevler', cookie)[1]['gorevler']}
+        for name in ('hicbiri', 'yalniz-id', 'yalniz-revision'):
+            with self.subTest(name=name):
+                source = f'tasks/{name}.md'
+                before = (self.vault / source).read_bytes()
+                response, body = self.request('POST', '/api/gorev/durum', headers, {
+                    'id': tasks[source]['id'], 'revizyon': tasks[source]['revizyon'], 'durum': 'done'})
+                message = json.loads(body)['mesaj']
+                self.assertEqual(response.status, 409, body)
+                self.assertIn(source + ' dosyasında id ya da revision alanı yok', message)
+                self.assertIn('status satırını', message)
+                self.assertEqual((self.vault / source).read_bytes(), before)
+        # A real conflict keeps the core's own message.
+        response, body = self.request('POST', '/api/gorev/durum', headers, {'id': 'acik-gorev', 'revizyon': 7, 'durum': 'done'})
+        self.assertEqual((response.status, json.loads(body)['mesaj']), (409, 'revision conflict'))
+
     def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
         # Started from a Claude Code Bash tool, the server inherits that session's id (#212).
         cookie, csrf = self.login()

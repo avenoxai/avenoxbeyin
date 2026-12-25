@@ -38,6 +38,8 @@ Pano 500 görevle sınırlansa da Kokpit, görünmeye uygun açık görevlerin t
 başına dosya yazmaz: her yazma, CLI komutunun kendisi aynı süreçte çalıştırılarak yapılır; revizyon
 denetimi, kilitler, sır süzgeci ve projeksiyon doğrulaması CLI'dakiyle aynıdır. Eşzamanlı bir
 değişiklikte görev güncellemesi `revision conflict` ile reddedilir; sayfa yenilenip yeniden denenir.
+Elle yazılmış bir görev dosyasında `id` ya da `revision` alanı yoksa durumu panodan değiştirilemez;
+dosyadaki `status` satırı düzenlenip **Eşitle** kullanılır.
 
 **Gözden geçir** görünümünde bayat ya da tarihsiz konu veya görevin kaynağı dizinde görünmeye uygunsa
 mevcut salt okunur kayıt önizlemesi açılır; aksi halde kaynak yolu yalnız metin olarak

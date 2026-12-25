@@ -458,9 +458,17 @@ class Core:
         ident, revision, status = data.get('id'), data.get('revizyon'), data.get('durum')
         if type(revision) is not int or status not in self.statuses:
             raise WebError(400, 'Görev, revizyon ve geçerli durum gerekli')
-        if not self.visible_task(ident):
+        task = self.visible_task(ident)
+        if not task:
             raise WebError(404, 'Görev bulunamadı ya da bu görünümde gösterilmiyor')
-        record = self.run_json('task-update', {'id': ident, 'expected_revision': revision, 'changes': {'status': status}})
+        try:
+            record = self.run_json('task-update', {'id': ident, 'expected_revision': revision, 'changes': {'status': status}})
+        except WebError as exc:
+            # The index is current here, so the source itself lacks a field: a refresh and a retry never help.
+            if exc.message == 'source revision conflict':
+                raise WebError(409, f'{task["source"]} dosyasında id ya da revision alanı yok, durumu buradan değiştirilemez. '
+                                    'Dosyadaki status satırını düzenle, sonra Eşitle düğmesini kullan.') from exc
+            raise
         return {'durum': 'guncellendi', 'gorev': task_view(record)}
 
     def sync(self):
