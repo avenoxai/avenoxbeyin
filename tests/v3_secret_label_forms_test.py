@@ -4,8 +4,8 @@ The rule expects the separator right behind the label and one value behind it. A
 between them ("Wi-Fi şifresi (misafir): V") and an Obsidian Dataview field ("şifre:: V") hid the
 whole value: the note was written with it and Jev's check let it through. The same went for a
 Google app password, which has blanks inside. One label for a user name and a password was worse:
-the user name was masked, the password stayed and the result said one secret was redacted. Only
-made-up values here.
+the user name was masked, the password stayed and the result said one secret was redacted. PHP's
+define() and SQL's CREATE USER have no separator at all. Only made-up values here.
 """
 from pathlib import Path
 import sys
@@ -73,6 +73,22 @@ LOGIN_TEXT = (
     'Kullanıcı adı / şifre: bkz. https://example.com/giris2', 'username/password: ${U} / ${DB_PASS2}',
     "Kullanıcı adı / şifre: ahmet / Bitwarden'da", 'Kullanıcı adı ve şifre: panel GitHubActions gizlisinde',
     'Kullanıcı adı / parti: ahmet / ' + V, 'self.authenticated(user, password == sim_auth[12])',
+)
+
+STATEMENTS = (
+    "define( 'DB_PASSWORD', '{v}' );", 'define("API_KEY","{v}");',
+    "CREATE USER 'wp_user'@'localhost' IDENTIFIED BY '{v}';",
+    "CREATE USER IF NOT EXISTS 'wp'@'%' IDENTIFIED WITH mysql_native_password BY '{v}';",
+    "ALTER USER postgres WITH PASSWORD '{v}';", "create role app\n  with login encrypted password '{v}';",
+    'psql -c "ALTER USER postgres WITH PASSWORD \'{v}\'"', 'CREATE USER app IDENTIFIED BY "{v}" ACCOUNT LOCK;',
+)
+STATEMENT_TEXT = (
+    "define( 'DB_PASSWORD', getenv('DB_PASSWORD') );", "define( 'DB_PASSWORD', 'password_here' );",
+    "define( 'DB_PASSWORD', '${DB_PASSWORD}' );", "define( 'DB_PASSWORD', '' );", "define( 'DB_USER', '" + V + "' );",
+    "define( 'DB_PASSWORD_FILE', '/run/secrets/db1' );", "ALTER USER postgres WITH PASSWORD '$PG_PASS';",
+    "ALTER USER postgres WITH PASSWORD '<parola-2026>';", "ALTER USER postgres RENAME TO 'zorunlu-alan2';",
+    "CREATE USER ekranında PASSWORD 'en az 12 karakter' yazar", "Ekrandaki PASSWORD 'zorunlu-alan2' notu",
+    "CREATE USER app; Ekrandaki PASSWORD 'zorunlu-alan2' notu", "Sorguda IDENTIFIED BY 'zorunlu-alan2' geçer",
 )
 
 
@@ -166,6 +182,21 @@ class SecretLabelFormsTest(unittest.TestCase):
         self.check_linear(('', 'user/pass: '), ('', 'user/pass: a / '), ('', 'user/pass:a/'), ('user', ' '),
                           ('user/pass', ' '), ('user/pass:', ' '), ('user/pass: ', 'a'), ('user/pass: a', ' '),
                           ('user/pass: a / ', '`'), ('user/pass: a / ', 'a1'), ('', 'user/pass: a / ' + MASK + ' '))
+
+    def test_the_password_of_wp_config_and_of_a_database_user_is_masked(self):
+        self.check(STATEMENTS, STATEMENT_TEXT)
+        for value in ("Kx7\\'mQ2vLp9", "Kx7''mQ2vLp9", 'Kx7;m)Q2,"vL'):
+            with self.subTest(value=value):
+                self.assertEqual(redact("define( 'DB_PASSWORD', '" + value + "' );", self.state),
+                                 ("define( 'DB_PASSWORD', '" + MASK + "' );", 1))
+        # The result of a note names one secret per copy, so none is left behind an .env line.
+        note = '\n'.join(['DB_PASSWORD=' + V, *(form.format(v=V) for form in STATEMENTS)])
+        shown, count = redact(note, self.state)
+        self.assertEqual((count, V in shown), (len(STATEMENTS) + 1, False))
+        self.check_linear(('', 'create user '), ('', 'create user password '), ('', 'alter role identified with a '),
+                          ('create', ' '), ('create user ', ' '), ('create user a password', ' '),
+                          ("create user a password '", 'a'), ('', "define('password','"), ("define('password'", ' '),
+                          ("define('password','", "''"), ("define('password','", '\\'))
 
 
 if __name__ == '__main__':

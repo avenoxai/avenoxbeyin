@@ -381,6 +381,15 @@ _APP_PASSWORD_LABEL = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?=\w)""" + _SECRET_NAME + r"[*_~\x60]{0,6}(?:" + _QUALIFIER
     + r""")?[*_~\x60"'\\]{0,6}""" + _SPACE + r"""*(?:::|:=|=>|[:=])[*_~\x60]{0,6}""" + _SPACE
     + r"""*(?:(?:\r\n?|\n)""" + _SPACE + r"""*)?[*_~\x60"'\\]{0,6}\Z""")
+# Two statements that give a password without = or a colon: PHP's define( 'DB_PASSWORD', 'V' ), the
+# line of wp-config.php, and SQL's CREATE or ALTER USER, ROLE or LOGIN ... IDENTIFIED BY 'V' or
+# PASSWORD 'V'. Only the text between the quotes is masked, and one with a space is prose, as in a
+# quoted value elsewhere. Without CREATE or ALTER in the same statement the SQL words are prose too.
+_STATEMENT_PASSWORD = re.compile(
+    r"""(?i)(?a:(?<![a-z0-9_]))(?:define[ \t]*\([ \t]*(?P<mark>["'])""" + _SECRET_NAME
+    + r"""(?P=mark)[ \t]*,[ \t]*|(?:create(?:\s+or\s+replace)?|alter)\s+(?:user|role|login)\s[^;]{0,200}?"""
+    r"""(?<=\s)(?:identified\s+(?:with\s+\S{1,64}\s+)?by|password)\s+)"""
+    r"""(?P<quote>["'])(?P<redact>(?:\\\S|(?P=quote){2}|(?!(?P=quote))[^\\\s]){8,256})(?P=quote)""")
 # A Markdown table row: a cell that is only a label, then a cell that is only a value
 # (| api_key | V |, | **şifre** | `V` |). The label needs its leading pipe. A table often
 # explains its fields instead of filling them, so the value cell has to look like a
@@ -597,7 +606,8 @@ _QUOTED_AUTHORIZATION = re.compile(
 _KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
                r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
 _CUSTOM_PATTERNS = (_LOGIN_PAIR, _XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
-                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _APP_PASSWORD, _TABLE_ROW)
+                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _APP_PASSWORD,
+                    _STATEMENT_PASSWORD, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -1019,6 +1029,7 @@ BUILTIN_PATTERNS = (
     # Last: a value taken here must not hide the first word of a form above (Bearer ...).
     _MARKED_ASSIGNMENT,
     _APP_PASSWORD,
+    _STATEMENT_PASSWORD,
     _TABLE_ROW,
 )
 
@@ -1173,7 +1184,7 @@ _PLACEHOLDER_WORDS = frozenset({
     'placeholder', 'redacted', '[redacted]', 'your_password', 'your-password',
     'your_secret', 'your-secret', 'your_token', 'your-token', 'your_api_key',
     'your-api-key', 'your_passphrase', 'your-passphrase', 'none', 'null',
-    'empty', 'undefined',
+    'empty', 'undefined', 'password_here',
 })
 _PLACEHOLDER_TEMPLATE = re.compile(
     r"(?:\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^{}\s]+\}|\([^()\s]+\))"
@@ -1373,6 +1384,8 @@ def _match_span(pattern, text, match):
                 or sum(word in _bip39_index() for word in words) > 1):
             return None
         return match.span()
+    if pattern is _STATEMENT_PASSWORD:
+        return None if _is_template(match['redact']) else match.span('redact')
     if pattern is _TABLE_ROW:
         start, stop = match.span('redact')
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
