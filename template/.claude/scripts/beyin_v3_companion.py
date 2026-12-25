@@ -1453,7 +1453,7 @@ def excerpt(name, text, project=None):
                 return head + '\n'.join(pointers) + '\n'
             return head
     if name == 'Kurallar.md':
-        return filter_scoped_rules(without_v2_window(text), active_project=project)
+        return filter_scoped_rules(without_rules_guide(without_v2_window(text)), active_project=project)
     return text
 
 
@@ -1470,6 +1470,19 @@ def _level(paragraph):
     """Heading level of a one-line heading paragraph, else 0."""
     match = re.fullmatch(r'(#{1,6}) [^\n]*\n?', paragraph)
     return len(match[1]) if match else 0
+
+
+# The paragraph the installer puts in Kurallar.md: how to keep the file, not one of the user's rules.
+# Only the untouched line: a rule someone typed after it on the same line stays in view.
+RULES_GUIDE = re.compile(r'(?m)^' + re.escape(STARTERS['Kurallar.md'].split('\n')[2]) + r'[ \t]*(?:\n|\Z)')
+
+
+def without_rules_guide(text):
+    """The rules without the installer's paragraph on how to keep the file, once there is a rule.
+
+    It opens with "no rule recorded yet", and agents add their rules below it."""
+    rest = RULES_GUIDE.sub('', text)
+    return rest if re.search(r'(?m)^(?!#|<!--|---)[^\n]*\S', rest) else text
 
 
 def without_v2_window(text):
