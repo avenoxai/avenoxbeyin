@@ -28,7 +28,7 @@ from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_for
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
-from beyin_v3_hygiene import sensitive_excluded, sensitive_source, untitled
+from beyin_v3_hygiene import note_text, sensitive_excluded, sensitive_source, untitled
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
@@ -624,12 +624,8 @@ def header_hides(text, allowed=('public', 'internal'), trust=False):
 
 
 def raw_header_hides(raw, allowed=('public', 'internal'), trust=False):
-    """header_hides for the bytes of a note that may not be UTF-8: UTF-16 by its mark, else Windows Turkish too."""
-    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
-        return header_hides(raw.decode('utf-16', 'replace'), allowed, trust)
-    text = raw.decode('utf-8', 'replace')
-    return (header_hides(text, allowed, trust)
-            or '\ufffd' in text and header_hides(raw.decode('cp1254', 'replace'), allowed, trust))
+    """header_hides for the bytes of a note that may not be UTF-8."""
+    return header_hides(note_text(raw), allowed, trust)
 
 
 def _outside_wish(text, body):

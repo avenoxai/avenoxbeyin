@@ -24,6 +24,7 @@ NFD-encoded from macOS or iCloud. Names are folded (NFC, Turkish İ/ı, ASCII)
 before any word match so a rule cannot silently stop applying on a real
 folder name.
 """
+import codecs
 from datetime import datetime
 from itertools import chain
 import json
@@ -875,6 +876,23 @@ def boundary(vault):
     return report
 
 
+def _windows_turkish(error):
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    return error.object[error.start:error.end].decode('cp1254', 'replace'), error.end
+
+
+codecs.register_error('beyin-cp1254', _windows_turkish)
+
+
+def note_text(raw):
+    """The words of a note that may not be UTF-8, to ask what its header says: UTF-16 by its mark, and
+    Windows Turkish for only the bytes that are not UTF-8. Never the text to write back."""
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return raw.decode('utf-16', 'replace')
+    return raw.decode('utf-8-sig', 'beyin-cp1254')
+
+
 def closed_tasks(vault, days=30, limit=20, now=None):
     """Closed work that no longer belongs at the top level - a report, not a move.
 
@@ -905,7 +923,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 modified = path.stat().st_mtime
                 if modified > cutoff:
                     continue
-                text = path.read_text(encoding='utf-8-sig', errors='replace')
+                text = note_text(path.read_bytes()).replace('\r\n', '\n')
             except (OSError, ValueError):
                 continue
             if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):

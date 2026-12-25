@@ -41,6 +41,7 @@ from beyin_v3 import (
     sensitive_excluded,
     sensitive_fold as fold,
 )
+from beyin_v3_hygiene import note_text
 from beyin_v3_sync import _hash, parse as _parse_note
 from beyin_v3_triage import _heading_title
 
@@ -128,7 +129,7 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
         # or socket with a .md name would block the scan, so it is skipped like a non-note.
         if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
             return None
-        meta, body = parse_frontmatter_and_body(path.read_text(encoding='utf-8', errors='replace'))
+        meta, body = parse_frontmatter_and_body(note_text(path.read_bytes()).replace('\r\n', '\n'))
     except OSError as exc:
         if strict:
             _scan_error(exc)

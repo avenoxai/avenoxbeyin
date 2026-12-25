@@ -3023,11 +3023,11 @@ def main():
             print(json.dumps(result))
     except Exception as exc:
         message = str(exc)
-        if getattr(exc, "inseparable", False):
+        if args.uninstall and getattr(exc, "inseparable", False):
             message += ("\nBu dosyada Beyin'in satırları seninkilerden ayrılamadı, hiçbir şey değiştirilmedi. Dosya bozuk "
                         "JSON ise düzelt, değilse kurulumdan sonraki değişikliğini geri al; kaldırmayı yeniden çalıştır, "
                         "sonra değişikliğini yeniden ekle.")
-        elif "managed file changed" in message and not args.restore_changed:
+        elif "managed file changed" in message and not args.restore_changed and not getattr(exc, "inseparable", False):
             message += ("\nKurulu metne dönmek için aynı komutu --restore-changed ekleyerek çalıştır. Değiştirdiğin hal "
                         "önce state klasörüne kopyalanır, komut kopyanın yerini yazar.")
         if at_terminal(sys.stderr):

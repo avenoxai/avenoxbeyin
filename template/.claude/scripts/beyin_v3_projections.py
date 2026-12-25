@@ -2137,7 +2137,8 @@ def _note_frontmatter(path):
         while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---') and raw.find(b'\n---', 3) == -1
                and len(raw) < 1024 * 1024 and (more := handle.read(len(raw)))):
             raw += more
-    head = raw.decode('utf-8-sig', errors='ignore')
+    from beyin_v3_hygiene import note_text
+    head = note_text(raw)
     end_idx = head.find('\n---', 3) if head.startswith('---') else -1
     return head[3:end_idx] if end_idx != -1 else ''
 

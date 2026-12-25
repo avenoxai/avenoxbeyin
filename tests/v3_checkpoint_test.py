@@ -1447,6 +1447,9 @@ class CheckpointTest(unittest.TestCase):
         path.write_text(clean, encoding="utf-8")
         step = run_checkpoint(self.sync, self.vault, self.state, card("**Şifre:** Qz7mKv2Lp9Wx"), session="s")["steps"]["card"]
         self.assertNotIn("already holds", str(step))
+        titled = {"card": {"title": "Sifre: Qz7mKv2Lp9Wx", "body": "b"}}
+        step = run_checkpoint(self.sync, self.vault, self.state, titled, session="s")["steps"]["card"]
+        self.assertNotIn("already holds", str(step))
         self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, card("İki."), session="s")["steps"]["card"], "written")
 
     def test_learning_rejects_private_and_sensitive_sources_before_sync(self):
