@@ -29,6 +29,9 @@ python3 beyin.py ingest-server
 
 Varsayılan adres `127.0.0.1`, varsayılan port `8484`; portu `--port` değiştirir.
 
+Aynı bilgisayarı birden fazla kişi kullanıyorsa yerel bağlantıda da `--token-file` seçeneğini kullan.
+Tokensiz çalıştırdığında bu bilgisayardaki diğer hesaplar da gelen kutuna not ekleyebilir.
+
 Notlar `000-Inbox/` klasörüne gider. Kasanın en üstünde `📥 000-Inbox`, `Inbox` veya `Gelen Kutusu`
 varsa o kullanılır. Yoksa adı gelen kutusu olan tek klasör (`📥 Gelen Kutusu`, `00_INBOX`) kullanılır. Böyle birden
 fazla klasör varsa Beyin tahmin etmez, `000-Inbox/` açar.
@@ -139,6 +142,7 @@ bir JSON nesnesiyse alanlarıyla işlenir.
 
 ## Sınırlar
 
+- Her POST isteğinde gövdenin bayt sayısını tek bir `Content-Length` başlığıyla gönder. Parçalı aktarım desteklenmez.
 - Başlıklar 5 saniyede, bütün istek 30 saniyede tamamlanmalıdır. Gövde 5 saniye duraklarsa istek düşer.
 - Ağdaki bir adres aynı anda en çok 8 bağlantı açabilir. Toplam en çok 256'dır (Windows'ta 128, açık dosya
   sınırı düşük sistemlerde daha az). Sınır dolunca başlıklarını göndermemiş en eski bağlantı kapatılır.
