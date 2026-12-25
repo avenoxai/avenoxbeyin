@@ -214,5 +214,35 @@ class SettingsFileTest(InstalledVault):
         self.assertIn('invalid project scopes file', json.loads(done.stderr)['message'])
 
 
+class InputFileTest(InstalledVault):
+    def test_json_and_text_inputs(self):
+        path = self.root / 'girdi.json'
+        breakages = {name: BREAKAGES[name] for name in ('empty', 'cut off', 'wrong encoding', 'folder')}
+        for args in (('ingest', '--file', str(path)), ('checkpoint', '--dry-run', '--file', str(path)),
+                     ('receipt', '--file', str(path)), ('context', '--file', str(path))):
+            with self.subTest(args[0]):
+                self.check(path, lambda: self.beyin('--json', *args), breakages=breakages, step=files.INPUT)
+        self.check(path, lambda: self.beyin('--json', 'receipt', '--event-id', 'x', '--ref', 'a.md', '--summary-file', str(path)),
+                   breakages={'wrong encoding': BREAKAGES['wrong encoding'], 'folder': BREAKAGES['folder']}, step=files.INPUT)
+
+    def test_a_refused_request_says_which_file_was_read(self):
+        path = self.root / 'girdi.json'
+        path.write_text('{"text": "' + PRIVATE + '"}', encoding='utf-8')
+        self.addCleanup(path.unlink)
+        done = self.beyin('--json', 'ingest', '--file', str(path))
+        error = json.loads(done.stderr)
+        self.assertEqual((done.returncode, error['message'], error['file']), (1, 'record id required', str(path)))
+        self.assertIn('girdi.json', error['hint'])
+        self.assertNotIn(PRIVATE, done.stderr.decode('utf-8'))
+
+    def test_standard_input(self):
+        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), '--json', 'ingest', '--file', '-'], cwd=self.vault,
+                              env=self.env, input=b'{"' + PRIVATE.encode(), capture_output=True)
+        error = json.loads(done.stderr)
+        self.assertEqual((done.returncode, error['error'], error['file']), (1, 'JSONDecodeError', 'standart girdi'))
+        self.assertIn('geçerli JSON değil (satır 1, sütun 2)', error['hint'])
+        self.assertNotIn(PRIVATE, done.stderr.decode('utf-8'))
+
+
 if __name__ == '__main__':
     unittest.main()
