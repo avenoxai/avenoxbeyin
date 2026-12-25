@@ -56,6 +56,16 @@ class HatirlaReplaceRetryTest(unittest.TestCase):
             self.assertEqual(kernel32.calls, 3)
             self.assertEqual(dst.read_text(encoding="utf-8"), "new\n")
 
+    def test_the_retry_is_the_shared_one(self):
+        kernel32 = _FakeKernel32(failures=0, error_code=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "tmp.jsonl", Path(tmp) / "kopyalar.jsonl"
+            src.write_text("new\n", encoding="utf-8")
+            with mock.patch.object(beyin_v3_sync, "_retry_sharing", wraps=beyin_v3_sync._retry_sharing) as shared:
+                beyin_v3_hatirla._durable_replace(src, dst, kernel32=kernel32)
+            shared.assert_called_once()
+            self.assertEqual(dst.read_text(encoding="utf-8"), "new\n")
+
 
 if __name__ == "__main__":
     unittest.main()
