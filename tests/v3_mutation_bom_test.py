@@ -28,6 +28,15 @@ class MutationBomTest(unittest.TestCase):
         self.assertEqual(mutation.get_machine_id(self.state, create=False), device_id)
         self.assertEqual(mutation.get_machine_id(self.state, create=True), device_id)
 
+    def test_presence_and_queue_read_the_same_bom_identity(self):
+        import beyin_v3_parallel as parallel
+        device_id = "b" * 32
+        (self.state / mutation.PRESENCE_DEVICE_FILE).write_bytes(
+            b"\xef\xbb\xbf" + json.dumps({"schema": 1, "device": device_id}).encode("utf-8")
+        )
+        self.assertEqual(parallel._state_key(self.state), device_id)
+        self.assertEqual(mutation.get_machine_id(self.state, create=False), device_id)
+
     def test_queue_jsonl_with_utf8_bom_lists_and_reports_status(self):
         row = {
             "schema": 1,

@@ -92,11 +92,11 @@ def _queue(state, digest, *, scrub):
 def _record_local(state, digest):
     """Remember that this device forgot the hash, so its sync never reports its own marker."""
     from beyin_v3_sync import atomic
-    from beyin_v3_notes import _unlinked
+    from beyin_v3_notes import _unlinked, read_json
     path = Path(state) / LOCAL_RECORD
-    _unlinked(path)
+    _unlinked(path)  # a link stops the record; only a missing or damaged file starts a new one
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        data = read_json(path)
         digests = [item for item in data['digests'] if isinstance(item, str) and item != digest]
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         digests = []

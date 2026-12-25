@@ -184,7 +184,8 @@ def _state_key(state, create=False):
     if path.is_symlink():
         return None
     try:
-        value = json.loads(path.read_text(encoding='utf-8'))
+        from beyin_v3_notes import read_json
+        value = read_json(path)
         key = value.get('device') if isinstance(value, dict) else None
         return key if isinstance(key, str) and re.fullmatch(r'[0-9a-f]{32}', key) else None
     except FileNotFoundError:

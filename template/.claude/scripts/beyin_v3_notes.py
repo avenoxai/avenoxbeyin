@@ -172,6 +172,12 @@ def _unlinked(path):
         raise ValueError('symlink or junction path rejected')
 
 
+def read_json(path):
+    """JSON from a file somebody may have saved with a BOM (Notepad, PowerShell 5.1); never through a link."""
+    _unlinked(path)
+    return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
 # A new note or task name must be one that Windows, macOS and Linux can all store, so the vault
 # stays movable between them. 255 UTF-8 bytes is the smallest common per-name limit (ext4);
 # the whole source stays under half of macOS' 1024-byte path limit, leaving room for the vault
