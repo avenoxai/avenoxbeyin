@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 from v3_package_helpers import (HANG_GUARD, ScratchDirectory, clean_environ, inherited_env, isolated_path,
                                     patient_hook, run_installer, without_hook_client, without_hook_clock)
 
@@ -3404,7 +3405,8 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.seed()
         response = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
         context = response['hookSpecificOutput']['additionalContext']
-        self.assertIn('Open learning candidates: 2; oldest 2020-03-04. '
+        oldest = datetime.fromisoformat(rows[0]['created_at']).astimezone().date()  # the local day (#2073)
+        self.assertIn(f'Open learning candidates: 2; oldest {oldest}. '
                       'List them with beyin.py learn --list --all.', context)
         self.assertNotIn('CANDIDATE_TEXT_CANARY', context)
         turn = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', prompt='nebula calibration'))
