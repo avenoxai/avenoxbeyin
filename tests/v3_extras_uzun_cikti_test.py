@@ -233,10 +233,12 @@ class UzunCikti(unittest.TestCase):
 
     def test_unreadable_settings_are_left_alone(self):
         self.ayar.parent.mkdir()
-        for bozuk in ('{"a": 1,}', '[]', '{"hooks": []}'):
-            self.ayar.write_text(bozuk)
-            self.assertEqual(self.calistir('kur').returncode, 1)
-            self.assertEqual(self.ayar.read_text(), bozuk)
+        for bozuk in (b'{"a": 1,}', b'[]', b'{"hooks": []}', b'{"a": "g\xfcn"}', '{}'.encode('utf-16')):
+            self.ayar.write_bytes(bozuk)
+            s = self.calistir('kur')
+            self.assertEqual(s.returncode, 1)
+            self.assertIn(os.path.realpath(self.ayar), s.stderr.decode('utf-8'))  # hangi dosya olduğu yazar
+            self.assertEqual(self.ayar.read_bytes(), bozuk)
 
 
 if __name__ == '__main__':

@@ -132,29 +132,34 @@ def kanca():
 def ayarla(kur):
     """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
     yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
-    ayar = {}
-    if os.path.exists(yol):
-        with open(yol, encoding='utf-8-sig') as dosya:
-            ayar = json.load(dosya)
-        if not kur and 'uzun-cikti/kisalt.py' not in json.dumps(ayar):
+    try:
+        ayar = {}
+        if os.path.exists(yol):
+            with open(yol, encoding='utf-8-sig') as dosya:
+                ayar = json.load(dosya)
+            if not kur and 'uzun-cikti/kisalt.py' not in json.dumps(ayar):
+                return
+        elif not kur:
             return
-    elif not kur:
-        return
-    kancalar = ayar.setdefault('hooks', {})
-    gruplar = []
-    for grup in kancalar.get('PostToolUse', []):
-        kalan = [k for k in grup['hooks'] if 'uzun-cikti/kisalt.py' not in str(k.get('command'))]
-        if kalan or not grup['hooks']:
-            gruplar.append({**grup, 'hooks': kalan})
-    if kur:
-        betik = os.path.abspath(__file__).replace('\\', '/')
-        komut = f'py -3 "{betik}"' if os.name == 'nt' else shlex.join([sys.executable, betik])
-        gruplar.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'timeout': 5, 'command': komut}]})
-    kancalar['PostToolUse'] = gruplar
-    if not gruplar:
-        del kancalar['PostToolUse']
-    if not kancalar:
-        del ayar['hooks']
+        kancalar = ayar.setdefault('hooks', {})
+        gruplar = []
+        for grup in kancalar.get('PostToolUse', []):
+            kalan = [k for k in grup['hooks'] if 'uzun-cikti/kisalt.py' not in str(k.get('command'))]
+            if kalan or not grup['hooks']:
+                gruplar.append({**grup, 'hooks': kalan})
+        if kur:
+            betik = os.path.abspath(__file__).replace('\\', '/')
+            komut = f'py -3 "{betik}"' if os.name == 'nt' else shlex.join([sys.executable, betik])
+            gruplar.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'timeout': 5, 'command': komut}]})
+        kancalar['PostToolUse'] = gruplar
+        if not gruplar:
+            del kancalar['PostToolUse']
+        if not kancalar:
+            del ayar['hooks']
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as hata:
+        # Kullanıcının ayar dosyası: hata dosyayı söylemeli; okunamayan ya da beklenmeyen dosyaya yazılmaz.
+        raise ValueError(f'{yol} okunamadı ya da beklenen biçimde değil, dosyaya dokunulmadı '
+                         f'({type(hata).__name__}: {hata})') from None
     os.makedirs(os.path.dirname(yol), exist_ok=True)
     gecici = f'{yol}.{os.getpid()}.tmp'
     with open(os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as dosya:
