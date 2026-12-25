@@ -3,11 +3,15 @@
 Windows is simulated: the operation raises the WinError another program causes, and the shared module
 sees os.name 'nt'. Everything here is synthetic.
 """
+import ast
 from contextlib import contextmanager
 import errno
+import functools
+import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -239,12 +243,12 @@ class RenameAndRemoveTest(Folder):
 PLACES = {}
 
 
-def place(waits=True):
-    """A place that writes: called with (state, vault), it writes a file twice and returns its path.
+def place(waits=True, operation='replace'):
+    """A place that writes a file, or renames or removes it, and returns its path.
 
-    Its first write happens before `busy()`; the second one meets a file that another program holds."""
+    After its `busy()` another program holds the files: os.<operation> refuses."""
     def add(function):
-        PLACES[function.__name__] = function, waits
+        PLACES[function.__name__] = function, waits, operation
         return function
     return add
 
@@ -547,16 +551,35 @@ def jev_call_log(state, vault, busy):
     return log
 
 
+@place()
+def hook_state(state, vault, busy):
+    import beyin_v3_hook as module
+    module.atomic(state / 'hook-health.json', {'a': 1})
+    busy()
+    module.atomic(state / 'hook-health.json', {'a': 2})
+    return state / 'hook-health.json'
+
+
+@place(operation='unlink')
+def hook_edit_window(state, vault, busy):
+    import beyin_v3_hook as module
+    pending = state / 'bekleyen'
+    pending.touch()
+    busy()
+    module._receipt_reminder_result(state / 'hatirlatildi', pending, 'UserPromptSubmit', True, 'sentetik', window=1.0)
+    return pending
+
+
 class PlacesTest(Folder):
     """Every place above still writes when another program holds its file for a moment."""
 
     def run_place(self, name, times):
-        function, _ = PLACES[name]
+        function, _, operation = PLACES[name]
         root = self.folder / (name + str(times))
         state, vault = root / 'state', root / 'Kasa Ölçüm'
         for folder in (state, vault):
             folder.mkdir(parents=True)
-        seen, hold = {}, held(times)
+        seen, hold = {}, held(times, operation)
         shot = lambda: {path.relative_to(root).as_posix(): path.read_bytes()
                         for path in root.rglob('*') if path.is_file() and not path.is_symlink()}
 
@@ -566,7 +589,7 @@ class PlacesTest(Folder):
         try:
             try:
                 path = function(state, vault, busy)
-            except PermissionError as exc:
+            except OSError as exc:
                 path = None
                 self.assertIn('başka bir program', str(exc))
         finally:
@@ -577,13 +600,13 @@ class PlacesTest(Folder):
         return seen, after, path and path.relative_to(root).as_posix()
 
     def test_a_short_hold_costs_a_wait_and_a_long_one_keeps_the_old_file(self):
-        for name, (_, waits) in PLACES.items():
+        for name, (_, waits, _) in PLACES.items():
             with self.subTest(name):
                 if waits:
                     seen, after, path = self.run_place(name, 2)
                     self.assertGreaterEqual(len(seen['calls']), 3)
                     self.assertEqual(seen['waits'][:2], list(files.WAITS[:2]))
-                    self.assertNotEqual(after[path], seen['before'].get(path))
+                    self.assertNotEqual(after.get(path), seen['before'].get(path))
                 seen, after, path = self.run_place(name, 999)
                 self.assertEqual(seen['waits'], list(files.WAITS) if waits else [])
                 for entry, data in seen['before'].items():  # a log may have got its new line
