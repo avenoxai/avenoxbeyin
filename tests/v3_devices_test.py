@@ -667,6 +667,55 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn("git rebase did not start", out + err)
         self.assertIn("index.lock", out + err)
 
+    def test_a_rebase_that_stopped_halfway_warns_against_a_commit(self):
+        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
+        git(vault_a, "commit", "-qam", "A")
+        git(vault_a, "push", "-q")
+        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
+        git(vault_b, "add", "local.md")
+        git(vault_b, "commit", "-q", "-m", "B")
+        real = devices._git
+
+        def held(vault, *args, **kwargs):
+            if args[0] != 'rebase':
+                return real(vault, *args, **kwargs)
+            # What git leaves when another program holds one of the files it replaces.
+            (vault_b / "local.md").unlink()
+            (vault_b / "shared.md").write_text("from A\n", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 1, '', "error: unable to unlink old 'zz.md': Permission denied\n")
+
+        with mock.patch.object(devices, '_git', side_effect=held), self.assertRaisesRegex(
+                devices.DevicesError, 'Do not commit.*Copy any note.*git reset --hard.*unable to unlink'):
+            devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)
+        self.assertEqual(devices._read_last_sync(state_b)['status'], 'rebase_failed')
+        git(vault_b, "reset", "-q", "--hard")
+        self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "from B\n")
+        self.assertTrue(devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)['rebased'])
+
+    def test_a_note_edited_during_the_fetch_is_never_told_to_be_reset(self):
+        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
+        git(vault_a, "commit", "-qam", "A")
+        git(vault_a, "push", "-q")
+        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
+        git(vault_b, "add", "local.md")
+        git(vault_b, "commit", "-q", "-m", "B")
+        real = devices._git
+
+        def edited(vault, *args, **kwargs):
+            if args[0] == 'rebase':
+                (vault_b / "local.md").write_text("just written\n", encoding="utf-8")
+            return real(vault, *args, **kwargs)
+
+        with mock.patch.object(devices, '_git', side_effect=edited), self.assertRaisesRegex(
+                devices.DevicesError, 'did not start: error: cannot rebase') as caught:
+            devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)
+        self.assertNotIn('reset', str(caught.exception))
+        self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "just written\n")
+
     def test_sync_once_reports_busy_when_lock_is_held(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()
         devices.apply(vault_a, state_a, {"level": "computers"})

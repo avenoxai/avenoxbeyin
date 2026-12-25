@@ -428,7 +428,7 @@ def _conflict_steps(vault):
         return ['Run: git add <resolved-files> && git commit --no-edit',
                 'Or run git merge --abort to cancel the interrupted merge.']
     # Unmerged paths without either, for example after `git stash pop`.
-    return ['Run: git add <resolved-files> && git commit (there is no rebase or merge to continue).']
+    return ['Run: git add <resolved-files> && git commit -m "Resolve conflict" (there is no rebase or merge to continue).']
 
 
 def _stash_warning(count):
@@ -952,6 +952,22 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 lines = [line.strip() for line in rebased_proc.stderr.splitlines()]
                 reason = next((line[:400] for line in lines if line.startswith(('error:', 'fatal:'))),
                               _short_err(rebased_proc))
+                try:
+                    _write_last_sync(state, {'status': 'rebase_failed'})
+                except OSError:
+                    pass  # a full disk must not hide the reason below
+                if (re.search(r'error: unable to (?:unlink|create|write)', rebased_proc.stderr)
+                        and _git(vault, 'status', '--porcelain', local_only=True).stdout.strip()):
+                    # Git replaced some files, then met one that is in use. A commit now would delete notes
+                    # on every device. (A note edited during the fetch is refused before anything changes.)
+                    raise DevicesError(
+                        'git stopped halfway and left files half changed. Do not commit them: that would delete '
+                        'notes on your other devices. Close the program that uses the file, or free some disk space if the disk is full. Copy any note you '
+                        'edited in the last minutes to another folder. Then run `git reset --hard` to put your '
+                        'last commit back. New files listed by `git status` after that came from the other '
+                        'device: commit them and try again. Git said: ' + reason)
+                if 'index.lock' in reason:
+                    reason += ' Close other Git programs; if none is running, delete that file.'
                 raise DevicesError('git rebase did not start: ' + reason)
             result = {
                 'status': 'conflict',
