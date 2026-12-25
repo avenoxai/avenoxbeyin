@@ -39,18 +39,85 @@ GEREKCE = (
     'Kullanıcının dilinde yaz.')
 
 
+def mutlak_girdi(girdi):
+    """PATH girdisi mutlak mı? Boş, göreli ve (Windows'ta) sürücüsüz girdiler bulunduğun klasör demektir."""
+    girdi = girdi.strip().strip('"')
+    return bool(girdi) and os.path.isabs(girdi) and (os.name != 'nt' or bool(os.path.splitdrive(girdi)[0]))
+
+
+def yoldan_bul(ad):
+    """`ad` programının PATH'teki mutlak yolu ya da None.
+
+    shutil.which Windows'ta önce bulunduğun klasöre bakar ve göreli PATH girdilerini her yerde izler.
+    Burada yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
+    yol_listesi = os.environ.get('PATH')
+    if yol_listesi is None:
+        yol_listesi = os.defpath
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    adlar = [ad]
+    if os.name == 'nt':
+        uzantilar = [u for u in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if u.strip()]
+        if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
+            adlar = [ad + u for u in uzantilar]
+    for girdi in yol_listesi.split(os.pathsep):
+        girdi = girdi.strip().strip('"')
+        if not mutlak_girdi(girdi):
+            continue
+        try:
+            if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
+                continue
+        except (OSError, ValueError):
+            continue
+        for aday in adlar:
+            tam = os.path.join(girdi, aday)
+            if os.path.isfile(tam) and os.access(tam, os.X_OK):
+                return tam
+    return None
+
+
+def cocuk_ortami(ek=None):
+    """Alt sürecin ortamı: göreli ve bulunduğun klasörü gösteren PATH girdileri çıkarılır, Windows'ta CWD araması kapatılır."""
+    ortam = dict(os.environ)
+    if ek:
+        ortam.update(ek)
+    if 'PATH' in ortam:
+        try:
+            burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+        except (OSError, ValueError):
+            burasi = None
+        temiz = []
+        for g in ortam['PATH'].split(os.pathsep):
+            temiz_g = g.strip().strip('"')
+            if not mutlak_girdi(temiz_g):
+                continue
+            try:
+                if burasi is not None and os.path.normcase(os.path.realpath(temiz_g)) == burasi:
+                    continue
+            except (OSError, ValueError):
+                continue
+            temiz.append(g)
+        ortam['PATH'] = os.pathsep.join(temiz)
+    if os.name == 'nt':
+        ortam['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return ortam
+
+
 def yargica_sor(metin):
     """Yargıcın ham çıktısı. Mesaj stdin'den gider: claude.cmd çok satırlı argümanı keser."""
-    claude = shutil.which('claude')
+    claude = yoldan_bul('claude')
     if not claude:
         raise FileNotFoundError('claude')
+    istem = Path(__file__).resolve().parent / 'istem.txt'
     windows = os.name == 'nt'
     surec = subprocess.Popen(
-        [claude, '-p', '--model', MODEL, '--system-prompt-file', 'istem.txt', '--tools', '', '--setting-sources', '',
+        [claude, '-p', '--model', MODEL, '--system-prompt-file', str(istem), '--tools', '', '--setting-sources', '',
          '--strict-mcp-config', '--no-session-persistence'],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8', errors='replace',
         # Oturumun CLAUDE_CODE_EFFORT_LEVEL=max ayarı yargıca geçerse SURE dolar, çağrının bedeli yine ödenir.
-        env={**os.environ, 'BEYIN_V3_SKIP': '1', 'CLAUDE_CODE_EFFORT_LEVEL': 'medium'},
+        env=cocuk_ortami({'BEYIN_V3_SKIP': '1', 'CLAUDE_CODE_EFFORT_LEVEL': 'medium'}),
         **({'creationflags': subprocess.CREATE_NO_WINDOW} if windows else {'start_new_session': True}))
     try:
         return surec.communicate('MESAJ:\n' + metin[-6000:], timeout=SURE)[0]
