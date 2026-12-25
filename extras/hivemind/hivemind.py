@@ -578,13 +578,32 @@ def uzak_ayar_hooklari(tabanlar):
     return bulunan if denetlendi else None
 
 
+def kos(komut, sure, girdi=None, ortam=None):
+    """subprocess.run gibi, ama süre dolunca Windows'ta da döner. Orada run() yalnız git'i öldürür, sonra
+    boruyu tutan git-remote-https ya da oturum penceresi kapanana kadar süresiz bekler."""
+    surec = subprocess.Popen(komut, stdin=subprocess.DEVNULL if girdi is None else subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ortam)
+    try:
+        cikti, hata = surec.communicate(girdi, timeout=sure)
+    except BaseException:
+        if os.name == "nt":
+            taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
+            try:
+                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        surec.kill()
+        surec.wait()
+        raise
+    return subprocess.CompletedProcess(komut, surec.returncode, cikti, hata)
+
+
 def git(kovan, *arg, izin=False, girdi=None, ortam=None, sure_dolunca_dur=True, ham=False):
     """`sure_dolunca_dur=False` ise zaman aşımı hata vermez, None döner; sonucu çağıran yorumlar.
     `ham=True` ise standart çıktı bayt olarak kalır."""
     try:
-        sonuc = subprocess.run(git_komutu(kovan) + list(arg), capture_output=True, env=git_ortami(ortam),
-                               timeout=GIT_SURESI,
-                               **({"input": girdi} if girdi is not None else {"stdin": subprocess.DEVNULL}))
+        sonuc = kos(git_komutu(kovan) + list(arg), GIT_SURESI, girdi, git_ortami(ortam))
     except FileNotFoundError:
         raise Hata("git bulunamadı")
     except subprocess.TimeoutExpired:
@@ -2815,8 +2834,7 @@ def komut_guncelle(a):
 
     def calistir(*komut):
         try:
-            return subprocess.run(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), *komut], capture_output=True,
-                                  env=git_ortami(), timeout=2 * GIT_SURESI, stdin=subprocess.DEVNULL)
+            return kos(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), *komut], 2 * GIT_SURESI, ortam=git_ortami())
         except (OSError, subprocess.SubprocessError) as hata:
             raise Hata("git çalışmadı: " + type(hata).__name__)
 

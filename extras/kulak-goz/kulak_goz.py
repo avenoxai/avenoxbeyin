@@ -314,12 +314,18 @@ def cocuk_ortami():
 def calistir(komut, zaman_asimi=60):
     """(kod, stdout+stderr). Araç yoksa ya da zaman aşılırsa kod None."""
     try:
-        sonuc = subprocess.run(komut, capture_output=True, text=True, timeout=zaman_asimi,
-                               check=False, stdin=subprocess.DEVNULL, encoding="utf-8",
-                               errors="replace", env=cocuk_ortami())
-    except (OSError, subprocess.TimeoutExpired):
+        surec = subprocess.Popen(komut, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 encoding="utf-8", errors="replace", env=cocuk_ortami())
+    except OSError:
         return None, ""
-    return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
+    try:
+        # subprocess.run süre dolunca Windows'ta .cmd'nin başlattığı node kapanana kadar beklerdi.
+        cikti, hata = surec.communicate(timeout=zaman_asimi)
+    except subprocess.TimeoutExpired:
+        return None, ""
+    finally:
+        sureci_bitir(surec)
+    return surec.returncode, cikti + hata
 
 
 def ffmpeg_gerekli():
