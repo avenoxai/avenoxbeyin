@@ -340,6 +340,35 @@ _MARKED_ASSIGNMENT = re.compile(
     + r""")(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
     + _SPACE + "*" + _SEPARATOR_MARKS + "|" + _QUALIFIED_LABEL + ")" + _VALUE_GAP
     + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
+# One label for a user name and a password ("Kullanıcı adı / şifre: ahmet / V", "username and
+# password: ahmet V"). The rules above take the first word behind it, the user name, or nothing
+# when that is short, and leave the password. Only the password is masked: this rule runs before
+# them, and _is_user_name() keeps the name beside the mask.
+_LOGIN_LABEL = (r"(?a:(?<![a-z0-9_]))(?:kullan[ıi]c[ıi]|user[ _-]?name|user|login|e-?(?:posta|mail)|mail|hesap)"
+                r"(?:[ ]ad(?:[ıi]|res[ıi]))?(?:" + _SPACE + "*[/&+,|\u2013-]" + _SPACE + "*|" + _SPACE
+                + "+(?:ve|and|ile)" + _SPACE + "+)")
+_LOGIN_GAP = ("(?:" + _SPACE + "*[,;|]" + _SPACE + "*|" + _SPACE + "+(?:(?:[/&\u2013\u2014-]|ve|and|ile)"
+              + _SPACE + "+|/)?|/" + _SPACE + "+)")
+_LOGIN_PAIR = re.compile(
+    r"""(?i)""" + _LOGIN_LABEL + r"""(?:(?:şifre|sifre|parola)(?:s[ıi]|n[ıi]z|m|n)?|pass(?:word|wd)?|pwd)"""
+    r"""[*_~\x60"'\\]{0,6}(?:""" + _QUALIFIER + r""")?[*_~\x60"'\\]{0,6}""" + _SPACE + r"""*(?:::|:=|=>|:|=(?!=))"""
+    r"""[*_~]{0,3}""" + _SPACE + r"""*(?:(?:\r\n?|\n)""" + _SPACE + r"""*)?"""
+    r"""[*"'\x60\\]{0,4}(?P<user>[^\s"'\x60,;|]{1,80})"""
+    r"""[*"'\x60\\]{0,4}(?P<gap>""" + _LOGIN_GAP + r""")(?P<redact>""" + _SECRET_VALUE + r""")""")
+_LOGIN_LABEL_END = re.compile("(?i)" + _LOGIN_LABEL + r"\Z")
+_LOGIN_MASK = re.compile(r"""(?i)[*"'\x60\\]{0,4}""" + _LOGIN_GAP + r"\[REDACTED\]")
+_EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}")
+
+
+def _is_user_name(match, value):
+    """True when a label match took the user name of a login whose password is already masked. An
+    e-mail address or a plain word is a name; one that looks like a credential may be a password."""
+    text, start = value.strip(_MASK_MARKS), match.start('name')
+    return ((_EMAIL.fullmatch(text) is not None or _CREDENTIAL_LOOK.search(text) is None)
+            and _LOGIN_MASK.match(match.string, match.end()) is not None
+            and _LOGIN_LABEL_END.search(match.string, max(0, start - 60), start) is not None)
+
+
 # A Google app password as Google shows it, four groups of four lower-case letters ("Gmail uygulama
 # şifresi: V", SMTP_PASSWORD=V). The rules above read one word, and a value with spaces is prose to
 # them. So exactly this shape is read, and it has to end there: a sentence goes on ("password: must
@@ -434,7 +463,7 @@ def _is_prose_token(match):
     """True when an assignment match is a bare token label that names a word or a count, or a word
     after a colon that reaches eight characters only because its letters are decomposed (`değişti`), or
     a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
-    if _is_masked(match.group("value")):
+    if _is_masked(match.group("value")) or _is_user_name(match, match.group("value")):
         return True
     if match.group("sep") != ":":
         return False
@@ -567,7 +596,7 @@ _QUOTED_AUTHORIZATION = re.compile(
 # to a custom literal with spaces, which has to be seen whole.
 _KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
                r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
-_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
+_CUSTOM_PATTERNS = (_LOGIN_PAIR, _XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
                     _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _APP_PASSWORD, _TABLE_ROW)
 
 
@@ -812,6 +841,7 @@ BUILTIN_PATTERNS = (
     # characters, so a short query value such as sig=short stays text. Stop
     # at the end of the encoded signature, preserving URL fragments and markup.
     re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
+    _LOGIN_PAIR,
     _ASSIGNMENT,
     _XML_SECRET,
     _CURL_USER,
@@ -1283,6 +1313,21 @@ def _is_described(name, value):
         text.isdigit() and _BARE_TOKEN_NAME.match(name.strip()) is not None)
 
 
+def _is_login_text(match):
+    """True when the second word behind the label of a login is not its password. The password may
+    come first and the address second; then the label rule masks it. A slash or a comma splits the
+    pair, so a password without a digit is one there when it looks generated; behind a blank or
+    "ve" the sentence may simply go on ("ikisi de Bitwarden içinde")."""
+    value, gap = match['redact'], match['gap'].strip()
+    text = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0].strip(_MASK_MARKS)
+    if _is_marked_text(value) or _EMAIL.fullmatch(text) and '@' not in match['user']:
+        return True
+    if not _is_described('', value):
+        return False
+    return (not gap or gap.isalpha() or any(map(str.isdigit, text))
+            or _CREDENTIAL_LOOK.search(text) is None)
+
+
 def _is_table_text(value):
     """True when a table cell beside a label explains the field instead of holding its value.
 
@@ -1308,9 +1353,13 @@ def _is_table_text(value):
 
 
 def _match_span(pattern, text, match):
+    if pattern is _LOGIN_PAIR:
+        return None if _is_login_text(match) else match.span('redact')
     if pattern is _MARKED_ASSIGNMENT:
         start, stop = match.span('redact')
         value = text[start:stop]
+        if _is_user_name(match, value):
+            return None
         if (_is_marked_text(value) or _is_token_count(match['name'], value)
                 or match['qualified'] is not None and _is_described(match['name'], value)):
             return None

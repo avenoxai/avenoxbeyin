@@ -3,7 +3,9 @@
 The rule expects the separator right behind the label and one value behind it. A qualifier
 between them ("Wi-Fi şifresi (misafir): V") and an Obsidian Dataview field ("şifre:: V") hid the
 whole value: the note was written with it and Jev's check let it through. The same went for a
-Google app password, which has blanks inside. Only made-up values here.
+Google app password, which has blanks inside. One label for a user name and a password was worse:
+the user name was masked, the password stayed and the result said one secret was redacted. Only
+made-up values here.
 """
 from pathlib import Path
 import sys
@@ -53,6 +55,24 @@ APP_TEXT = (
     'password: must have more than eight characters', 'password: must have more than\neight characters',
     'secret: this must stay safe', 'Şifre: eski olan yine aynı', 'Not: ' + APP, 'Şifre: ' + APP + ' abcd',
     'Şifre: qxzv kwpt mbrd', 'Şifre: qxzv  kwpt mbrd hjlf', 'Uygulama şifresi ' + APP,
+)
+
+LOGINS = (
+    'Kullanıcı adı / şifre: ahmet@ornek.com / {v}', 'Kullanıcı adı / şifre: admin / {v}',
+    'Kullanıcı adı ve şifre: ahmet.yilmaz {v}', 'username/password: administrator / {v}',
+    '**Kullanıcı adı / şifre:** admin / {v}', '**Kullanıcı adı / şifre**: ahmet@ornek.com / {v}',
+    '- Kullanıcı adı/Şifre: `ahmet@ornek.com` / {v}', 'KULLANICI ADI / ŞİFRE: admin / {v}',
+    'E-posta adresi ve şifresi: ahmet@ornek.com ve {v}', 'Email & password: ahmet@ornek.com, {v}',
+    'user/pass = root {v}', 'Hesap, parola: admin, {v}', 'Kullanıcı adı - şifre: administrator - {v}',
+    'Kullanıcı adı / şifre (panel): admin / {v}', 'Kullanıcı adı / şifre:\nadmin / {v}\nPanel: ev',
+    'Panel kuruldu. Kullanıcı adı / şifre: administrator / {v}, adres notta',
+)
+LOGIN_TEXT = (
+    'kullanıcı adı ve şifre: ikisi de Bitwarden içinde duruyor', 'Kullanıcı adı ve şifre: ortak 1Password kasasında',
+    'Kullanıcı adı ve şifre: ahmet 24.12.2026 tarihinde değiştirdi', 'Kullanıcı adı / şifre: admin / kısa1',
+    'Kullanıcı adı / şifre: bkz. https://example.com/giris2', 'username/password: ${U} / ${DB_PASS2}',
+    "Kullanıcı adı / şifre: ahmet / Bitwarden'da", 'Kullanıcı adı ve şifre: panel GitHubActions gizlisinde',
+    'Kullanıcı adı / parti: ahmet / ' + V, 'self.authenticated(user, password == sim_auth[12])',
 )
 
 
@@ -124,6 +144,28 @@ class SecretLabelFormsTest(unittest.TestCase):
         self.check_linear(('', 'password: qxzv '), ('', 'password: ' + APP + 'x '), ('password', ' '),
                           ('password:', ' '), ('password:\n', ' '), ('password: ', '`'), ('password', '\\'),
                           ('password: ' + APP, ' '), ('password: ', 'qxzv '))
+
+    def test_a_login_on_one_line_loses_the_password_and_keeps_the_user_name(self):
+        self.check(LOGINS, LOGIN_TEXT)
+        for value in ('`' + V + '`', '"' + V + '"', 'GizliParola!', 'Gizli-Parola#x'):
+            with self.subTest(value=value):
+                self.assertEqual(redact('Kullanıcı adı / şifre: ahmet@ornek.com / ' + value, self.state),
+                                 ('Kullanıcı adı / şifre: ahmet@ornek.com / ' + MASK, 1))
+        # What may be the password itself never stays as a user name, whatever its place.
+        for text in ('Email and password: ' + V + ' ahmet1987@ornek.com',
+                     'Email and password: GizliParola ahmet1987@ornek.com',
+                     'Kullanıcı adı ve şifre: ' + V + ' 05321234567', 'Kullanıcı adı / şifre: ' + V + ' / ' + MASK,
+                     'Kullanıcı adı / şifre: GizliParola / ' + V, 'Kullanıcı adı / şifre: admin/' + V,
+                     'Kullanıcı adı: admin / şifre: ' + V):
+            with self.subTest(text=text):
+                shown, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(V, shown)
+                self.assertNotIn('GizliParola', shown)
+                self.assertEqual(redact(shown, self.state), (shown, 0))
+        self.check_linear(('', 'user/pass: '), ('', 'user/pass: a / '), ('', 'user/pass:a/'), ('user', ' '),
+                          ('user/pass', ' '), ('user/pass:', ' '), ('user/pass: ', 'a'), ('user/pass: a', ' '),
+                          ('user/pass: a / ', '`'), ('user/pass: a / ', 'a1'), ('', 'user/pass: a / ' + MASK + ' '))
 
 
 if __name__ == '__main__':
