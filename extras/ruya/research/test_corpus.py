@@ -52,7 +52,12 @@ class TestCorpus(unittest.TestCase):
         for name, code in (("Satirici", "```npm test``` ile dene"),
                            ("Dortlu", "````md\n```\n# Ornek\n```\n````"),
                            ("Tilde", "~~~text\n```\n# Ornek\n~~~~"),
-                           ("Olagan", "```sh\n# Ornek\n```")):
+                           ("Olagan", "```sh\n# Ornek\n```"),
+                           ("Liste", "1. ```bash\n   # Ornek\n   ```"),
+                           ("Her satir madde", "- ```\n- npm i\n- ```"),
+                           ("Kapanmamis madde", "1. ```bash\n   # Ornek\n2. Sonra"),
+                           ("Ustu cizili", "- ~~~Eski~~~ kalkti"),
+                           ("Kutulu", "- [ ] ```bash\n  # Ornek\n  ```")):
             with self.subTest(name=name):
                 self.note(f"knowledge/{name}.md", f"# Kurulum\n{code}\n\n# Sera\nVana{name} kapalı.\n")
                 self.corpus.refresh()
@@ -73,6 +78,13 @@ class TestCorpus(unittest.TestCase):
         self.assertEqual(self.corpus.get_chunk(self.key("Vanaeski").id).section, "Kurulum")
         self.corpus.refresh()
         self.assertEqual(self.corpus.get_chunk(self.key("Vanaeski").id).section, "Sera")
+
+    def test_a_comment_in_code_is_not_the_title_of_the_note(self):
+        self.note("knowledge/Kur.md", "```bash\n# bagimliliklari kur\n```\n\n# Sera kurulumu\n\nVanakur kapalı.\n")
+        self.note("knowledge/Adsiz.md", "```bash\n# bagimliliklari kur\n```\n\nVanaadsiz kapalı.\n")
+        self.corpus.refresh()
+        self.assertEqual([self.corpus.get_chunk(self.key(word).id).title for word in ("Vanakur", "Vanaadsiz")],
+                         ["Sera kurulumu", "Adsiz"])
 
     def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
         from unittest.mock import patch

@@ -22,7 +22,7 @@ from functools import lru_cache
 from itertools import dropwhile
 from urllib.parse import unquote, urlsplit
 
-from delivery import _ruya3_loose
+from delivery import _ruya3_headings, _ruya3_loose
 
 
 SCHEMA = 1
@@ -154,29 +154,18 @@ def first_body_line(lines):
     return 0
 
 
-# ```code``` on one line opens nothing: a backtick fence has no backtick after its marks.
-FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})")
-
-
 def block_ranges(lines, body_start):
     """Paragraphs are grouped inside one heading. Long lines retain character coordinates."""
-    section, fence = "", ""
+    section, headings = "", {number: title for number, _, title in _ruya3_headings(lines)}
     start, size = None, 0
     for number in range(body_start, len(lines)):
         line = lines[number]
-        heading = HEADING.match(line) if not fence else None
-        if heading:
+        if number in headings:
             if start is not None:
                 yield section, start, number, 0, None
-            section, start, size = heading[1], number, len(line)
+            section, start, size = headings[number], number, len(line)
             continue
-        stripped = line.lstrip()
-        if not fence:
-            opened = FENCE.match(stripped)
-            fence = opened[1] if opened else ""
-        elif stripped.startswith(fence) and not stripped.strip().strip(fence[0]):
-            fence = ""  # closed by at least as many of its own marks and nothing after them
-        if not stripped:
+        if not line.strip():
             if start is not None:
                 yield section, start, number, 0, None
                 start, size = None, 0
@@ -991,7 +980,7 @@ class Permissions:
             meta, readable = {}, False
         lines = text.splitlines()
         title = meta.get("title") or meta.get("baslik") or next(
-            (match[1] for line in lines[first_body_line(lines):] if (match := HEADING.match(line))), Path(rel).stem)
+            (name for _, _, name in _ruya3_headings(text.splitlines()) if name), Path(rel).stem)
         found = Note(stamp, len(raw) == info.st_size and max(info.st_mtime_ns, info.st_ctime_ns) < started - 2 * 10**9,
                      sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)), info.st_nlink == 1, str(title))
         _NOTES[str(path)] = found
@@ -1305,8 +1294,7 @@ class Corpus(Permissions):
                            or "ruya" in self.policy.sensitive_fold(Path(rel).stem) and
                            area == "project" or synthetic)
         title = str(combined.get("title") or combined.get("baslik") or
-                    next((match[1] for line in lines[body_start:] if (match := HEADING.match(line))),
-                         Path(rel).stem))
+                    next((name for _, _, name in _ruya3_headings(lines) if name), Path(rel).stem))
         kind = str(combined.get("kind") or combined.get("type") or area)
         stamp = next((str(combined[key]) for key in ("modified", "updated_at", "created", "created_at", "date")
                       if combined.get(key)), "")
