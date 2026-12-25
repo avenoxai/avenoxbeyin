@@ -458,6 +458,54 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     return result
 
 
+def copies_behind(vault, state):
+    """Names of skills the next mirroring pass would copy, without writing anything.
+
+    One edited side, or a skill that is new in one root, is waiting for that pass. Everything
+    the pass itself would refuse (a conflict, a skill outside the vault, one past the bounds)
+    is left to its own report.
+    """
+    vault = Path(vault).resolve()
+    db_path = Path(state).resolve() / 'skills.sqlite3'
+    recorded, cache = {}, None
+    db = None
+    try:
+        if db_path.is_file() and not db_path.is_symlink():
+            db = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=1)
+            recorded = dict(db.execute('SELECT name, hash FROM skills'))
+            cache = _TreeCache(db)  # Remembered hashes only; save() is never called here.
+        roots = [vault / side / 'skills' for side in ('.agents', '.claude', '.kiro')]
+        names = set()
+        for root in roots:
+            try:
+                if _inside(root, vault):
+                    names.update(p.name for p in root.iterdir() if not p.name.startswith('.'))
+            except OSError:
+                continue
+        behind = []
+        for name in sorted(names):
+            paths = [root / name for root in roots]
+            try:
+                present = [p.exists() or p.is_symlink() for p in paths]
+                if any(here and not _inside(p, vault) for p, here in zip(paths, present)):
+                    continue
+                previous = recorded.get(name)
+                if not previous and not any((p / 'SKILL.md').is_file() for p in paths):
+                    continue
+                hashes = [_tree(p, vault, cache) if here else None for p, here in zip(paths, present)]
+            except (ValueError, OSError):
+                continue
+            if previous and None in hashes[:2]:
+                continue  # A one-sided removal needs review.
+            changed = {value for value in hashes if value and value != previous}
+            if len(changed) <= 1 and len(set(hashes)) > 1:
+                behind.append(name)
+        return behind
+    finally:
+        if db is not None:
+            db.close()
+
+
 def import_skill(vault, state, source, name=None, mode=None):
     """Copy only an explicitly selected skill; never scan global skill stores."""
     vault=Path(vault).resolve();state=Path(state).resolve();source=Path(source).expanduser().resolve()

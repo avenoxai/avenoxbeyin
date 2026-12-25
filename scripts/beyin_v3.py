@@ -3711,6 +3711,13 @@ def main(argv=None, return_result=False, outside_check=True):
             result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
             # Entries beside the skills that this vault never owned. Information only.
             result['skill_unmanaged'] = health.get('sync', {}).get('skill_unmanaged', [])
+            # The two above are what the last hook run saw. An edit made since then, or outside a vault
+            # session, leaves clients on the old copy until the next one. Information only: it heals itself.
+            try:
+                result['skill_copies_behind'] = ([] if skill_mirror_stopped(vault)
+                                                 else load_skills().copies_behind(vault, state))
+            except Exception:  # an unreadable copy or a held part must never hide the rest of doctor
+                result['skill_copies_behind'] = []
             from beyin_v3_projections import is_receipt_view_conflict, is_actionable_sync_warning, LAST_SYNC_WARNINGS_ROW, UNREADABLE_SOURCES_ROW
             hook_sync = health.get('sync') if isinstance(health, dict) and isinstance(health.get('sync'), dict) else None
             hook_at = 0.0

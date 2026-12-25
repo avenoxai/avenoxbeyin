@@ -436,7 +436,9 @@ or a shared helper folder, are never owned: `doctor` lists them under
 its `SKILL.md` stays a conflict, because that is a removal signal. Skill
 conflicts appear in `doctor` under `skill_conflicts` and in session context as a
 warning, but they no longer stop queued event metadata from being processed;
-only source synchronization failures do that.
+only source synchronization failures do that. `sync` does not refresh the
+copies; hooks in a vault session and `skill-sync` do. Until then `doctor` lists
+a skill edited on one side under `skill_copies_behind`, as information.
 
 `doctor` also reads `AGENTS.md`, `CLAUDE.md`, the companion `Kurallar.md` and
 every Markdown file under `.agents/skills`, `.claude/skills` and `.kiro/skills` for `[[wikilink]]`

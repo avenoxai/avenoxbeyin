@@ -1961,6 +1961,10 @@ def human_result(result, command, installed_version=None):
         if result.get('skill_conflicts'):
             lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
                          '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
+        if result.get('skill_copies_behind'):
+            lines.append('Kopyası geride kalan beceriler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_copies_behind']) +
+                         '. İstemciler eski metni okuyor olabilir; kasada açılan bir sonraki oturum eşitler, hemen eşitlemek için: ' +
+                         'beyin.py skill-sync')
         if result.get('skill_unmanaged'):
             lines.append('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
                          '; bir şey yapmanıza gerek yok.')
