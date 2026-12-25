@@ -479,11 +479,9 @@ def vault_locked(vault, timeout=15, *, shared=False):
         # Also protects existing installs whose top-level .gitignore is user-owned.
         ignore = folder / '.gitignore'
         _unlinked(ignore)
-        try:
-            with ignore.open('x', encoding='utf-8') as out:
-                out.write('*\n')
-        except FileExistsError:
-            pass
+        # An empty one is left by a writer killed before its line reached the disk.
+        if not os.path.lexists(ignore) or (ignore.is_file() and not ignore.stat().st_size):
+            write_file(ignore, b'*\n')
     lock = folder / 'writer.lock'
     _unlinked(lock)
     deadline = time.monotonic() + timeout
@@ -1177,10 +1175,7 @@ def _apply(engine, request, committed, finalize=None):
                                'bytes_base64': base64.b64encode(raw).decode('ascii')}
                 if refs:
                     backup_dict['evidence_refs'] = refs
-                with backup.open('x', encoding='utf-8', newline='') as out:
-                    json.dump(backup_dict, out)
-                    out.flush()
-                    os.fsync(out.fileno())
+                write_file(backup, json.dumps(backup_dict).encode('ascii'))
             path = source_path(engine, source)
             _refuse_tracked_view(engine, path.relative_to(engine.root).as_posix())
             if _bytes(path) != raw:

@@ -356,6 +356,20 @@ class SourceSyncTest(unittest.TestCase):
                         'no numbered file is dropped from the index')
         self.assertEqual(before, self.snapshot())
 
+    def test_the_copy_onedrive_names_after_a_computer_is_listed(self):
+        self.note('Companion/Threads.md', 'Nebula boya.\n')
+        self.note('Companion/Threads-DESKTOP-4F7K2QX.md', 'Nebula fatura, yalniz burada.\n')
+        self.note('Companion/Threads-LAPTOP-9QW3ER7T-2.md', 'Nebula boya.\n')
+        self.note('Companion/Threads-eski.md', 'Nebula eski.\n')
+        self.note('Companion/Threads-Laptop-Ayarlar.md', 'Nebula ayar, bir insanin verdigi ad.\n')
+        self.note('Companion/Threads-desktop-kurulum.md', 'Nebula kurulum, bir insanin verdigi ad.\n')
+        self.note('Companion/kurulum-DESKTOP-4F7K2QX.md', 'Nebula kurulum, yaninda asil not yok.\n')
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'succeeded')
+        self.assertEqual(sorted(report['sync_copy_candidates'], key=lambda c: c['source']), [
+            {'source': 'Companion/Threads-DESKTOP-4F7K2QX.md', 'original': 'Companion/Threads.md', 'same_content': False},
+            {'source': 'Companion/Threads-LAPTOP-9QW3ER7T-2.md', 'original': 'Companion/Threads.md', 'same_content': True}])
+
     def test_writing_a_note_with_a_numbered_name_beside_its_name_succeeds(self):
         # The numbered-copy hint keeps the sync succeeded, so it must not fail the write that made the note.
         self.note('notes/Sezon.md', 'Nebula sezon bir ozeti.\n')

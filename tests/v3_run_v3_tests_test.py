@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -65,6 +66,66 @@ class TestRunnerCli(unittest.TestCase):
         code, output = self.invoke('--shard', '3', '2')
         self.assertEqual(code, 2, output)
         self.assertIn('1 <= INDEX <= COUNT', output)
+
+    def git(self, *args):
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
+                        '-c', 'core.autocrlf=false', *args], cwd=self.root, env=self.child_env(), check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_changed_runs_the_edited_test_and_those_of_the_changed_file_only(self):
+        product = self.root / 'scripts' / 'fatura.py'
+        product.write_text('def tutar():\n    return 1\n', encoding='utf-8', newline='\n')
+        self.make_test('v3_a_test.py', '"fatura.py"')
+        self.make_test('v3_b_test.py', '"another"')
+        self.make_test('v3_c_test.py', '"third"')
+        # Only a fits the time.
+        seconds = {'v3_a_test.py': 10, 'v3_b_test.py': 9999, 'v3_c_test.py': 9999}
+        record = self.root / 'scripts' / 'v3_test_seconds.json'
+        record.write_text(json.dumps({'posix': seconds, 'windows': seconds}), encoding='utf-8')
+        (self.root / '.gitignore').write_text('__pycache__/\nhome/\n', encoding='utf-8')
+        self.git('init', '-q')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'start')
+        code, output = self.invoke('--changed')
+        self.assertEqual(code, 2)
+        self.assertIn('nothing changed since HEAD', output)
+        code, output = self.invoke('--changed', 'missing-branch')
+        self.assertEqual(code, 2)
+        self.assertIn('git cannot compare', output)
+
+        product.write_text('def tutar():\n    return 2\n', encoding='utf-8', newline='\n')
+        code, output = self.invoke('--changed', '--record')
+        self.assertEqual(code, 0, output)
+        self.assertIn('Running 1 test modules', output)
+        self.assertIn('[v3_a_test.py]', output)
+        self.assertEqual([part.keys() for part in json.loads(record.read_bytes()).values()], [seconds.keys()] * 2)  # the others keep their time
+
+        # What others did on the base after this branch started is not a change of this branch.
+        self.git('checkout', '-q', '-b', 'dal')
+        self.git('commit', '-qam', 'ours')
+        self.git('checkout', '-q', '-b', 'taban', 'HEAD~1')
+        self.make_test('v3_b_test.py', '"others"')
+        self.git('commit', '-qam', 'theirs')
+        self.git('checkout', '-q', 'dal')
+        code, output = self.invoke('--changed', 'taban')
+        self.assertEqual(code, 0, output)
+        self.assertNotIn('[v3_b_test.py]', output)
+        self.assertEqual(self.invoke('--changed', '')[0], 2)  # an unset shell variable does not run everything
+
+        self.make_test('v3_c_test.py', '"third"  # edited')
+        self.make_test('v3_yeni_test.py', '"new"')
+        code, output = self.invoke('--changed', 'taban')
+        self.assertEqual(code, 0, output)
+        for name in ('v3_a_test.py', 'v3_c_test.py', 'v3_yeni_test.py'):  # an edited or new module always runs
+            self.assertIn(f'[{name}]', output)
+        self.assertNotIn('[v3_b_test.py]', output)
+
+    def test_changed_prefers_the_test_that_shares_the_rare_words(self):
+        related = runpy.run_path(str(RUNNER))['related']
+        tests = {f'v3_{i}_test.py': 'import beyin_v3_sync\nself.assertEqual(note, source)\n' for i in range(9)}
+        tests['v3_x_test.py'] = 'import beyin_v3_sync\nbozuk_baslik_onar(note, source)\n'
+        files = ['template/.claude/scripts/beyin_v3_sync.py']
+        self.assertEqual(related(tests, files, 'def bozuk_baslik_onar(note):', {}, budget=5), {'v3_x_test.py'})
 
     def test_timings_report_cases_and_preserve_a_test_failure(self):
         self.make_test('v3_sample_test.py', "self.fail('synthetic failure')")
