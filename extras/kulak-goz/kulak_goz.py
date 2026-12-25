@@ -24,6 +24,7 @@ agy ve codex kendi oturumlarını kullanır.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import math
@@ -114,6 +115,8 @@ def dosya_hatasi(ne, yol, hata):
         neden = "olmayan bir dosyaya bağlantı. Bağlantıyı düzelt."
     elif isinstance(hata, FileNotFoundError):
         neden = "dosya yok. Yolu düzelt."
+    elif isinstance(hata, PermissionError) and not os.path.exists(yol):
+        neden = f"klasöre izin yok. Klasörün iznini düzelt: {Path(yol).parent}"
     elif isinstance(hata, PermissionError):
         neden = "izin yok. Dosyanın iznini düzelt."
     elif isinstance(hata, UnicodeError):
@@ -662,14 +665,16 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     if plan_yolu.is_file():
         try:
             eski = json.loads(plan_yolu.read_text(encoding="utf-8"))
-        except (ValueError, RecursionError):
+        except ValueError:
             eski = {}
-        except OSError as hata:
+        except (OSError, RecursionError) as hata:
             raise dosya_hatasi("Dilim planı", plan_yolu, hata) from None
         try:
             ayni = eski.get("imza") == imza and eski.get("dilimler") and all(
                 (klasor / d["dosya"]).is_file() and (klasor / d["dosya"]).stat().st_size == d.get("boyut")
                 for d in eski["dilimler"])
+            if ayni:
+                eski["tur"], eski["sure"] + 0, [d["bitis"] - d["baslangic"] + d["boyut"] for d in eski["dilimler"]]
         except (AttributeError, KeyError, TypeError) as hata:
             raise dosya_hatasi("Dilim planı", plan_yolu, hata) from None
         if ayni:
@@ -1444,6 +1449,10 @@ def incele(komut, args):
             ayar["yukseklik"] = args.yukseklik
     plan = hazirla(args.dosya, args.is_klasoru, tur, ayar)
     klasor = Path(plan["klasor"])
+    try:
+        plan["saatli"], plan["kaynak"], [f"{d['no']:02d}" for d in plan["dilimler"]]
+    except (KeyError, TypeError, ValueError) as hata:  # yeniden kullanılan plan; suç kayıtlı cevaplara kalmasın
+        raise dosya_hatasi("Dilim planı", klasor / "plan.json", hata) from None
     # Kaynak ya da ayar değişirse eski cevaplar yeniden kullanılmaz.
     kimlik = hashlib.sha256(json.dumps([govde, model, args.dil, tarz, plan.get("imza")], ensure_ascii=False,
                                        sort_keys=True, default=str).encode()).hexdigest()[:6]
@@ -1469,11 +1478,16 @@ def incele(komut, args):
                 eski = json.loads(yol.read_text(encoding="utf-8"))
                 # Okunamayan cevap bitmiş sayılmaz; yeniden çalıştırınca tekrar sorulur.
                 if eski.get("durum") == "tamam" and bulgulari_cikar(eski, dilim, plan["saatli"])[0] is not None:
+                    sum((eski.get("kullanim") or {}).get(a) or 0 for a in ("input_tokens", "output_tokens"))
+                    [a.get("ad") for a in eski.get("ihlal") or []]
                     return dilim, eski, True
-            except (ValueError, RecursionError):
+            except ValueError:
                 pass
-            except (OSError, AttributeError, KeyError, TypeError) as hata:
+            except OSError as hata:
                 raise dosya_hatasi("Kayıtlı cevap", yol, hata) from None
+            except (AttributeError, KeyError, TypeError, RecursionError):
+                raise Hata(f"Kayıtlı cevap okunamadı: {yol}: beklenen biçimde değil. Dosyayı başka yere taşıyıp yeniden "
+                           "çalıştır; yalnız o dilim yeniden sorulur.") from None
         if dur.is_set():
             return dilim, {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}, False
         istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
@@ -1563,6 +1577,9 @@ def komut_sor(args):
         try:
             shutil.copyfile(kaynak, gecici / dosya)
         except OSError as hata:
+            if hata.errno in (errno.ENOSPC, errno.EDQUOT) or hata.filename == str(gecici / dosya):
+                raise Hata(f"Dosya geçici klasöre kopyalanamadı: {gecici}: {type(hata).__name__}. "
+                           "Geçici diskte yer aç.") from None
             raise dosya_hatasi("Dosya", kaynak, hata) from None
         dil = ("Answer in Turkish." if args.dil == "tr" else "Answer in English.")
         istem = "\n\n".join([on_soz(dosya, motor), "Question: " + args.soru.strip(),

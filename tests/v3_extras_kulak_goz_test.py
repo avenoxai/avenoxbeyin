@@ -1,5 +1,6 @@
 """extras/kulak-goz: optional agy listen/watch pack. No network, no real agy; ffmpeg tests skip without it."""
 import argparse
+import errno
 import importlib.util
 import io
 import json
@@ -628,6 +629,53 @@ class CheckCommandTest(unittest.TestCase):
                 plan.unlink()
                 plan.mkdir()
                 self.assertIn(f"{plan}: bir dosya değil, klasör.", self.main_error("hazirla", video, "--is", tmp / "is"))
+
+    def test_a_reused_plan_or_saved_answer_is_blamed_only_for_its_own_fault(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
+                patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "ses": True, "sure": 3.0, "bicim": None}), \
+                patch.object(kg, "motor_gerekli", return_value="agy"), \
+                patch.object(kg, "tek_cagri", side_effect=AssertionError("ücretli çağrı")):
+            tmp = Path(tmp).resolve()
+            video, folder = tmp / "v.mp4", tmp / "is/video"
+            video.write_bytes(b"x")
+            folder.mkdir(parents=True)
+            (folder / "dilim-01.mp4").write_bytes(b"x")
+            info, plan = video.stat(), folder / "plan.json"
+            part = {"no": 1, "dosya": "dilim-01.mp4", "baslangic": 0.0, "bitis": 3.0, "boyut": 1}
+            good = {"tur": "video", "kaynak": str(video), "sure": 3.0, "saatli": False, "dilimler": [part],
+                    "imza": {"kaynak": str(video), "boyut": info.st_size, "degisim": info.st_mtime_ns, "ayar": kg.AYAR_VIDEO}}
+            args = ("izle", video, "--is", tmp / "is", "--motor", "agy")
+            plan.write_text(json.dumps(good), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out), self.assertRaisesRegex(AssertionError, "ücretli"):
+                kg.main([str(a) for a in args])
+            answer = next(folder.glob("izle-*")) / "cevap-01.json"
+            for text in ('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": [1]}',
+                         '{"durum": "tamam", "yanit": "{\\"findings\\": []}", "ihlal": "gizli-metin"}', "[]", self.DEEP):
+                answer.write_text(text, encoding="utf-8")
+                message = self.main_error(*args)
+                self.assertIn(f"Kayıtlı cevap okunamadı: {answer}", message)
+                self.assertNotIn(" sil", message)
+                self.assertEqual(answer.read_text(encoding="utf-8"), text)
+            for text in (json.dumps({k: v for k, v in good.items() if k != "saatli"}),
+                         json.dumps({**good, "dilimler": [{k: v for k, v in part.items() if k != "baslangic"}]}), self.DEEP):
+                plan.write_text(text, encoding="utf-8")
+                message = self.main_error(*args)
+                self.assertIn(f"Dilim planı okunamadı: {plan}", message)
+                self.assertNotIn(str(answer), message)
+                self.assertEqual(plan.read_text(encoding="utf-8"), text)
+
+    def test_a_full_temp_disk_and_a_closed_folder_are_named_instead_of_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp).resolve() / "v.mp4"
+            video.write_bytes(b"x")
+            full = OSError(errno.ENOSPC, "No space", str(video))
+            with patch.object(kg, "motor_gerekli", return_value="agy"), patch.object(kg.shutil, "copyfile", side_effect=full):
+                message = self.main_error("sor", video, "ne var?", "--motor", "agy")
+            self.assertIn("Geçici diskte yer aç", message)
+            self.assertNotIn(str(video), message)
+            message = str(kg.dosya_hatasi("Dilim planı", Path(tmp) / "yok/plan.json", PermissionError()))
+            self.assertIn(f"Klasörün iznini düzelt: {Path(tmp) / 'yok'}", message)
 
     def test_missing_agy_through_main_prints_turkish_error(self):
         err = io.StringIO()
