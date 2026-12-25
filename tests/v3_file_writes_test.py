@@ -289,7 +289,7 @@ PLACES = {}
 
 
 def place(waits=True, operation='replace'):
-    """A place that writes a file, or renames or removes it, and returns its path.
+    """A place that writes a file, or renames or removes it, and returns its path. waits: all, none or the first few.
 
     After its `busy()` another program holds the files: os.<operation> refuses."""
     def add(function):
@@ -372,7 +372,7 @@ def parallel_settings(state, vault, busy):
     return state / module.SETTINGS_FILE
 
 
-@place(waits=False)
+@place(waits=2)
 def parallel_marker(state, vault, busy):
     import beyin_v3_parallel as module
     module._write(state / 'marker.json', {'at': 1})
@@ -832,7 +832,7 @@ class PlacesTest(Folder):
                     self.assertEqual(seen['waits'][:2], list(files.WAITS[:2]))
                     self.assertNotEqual(after.get(path), seen['before'].get(path))
                 seen, after, path = self.run_place(name, 999)
-                self.assertEqual(seen['waits'], list(files.WAITS) if waits else [])
+                self.assertEqual(seen['waits'], list(files.WAITS if waits is True else files.WAITS[:waits]))
                 for entry, data in seen['before'].items():  # a log may have got its new line
                     self.assertTrue(after[entry].startswith(data), entry)
 

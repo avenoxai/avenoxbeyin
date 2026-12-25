@@ -315,7 +315,8 @@ def _write(path, value):
     try:
         if path.is_symlink():
             return False
-        write_file(path, json.dumps(value).encode('utf-8'), waits=())
+        # Another session reads this marker for a moment; a prompt is waiting, so only two short waits.
+        write_file(path, json.dumps(value).encode('utf-8'), waits=(0.015, 0.03))
         return True
     except OSError:
         return False
