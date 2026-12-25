@@ -246,7 +246,7 @@ def _card_span(content, owner, session):
         return None
     ending = re.search(rf"^{re.escape(f'<!-- /beyin-checkpoint:{owner} -->')}\r?\n?", content[opening.end():], re.MULTILINE)
     if not ending:
-        raise ValueError("checkpoint card end marker missing")
+        return None  # compaction archived the other half of an interleaved card (below)
     # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
     # the other card's text, so it is left as it is and the new card goes on top.
     inside = content[opening.end():opening.end() + ending.start()]

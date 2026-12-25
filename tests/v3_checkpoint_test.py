@@ -212,6 +212,10 @@ class CheckpointTest(unittest.TestCase):
                 text = checkpoint(session, "Yayınlandı.", "2026-12-25T15:00:00")
                 self.assertNotIn("Bitti.", text)
                 self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
+                # Compaction can archive the half that holds the end marker; the session still saves its card.
+                rest = "".join((a if session == "is-pc" else b)[:3])
+                path.write_text("# Last-Session\n\n" + rest, encoding="utf-8")
+                self.assertIn(rest, checkpoint(session, "Sonraki iş.", "2026-12-25T16:00:00"))
 
     def test_only_a_card_that_changed_since_its_save_is_kept_beside_the_new_one(self):
         path = self.comp / "Last-Session.md"
