@@ -744,6 +744,8 @@ def blocks(lines, name):
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
             begin('entry', index, key)
         boundary = not bare.strip()
+    if fence and name == 'Threads.md' and found[-1]['kind'] == 'entry':
+        found[-1]['field'] = True  # a block that never closes can hide current topics: the entry stays
     found[-1]['end'] = len(lines)
     return [block for block in found if block['end'] > block['start']]
 
