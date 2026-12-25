@@ -29,7 +29,7 @@ En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımlar�
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --plan
    ```
 
-   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Türkçe harfler kodlu çıkar: `M\u00fc\u015fteriler`, `Müşteriler` demektir. Alan yoksa bu listelere giren klasör yoktur; boş klasörde böyledir. `Danışanlar`, `Sağlık` gibi adlar listelenmez ama aranır; onlara kendin karar ver ([gizlilik](README.md#gizlilik)).
+   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Türkçe harfler kodlu çıkar: `M\u00fc\u015fteriler`, `Müşteriler` demektir. Alan yoksa bu listelere giren klasör yoktur; boş klasörde böyledir. Listeler her özel adı tanımaz; `Danışanlar`, `Günlük` gibi klasörlere kendin de bak ([gizlilik](README.md#gizlilik)).
 6. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
 
    ```powershell

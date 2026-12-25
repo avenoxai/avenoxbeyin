@@ -151,18 +151,17 @@ class ShownCommandsTest(unittest.TestCase):
             raw = self.python(ROOT / words[0], *words[1:]).stdout
             return raw, self.python(*shlex.split(reader)[1:], input=raw).stdout.decode()
 
-        for folder in ('Danışanlar', 'Sağlık'):
-            (self.vault / folder).mkdir()
+        (self.vault / 'Günlük').mkdir()
         self.assertNotIn('index_scope', plan()[1])
         for folder in ('Müşteriler', 'Cüzdan'):
             (self.vault / folder).mkdir()
         raw, readable = plan()
         scope = readable[readable.index('"index_scope"'):]
-        for folder, listed in (('Müşteriler', True), ('Cüzdan', True), ('Danışanlar', False), ('Sağlık', False)):
+        for folder, listed in (('Müşteriler', True), ('Cüzdan', True), ('Günlük', False)):
             self.assertEqual(folder in scope, listed, scope)
         self.assertIn(rb'M\u00fc\u015fteriler', raw)
         self.assertIn(r'`M\u00fc\u015fteriler`', read('SETUP-WINDOWS.md'))
-        self.assertEqual({path.name for path in self.vault.iterdir()}, {'Danışanlar', 'Sağlık', 'Müşteriler', 'Cüzdan'})
+        self.assertEqual({path.name for path in self.vault.iterdir()}, {'Günlük', 'Müşteriler', 'Cüzdan'})
 
     def test_the_removal_command_finds_an_install_with_its_own_state_folder(self):
         self.install()

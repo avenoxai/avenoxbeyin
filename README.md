@@ -79,7 +79,7 @@ Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WI
    python3 scripts/install_v3.py --vault ~/Beynim --plan | python3 -m json.tool --no-ensure-ascii
    ```
 
-   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. `Danışanlar`, `Sağlık` gibi adlar listelenmez ama aranır; onlara kendin karar ver.
+   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. Listeler her özel adı tanımaz; `Danışanlar`, `Günlük` gibi klasörlere kendin de bak.
 5. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
 
    ```sh
