@@ -524,6 +524,27 @@ def find(args, d, giris):
         i += 1
     gecici = all(silinebilir(k, d) for k in kokler or ['.'])
     bulunan = posixpath.join(tam_yol(kokler[0] if kokler else '.', d.taban), 'x') if gecici else '$'
+    j = i
+    while j < len(args):
+        b = args[j].yazi
+        if b in ('-exec', '-execdir', '-ok', '-okdir'):
+            j += 1
+            while j < len(args) and args[j].yazi not in (';', '+'):
+                j += 1
+            j += 1
+            continue
+        if b == '-f' and j + 1 < len(args):
+            kokler.append(args[j + 1].yazi)
+            j += 2
+            continue
+        if b == '-files0-from' or b.startswith('-files0-from='):
+            gecici = False
+            bulunan = '$'
+            break
+        j += 1
+    else:
+        gecici = all(silinebilir(k, d) for k in kokler or ['.'])
+        bulunan = posixpath.join(tam_yol(kokler[0] if kokler else '.', d.taban), 'x') if gecici else '$'
     while i < len(args):
         a = args[i].yazi
         i += 1
