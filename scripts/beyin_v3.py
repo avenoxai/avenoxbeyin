@@ -1177,12 +1177,52 @@ def _adapter_embedded_paths(name: str, text: str) -> list:
     return found
 
 
+def _is_reparse_or_symlink(path) -> bool:
+    import stat as _stat
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return bool(
+        _stat.S_ISLNK(info.st_mode)
+        or (getattr(info, "st_file_attributes", 0) & getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    )
+
+
+def _is_regular_nonlinked_script(path: Path, root: Path | None = None) -> bool:
+    import stat as _stat
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not _stat.S_ISREG(info.st_mode) or _is_reparse_or_symlink(path):
+        return False
+    if root is not None:
+        cursor = path.parent
+        while cursor != root and cursor != cursor.parent:
+            if _is_reparse_or_symlink(cursor):
+                return False
+            cursor = cursor.parent
+        if _is_reparse_or_symlink(root):
+            return False
+    return True
+
+
 def _load_script_module(filename: str, module_name: str):
     # Use the planner shipped alongside this CLI or installer, including when reconciling a moved vault.
-    candidate = Path(__file__).resolve().parent / filename
-    if not candidate.is_file():
-        candidate = Path(__file__).resolve().parents[1] / "template/.claude/scripts" / filename
-    if not candidate.is_file():
+    cli_dir = Path(__file__).resolve().parent
+    roots = (
+        (cli_dir, cli_dir / filename),
+        (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[1] / "template/.claude/scripts" / filename),
+    )
+    candidate = None
+    for root, option in roots:
+        if os.path.lexists(option):
+            if _is_regular_nonlinked_script(option, root=root):
+                candidate = option
+                break
+            return None
+    if candidate is None:
         return None
     spec = importlib.util.spec_from_file_location(module_name, candidate)
     if spec is None or spec.loader is None:
@@ -1388,8 +1428,8 @@ def _local_hook_file(root, path):
     path.relative_to(root)
     cursor = path
     while cursor != root:
-        if cursor.is_symlink():
-            raise ValueError('hook configuration paths must not be symlinks')
+        if cursor.is_symlink() or _is_reparse_or_symlink(cursor):
+            raise ValueError('hook configuration paths must not be symlinks or reparse points')
         cursor = cursor.parent
     return path
 
@@ -1494,17 +1534,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                               for name, info in manifest.get("files", {}).items() if isinstance(info, dict)}
     except (OSError, ValueError):
         pass
-    launcher_script = vault / ".claude/scripts/beyin_v3_launchers.py"
-    if not launcher_script.is_file():
-        launcher_script = Path(__file__).resolve().parent / "beyin_v3_launchers.py"
-        if not launcher_script.is_file():
-            launcher_script = Path(__file__).resolve().parents[1] / "template/.claude/scripts/beyin_v3_launchers.py"
-    if launcher_script.is_file():
+    lmod = _load_script_module("beyin_v3_launchers.py", "beyin_reconcile_launchers")
+    if lmod is not None:
         try:
-            import importlib.util
-            spec = importlib.util.spec_from_file_location("beyin_reconcile_launchers", launcher_script)
-            lmod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(lmod)
             planned_launchers = lmod.plan_launchers(vault, state)
             for lname, lbytes in planned_launchers.items():
                 lpath = vault / lname
