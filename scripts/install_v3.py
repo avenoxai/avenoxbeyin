@@ -48,6 +48,10 @@ _managed_spec = importlib.util.spec_from_file_location("beyin_install_managed",
     ROOT / "template/.claude/scripts/beyin_v3_managed.py")
 managed = importlib.util.module_from_spec(_managed_spec)
 _managed_spec.loader.exec_module(managed)
+_files_spec = importlib.util.spec_from_file_location("beyin_install_files", ROOT / "template/.claude/scripts/beyin_v3_files.py")
+file_errors = importlib.util.module_from_spec(_files_spec)
+_files_spec.loader.exec_module(file_errors)
+about = file_errors.about  # names the settings or state file an error is about
 START, END = managed.START, managed.END
 AGENTS_IMPORT, CLAUDE_IMPORT = managed.AGENTS_IMPORT, managed.CLAUDE_IMPORT
 SKILL_ROOTS, USER_REGION_FILES = managed.SKILL_ROOTS, managed.USER_REGION_FILES
@@ -1425,8 +1429,11 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             raise ValueError("Existing vault and state outside vault required")
     manifest_path = state / "v3-install.json"
     # The bytes the plan starts from: the transaction re-reads them under the updater lock.
-    manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
-    manifest = json.loads(manifest_bytes.decode("utf-8")) if manifest_bytes is not None else {"files": {}}
+    with about(manifest_path):
+        manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
+        manifest = json.loads(manifest_bytes.decode("utf-8")) if manifest_bytes is not None else {"files": {}}
+        if not isinstance(manifest.get("files"), dict):
+            raise ValueError("invalid install record")
     ownership = hook_policy(vault)
     inactive = {path: entry["state"] for entry in ownership.values() if entry["state"] != "on"
                 for path in entry["files"]}
@@ -1440,8 +1447,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         # the record in between, and a stopped uninstall is finished from its own journal.
         with updater.locked(vault, state):
             if journal_path.exists():
-                pending = json.loads(journal_path.read_text(encoding="utf-8"))
-                if pending.get("direction") != "uninstall":
+                with about(journal_path):
+                    pending = json.loads(journal_path.read_text(encoding="utf-8"))
+                    direction = pending.get("direction")
+                if direction != "uninstall":
                     raise ValueError("Pending installation; run installed beyin.py recover or rollback first")
                 updater._recover_locked(vault, state)
                 return dict(pending.get("result") or {"status": "uninstalled"}, resumed=True)
@@ -1706,12 +1715,22 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     merge_inputs = {}
 
     def read_for_merge(path, encoding="utf-8", missing=""):
-        raw = path.read_bytes() if path.exists() else None
-        merge_inputs.setdefault(path.resolve(), raw)
-        if raw is None:
-            return missing
-        # Preserve read_text's universal newlines while comparing the original bytes.
-        return io.StringIO(raw.decode(encoding), newline=None).read()
+        with about(path):
+            raw = path.read_bytes() if path.exists() else None
+            merge_inputs.setdefault(path.resolve(), raw)
+            if raw is None:
+                return missing
+            # Preserve read_text's universal newlines while comparing the original bytes.
+            return io.StringIO(raw.decode(encoding), newline=None).read()
+
+    def read_hook_file(path, missing=""):
+        with about(path):
+            data = json.loads(read_for_merge(path, "utf-8-sig", missing))
+            for groups in data.get("hooks", {}).values():  # what the merge below relies on
+                for group in groups:
+                    for handler in group.get("hooks", []):
+                        handler.get("command")
+            return data
 
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and
     # many editors save JSON with a UTF-8 BOM, which json.loads refuses in a str (#336).
@@ -1721,7 +1740,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         slots = {}
         previous = manifest.get("commands", [])
         path = vault / name
-        data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+        data = read_hook_file(path, "{}")
         hooks = data.setdefault("hooks", {})
         # A local opt-in belongs to this exact runner, never a foreign vault or user hook.
         posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
@@ -1780,15 +1799,16 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
     if ".claude/settings.json" not in inactive and path.exists():
-        data = json.loads(read_for_merge(path, "utf-8-sig"))
+        data = read_hook_file(path)
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
         add(".claude/settings.json", jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
-    data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
-    legacy = data.pop("avenox-beyin", None)
+    with about(path):
+        data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+        legacy = data.pop("avenox-beyin", None)
     if "harnesses/antigravity" in user_excluded:
         product = data.pop("beyin-v3", None)
         # Rewrite only to take a Beyin group out, or a file an install already records. A user's
@@ -2505,6 +2525,10 @@ def plan_report(plan):
             **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
 
 
+CHANGED_FILE_HINT = ("Dosya kurulumdan sonra değişmiş. Yedeğinden geri yükleyin ya da bir kopyasını alıp dosyayı yerinden "
+                     "kaldırın, sonra kurucuyu yeniden çalıştırın; kendi eklerinizi kopyadan geri koyabilirsiniz.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", required=True, type=Path)
@@ -2549,6 +2573,7 @@ def main():
     if args.rebind_state and args.state is None:
         parser.error("--rebind-state requires --state: the state folder named in the vault's .beyin-runtime.json")
     os.umask(0o077)
+    sys.modules.setdefault("beyin_v3_files", file_errors)  # for the readers loaded by path below
     try:
         _reject_windows_drive_state(args.state)
         # An explicit state path needs no CLI defaults during a regular install.
@@ -2560,7 +2585,8 @@ def main():
             selected_state = args.state
             if selected_state is None:
                 pin_path = args.vault / '.beyin-runtime.json'
-                pin_data = json.loads(pin_path.read_text(encoding='utf-8-sig')) if pin_path.is_file() else {}
+                with about(pin_path):
+                    pin_data = json.loads(pin_path.read_text(encoding='utf-8-sig')) if pin_path.is_file() else {}
                 pinned = pin_data.get('state') if isinstance(pin_data, dict) else None
                 selected_state = Path(pinned).expanduser() if isinstance(pinned, str) and Path(pinned).expanduser().is_absolute() else defaults.default_state(args.vault.resolve())
             result = defaults.hook_reconcile(args.vault, selected_state)
@@ -2614,7 +2640,11 @@ def main():
             result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
         print(json.dumps(result))
     except Exception as exc:
-        print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
+        error = {"error": type(exc).__name__, "message": str(exc)}
+        error.update(file_errors.explain(exc, args.state))
+        if "hint" not in error and str(exc).startswith("Reinstall conflict: managed file changed ") and "Nothing was" not in str(exc):
+            error["hint"] = CHANGED_FILE_HINT
+        print(json.dumps(error), file=sys.stderr)
         return 1
     return 0
 

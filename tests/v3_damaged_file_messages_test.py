@@ -327,5 +327,41 @@ class ClientFileTest(InstalledVault):
                     self.assertIn('launcher.json ' + BREAKAGES[name][1], files.explain(caught.exception)['hint'])
 
 
+class InstallerFileTest(InstalledVault):
+    def installer(self, *args):
+        return run_python(INSTALLER, ('--vault', self.vault, '--state', self.state, *args), self.root, self.env)
+
+    def test_settings_the_installer_reads(self):
+        for name, step in (('.beyin-exclusions.json', files.RETRY), ('.beyin-person-template.json', files.DEFAULTS),
+                           ('.claude/settings.local.json', files.RETRY), ('.codex/hooks.json', files.RETRY)):
+            self.check(self.vault / name, lambda: self.installer('--plan'), step=step)
+        self.check(self.state / 'v3-install.json', lambda: self.installer('--plan'), step=files.REINSTALL)
+
+    def test_a_changed_managed_file_comes_with_the_next_step(self):
+        path = self.vault / '.beyin-runtime.json'
+        restore = self.break_file(path, b'')
+        try:
+            done = self.installer()
+        finally:
+            restore()
+        error = json.loads(done.stderr)
+        self.assertEqual((done.returncode, error['message']),
+                         (1, 'Reinstall conflict: managed file changed .beyin-runtime.json (content differs)'))
+        self.assertIn('kurucuyu yeniden çalıştırın', error['hint'])
+
+    def test_the_recommended_step_repairs_the_pin_and_the_install_record(self):
+        for path in (self.vault / '.beyin-runtime.json', self.vault / '.beyin-version', self.state / 'v3-install.json'):
+            with self.subTest(path.name):
+                before = path.read_bytes()
+                self.addCleanup(self.root.joinpath('kenara').unlink, missing_ok=True)
+                os.replace(path, self.root / 'kenara')
+                done = self.installer()
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(path.is_file())
+                if path.name == '.beyin-runtime.json':
+                    self.assertEqual(json.loads(path.read_bytes()), json.loads(before))
+                self.assertEqual(self.beyin('--json', 'sync').returncode, 0)
+
+
 if __name__ == '__main__':
     unittest.main()
