@@ -855,7 +855,7 @@ class CommandTest(unittest.TestCase):
         self.assertIn('Sağlayıcı: openrouter (OpenRouter Decisions API, alpha; model ' + MEASURED + ')', human)
         self.assertIn('Anahtar (OPENROUTER_API_KEY): var', human)
         self.assertIn('yalnız ölçülen model (' + MEASURED + ')', human)
-        self.assertTrue(human.isascii())
+        self.assertTrue(entry.turkish_to_ascii(human).isascii())
         doctor = entry.human_result({'status': 'never_seen', 'jev': status}, 'doctor')
         self.assertIn('Akıllı bağlam desteği (Jev): açık, sağlayıcı: openrouter (otomatik bağlam: kapalı)', doctor)
         # The key later disappears: the saved provider stays and the warning names its variable.

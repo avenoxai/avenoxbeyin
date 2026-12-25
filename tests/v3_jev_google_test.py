@@ -472,7 +472,7 @@ class CommandTest(unittest.TestCase):
         human = entry.human_result(pinned, 'jev')
         self.assertIn('Sağlayıcı: google (Gemini Decisions API, v1beta; model ' + V1 + ')', human)
         self.assertIn('eşikler ' + V1 + ' üzerinde ölçüldü', human)
-        self.assertTrue(human.isascii())
+        self.assertTrue(entry.turkish_to_ascii(human).isascii())
 
     def test_an_unmeasured_model_is_saved_but_named_and_a_foreign_model_is_refused(self):
         unmeasured = self.ok('on', '--provider', 'google', '--model', UNMEASURED, GEMINI_API_KEY=GEMINI_KEY)

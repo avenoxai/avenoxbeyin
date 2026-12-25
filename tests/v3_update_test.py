@@ -675,12 +675,12 @@ class OfflineUpdateTest(unittest.TestCase):
         message = entry.human_result(dict(report, orphaned_legacy_state=['a.json', 'b.json']), 'update')
         self.assertIn('Yarıda kesilmiş 2 V2 flush kaydı var (durumu inflight', message)
         self.assertIn('daily/ altına yazılmamış olabilir', message)
-        self.assertTrue(message.isascii())
+        self.assertTrue(entry.turkish_to_ascii(message).isascii())
         self.assertNotIn('kilit klasörü', message)
         message = entry.human_result(dict(report, stale_legacy_locks=['a.lock']), 'update')
         self.assertIn('Sahipsiz kalmış 1 V2 kilit klasörü var (prompt_count.*.lock, sekiz günden eski)', message)
         self.assertNotIn('flush', message)
-        self.assertTrue(message.isascii())
+        self.assertTrue(entry.turkish_to_ascii(message).isascii())
 
     def test_update_lock_does_not_create_empty_sqlite_file(self):
         import sqlite3

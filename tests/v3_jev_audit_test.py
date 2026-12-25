@@ -69,7 +69,7 @@ class JevAuditTest(unittest.TestCase):
 
         res, out = self.run_cli('jev-audit', 'status')
         self.assertEqual(res['audit']['enabled'], False)
-        self.assertIn('Jev auto_context denetimi: kapali', entry.human_result(res, 'jev-audit'))
+        self.assertIn('Jev auto_context denetimi: kapalı', entry.human_result(res, 'jev-audit'))
 
     def test_audit_configuration_toggles(self):
         res, _ = self.run_cli('jev-audit', 'on', '--no-include-scores', '--no-include-topical')

@@ -229,7 +229,7 @@ class ParallelSessionsTest(unittest.TestCase):
         self.assertFalse((self.markers / marker_name('claude', 'after-damage')).exists())
         prefs = self.cli('preferences')
         self.assertEqual(prefs['parallel_sessions'], 'off')
-        self.assertIn('gecersiz', prefs['parallel_sessions_notice'])
+        self.assertIn('geçersiz', prefs['parallel_sessions_notice'])
         self.assertFalse(self.cli('doctor')['parallel_sessions']['valid'])
         # A marker folder that is a symlink is never followed.
         if hasattr(os, 'symlink'):
@@ -278,7 +278,7 @@ class ParallelSessionsTest(unittest.TestCase):
                                capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.vault,
                                timeout=HANG_GUARD)
         self.assertEqual(human.returncode, 0, human.stderr)
-        self.assertIn('Paralel oturum bildirimi: acik', human.stdout)
+        self.assertIn('Paralel oturum bildirimi: açık', human.stdout)
 
     def test_prune_cleans_dead_temp_files(self):
         self.enable()

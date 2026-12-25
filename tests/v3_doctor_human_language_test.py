@@ -309,7 +309,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
     def test_jev_line_explains_feature_in_plain_turkish(self):
         off_text = self.entry.human_result(healthy_report(), 'doctor', '3.12.0')
         self.assertIn('Akıllı bağlam desteği (Jev): kapalı', off_text)
-        self.assertNotIn('Jev: kapali', off_text)
+        self.assertNotIn('Jev: kapalı', off_text)
 
         on_report = dict(
             healthy_report(),

@@ -160,7 +160,7 @@ class RecapRangeProjectionTest(unittest.TestCase):
 
     def test_human_view_names_local_days_and_an_open_start(self):
         text = entry.human_result(self.recap(until=DAY), 'recap')
-        self.assertEqual(text.splitlines()[0], 'Kaynaklı etkinlik: baslangic siniri yok - 2026-09-24 '
+        self.assertEqual(text.splitlines()[0], 'Kaynaklı etkinlik: başlangıç sınırı yok - 2026-09-24 '
                                               '(yerel gün; ajan kayıtları, bağımsız doğrulanmış olgular değil)')
         self.assertIn('\n2026-09-24  day-0001\n', text)  # stamped 2026-09-23 in UTC
         self.assertNotIn('2026-09-23  day-0001', text)
@@ -297,7 +297,7 @@ class InstalledRecapRange:
         self.assertIsNone(result['from'])
         self.assertEqual(result['through'], '2026-09-23')
         lines = self.human('--until', '2026-09-23')
-        self.assertEqual(lines[0], 'Kaynaklı etkinlik: baslangic siniri yok - 2026-09-23 '
+        self.assertEqual(lines[0], 'Kaynaklı etkinlik: başlangıç sınırı yok - 2026-09-23 '
                                    '(yerel gün; ajan kayıtları, bağımsız doğrulanmış olgular değil)')
         self.assertEqual([line for line in lines if line[:4] == '2026'], ['2026-09-23  prev-2359'])
 

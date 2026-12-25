@@ -327,7 +327,7 @@ hook.run_installed()"""), encoding='utf-8')
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
         human_prefs = beyin_entry.human_result(saved, 'preferences')
-        self.assertIn('Oturum içi tekrar önleme: acik', human_prefs)
+        self.assertIn('Oturum içi tekrar önleme: açık', human_prefs)
         human_doc = beyin_entry.human_result(doc, 'doctor')
         self.assertIn('Oturum içi tekrar önleme: açık', human_doc)
 

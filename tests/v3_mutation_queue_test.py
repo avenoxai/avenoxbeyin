@@ -1439,7 +1439,7 @@ class MutationQueueTest(unittest.TestCase):
         result = mutation.replay_mutations(self.vault, self.state, self.sync)
         self.assertNotIn('source_sync', result)
         self.assertEqual(beyin_entry.human_result(result, 'mutation-queue'),
-                         'Kuyruk yeniden çalıştırıldı: 1 uygulandi, 0 cakisma, 0 basarisiz.')
+                         'Kuyruk yeniden çalıştırıldı: 1 uygulandı, 0 çakışma, 0 başarısız.')
         for status in ('error', 'degraded', 'conflict'):
             with self.subTest(status=status):
                 human = beyin_entry.human_result(dict(result, source_sync={'status': status}), 'mutation-queue')

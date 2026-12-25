@@ -152,20 +152,20 @@ class EntryPresentationTest(unittest.TestCase):
                 return result.stdout.decode('utf-8')
 
             (vault / 'knowledge/bir.md').write_text('# Bir\n', encoding='utf-8')
-            self.assertIn('olusturuldu: knowledge/MOC.md (1 not', human('moc'))
+            self.assertIn('oluşturuldu: knowledge/MOC.md (1 not', human('moc'))
             # The second write returns status "updated", which is not a Beyin version update.
             (vault / 'knowledge/iki.md').write_text('# Iki\n', encoding='utf-8')
-            self.assertIn('guncellendi: knowledge/MOC.md (2 not', human('moc'))
+            self.assertIn('güncellendi: knowledge/MOC.md (2 not', human('moc'))
             self.assertIn('knowledge/iki.md', (vault / 'knowledge/MOC.md').read_text(encoding='utf-8'))
             self.assertIn('zaten güncel: knowledge/MOC.md (2 not', human('moc'))
 
             clean = human('lint', '--folder', 'knowledge')
             self.assertEqual(len(clean.splitlines()), 1, clean)
-            self.assertIn('0 kirik, 0 belirsiz', clean)
+            self.assertIn('0 kırık, 0 belirsiz', clean)
             (vault / 'knowledge/sakli.md').write_text('---\nvisibility: private\n---\n# Sakli\n', encoding='utf-8')
             (vault / 'knowledge/bir.md').write_text('# Bir\n\n[[olmayan-hedef]]\n[[sakli]]\n', encoding='utf-8')
             text = human('lint', '--folder', 'knowledge')
-            self.assertIn('1 kirik, 0 belirsiz', text)
+            self.assertIn('1 kırık, 0 belirsiz', text)
             self.assertIn('  knowledge/bir.md:3 -> [[olmayan-hedef]]', text.splitlines())
             # A link to a withheld note is counted; its target is never named.
             self.assertIn('giden 1 bağlantı kırık sayılmadı', text)
@@ -183,7 +183,7 @@ class EntryPresentationTest(unittest.TestCase):
                   'ambiguous_links': [{'source': 'b.md', 'line': 7, 'target': 'plan', 'candidate_count': 2}],
                   'orphan_count': 3, 'withheld_targets_count': 0}
         lines = entry.human_result(result, 'lint').splitlines()
-        self.assertIn('250 kirik, 1 belirsiz bağlantı, 3 yetim not', lines[0])
+        self.assertIn('250 kırık, 1 belirsiz bağlantı, 3 yetim not', lines[0])
         self.assertIn('  a.md:1 -> [[yok?[2J / sahte satir]]', lines)
         self.assertIn('  a.md:2 -> [[iki#Baslik]]', lines)
         self.assertEqual(sum(line.startswith('  a.md:') for line in lines), 5)
@@ -923,7 +923,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                 with self.subTest(stage=stage, command=command):
                     result = self.run_entry('--state', str(state), '--json', *command)
                     self.assertEqual(result.returncode, 1, result.stdout)
-                    self.assertRegex(result.stderr.decode('utf-8'), 'baska bir kasaya ait|belongs to another vault')
+                    self.assertRegex(result.stderr.decode('utf-8'), 'başka bir kasaya ait|belongs to another vault')
                     self.assertEqual(snapshot(state), before)
         fresh = self.run_entry('--state', str(self.root / 'yepyeni'), 'update', '--dismiss', '9.9.9')
         self.assertEqual(fresh.returncode, 0, fresh.stderr)

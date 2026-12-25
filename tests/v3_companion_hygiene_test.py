@@ -881,20 +881,20 @@ class HumanOutputTest(unittest.TestCase):
         prefs = self.entry.human_result({'preferences': {'auto_sync': True, 'interval_minutes': 0, 'context_mode': 'turn',
                                                          'context_chars': 5000, 'secret_filter': False},
                                          'companion_limits': {'Last-Session.md': 0, 'Threads.md': 8000}}, 'preferences')
-        self.assertIn('Hafıza dosyası sınırı, Last-Session.md: kapali', prefs)
+        self.assertIn('Hafıza dosyası sınırı, Last-Session.md: kapalı', prefs)
         self.assertIn('Hafıza dosyası sınırı, Threads.md: 8000 karakter', prefs)
         compacted = self.entry.human_result({'status': 'needs_rewrite', 'files': {
             'Last-Session.md': {'status': 'compacted', 'chars': 94000, 'chars_after': 2900, 'moved_chars': 91200,
                                 'limit': 3000, 'within_limit_after': True},
             'Threads.md': {'status': 'needs_rewrite', 'chars': 9000, 'limit': 8000}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: 94000 -> 2900 karakter, 91200 karakter arsive tasindi.', compacted)
+        self.assertIn('Last-Session.md: 94000 -> 2900 karakter, 91200 karakter arşive taşındı.', compacted)
         self.assertIn('Threads.md: taşınacak tarihli eski kayıt yok', compacted)
         self.assertTrue(compacted.endswith('Hiçbir metin silinmedi; model çağrılmadı.'))
         planned = self.entry.human_result({'status': 'dry_run', 'files': {
             'Threads.md': {'status': 'planned', 'chars': 9000, 'chars_after': 8100, 'moved_chars': 900,
                            'limit': 8000, 'within_limit_after': False}}}, 'companion-compact')
-        self.assertIn('8100 karakter olacak, 900 karakter arsive tasinacak.', planned)
-        self.assertIn('Threads.md hala sinirin (8000) ustunde', planned)
+        self.assertIn('8100 karakter olacak, 900 karakter arşive taşınacak.', planned)
+        self.assertIn('Threads.md hala sinirin (8000) üstünde', planned)
         odd = self.entry.human_result({'status': 'needs_attention', 'files': {
             'Threads.md': {'status': 'needs_attention', 'reason': 'not UTF-8; nothing moved'}}}, 'companion-compact')
         self.assertIn('Threads.md: not UTF-8; nothing moved.', odd)

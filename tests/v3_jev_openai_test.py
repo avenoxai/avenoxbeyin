@@ -578,10 +578,11 @@ class CommandTest(unittest.TestCase):
         on = self.ok('on', '--provider', 'openai', OPENAI_API_KEY=OPENAI_KEY)
         self.assertEqual((on['mode'], on['openai']['model'], on['auto_context_applied']), ('on', LUNA, False))
         self.assertIn('even with jev on', on['calibration_notice'])
-        human = load_module('v3_jev_openai_entry', ENTRY).human_result(on, 'jev')
+        entry = load_module('v3_jev_openai_entry', ENTRY)
+        human = entry.human_result(on, 'jev')
         self.assertIn('Sağlayıcı: openai (OpenAI Decisions API; model ' + LUNA + ')', human)
         self.assertIn('OpenAI modeli ' + LUNA + ' ölçülmedi', human)
-        self.assertTrue(human.isascii())
+        self.assertTrue(entry.turkish_to_ascii(human).isascii())
 
     def test_a_snapshot_is_accepted_and_a_foreign_model_is_refused(self):
         pinned = self.ok('on', '--provider', 'openai', '--model', SNAPSHOT, OPENAI_API_KEY=OPENAI_KEY)
