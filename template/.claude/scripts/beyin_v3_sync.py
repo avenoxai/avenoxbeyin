@@ -2726,6 +2726,9 @@ class SyncEngine:
             refuse_unicode_alias(self.root, source)
             if path.exists() or db.execute('SELECT 1 FROM records WHERE id=?', (metadata['id'],)).fetchone():
                 raise ValueError('task source or id exists; use task-update')
+            if (db.execute('SELECT 1 FROM markdown_task_revisions WHERE id_hash=?', (_hash(metadata['id']),)).fetchone()
+                    or db.execute('SELECT 1 FROM events WHERE record_id=? LIMIT 1', (metadata['id'],)).fetchone()):
+                raise ValueError('task id was previously used; choose a new task id')
             self._intent(source, None, intended, 'task')
         result = self.sync()
         if self._source_issues(result, source, metadata['id']):
