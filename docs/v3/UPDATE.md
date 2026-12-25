@@ -26,7 +26,7 @@ Paket yalnız `avenoxai/avenoxbeyin` deposunun kararlı GitHub sürümünden ine
 
 ### İnternetsiz güncelleme
 
-Önceden indirdiğin resmi ZIP'i ver. Bu, `--check` ve `--plan` ile de çalışır:
+Önceden indirdiğin resmi ZIP'i ver. Bu yolda yayımlanan özet denetlenmez: yalnız resmi sayfadan indirdiğin ZIP'i kullan ve özetini [kurucu bölümündeki](#paketin-kurucusuyla-güncelleme-ve-onarım) gibi kendin karşılaştır. `--check` ve `--plan` ile de çalışır:
 
 ```sh
 python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
@@ -133,7 +133,7 @@ Bu yolu şu durumlarda kullan:
 
 State'i kurulumda kendin seçtiysen `--state` zorunludur; vermezsen kurucu varsayılan yere bakar, kaydı bulamaz ve `Unmanaged file conflict` ile durur. Eski state'e ulaşamıyorsan: [Eski state'e artık ulaşılamıyorsa](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa).
 
-Kurucu silinmiş dosyaları yeniden yazar ve `restored_deleted` altında listeler. Değiştirilmiş bir yönetilen dosya da varsa önce onun için durur ve hiçbir dosyayı geri koymaz: kendi metnini kenara al, dosyayı kurulu haline döndür, yeniden çalıştır.
+Kurucu silinmiş dosyaları yeniden yazar ve `restored_deleted` altında listeler. Daha önce hiç güncellenmemiş bir vault'ta onarımdan sonra `rollback` çalıştırma: dosyaları yeniden siler. Değiştirilmiş bir yönetilen dosya da varsa önce onun için durur ve hiçbir dosyayı geri koymaz: kendi metnini kenara al, dosyayı kurulu haline döndür, yeniden çalıştır.
 
 <a id="invalid-legacy-skill-hashes-73"></a>
 
@@ -158,10 +158,10 @@ Kaldırma için kurucunun `--uninstall` seçeneğini kullan; `rollback` daha ön
    python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --state "/1. adımdaki/state" --uninstall
    ```
 
-   Sonuçtaki `restored` sıfırdan büyük olmalı. `"restored": 0`, verilen state'te kurulum kaydı bulunmadığı ve **hiçbir şeyin kaldırılmadığı** anlamına gelir; `--state` yolunu düzelt. Değiştirdiğin bir yönetilen dosya varsa `Uninstall conflict` adını söyler ve hiçbir şeyi silmez.
+   Sonuçtaki `restored` sıfırdan büyük olmalı. `"restored": 0`, verilen state'te kurulum kaydı bulunmadığını ve bu çalıştırmada **hiçbir şeyin kaldırılmadığını** söyler. Vault'ta `beyin.py` hala duruyorsa `--state` yolunu düzelt; yoksa kaldırma zaten tamamlanmıştır. Değiştirdiğin bir yönetilen dosya varsa `Uninstall conflict` adını söyler ve hiçbir şeyi silmez.
 5. **State'i silmek ayrı bir karardır.** Yerel indeks, geçmiş ve tercihler oradadır; silince geri gelmez. Varsayılan konumda `beyin-v3/` yanındaki `beyin-v3-modules/` yalnız derlenmiş modül taşır, silinebilir.
 
-Geride kalanlar: notların, companion dosyaları, `receipts/`, `📋 Templates/`, `.agents/skills-local/`, kendi becerilerin, `.beyin-exclusions.json`, `.beyin-note-write/`, boş istemci klasörleri ve `AGENTS.md` gibi ortak dosyalara eklediğin metin (`kept_user_text`).
+Geride kalanlar: notların, companion dosyaları, `receipts/`, receipt özetlerini taşıyan `daily/v3/` ve `knowledge/v3/`, hariç tuttuğun ama değiştirdiğin dosyalar, `📋 Templates/`, `.agents/skills-local/`, kendi becerilerin, `.beyin-exclusions.json`, `.beyin-note-write/`, boş istemci klasörleri ve `AGENTS.md` gibi ortak dosyalara eklediğin metin (`kept_user_text`).
 
 ## Git kullanmadan ilk kurulum
 
@@ -220,7 +220,7 @@ Bu bölüm vault yerinde dururken state'i taşımak içindir. Vault'un kendisini
 
    Plan temizse `--plan` olmadan tekrarla. Kurucu yeni yolu kaydeder.
 7. **İki taraftan doğrula.** `py -3 beyin.py doctor --json` komutunu hem ajan kabuğundan (paket içi) hem normal PowerShell'den (paket dışı) çalıştır. İkisinde de `state_location` altında `warnings` boş, `sibling_state_roots` boş ya da tek girdili olmalı. İnsan çıktısında (`doctor --human`) her uyarı `State konumu (bilgi):` ile başlar; hiç olmamalı.
-8. **Eski klasörü ancak 7. adım geçtikten sonra sil.**
+8. **Eski klasörü ancak 7. adım geçtikten sonra sil.** Taşımadan önceki güncellemeyi sonradan `rollback` ile geri alırsan kayıtlı yol da eski klasöre döner. O zaman 6. adımı yeni yolla tekrarla.
 
 ### Bölünmüş state'i tanımak
 
