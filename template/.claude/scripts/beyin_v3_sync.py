@@ -2322,8 +2322,11 @@ class SyncEngine:
         except (ValueError, OSError) as exc:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts, relinked = [], [], {}
-        known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
+        known_rows = db.execute('SELECT id, payload FROM receipts').fetchall()
+        known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in known_rows}
+        known_raw = {_hash(row[0]) + '.md': row[1] for row in known_rows}
         forgotten = set()
+        forgotten_payloads = []
         for name in names:
             marker = re.fullmatch(r'([0-9a-f]{64})\.forgotten', name)
             if not marker:
@@ -2340,6 +2343,8 @@ class SyncEngine:
                 # As on the forgetting device: zero the row's bytes rather than leave free space.
                 db.execute('PRAGMA secure_delete=ON')
                 db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
+                if filename in known_raw:
+                    forgotten_payloads.append(known_raw[filename])
                 if filename[:-3] not in local:
                     # Never silent: the marker came from another device, another tool or a file nobody
                     # meant to create. Reported once, by hash, in the sync that removes the row.
@@ -2405,6 +2410,7 @@ class SyncEngine:
         else:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         self._receipts_scanned = True
+        self._forgotten_receipt_payloads = forgotten_payloads
         return warnings, conflicts
 
     def sync(self, full=False, recover_views=False, *, index_only=False, receipt_gate=None):
@@ -2412,9 +2418,18 @@ class SyncEngine:
 
         An index-only scan leaves journal replay and vault writes to an explicit sync.
         """
+        self._forgotten_receipt_payloads = []
         adoption = self._adopt_homepages()
         with ExitStack() as note_locks:
             result = self._sync(full, recover_views, note_locks, index_only, receipt_gate)
+        if self._forgotten_receipt_payloads:
+            payloads = self._forgotten_receipt_payloads
+            self._forgotten_receipt_payloads = []
+            try:
+                from beyin_v3_writelog import forget_receipt_context
+                forget_receipt_context(self.store, payloads)
+            except Exception:
+                pass
         if adoption:
             result.setdefault('warnings', []).append({'source': 'state', 'reason': adoption})
             if result.get('status') == 'succeeded':

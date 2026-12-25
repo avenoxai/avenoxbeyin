@@ -209,6 +209,12 @@ def apply(engine, event_id, digest):
     # The offline queue holds whole payloads; its own lock comes after the vault lock is released,
     # the order replay takes them in. A replay in between is refused by the marker.
     scrubbed = _queue(engine.state, digest, scrub=True)
+    if row and row[0]:
+        try:
+            from beyin_v3_writelog import forget_receipt_context
+            forget_receipt_context(engine.store, [row[0]])
+        except Exception:
+            pass
     # Regenerate owned projections, retaining human edits and reporting conflicts.
     refreshed = engine.sync()
     uninspected = ['copies_and_backups', 'independently_authored_notes', 'note_versions', 'git_history']

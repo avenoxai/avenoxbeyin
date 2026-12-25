@@ -287,24 +287,40 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
         with connect_log(store, write=not dry_run) as log:
             if dry_run:
                 return prunable_write_log(log, now)
+            cutoff = now - EVENT_RETENTION_DAYS * 86400
+            row_limit = -1 if limit is None else int(limit)
+            tables = {name for (name,) in log.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             removed = prune_write_log(log, now, limit)
-            # Receipt contexts age out with the rows they point to, also when no receipt arrives.
-            if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
+            # Receipt contexts and evidence snapshots age out with the rows they point to.
+            if 'receipt_write_context' in tables:
                 removed += log.execute('DELETE FROM receipt_write_context WHERE rowid IN (SELECT rowid FROM '
                                        'receipt_write_context WHERE cutoff < ? LIMIT ?)',
-                                       (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+                                       (cutoff, row_limit)).rowcount
+            if 'receipt_evidence_snapshot' in tables:
+                removed += log.execute('DELETE FROM receipt_evidence_snapshot WHERE rowid IN (SELECT rowid FROM '
+                                       'receipt_evidence_snapshot WHERE cutoff < ? LIMIT ?)',
+                                       (cutoff, row_limit)).rowcount
+                # snapshot_status() inner-joins with receipt_write_context, so any snapshot whose
+                # context row is already gone is unreachable dead data; sweep it without inflating
+                # the expired-row counter.
+                if 'receipt_write_context' in tables:
+                    log.execute('DELETE FROM receipt_evidence_snapshot WHERE rowid IN (SELECT s.rowid FROM '
+                                'receipt_evidence_snapshot s WHERE NOT EXISTS (SELECT 1 FROM receipt_write_context c '
+                                'WHERE c.fingerprint = s.fingerprint) LIMIT ?)', (row_limit,))
             return removed
     except (sqlite3.Error, OSError, ValueError):
         return 0
 
 
 def prunable_write_log(db, now):
-    """Expired write_log rows plus expired receipt contexts, as `state-compact --dry-run` reports them."""
+    """Expired write_log rows plus expired receipt contexts and evidence snapshots."""
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     cutoff = now - EVENT_RETENTION_DAYS * 86400
     rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (window_start(db, 'write_log', 'at', now),)).fetchone()[0] if 'write_log' in tables else 0
     if 'receipt_write_context' in tables:
         rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
+    if 'receipt_evidence_snapshot' in tables:
+        rows += db.execute('SELECT COUNT(*) FROM receipt_evidence_snapshot WHERE cutoff < ?', (cutoff,)).fetchone()[0]
     return rows
 
 

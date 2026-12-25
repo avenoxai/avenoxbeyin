@@ -518,6 +518,42 @@ def remember_receipt(store, event, session, cutoff):
         pass  # Evidence is optional: the receipt itself already succeeded.
 
 
+def forget_receipt_context(store, payloads):
+    """Remove paired write-context and evidence-snapshot rows for forgotten receipts.
+
+    Best effort and never creates the log file: forgetting has already committed in the
+    index, and callers invoke this only after releasing vault and index write locks.
+    """
+    from beyin_v3 import _json
+    fingerprints = []
+    for item in payloads:
+        if isinstance(item, dict):
+            raw = _json(item)
+        elif isinstance(item, str):
+            raw = item
+        else:
+            continue
+        fingerprints.append(hashlib.sha256(raw.encode('utf-8')).hexdigest())
+    if not fingerprints:
+        return 0
+    try:
+        if not log_path(store.state_dir, store.write_log_generation).exists():
+            return 0
+        with connect_log(store, write=True) as db:
+            db.execute('PRAGMA secure_delete=ON')
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            removed = 0
+            for table in ('receipt_write_context', 'receipt_evidence_snapshot'):
+                if table in tables:
+                    removed += db.executemany(
+                        f'DELETE FROM {table} WHERE fingerprint=?',
+                        [(fp,) for fp in set(fingerprints)],
+                    ).rowcount
+            return removed
+    except Exception:
+        return 0
+
+
 def snapshot_status(store, event):
     """Read the local submission verdict only for the exact, already audience-filtered event."""
     from beyin_v3 import _json
