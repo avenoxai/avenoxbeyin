@@ -74,6 +74,7 @@ CHECK_INTERVAL_SECONDS = 86400
 MARK_INTERVAL_SECONDS = 86400
 WINDOW_SECONDS = EVENT_RETENTION_DAYS * 86400
 CLOCK_JUMP_SECONDS = 2 * 86400
+LOG_JUMP_SECONDS = 180 * 86400  # window_start: a gap in the write log itself, which has no daily marks
 MARKS_KEPT = 2 * EVENT_RETENTION_DAYS
 TEMP_MAX_AGE_SECONDS = 86400
 JEV_CACHE_MAX_AGE_SECONDS = 86400  # the cache_ttl cap in beyin_v3_jev_client._validated
@@ -240,7 +241,7 @@ def window_start(db, table, column, now):
     older = db.execute(f'SELECT MAX({column}) FROM {table} WHERE {column} < ?', (start,)).fetchone()[0]
     newer = db.execute(f'SELECT MIN({column}) FROM {table} WHERE {column} >= ?', (start,)).fetchone()[0]
     newer = now if newer is None else newer
-    return 0 if older is not None and newer - older > CLOCK_JUMP_SECONDS and now - newer < 86400 else start
+    return 0 if older is not None and newer - older > LOG_JUMP_SECONDS and now - newer < 86400 else start
 
 
 def prune_write_log(db, now, limit=None):
