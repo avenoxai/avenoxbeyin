@@ -12638,9 +12638,15 @@ def _agent_worker(vault, state):
                     if agent_settings(vault, state)['client'] == 'kapali':
                         _agent_end(vault, state, job, 'approval_required', 'Ajan kapali; is baslatilmadi.')
                         continue
+                    try:
+                        _agent_update_card(vault, job, 'ajanda', ajan_asama='calisiyor')
+                    except (OSError, ValueError) as exc:
+                        _agent_end(vault, state, job, 'approval_required',
+                                   'Kart calismaya alinmadan once degisti veya okunamadi: ' +
+                                   type(exc).__name__ + ': ' + str(exc)[:500])
+                        continue
                     job['state'] = 'running'
                     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
-                    _agent_update_card(vault, job, 'ajanda', ajan_asama='calisiyor')
                 _agent_run_job(vault, state, job)
     except Exception as exc:
         _agent_log(state, 'worker', type(exc).__name__ + ': ' + str(exc))
