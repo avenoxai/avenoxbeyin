@@ -3,10 +3,10 @@ Fix: the answer names the project and its folder; all three refusals say "bu ba�
 Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), Windows and macOS.
 
 diff --git a/template/.claude/scripts/beyin_v3_kapi.py b/template/.claude/scripts/beyin_v3_kapi.py
-index bd3ea59..e4d7211 100644
+index bd3ea59..bbe133b 100644
 --- a/template/.claude/scripts/beyin_v3_kapi.py
 +++ b/template/.claude/scripts/beyin_v3_kapi.py
-@@ -710,15 +710,22 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
+@@ -710,15 +710,26 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
      served, _ = match(root, links)
      main = _worktree_main(root) if served else None
      if main and _same_place(main, served['root']):
@@ -21,20 +21,24 @@ index bd3ea59..e4d7211 100644
 -                                'içinde ama ayrı bir git deposu; o projeye sayılmaz, Beyin\'den bir şey almaz. '
 -                                'Bağlar iç içe olmaz: bunu bağlamak için önce üst klasörü ayır.')
 +            unlink_first = command_hint(vault, 'ayir', other['root'])
-+            unserved = {
-+                'nested_git': 'içinde ama ayrı bir git deposu; o projeye sayılmaz, bu bağdan bir şey almaz. Bağlar iç '
-+                              'içe olmaz: bunu bağlamak için önce üst klasörü ayır:\n  ' + unlink_first,
-+                'worktree': 'git worktree\'si, ama bağ onaylanırken worktree\'ler yoktu; bu bağdan bir şey almaz. '
-+                            'Onları da kapsaması için projeyi ayır, sonra projenin klasöründe bagla çalıştır:\n  ' + unlink_first,
-+                'stale': 'içinde, ama o yolda artık başka bir klasör var; bu bağdan bir şey almaz. Önce eski bağı '
-+                         'kaldır:\n  ' + unlink_first,
-+            }.get(match(root, links)[1])
++            main = _worktree_main(root)
++            unserved = ''
++            if not _same_identity(other['root'], other, fs_id(other['root'])):
++                unserved = ('içinde, ama o yolda artık başka bir klasör var; bu bağdan bir şey almaz. Önce eski bağı '
++                            'kaldır:\n  ')
++            elif main and _same_place(main, other['root']):
++                unserved = ('git worktree\'si, ama bağ onaylanırken worktree\'ler yoktu; bu bağdan bir şey almaz. '
++                            'Onları da kapsaması için projeyi ayır, sonra projenin klasöründe bagla çalıştır:\n  ')
++            elif match(root, links)[1] != 'linked':
++                unserved = ('içinde ama ayrı bir git deposu; o projeye sayılmaz, bu bağdan bir şey almaz. Bağlar iç '
++                            'içe olmaz: bunu bağlamak için önce üst klasörü ayır:\n  ')
 +            if unserved:
-+                raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') ' + unserved)
++                raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') ' +
++                                unserved + unlink_first)
              raise KapiError('nested', 'Bu klasör zaten bağlı "' + other['project'] + '" projesinin içinde (' +
                              other['root'] + '); alt klasörleri de o projeye sayılır.')
          if _covers(root, other['root']):
-@@ -1183,6 +1190,9 @@ def _lines(command, result):
+@@ -1183,6 +1194,9 @@ def _lines(command, result):
          if status_ == 'linked':
              return ['Bağlandı: ' + result['root'], 'Beyin\'deki proje adı: ' + result['project'],
                      'Bu klasörde yeni bir oturum aç; Beyin orada etkin olur. Geri almak için: beyin.py ayir']
@@ -45,7 +49,7 @@ index bd3ea59..e4d7211 100644
              return ['Bu klasör zaten bağlı (proje: ' + result['project'] + ').']
          return ['Vazgeçildi; hiçbir şey değişmedi.']
 diff --git a/tests/v3_kapi_test.py b/tests/v3_kapi_test.py
-index ca35d06..f8c798f 100644
+index ca35d06..b51eea7 100644
 --- a/tests/v3_kapi_test.py
 +++ b/tests/v3_kapi_test.py
 @@ -184,6 +184,7 @@ class ResolverTest(Base):
@@ -65,10 +69,20 @@ index ca35d06..f8c798f 100644
          result = kapi.status(self.vault, self.state, folders[0])
          self.assertIn('ayir, sonra bagla', '\n'.join(kapi._lines('durum', result)))
          # `ayir` there names no grant of that folder; in the project it does, and a new window covers both.
-@@ -517,6 +520,16 @@ class LinkTest(Base):
+@@ -517,6 +520,26 @@ class LinkTest(Base):
          self.assertEqual(caught.exception.code, 'nested')
          self.assertIn('ayrı bir git deposu', str(caught.exception))
          self.assertNotIn('o projeye sayılır', str(caught.exception))
++        # A worktree of another linked repository is not called a worktree of the folder around it.
++        tree = ResolverTest.worktree(self, parent / 'ağaç')
++        kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
++        registry = self.state / kapi.REGISTRY
++        data = json.loads(registry.read_text(encoding='utf-8'))
++        for entry in data['links']:
++            entry.pop('worktrees', None)  # both grants from before 3.33.0
++        registry.write_text(json.dumps(data), encoding='utf-8')
++        with self.assertRaisesRegex(kapi.KapiError, 'ayrı bir git deposu'):
++            kapi.link(self.vault, self.state, tree, confirm=no_window)
 +        # The same holds under a folder that was replaced, and the printed way out works.
 +        (repo / '.git').rename(self.root / 'eski-git')
 +        parent.rename(self.root / 'eski')
