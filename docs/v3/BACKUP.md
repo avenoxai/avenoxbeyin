@@ -1,67 +1,53 @@
 # Kasanı yedekle
 
-Notların, görevlerin, kuralların ve receipt'lerin asıl kaynağı kasa klasöründeki
-dosyalardır. Aynı diskteki ikinci klasör disk arızasına karşı yedek değildir.
-En az bir kopyayı ayrı bir cihazda veya güvendiğin özel bir depoda tut; eski
-sürümlerden de birkaçını sakla. Eşitleme yanlış silmeyi de eşitleyebilir.
+Notların, görevlerin, kuralların ve receipt'lerin aslı kasa klasöründedir. En az bir kopyayı ayrı bir diskte ya da
+**özel** bir Git deposunda tut ve birkaç eski kopyayı sakla. Eşitleme yedek değildir: yanlış silmeyi de eşitler.
+Yedek özel notlarını da içerir; `visibility: private` dosyanın buluta veya Git'e gitmesini engellemez.
 
 ## Git bilmeden: tarihli klasör veya ZIP
 
-1. Ajanların ve not düzenleyicinin kasaya yazmayı bitirmesini bekle.
-2. Dosya yöneticisinde kasa klasörünü başka bir diske kopyala veya tarihli bir
-   ZIP oluştur (ör. `Beyin-2026-11-15.zip`). Gizli dosyaların da kopyalandığını
-   kontrol et. Önceki sağlam kopyanın üstüne yazma.
-3. `.beyin-note-write/` geçici yazma istekleri, kilitler ve işlem yedekleri
-   taşır; bitmiş bir kasanın taşınabilir not yedeğine ekleme. İşlem sürerken
-   bu dizini silme veya yedeği tamamlanmış sayma.
-4. Vault dışındaki yerel state dizinini canlı cihazlar arasında eşitleme.
-   SQLite indeksi yanında yerel kuyruklar, ayarlar ve istemciye özgü bilgiler
-   de taşır. Tam kurtarma için gerekiyorsa bütün yazıcılar durmuşken **ayrı,
-   özel bir kopyasını** al; state'i gereksiz diye silme. Yeni cihazda kurulum
-   ve `sync` kaynak notları yeniden indeksler, ama her yerel ayarı/işlemi
-   yeniden oluşturmaz. [Taşınan/yerelde kalan dosyalar](MULTI-MACHINE.md).
-5. Kopyayı ayrı bir klasöre açıp birkaç notu, companion arşivini ve ek dosyayı
-   okuyarak doğrula. Yedeği yalnız oluşturmak, geri yüklenebildiğini kanıtlamaz.
-
-Bulut klasörü kullanıyorsan hesabın erişim ve sürüm geçmişi ayarlarını kontrol
-et. `visibility: private` notun bağlama verilmesini sınırlar; buluta/Git'e
-aktarılmasını engellemez. Yedek de aynı özel bilgileri içerir.
+1. Ajanların ve not düzenleyicinin yazmayı bitirmesini bekle, sonra onları kapat.
+2. Kasa klasörünü başka bir diske kopyala ya da tarihli bir ZIP yap (örneğin `Beyin-2026-11-15.zip`). Gizli dosyalar da
+   kopyalansın. Önceki sağlam kopyanın üstüne yazma.
+3. `.beyin-note-write/` yedeğe gerekmez: kilitleri ve notların eski hallerini taşır. Kasadaki klasörü silme.
+4. İstersen kasa dışındaki yerel durum klasörünün (state) de **ayrı, özel** bir kopyasını al. Yolu
+   `.beyin-runtime.json` içindeki `state` alanındadır. İndeks notlardan yeniden kurulur, ama yerel ayarlar, bekleyen
+   işler ve olay geçmişi yalnız oradadır. Bu klasörü makineler arasında eşitleme.
+5. Kopyayı ayrı bir klasöre aç; birkaç notu, companion arşivini ve bir ek dosyayı açarak dene.
 
 ## Özel Git deposu: sürüm geçmişi ile
 
-Git bilmiyorsan ilk yol yeterlidir. Git yolunu seçersen:
+1. Git sağlayıcında **private** bir depo aç. Notlarını herkese açık depoya gönderme.
+2. Kasada Git yoksa `git init` çalıştır ve [önerilen `.gitignore`](MULTI-MACHINE.md#önerilen-gitignore) bloğunu ekle.
+3. `git status --short` ile dosyalara bak. Yedeklemek istediklerini `git add -- DOSYA_VEYA_KLASÖR` ile seç,
+   `git diff --cached --stat` ile kontrol et. Anahtar, token veya paylaşılmaması gereken dosya ekleme.
+4. Commit et ve gönder. `origin` zaten varsa önce doğru adres olduğuna bak:
 
-1. Git sağlayıcında **private** bir depo aç. Hesap, paylaşım ve yükleme kararını
-   kendin ver; gerçek notlarını herkese açık depoya gönderme.
-2. Kasada Git yoksa `git init` çalıştır. Önce
-   [önerilen `.gitignore`](MULTI-MACHINE.md#önerilen-gitignore) kurallarını
-   incele; makineye özel kurulum ve state dosyalarını senkron dışında tut.
-3. `git status --short` ile dosyaları incele. Yalnız yedeklemek istediğin dosya
-   ve klasörleri `git add -- DOSYA_VEYA_KLASOR` ile seç; `git diff --cached --stat`
-   ve gerekirse `git diff --cached` ile içeriği gözden geçir. Özel token, anahtar
-   veya paylaşılmaması gereken dosyaları ekleme.
-4. `git commit -m "Kasa yedegi"` çalıştır. Yeni deponun verdiği uzak adresi
-   `git remote add origin OZEL_DEPO_ADRESI` ile ekle. `origin` zaten varsa önce
-   doğru hedef olduğunu kontrol et; üzerine yazma.
-5. `git branch --show-current` ile dal adını gör, ardından
-   `git push -u origin DAL_ADI` ile o dalı gönder. Uzak depoda dosyaların ve
-   son commit'in bulunduğunu doğrula. Sonraki değişiklikler için commit/push
-   adımlarını tekrar et; bunlar kendiliğinden yapılmaz.
-6. Ayrı bir klasöre clone alıp örnek notları açarak geri yüklemeyi dene.
-   Yeni cihazda Beyin'i ayrıca kur; makineye özel kurulum dosyalarını eski
-   cihazdan kopyalama. [Çoklu cihaz rehberi](MULTI-MACHINE.md).
+   ```sh
+   git commit -m "Kasa yedeği"
+   git remote add origin ÖZEL_DEPO_ADRESİ
+   git branch --show-current
+   git push -u origin DAL_ADI
+   ```
+
+5. Depoyu ayrı bir klasöre klonla ve birkaç notu aç. Sonraki değişiklikler için commit ve push'u sen tekrarlarsın;
+   Beyin bunu kendiliğinden yapmaz.
+
+## Yedekten geri yükleme
+
+- **Aynı bilgisayar, aynı yol:** istemcileri kapat, bozuk klasörü silmeden kenara al, yedeği aynı yola koy. Sonra
+  `python3 beyin.py sync` ve `python3 beyin.py doctor` çalıştır.
+- **Git yedeği:** kurulum dosyaları depoda yoktur. Klonladıktan sonra Beyin'i o klasöre kur
+  ([SETUP-V3.md](../../SETUP-V3.md)).
+- **Yeni bilgisayar veya başka klasör:** eski state kopyan varsa
+  [kasayı taşıma](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak), yoksa
+  [state'siz kurulum](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa) adımlarını izle.
 
 ## Doctor neyi bilir?
 
-`python beyin.py doctor --human` yedek hakkında yalnız bilgi verir. JSON'daki
-`backup.remote_configured` yerel Git yapılandırmasında boş olmayan bir uzak
-adres bulunduğunu belirtir. Bu adres yerel bir klasöre de işaret edebilir;
-ulaşılabilirlik, son push, takip edilen dosyalar veya kurtarılabilirlik
-**doğrulanmaz**. `backup_verified` bu nedenle `false` kalır. Uzak adres ve
-kimlik bilgileri çıktıya konmaz; ağ bağlantısı, push veya dosya yazımı yapılmaz.
+`python3 beyin.py doctor --human` içindeki yedek satırı yalnız bilgidir. `remote_configured`, kasanın yerel Git ayarında
+bir uzak adres olduğunu söyler; adrese bağlanmaz, son gönderimi veya geri yüklenebilirliği denetlemez. Bu yüzden
+`backup_verified` hep `false` kalır. Adresin kendisi çıktıya yazılmaz.
 
-Git yoksa, uzak adres yoksa veya kontrol yapılamıyorsa sonuç `unknown` ya da
-`unavailable` olur. Bu, yedeğin olmadığı iddiası değildir: başka araçlarla
-aldığın yedek burada görünmez. Genel sağlık durumu değişmez, oturum açılışına
-uyarı eklenmez. Bu ilk sürümde susturma ayarı, otomatik yedekleme veya `backup`
-komutu yoktur.
+`unknown` ya da `unavailable`, yedeğin olmadığı anlamına gelmez: başka araçla aldığın yedek burada görünmez. Uyarı genel
+sağlık durumunu değiştirmez. Beyin'de otomatik yedekleme veya `backup` komutu yoktur.
