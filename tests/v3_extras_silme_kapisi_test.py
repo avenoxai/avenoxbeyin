@@ -383,6 +383,15 @@ class SilmeKapisiTest(unittest.TestCase):
             with self.subTest(yaratan=yaratan, silen=silen):
                 self.assertIsNone(kapi.neden(f'touch "{yaratan}/yeni"; rm "{silen}/yeni"', str(klasor)))
 
+    def test_find_that_deletes_only_empty_folders_passes(self):
+        """-type d -empty -delete, rmdir gibi yalnız boş klasörü siler. -delete öne geçerse ya da araya -o girerse daha fazlasını siler."""
+        self.hepsi(['find . -type d -empty -delete', 'find ~/a -depth -type d -empty -delete', 'find notlar -mindepth 1 -empty -type d -print -delete',
+                    "find . -maxdepth 2 -type d -name 'x*' -empty -delete"], False)
+        self.hepsi(['find . -delete -type d -empty', 'find . -type d -delete', 'find . -empty -delete', 'find . -type f -empty -delete',
+                    'find . -type d -o -empty -delete', 'find . -type d ! -empty -delete', 'find . -type d , -empty -delete',
+                    'find . -type d -empty -delete -o -delete', 'find . -type d -empty -exec rm -rf {} +', 'find . -type d,f -empty -delete',
+                    "find . -name '-empty' -type d -delete"], True)
+
     def test_paths_that_leave_tmp_stop(self):
         self.hepsi(['rm -rf /tmp', 'rm -rf /tmp/', 'rm -rf /tmp/*', 'rm /tmp/a ~/b', 'rm -rf /tmp/../home/x',
                     'cd /tmp && rm -rf ../home/x', 'cd /tmp/a && cd ~/proje && rm x', 'rm -rf /tmp/{a,../home/x}',

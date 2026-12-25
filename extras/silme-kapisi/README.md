@@ -25,7 +25,7 @@ Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argüma
 heredoc içindeki komutlar ayrıca denetlenir.
 
 Serbest olanlar: `rm` ve `find` için bu makinede `/tmp` altındaki belirli yollar (değeri bilinmeyen değişken ya da `ssh`
-ile uzak makine olunca değil), aynı komutta `mktemp`, `>`, `>>`, `touch` ya da `cp` ile yaratılan dosya (`>>`, `touch`, `cp` ve koşula bağlı `>` için dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
+ile uzak makine olunca değil), aynı komutta `mktemp`, `>`, `>>`, `touch` ya da `cp` ile yaratılan dosya (`>>`, `touch`, `cp` ve koşula bağlı `>` için dosya önceden yoksa), yalnız boş klasörleri silen `find ... -type d -empty -delete`, çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
 başka bir daldan dosya alma (`git checkout dal -- yol`), `sqlite3` ile `/tmp` altındaki veritabanında SQL.
 
 Yalnız yazı olarak geçen komut durmaz: commit mesajı, `grep` deseni, kabuk yorumu, dosyaya yazılan heredoc,
