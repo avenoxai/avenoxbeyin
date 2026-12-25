@@ -1557,14 +1557,15 @@ def item_line_fence(lines):
                     fence = ''
                 return True
             # Code left of its item's text: the block still ends at its own closing line, if one
-            # comes before the next heading or list item. An even number of them pairs up by itself.
+            # comes before the next heading or another such item; code can hold a list line (`- name: x`).
+            # An even number of them pairs up by itself.
             ends = []
             for last in range(index, len(lines)):
                 text = lines[last].strip()
                 if text.startswith(fence) and not text.strip(fence[0]):
                     ends.append(last)
-                elif (re.match(r' {0,3}#{2,6} ' if ends else r' {0,3}#{1,6} ', lines[last]) or FENCE.match(lines[last])
-                      or (ITEM_LINE_FENCE.match(lines[last]) if ends else RULE.match(text))):
+                elif (re.match(r' {0,3}#{2,6} ' if ends else r' {0,3}#{1,6} ', lines[last])
+                      or ends and FENCE.match(lines[last]) or ITEM_LINE_FENCE.match(lines[last])):
                     break
             if len(ends) % 2:
                 end = ends[0]
