@@ -351,7 +351,8 @@ def _capture_url(meta: dict) -> str | None:
     if fold(str(meta.get('tur') or '')) != 'yakala':
         return None
     from beyin_v3_yakala import canonical  # as capture compares them: http, www or youtu.be is the same page
-    return canonical(str(meta.get('url') or '').strip()) or None
+    # A shared link gets another ?igsh= or ?utm_ each time: such a pair keeps the ordinary rule.
+    return canonical(str(meta.get('url') or '').strip()).partition('?')[0] or None
 
 
 def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:

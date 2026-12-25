@@ -921,6 +921,7 @@ class MemoryAuditorTest(unittest.TestCase):
 
     def test_yakala_cards_of_one_page_in_two_spellings_are_still_flagged(self):
         for label, first, second in (('www', 'https://www.video.example/reel/Abc123/', 'http://video.example/reel/Abc123'),
+                                     ('paylasim', 'https://www.video.example/reel/Xyz/?igsh=aaa', 'https://www.video.example/reel/Xyz/?igsh=bbb'),
                                      ('youtube', 'https://youtu.be/Abc12345678', 'https://www.youtube.com/watch?v=Abc12345678')):
             with self.subTest(label):
                 for name, url in ((label + '-1', first), (label + '-2', second)):
