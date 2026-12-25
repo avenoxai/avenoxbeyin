@@ -45,6 +45,14 @@ class JournalExcerptTest(unittest.TestCase):
             cards = f'# Son oturum\n\n## {days[0]} 10:00 · yeni\nLATEST_CARD\n\n## {days[1]} 09:00 · eski\nOLDER_CARD\n'
             self.assertNotIn('OLDER_CARD', companion.latest_handoff(cards))
 
+    def test_a_heading_that_only_mentions_a_date_is_not_that_days_entry(self):
+        for plan in ('15.01.2099 için plan', '15 Ocak 2099 için plan', 'Doğum günü (14.03.2021)'):
+            with self.subTest(plan):
+                self.assertIsNone(companion.stamp('## ' + plan))
+                journal = f'# Journal\n## 2026-10-12\nLATEST_ENTRY\n## {plan}\nPLAN_ENTRY\n## 2026-10-09\nOLDER_ENTRY\n'
+                self.assertIn('LATEST_ENTRY', companion.excerpt('Journal.md', journal))
+        self.assertEqual(companion.stamp('## 14.03.2021 10:05 · eski'), ('2021-03-14', '10:05'))
+
     def test_first_journal_entry_is_selected_after_a_bom(self):
         latest = '## 2026-09-18\nLATEST_ENTRY\n'
         journal = latest + '## 2026-08-01\nOLDER_ENTRY\n'

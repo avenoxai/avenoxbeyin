@@ -469,12 +469,16 @@ def stamp(line, heading=False):
     line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update.
     """
     text = unicodedata.normalize('NFC', line.strip())
-    date = DATE.search(text, 0, 48)
-    iso = _iso(date) if date else None
+    date = iso = None
+    for date in DATE.finditer(text, 0, 48):
+        iso = _iso(date)
+        if '.' not in date[0] or iso and (heading or LEADING.match(text)):
+            break
+        iso = None  # "Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı": the later date is the entry's
     if not iso:
         return None
     colon = text.find(':')
-    if not heading and (0 <= colon < date.start() or '.' in date[0] and not LEADING.match(text)):
+    if not heading and 0 <= colon < date.start():
         return None
     clock = CLOCK.search(text, date.end(), date.end() + 12)
     return iso, (clock[1].zfill(2) + ':' + clock[2]) if clock else ''

@@ -1072,6 +1072,9 @@ class CompactionPlanTest(unittest.TestCase):
         self.assertEqual(compact_module.stamp('### 1.2026-12-20 x', heading=True), ('2026-12-20', ''))
         for fact in ('- Ada 14.03.2021 doğumlu', '- [ ] 15.10.2026 beyannamesi verilmedi', '- vim 9.1.2141 kurulu'):
             self.assertIsNone(compact_module.stamp(fact), fact)
+        # A dotted date that dates nothing does not hide the ISO date after it.
+        self.assertEqual(compact_module.stamp('- Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı'), ('2026-12-20', ''))
+        self.assertEqual(compact_module.stamp('## 31.02.2026 / 2026-12-20', heading=True), ('2026-12-20', ''))
         for undated in ('31.02.2026', '12.13.2026', '1.12.10.2026', '192.168.10.2026', '12.10.20261',
                         '9.1.2141', '1.2.2026.5', '12.10 2026', '12.Ekim.2026', '12 10 2026', '25.12'):
             self.assertIsNone(compact_module.stamp('## ' + undated + ': x', heading=True), undated)

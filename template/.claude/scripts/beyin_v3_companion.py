@@ -1211,10 +1211,14 @@ def stamp(header):
     """Sortable (date, time) of a Journal header; an untimed entry sorts before timed ones."""
     date = re.search(r'\d{4}-\d{2}-\d{2}', header)
     if not (day := date and date[0]):
-        # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`.
-        from beyin_v3_compact import DATE, _iso
-        written = DATE.search(unicodedata.normalize('NFC', header))
+        # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`. They date the entry they
+        # open; a plan for a coming day is not the newest one (a day ahead may be another time zone's today).
+        from datetime import date as calendar, timedelta
+        from beyin_v3_compact import LEADING, _iso
+        written = LEADING.match(unicodedata.normalize('NFC', header).lstrip('# \t'))
         day = _iso(written) if written else None
+        if day and day > (calendar.today() + timedelta(days=1)).isoformat():
+            day = None
     clock = re.search(r'(?<!\d)([01]?\d|2[0-3]):[0-5]\d(?!\d)', header)
     return (day, clock[0].rjust(5, '0') if clock else '') if day else None
 
