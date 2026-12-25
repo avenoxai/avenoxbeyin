@@ -1,9 +1,35 @@
-Problem: a knowledge or decisions folder that is a Windows junction to another disk stops the whole "triage" report with a Python error (found through #2678).
-Fix: such a folder is left out of the digest, as the index and the task list already do; OneDrive folders stay in, because only the resolved place counts.
-Untested: a real junction on Windows; the test imitates one with a symlink.
+Problem: a knowledge or decisions folder that is a Windows junction to another disk stops the whole "triage" report with a Python error, and a junction inside a knowledge or task folder is entered, so titles of notes the index leaves out (another disk, a sensitive folder) are shown (found through #2678).
+Fix: the first folder is left out, as the index does; the walks skip a junction with the existing _path_redirected, as they skip a symlink. OneDrive folders stay in.
+Untested: real junctions and a real OneDrive folder on Windows; the tests imitate a junction.
 --- a/template/.claude/scripts/beyin_v3_triage.py
 +++ b/template/.claude/scripts/beyin_v3_triage.py
-@@ -829,6 +829,8 @@
+@@ -372,7 +372,7 @@
+     undated (age_days: None) rather than inventing an age from file mtime.
+     Open tasks include active, waiting, and blocked tasks.
+     """
+-    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
++    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _path_redirected, _status_word
+     from beyin_v3_index import dir_key
+     from beyin_v3_sync import parse
+     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
+@@ -432,7 +432,7 @@
+                         or dir_key(name) in excluded):
+                     continue
+                 try:
+-                    if stat.S_ISDIR((Path(root) / name).lstat().st_mode):
++                    if stat.S_ISDIR((Path(root) / name).lstat().st_mode) and not _path_redirected(Path(root) / name):
+                         readable_dirs.append(name)
+                 except OSError as exc:
+                     scan_error(exc)
+@@ -784,6 +784,7 @@
+         def is_distillation_path_excluded(relative):
+             folded = relative.casefold()
+             return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
++    from beyin_v3 import _path_redirected
+     from beyin_v3_compact import _frontmatter_end
+     from beyin_v3_index import dir_key
+ 
+@@ -829,11 +830,13 @@
                  pass
  
      for folder in knowledge_folders:
@@ -12,6 +38,12 @@ Untested: a real junction on Windows; the test imitates one with a symlink.
          if dir_key(folder.name) in excluded or dir_key(folder.name) in root_excluded:
              continue
          for root, dirs, files in os.walk(folder, onerror=scan_error):
+             dirs[:] = [d for d in dirs if not d.startswith('.') and d not in CODE_DIRS
+-                       and not sensitive_excluded(d) and dir_key(d) not in excluded and not (Path(root) / d).is_symlink()]
++                       and not sensitive_excluded(d) and dir_key(d) not in excluded and not _path_redirected(Path(root) / d)]
+             for f in files:
+                 file_path = Path(root) / f
+                 rel = file_path.relative_to(vault).as_posix()
 --- a/tests/v3_triage_test.py
 +++ b/tests/v3_triage_test.py
 @@ -8,6 +8,7 @@
@@ -22,7 +54,7 @@ Untested: a real junction on Windows; the test imitates one with a symlink.
  
  ROOT = Path(__file__).resolve().parents[1]
  _TEMPLATE_SCRIPTS = str(ROOT / 'template/.claude/scripts')
-@@ -701,6 +702,22 @@
+@@ -701,6 +702,40 @@
          self.assertIn('Kazanimlar ve Sonuclar', titles)
          self.assertNotIn('Eski DB', titles)
  
@@ -41,6 +73,24 @@ Untested: a real junction on Windows; the test imitates one with a symlink.
 +            report = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
 +        self.assertEqual(report['count'], 0)
 +        self.assertNotIn('status', report)
++
++    def test_junction_inside_knowledge_or_tasks_is_not_entered(self):
++        # os.walk enters a junction. lstat shows it as a folder with a reparse tag.
++        import beyin_v3
++        private = self.vault / '900-Kasa'
++        private.mkdir()
++        (private / 'maas.md').write_text('---\nkind: task\nstatus: active\ntitle: Gizli\n---\n', encoding='utf-8')
++        links = set()
++        for name in ('500-Knowledge', 'tasks'):
++            folder = self.vault / name / 'ev'
++            folder.mkdir(parents=True, exist_ok=True)
++            (folder / 'maas.md').write_bytes((private / 'maas.md').read_bytes())
++            links.add(folder)
++        redirected = beyin_v3._path_redirected
++        with patch.object(beyin_v3, '_path_redirected', lambda path: Path(path) in links or redirected(path)):
++            digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
++            tasks = triage_module.scan_stale_tasks(self.vault, self.now)
++        self.assertNotIn('Gizli', json.dumps([digest, tasks]))
 +
      def test_knowledge_digest_excludes_receipt_view_and_index_seeds(self):
          from beyin_v3_projections import knowledge_freshness
