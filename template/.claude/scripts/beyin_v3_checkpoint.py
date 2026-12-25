@@ -472,7 +472,7 @@ def _cited_sources(request):
     refs = receipt.get("refs") if isinstance(receipt, dict) else None
     named = [*(refs if isinstance(refs, list) else ()),
              *(item.get("source") for item in (learn if isinstance(learn, list) else ()) if isinstance(item, dict))]
-    return list(dict.fromkeys(ref for ref in named if isinstance(ref, str) and ref.strip()))
+    return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
 
 
 def _withheld_refs(vault, state, refs):
@@ -501,10 +501,10 @@ def _withheld_refs(vault, state, refs):
     return withheld
 
 
-def _private_text(kind, refs):
+def _private_text(kind, refs, seen="opens in every session"):
     return {"status": "needs_attention", "refs": refs, "message": (
         f"The {kind} was not written: this request cites a private or excluded note, and the {kind} is "
-        f"plain text that opens in every session. Take what that note says out of the {kind}, then send the {kind} "
+        f"plain text that {seen}. Take what that note says out of the {kind}, then send the {kind} "
         "again in a request that does not cite it.")}
 
 
@@ -544,9 +544,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     evidence = None
 
     # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
-    # withheld there; its card must not say the same thing in the open.
+    # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
     private_refs = (_withheld_refs(vault, state, _cited_sources(request))
-                    if request.get("card") or request.get("threads") else [])
+                    if request.get("card") or request.get("threads") or request.get("chat_trace") else [])
 
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
@@ -734,7 +734,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # 6. Chat trace
     chat_trace_data = request.get("chat_trace")
-    if chat_trace_data:
+    if chat_trace_data and private_refs:
+        steps["chat_trace"] = _private_text("chat trace", private_refs, "every search can find")
+    elif chat_trace_data:
         if dry_run:
             steps["chat_trace"] = "planned"
         else:

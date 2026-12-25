@@ -603,6 +603,17 @@ class PrivateHandoverTest(NotesCase):
                     self.assertEqual(result['status'], 'partial')
                     self.assertEqual(self.companion(), before)
 
+    def test_a_chat_trace_about_a_private_note_is_not_made_searchable(self):
+        from beyin_v3_checkpoint import run_checkpoint
+        for ref in ('notes/saglik.md', ' notes/saglik.md '):
+            for dry_run in (True, False):
+                with self.subTest(ref=ref, dry_run=dry_run):
+                    result = run_checkpoint(self.engine, self.vault, self.state, {
+                        'chat_trace': 'Zirkon ilacı konuşuldu.', 'learn': [{'candidate': 'Zirkon.', 'source': ref}]},
+                        harness='claude', session='c' * 24, dry_run=dry_run)
+                    self.assertEqual(result['steps']['chat_trace']['status'], 'needs_attention')
+                    self.assertIn('was not written', result['steps']['chat_trace']['message'])
+
     def test_a_learning_from_a_private_note_stops_the_card_too(self):
         from beyin_v3_checkpoint import run_checkpoint
         before = self.companion()
