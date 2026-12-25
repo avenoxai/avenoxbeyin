@@ -7,7 +7,6 @@ from contextvars import ContextVar
 from datetime import date, datetime
 from itertools import chain, zip_longest
 import functools
-import difflib
 import hashlib
 import json
 import math
@@ -21,7 +20,10 @@ import sys
 import time
 from types import SimpleNamespace
 import unicodedata
-import urllib.parse
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 try:
     from beyin_v3_files import about, names_file
@@ -40,10 +42,10 @@ HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kir
 # plus `client: <name>`, a field older versions ignore, so a rollback or an older device keeps
 # reading them while this version still attributes the receipt to its client (#385).
 RECEIPT_CLIENTS = ("pi", "dsh", "openbot")
-RECEIPT_CLIENT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}", re.ASCII)
+RECEIPT_CLIENT_NAME = _pattern(r"[a-z][a-z0-9_-]{0,31}", re.ASCII)
 
 # rejected_at grammar: a date, optionally with an RFC 3339-style time.
-REJECTED_AT = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?", re.ASCII)
+REJECTED_AT = _pattern(r"\d{4}-\d{2}-\d{2}(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?", re.ASCII)
 
 # Keep adjacent installed modules importable when this file is loaded by path.
 _MODULE_DIR = str(Path(__file__).resolve().parent)
@@ -67,16 +69,29 @@ PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
 PRIVACY_TAG_KEYS = ("tags", "tag")
+_PRIVACY_GATE_KEYS = frozenset(("visibility", *PRIVACY_ALIAS_KEYS, *PRIVACY_TAG_KEYS))
+_TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "untrusted"))
 # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
 _PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential"))
 _PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
 _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
 
+# Every note of a vault goes through the privacy and trust gates on every prompt, and thousands of
+# notes share a few keys, markers and folders. The gates below are pure functions of one string, so
+# they remember short ones; a long value (a title, a text) is folded each time, as before.
+_MEMO_CHARS = 64
+
+
 def _fold_privacy_token(value):
     """Fold ASCII and Turkish dotted/dotless i for case-insensitive privacy keys/values."""
     if not isinstance(value, str):
         return ""
+    return _folded_token(value) if len(value) <= _MEMO_CHARS else _folded_token.__wrapped__(value)
+
+
+@functools.lru_cache(maxsize=4096)
+def _folded_token(value):
     stripped = value.strip()
     if stripped.isascii():
         return stripped.casefold()
@@ -375,6 +390,12 @@ def normalize_trust_metadata(metadata, *, pairs=None):
     return result, warnings
 
 
+@functools.lru_cache(maxsize=1024)
+def _gate_keys(keys, names):
+    """The keys whose folded spelling is one of names, in their order. Most notes share few key sets."""
+    return tuple(key for key in keys if _fold_privacy_token(key) in names)
+
+
 def effective_visibility(record):
     """Visibility gate value for an indexed record; narrows stale pre-fix rows fail-closed.
 
@@ -389,7 +410,8 @@ def effective_visibility(record):
         return vis
     if vis == "private":
         return "private"
-    for key, value in record.items():
+    entries = [(key, record[key]) for key in _gate_keys(tuple(record), _PRIVACY_GATE_KEYS)]
+    for key, value in entries:
         if key == "visibility":
             continue
         folded = _fold_privacy_token(key)
@@ -398,7 +420,7 @@ def effective_visibility(record):
                 return "private"
         elif folded in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return "private"
-    if _privacy_tag_match(record) is not None:
+    if _privacy_tag_match(entries) is not None:
         return "private"
     return vis
 
@@ -507,7 +529,7 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
 # Hygiene imports this same predicate instead of making retrieval depend on it.
 # A vowel-final stem (kasa, şifre, fatura, müşteri) takes -m, -n, -sı, -mız, -nız for
 # the possessive (Kasam, Wi-Fi Şifresi), a consonant-final one -im, -in, -i, -imiz, -iniz.
-SENSITIVE_WORDS = re.compile(
+SENSITIVE_WORDS = _pattern(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
     r'(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|(?:private|secret|password|credential)s?')
@@ -520,7 +542,7 @@ def sensitive_fold(name):
 
 
 # "Yazar kasa" is a cash register, not a vault (#1207); the joined "yazarkasa" already passed.
-_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')
+_KASA_WORD = _pattern(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')
 
 
 def sensitive_words(words):
@@ -537,7 +559,21 @@ def sensitive_excluded(name):
 
 def sensitive_source(source):
     """A vault-relative source inside a sensitive folder must not enter the memory index or context."""
-    return isinstance(source, str) and any(sensitive_excluded(part) for part in Path(source).parts[:-1])
+    if not isinstance(source, str):
+        return False
+    folder, _, name = source.rpartition("/")
+    if name in ("", ".") or source.startswith("/") or "\\" in name or ":" in name:
+        return _sensitive_parts(Path(source).parts[:-1])  # pathlib may read another last part
+    return _sensitive_folder(folder)
+
+
+def _sensitive_parts(parts):
+    return any(sensitive_excluded(part) for part in parts)
+
+
+@functools.lru_cache(maxsize=4096)
+def _sensitive_folder(folder):
+    return _sensitive_parts(Path(folder).parts)
 
 
 class RevisionConflict(ValueError):
@@ -556,6 +592,7 @@ def _plain_link(value):
     if not 0 < len(value) <= 2048 or re.search(r"[\s\x00-\x1f\x7f]", value):
         return False
     try:
+        import urllib.parse
         parts = urllib.parse.urlsplit(value)
         return parts.scheme in ("http", "https") and bool(parts.hostname) and parts.username is None and parts.password is None
     except ValueError:
@@ -631,7 +668,14 @@ def _marker(value):
 
     Unlike a lifecycle status, a marker is never its first word: `untrusted-source-review` is not one.
     """
-    return unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    return _folded_marker(value) if len(value) <= _MEMO_CHARS else _folded_marker.__wrapped__(value)
+
+
+@functools.lru_cache(maxsize=4096)
+def _folded_marker(value):
+    return unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold()
 
 
 def _rejection_kind(record):
@@ -666,7 +710,7 @@ def _untrusted(record):
     """Untrusted in any spelling; also fails closed on rows indexed before the trust normalizer."""
     if _untrusted_canonical(record):
         return True
-    if _trust_variant(record.items()) is not None:
+    if _trust_variant([(key, record[key]) for key in _gate_keys(tuple(record), _TRUST_GATE_KEYS)]) is not None:
         return True
     return _web_clipper_card(record)
 
@@ -859,11 +903,11 @@ def resolve_supersedes(records):
     return retired, dead
 
 
-_WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
+_WIKI_LINK = _pattern(r"\[\[([^\[\]\n]+)\]\]")
 # A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
 # balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
 # The label holds no '[': a nested '[' opens the next candidate, so a line of brackets is read in linear time.
-_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\[\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
+_MARKDOWN_LINK = _pattern(r"(?<![!\\])\[[^\[\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
                             r"(?:\s+\"[^\"]*\")?\s*\)")
 
 
@@ -889,6 +933,7 @@ def _link_keys(record):
         keys.append((match.group(0), _supersedes_key(match.group(0))))
     folder = posixpath.dirname(str(record.get("source", "")).replace("\\", "/"))
     for match in _MARKDOWN_LINK.finditer(text):
+        import urllib.parse
         target = urllib.parse.unquote((match.group(1) or match.group(2)).split("#", 1)[0]).strip()
         if not target or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
             continue
@@ -1354,7 +1399,7 @@ def _short_root(stem):
 # After a possessive, _stem stops one case ending early: sitesini -> "sites", beside sitesi -> "site".
 # Folding hides the ş, so siparişini ends the same way and a rule in _stem would cut its root, sipariş.
 # Only a question tries the second stem; notes and their index stay as they are.
-_CASE_AFTER_POSSESSIVE = re.compile(
+_CASE_AFTER_POSSESSIVE = _pattern(
     "(?<![\\w\u2010-])((?:[^\\W\\d_]{1,30}[\u2010-])*)([^\\W\\d_]{2,60}[aeıioöuü])(s[ıiuü])n[ıiuüae](?!\\w)")
 
 
@@ -1375,9 +1420,9 @@ def _case_roots(query):
 # forms into these two. All-digit compounds stay parts: a date or range is not a name, and
 # neither is a joined chain longer than any name. The scan starts at a hyphen, which few
 # characters are; a pattern tried at every word start costs as much as reading the words.
-_HYPHEN = re.compile("[-\u2010](?=[a-z0-9])")
-_WORD_END = re.compile("[a-z0-9]+\\Z")
-_COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
+_HYPHEN = _pattern("[-\u2010](?=[a-z0-9])")
+_WORD_END = _pattern("[a-z0-9]+\\Z")
+_COMPOUND = _pattern("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 
 def _fold(text):
@@ -1517,7 +1562,7 @@ _STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
 _NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
 _ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
 # bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
-_POINTS_BACK = re.compile(r"(?:bu|şu|o)(?:n(?:un|unla|a|u|da|dan|lar\w*))?")
+_POINTS_BACK = _pattern(r"(?:bu|şu|o)(?:n(?:un|unla|a|u|da|dan|lar\w*))?")
 
 
 def asks_about_topic(query):
@@ -1757,7 +1802,7 @@ _COVERAGE_FILLERS = _tokens(
 _COVERAGE_WORD_MAX = 64
 
 
-_WEB_LINK = re.compile(r"""(?<!\w)https?://[^\s<>"`\[\]()]+""", re.IGNORECASE)
+_WEB_LINK = _pattern(r"""(?<!\w)https?://[^\s<>"`\[\]()]+""", re.IGNORECASE)
 
 
 def _link_topic(query, terms=frozenset()):
@@ -1775,7 +1820,7 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_ATTACHED_CASE = re.compile(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
 
 
 def _explicit_query_tokens(query):
@@ -1805,7 +1850,7 @@ def _guess_weights(typo_fixes, fixes):
 
 # A written day and month are a phrase. Only score literal adjacent words, never
 # infer a date from a file timestamp or expand a search to include daily notes.
-_NAMED_DAY = re.compile(
+_NAMED_DAY = _pattern(
     r"(?<!\w)(0?[1-9]|[12][0-9]|3[01])[ \t]+"
     r"(ocak|[şs]ubat|mart|nisan|mayıs|haziran|temmuz|a[ğg]ustos|eyl[üu]l|ekim|kasım|aralık)"
     r"\b(?:[ \t]+([0-9]{4})\b)?", re.I)
@@ -2013,10 +2058,10 @@ def _name_candidates(record):
 
 
 _STOCK_RULE_TITLE_TERMS = _tokens("kural kurallar")
-_STOCK_RULE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(?:kural|kurallar)(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
+_STOCK_RULE_HEADING = _pattern(r"^[ ]{0,3}#{1,6}[ \t]+(?:kural|kurallar)(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
 NAME_GENERIC_TERMS = _tokens("durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel") | _STOCK_RULE_TITLE_TERMS
 # Hints, section headings and the empty title line of the seeded person form.
-_FORM_GUIDE = re.compile(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTILINE)
+_FORM_GUIDE = _pattern(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTILINE)
 
 
 def blank_person_form(record):
@@ -2111,7 +2156,7 @@ def inside_nested_checkout(root, target):
     return False
 
 
-_WINDOWS_ODD_PATH = re.compile(r'[\\:]|[. ](?:/|\Z)')
+_WINDOWS_ODD_PATH = _pattern(r'[\\:]|[. ](?:/|\Z)')
 
 
 def _path_redirected(path):
@@ -3203,6 +3248,7 @@ class MemoryStore:
         remaining = max_read
         check_link = self._link_check()
         plain = self._plain_sources() if unchanged is not None else None
+        root = str(self.vault_root)
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3222,12 +3268,14 @@ class MemoryStore:
             try:
                 if self._source(record["source"], plain) is not None:
                     check_link(record["source"])
-                path = self.vault_root / record["source"]
+                    path = self.vault_root / record["source"]
+                else:  # plain: no part that a Path would rewrite
+                    path = os.path.join(root, record["source"])
                 if unchanged is not None and unchanged(record, path):
                     eligible.append(record)
                     continue
                 if remaining is None:
-                    raw = path.read_bytes()
+                    raw = Path(path).read_bytes()
                 else:
                     with open(path, "rb") as handle:
                         raw = handle.read(remaining + 1)
@@ -3471,6 +3519,7 @@ class MemoryStore:
                 # Only swapped, missing or extra letters count as typos; a substituted letter makes
                 # another word (kural/kurul), so the letter counts may differ by at most one.
                 letters = Counter(term)
+                import difflib
                 typo_fixes[term] = {word for word in difflib.get_close_matches(term, known, n=3, cutoff=0.75)
                                     if sum(((letters - Counter(word)) + (Counter(word) - letters)).values()) <= 1}
                 if explicit and near_name:
@@ -3642,7 +3691,7 @@ SHORT_CONTEXT_TEXT = 500   # a short source is reserved whole when it fits, else
 TOP_CONTEXT_TEXT = 1100    # the best source keeps at least this much: one passage window (#83)
 TOP_CONTEXT_SHARE = 0.4    # ... or this share of the budget, whichever is larger
 BALANCED_MIN_TEXT = 1000   # balanced sharing (#975) only while every clipped source keeps this much
-_SNIPPET_TOKEN = re.compile(r"[^\W_]+(?:[-\u2010][^\W_]+)*", re.UNICODE)
+_SNIPPET_TOKEN = _pattern(r"[^\W_]+(?:[-\u2010][^\W_]+)*", re.UNICODE)
 
 
 class PackedContext(dict):
@@ -3742,7 +3791,7 @@ def _dominant_top_score(s0, s1):
 
 
 # A line of Obsidian tags (#gorev #acil) is not a heading, which has a space after its #s.
-_TAG_LINE = re.compile(r"#[^\s#]+(?:\s+#[^\s#]+)*")
+_TAG_LINE = _pattern(r"#[^\s#]+(?:\s+#[^\s#]+)*")
 
 
 def _naming_lines(text):

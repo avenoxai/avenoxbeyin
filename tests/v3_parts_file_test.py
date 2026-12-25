@@ -682,7 +682,7 @@ class HookPathTest(unittest.TestCase):
             (Path(tmp) / parts.PARTS_FILE).write_text('{broken')
             self.assertFalse(receipt_gate_enabled(tmp))
             read.assert_called_once_with(tmp)
-        text = (ROOT / 'template/.claude/scripts/beyin_v3_hook.py').read_text(encoding='utf-8')
+        text = (ROOT / 'template/.claude/scripts/beyin_v3_hook_main.py').read_text(encoding='utf-8')
         start = text.index('\ndef drain_queue(')
         end = text.index('\ndef ', start + 1)
         opening = text.index('\ndef _opening_parts(')

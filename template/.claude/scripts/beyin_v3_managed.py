@@ -6,6 +6,10 @@ import os
 from pathlib import Path
 import re
 import shlex
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 # The installer writes each marker on a line of its own, so only a start marker that begins a line
@@ -19,8 +23,8 @@ START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 _START_MARKER = (r"(?:^|(?<=\A\ufeff))" + re.escape(START)
                  + r"(?![^\n]*" + re.escape(END) + r"[ \t]*\r?$)")
 _END_MARKER = re.escape(END) + r"[ \t]*(?=\r?$)"
-AGENTS_BLOCK = re.compile(_START_MARKER + r".*?" + _END_MARKER, re.S | re.M)
-_MARKER_LINE = re.compile("(" + _START_MARKER + ")|" + _END_MARKER, re.M)
+AGENTS_BLOCK = _pattern(_START_MARKER + r".*?" + _END_MARKER, re.S | re.M)
+_MARKER_LINE = _pattern("(" + _START_MARKER + ")|" + _END_MARKER, re.M)
 
 
 def _line_number(text, match):
@@ -76,7 +80,7 @@ def within(path, root):
             continue
     return False
 # By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
-AGENTS_IMPORT = re.compile(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
+AGENTS_IMPORT = _pattern(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
 SKILL_ROOTS = (".agents", ".claude", ".kiro")
 
@@ -278,8 +282,8 @@ OTHER_HOOK_FILES = {".claude/settings.local.json": "claude", ".claude/settings.j
 # Antigravity keys whose handlers are Beyin's: the current one and the one install retires.
 BEYIN_HOOK_KEYS = ("beyin-v3", "avenox-beyin")
 _V3_RUNNERS = (".claude/scripts/beyin_v3_hook.py", ".claude/scripts/beyin_v3_kiro.py")
-_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_LABEL = re.compile(r"[\w.+@-]{1,64}")
+_ASSIGNMENT = _pattern(r"[A-Za-z_][A-Za-z0-9_]*=")
+_LABEL = _pattern(r"[\w.+@-]{1,64}")
 OTHER_HOOKS_NOTE = (
     "Bu olaylarda Beyin'in kancası başka bir aracın kancasıyla birlikte çalışır; Beyin o kancalara dokunmaz. "
     "Öbür kanca da bir hafıza motoruysa her istemde bağlam iki kez eklenir ve Stop iki kez durup iki ayrı "

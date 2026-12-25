@@ -24,6 +24,10 @@ import stat
 import time
 import unicodedata
 from datetime import datetime
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 TAIL_BYTES = 2 * 1024 * 1024
 MAX_COMMANDS = 200
@@ -37,32 +41,32 @@ PROBE_SECONDS = 2.0
 # whole or two-second timestamps (HFS+, FAT) and coarse kernel clocks can date them slightly off.
 SLACK = 2.0
 SHELL_TOOLS = ('Bash', 'PowerShell')
-_USER = re.compile(rb'"type"\s*:\s*"user"')
-_SHELL = re.compile(rb'"name"\s*:\s*"(?:Bash|PowerShell)"')
-_RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]{1,200})"')
+_USER = _pattern(rb'"type"\s*:\s*"user"')
+_SHELL = _pattern(rb'"name"\s*:\s*"(?:Bash|PowerShell)"')
+_RESULT_ID = _pattern(rb'"tool_use_id"\s*:\s*"([^"\\]{1,200})"')
 # A quoted word. Only the scan in _quoted() runs these, so a long unclosed run is read once.
-_QUOTE = re.compile(r'["\']')
-_DOUBLE_BODY = re.compile(r'(?:[^"\\\n]|\\.)*+')
-_SINGLE = re.compile(r"'([^'\n]*)'")
-_POSIX_TOKEN = re.compile(r'(?:\\.|[^\s\'"`;|&<>(),=\\])+')
-_POWERSHELL_TOKEN = re.compile(r'[^\s\'"`;|&<>(),=]+')
-_ESCAPE = re.compile(r'\\(.)')
-_GLOB = re.compile(r'[*?\[]')
-_FLAT_DAILY = re.compile(r'daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md')
+_QUOTE = _pattern(r'["\']')
+_DOUBLE_BODY = _pattern(r'(?:[^"\\\n]|\\.)*+')
+_SINGLE = _pattern(r"'([^'\n]*)'")
+_POSIX_TOKEN = _pattern(r'(?:\\.|[^\s\'"`;|&<>(),=\\])+')
+_POWERSHELL_TOKEN = _pattern(r'[^\s\'"`;|&<>(),=]+')
+_ESCAPE = _pattern(r'\\(.)')
+_GLOB = _pattern(r'[*?\[]')
+_FLAT_DAILY = _pattern(r'daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md')
 # A directory change inside the same command: its relative names are tried from there as well.
 # Blanks after the separator stop at a newline, which starts its own candidate: a run of blank
 # lines is read once rather than once per line.
 _CHANGE = r'(?:^|[;&|(\n])[^\S\n]*(?:cd|pushd|Set-Location|sl)\s+("[^"\n]+"|\'[^\'\n]+\'|'
-_CHANGE_DIR = re.compile(_CHANGE + r'[^\s;&|()<>]+)', re.I)
+_CHANGE_DIR = _pattern(_CHANGE + r'[^\s;&|()<>]+)', re.I)
 # A backslash separates folders in PowerShell and escapes the next character in a POSIX word
 # (`cd Kasa\ Adim`, group 2). Only the first branch takes a backslash, so a line continuation ends the word.
-_POSIX_CHANGE_DIR = re.compile(_CHANGE + r'((?:\\.|[^\s;&|()<>\\])+))', re.I)
+_POSIX_CHANGE_DIR = _pattern(_CHANGE + r'((?:\\.|[^\s;&|()<>\\])+))', re.I)
 MAX_DIRS = 4
 # Git Bash and Cygwin name C:\x as /c/x or /cygdrive/c/x; Python's Windows paths do not.
-_MSYS_DRIVE = re.compile(r'^/(?:cygdrive/)?([A-Za-z])(?:/|$)')
+_MSYS_DRIVE = _pattern(r'^/(?:cygdrive/)?([A-Za-z])(?:/|$)')
 # Antigravity cuts a long run_command argument to its quoted prefix followed by this marker.
-_TRUNCATED = re.compile(r'<truncated [0-9]+ bytes>\Z')
-_LAST_WORD = re.compile(r'\S*\Z')
+_TRUNCATED = _pattern(r'<truncated [0-9]+ bytes>\Z')
+_LAST_WORD = _pattern(r'\S*\Z')
 
 
 def msys_drive(text):

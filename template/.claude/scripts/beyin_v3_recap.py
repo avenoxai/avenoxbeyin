@@ -10,6 +10,10 @@ import stat
 import sys
 import time
 import unicodedata
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 try:
     from beyin_v3_files import about
@@ -34,7 +38,7 @@ _TR_ASCII = str.maketrans({
     '—': '-', '–': '-', '“': '"', '”': '"', '’': "'",
 })
 
-_NEXT_LINE = re.compile(
+_NEXT_LINE = _pattern(
     r'(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?'
     r'(?:next(?:[ \t]+step)?|sonraki(?:[ \t]+ad[ıi]m)?|s[ıi]radaki(?:[ \t]+ad[ıi]m)?)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$'
@@ -43,7 +47,7 @@ _NEXT_LINE = re.compile(
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
 # The `(kart: …; arşiv: …)` source note companion-compact adds to an open item it carries.
-_CARRIED_FROM = re.compile(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
+_CARRIED_FROM = _pattern(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
 
 _STATUS_TR = {
     'waiting': 'beklemede',
@@ -52,7 +56,7 @@ _STATUS_TR = {
 }
 
 _TR_CASE = str.maketrans({'I': 'ı', 'İ': 'i'})
-_DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+_DAY_RE = _pattern(r'^\d{4}-\d{2}-\d{2}$')
 
 
 def _turkish_key(text: str) -> str:

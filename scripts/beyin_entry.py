@@ -2514,9 +2514,21 @@ def _guard_scripts_folder(directory):
         sys.path.append(folder)
 
 
+def _cache_modules(state, vault):
+    """Take compiled Beyin modules from the folder the hooks keep them in, under the hooks' rules
+    (beyin_v3_import_guard.cache_in). Without it every command compiles some 2 MB of source again."""
+    try:
+        sys.modules['beyin_v3_import_guard'].cache_in(state if isinstance(state, str) else None, str(vault))
+    except Exception:
+        pass  # an older runtime folder: compile, as before
+
+
 def load_cli(directory):
     """The installed CLI module, loaded from its file like every other entry-point command."""
     spec = importlib.util.spec_from_file_location('beyin_installed_cli', directory / 'beyin_v3_cli.py')
+    guard = sys.modules.get('beyin_v3_import_guard')
+    if getattr(guard, '_CACHE', [None])[0] is not None:
+        guard._use_cache(spec)
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
     return cli
@@ -2712,6 +2724,7 @@ def main(argv=None):
         _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
+        _cache_modules(raw_state, vault)
         pinned_here = isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute()
         given, rest = _leading_values(argv)
         leading = command if given and rest[:1] == [command] else None

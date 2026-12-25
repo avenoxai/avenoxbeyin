@@ -61,6 +61,10 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
             replace_file(staged, path)
         finally:
             remove_file(staged)
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 # One depth rule for frontmatter: the JSON decoder gives up (RecursionError) only far past
 # MAX_RECORD_DEPTH, so a note it cannot decode gets the same reason as one _check_record_depth refuses.
@@ -175,8 +179,8 @@ def _plain_scalar(value):
     return scalar
 
 
-_FLOW_ITEM = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''')
-_SPACES = re.compile(r'\s*')
+_FLOW_ITEM = _pattern(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''')
+_SPACES = _pattern(r'\s*')
 
 
 def _yaml_sequence(value):
@@ -256,7 +260,7 @@ GATE_KEYS = ('visibility', 'trust', 'trusted', 'remote_allowed')
 COMMA_LIST_KEYS = ('tags', 'aliases')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
-_SPACED_PROPERTY = re.compile(r'([^\W\d][\w-]*(?: +[\w-]+)+):(?=[ \t]|$)[ \t]*(.*)')
+_SPACED_PROPERTY = _pattern(r'([^\W\d][\w-]*(?: +[\w-]+)+):(?=[ \t]|$)[ \t]*(.*)')
 _GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
 _GATE_VALUES = ('private', 'gizli', 'untrusted')
 
@@ -276,15 +280,15 @@ def _spaced_property(line):
 
 # The same caution for the rest of the line and the lines below it. A folded name that starts a word
 # with one of these speaks of privacy or trust, in any Turkish or English ending.
-_PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitiv|hassas'
+_PRIVATE_NAME = _pattern(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitiv|hassas'
                            r'|guven(?:il|siz|\b)|remote ?allow)')
 # These name many ordinary things (`özel gün: 2027-05-01`); only a yes or no makes them a mark.
-_OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
+_OPENNESS_NAME = _pattern(r'\b(?:ozel|kisisel|personal|public|herkes)')
 # Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
-_ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
+_ACCESS_NAME = _pattern(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
 _NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
 _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
-_PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
+_PRIVATE_VALUE = _pattern(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
 
 
 def _says_private(name, value):
@@ -486,8 +490,8 @@ SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it
 # Scan refusals of a value meant to gate visibility or trust (`visibility: gizli`, a nested
 # `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
 # title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
-_PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
-_PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)|'
+_PRIVACY_REFUSAL = _pattern(r'invalid visibility\b|nested \w+ is not applied\b')
+_PRIVACY_WORD = _pattern(r'(?<!\w)(?:private|gizli)(?!\w)|'
                            r'(?<!\w)visibility["\']?\s*:\W{0,8}(?!(?:public|internal)(?!\w))\w')
 
 
@@ -635,7 +639,7 @@ def _has_conflict_markers(text):
 # iCloud ("Note 2.md") and Google Drive or Windows ("Note (1).md") number the copy instead. A
 # person names notes like that too ("Sezon 2.md"), so such a file is indexed as usual and only
 # listed, with its sibling and whether the two hold the same bytes.
-_NUMBERED_COPY = re.compile(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\))\.md', re.IGNORECASE)
+_NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\))\.md', re.IGNORECASE)
 
 
 def numbered_copy_of(name, siblings):
@@ -1074,11 +1078,11 @@ class SyncEngine:
     def _source_identity(path):
         """One file under another spelling (case-insensitive volume) is one source."""
         try:
-            stat = path.stat()
+            info = os.stat(path)
         except (OSError, ValueError):
-            stat = None
-        if stat is not None and stat.st_ino:
-            return stat.st_dev, stat.st_ino
+            info = None
+        if info is not None and info.st_ino:
+            return info.st_dev, info.st_ino
         return unicodedata.normalize('NFC', os.path.normcase(str(path)))
 
     def _canonical_refs(self, metadata):
@@ -1300,7 +1304,7 @@ class SyncEngine:
                     # Same order as the ordinary scan: the alias check first, then the stat
                     # whose signature is looked up, so a replacement during the alias check
                     # shows up as a changed signature.
-                    if view_identities and self._source_identity(Path(entry.path)) in view_identities:
+                    if view_identities and self._source_identity(entry.path) in view_identities:
                         return None
                     st = source_stat(entry.path, follow_symlinks=False)
                     if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
@@ -1828,6 +1832,14 @@ class SyncEngine:
     @staticmethod
     def _supersedes_issues(db):
         """Return diagnostics and whether exact ids suffice for topic lookup."""
+        try:
+            # An earlier sync certified aligned ids and no edge, and triggers end the certificate with
+            # any later write to either table: then every payload would be decoded to find that again.
+            from beyin_v3_learning import _verified_map
+            if _verified_map(db) == 'independent':
+                return [], True
+        except (ImportError, sqlite3.Error):
+            pass
         # Preserve full decoding and diagnostic order. An empty string is
         # itself a broken reference in legacy data, unlike an empty list.
         rows, aligned = [], True

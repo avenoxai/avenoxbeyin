@@ -23,6 +23,10 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
             return json.loads(text, **kwargs)
         except RecursionError:
             raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 try:
     from beyin_v3_files import remove_file
@@ -364,7 +368,7 @@ def prepare_receipt_privacy(db):
     return origins
 
 
-_PRIVATE_MARKER = re.compile(r'([0-9a-f]{64})\.md\.private-([0-9]{1,10})\.json')
+_PRIVATE_MARKER = _pattern(r'([0-9a-f]{64})\.md\.private-([0-9]{1,10})\.json')
 
 
 def private_ref_marker(engine, digest, index, proof, *, persist=True):
@@ -1604,8 +1608,8 @@ def receipt_view_plan(engine, db, warnings):
 
 _VOID_HTML_TAGS = frozenset({'br', 'hr'})
 # Markdown shows an escaped '<' as text already (C:\Users\<name>\); '\&lt;' would show as "&lt;".
-_BARE_OPEN_TAG = re.compile(r'(?<!\\)((?:\\\\)*)<([a-zA-Z][\w-]*)>')
-_CLOSE_TAG = re.compile(r'</([a-zA-Z][\w-]*)\s*>')
+_BARE_OPEN_TAG = _pattern(r'(?<!\\)((?:\\\\)*)<([a-zA-Z][\w-]*)>')
+_CLOSE_TAG = _pattern(r'</([a-zA-Z][\w-]*)\s*>')
 
 
 def _literal_unclosed_tags(summary):
@@ -2041,8 +2045,8 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
 
 # YAML lines (updated: 2026-09-25) and one-line JSON frontmatter ("updated": "2026-09-25").
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
-_FRONTMATTER_GENERATED = re.compile(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
-_FRONTMATTER_UPDATED = re.compile(_FRONTMATTER_KEY % '(?:updated|modified)' +
+_FRONTMATTER_GENERATED = _pattern(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
+_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated|modified)' +
                                   r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
                                   r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
                                   # Don't salvage a shorter date/time prefix from an invalid timestamp.
@@ -2205,7 +2209,7 @@ def _fold_tr(text):
 
 # Only the V2 wording that hands knowledge/ to the compiler. Bare "compiler",
 # "derleyici" or "dokunma" also matched V3 rules such as "notlara dokunmadan önce".
-_V2_COMPILER_RULE = re.compile(r'derleyici\s+(?:yonetir|yazar|gunceller)|elle\s+duzenlemeyin|'
+_V2_COMPILER_RULE = _pattern(r'derleyici\s+(?:yonetir|yazar|gunceller)|elle\s+duzenlemeyin|'
                                r'managed\s+by\s+the\s+compiler|compiler[- ]managed')
 
 

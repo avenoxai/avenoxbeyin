@@ -29,6 +29,10 @@ except ImportError:  # not beside this module: an interrupted update, or a load 
     def names_file(_name):
         return lambda read: read
 from beyin_v3_secret_health import OutsideSecretRefused, health, record, refusal
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 
 # Match whole assignment names, including ASCII environment prefixes such as
@@ -310,7 +314,7 @@ _VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK
 # Every label starts with a Unicode word character, including Turkish
 # letters and an environment prefix's underscore. After a failed escaped
 # quote, reject punctuation before trying all label alternatives again.
-_ASSIGNMENT = re.compile(
+_ASSIGNMENT = _pattern(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?P<name>""" + _SECRET_NAME +
     r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
     + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
@@ -338,7 +342,7 @@ _EMPHASIS_MARKS = r"(?:[*_~]{1,3}(?:==(?!=))?|==(?!=)[*_~]{0,3})"
 _MARKS_END = r"(?=\s|(?-i:\\{1,8}[nrt]))"
 _SEPARATOR_MARKS = (r"(?:(?(tick):" + _LABEL_MARKS + "|:" + _EMPHASIS_MARKS + ")|=(?!=)" + _EMPHASIS_MARKS
                     + ")" + _MARKS_END)
-_MARKED_ASSIGNMENT = re.compile(
+_MARKED_ASSIGNMENT = _pattern(
     r"""(?i)""" + _NAME_START + r"""(?P<tick>(?<=\x60))?(?=\w)""" + _SECRET_NAME
     + r"""(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
     + _SPACE + "*" + _SEPARATOR_MARKS + ")" + _VALUE_GAP + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
@@ -346,7 +350,7 @@ _MARKED_ASSIGNMENT = re.compile(
 # (| api_key | V |, | **şifre** | `V` |). The label needs its leading pipe. A table often
 # explains its fields instead of filling them, so the value cell has to look like a
 # credential, see _is_table_text(). A pipe inside the cell is escaped.
-_TABLE_ROW = re.compile(
+_TABLE_ROW = _pattern(
     r"""(?i)(?<!\\)\|""" + _SPACE + r"""*[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)""" + _SECRET_NAME
     + r"""[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
     + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
@@ -359,9 +363,9 @@ _TABLE_ROW = re.compile(
 # assignment (token=..., token:=...), a prefixed name (GITHUB_TOKEN), another
 # secret name (access_token), the Turkish possessive (token'ı) and a value
 # that looks like a credential keep the current masking.
-_BARE_TOKEN_NAME = re.compile(r"(?i)\Atoken\Z")
-_TURKISH_LETTER = re.compile("[çğıöşüÇĞİÖŞÜ]")
-_PLACEHOLDER_VALUE = re.compile(r"\A\{[^{}]*\}")
+_BARE_TOKEN_NAME = _pattern(r"(?i)\Atoken\Z")
+_TURKISH_LETTER = _pattern("[çğıöşüÇĞİÖŞÜ]")
+_PLACEHOLDER_VALUE = _pattern(r"\A\{[^{}]*\}")
 _VALUE_MARKS = "\"'\x60"
 _PROSE_WORD_LIMIT = 16
 
@@ -418,7 +422,7 @@ _XML_SECRET_NAME = (
     r"|secret|password|passwd|pass[_-]?phrase|subscription[_-]?key|pgpassword|mysql_pwd"
     r"|(?<=[_.-])pass|" + _TURKISH_NAME + ")"
 )
-_XML_SECRET = re.compile(
+_XML_SECRET = _pattern(
     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
     r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
 )
@@ -462,7 +466,7 @@ _CURL_PROXY, _CURL_PROXY_HINT = _curl_credential("proxy-user", "U")
 # key does not end where the lookahead needs. One optional separator between the
 # blank runs keeps the scan linear; the leading class lets re skip to a candidate
 # letter (about 20 ms instead of 50 ms on a 480 KB note).
-_EVM_PRIVATE_KEY = re.compile(
+_EVM_PRIVATE_KEY = _pattern(
     r"""(?i)(?=[pöo])(?:(?a:(?<![a-z0-9]))|(?-i:(?<=[a-z])(?=P)))"""
     r"""(?:priv(?:ate)?[ _-]?key(?:[_-]?hex)?|[öo]zel[ _-]?anahtar(?:ı|ım|i|im)?)"""
     r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
@@ -494,7 +498,7 @@ _FLAG_VALUE = (
     r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
     r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
     r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
-_SHORT_PASSWORD_FLAG = re.compile(
+_SHORT_PASSWORD_FLAG = _pattern(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
     r"sshpass(?:\.exe)?(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
     + _ARG_GAP + "(?-i:-p)(?:" + _ARG_GAP + ")?"
@@ -508,7 +512,7 @@ _SHORT_PASSWORD_FLAG = re.compile(
 # sqlcmd, osql and bcp (db.dbo.table out file); their lowercase -p prints statistics. A rule of its
 # own that runs last (_redact_secrets): its arguments may hold another tool's password, as in "osql
 # -E yerine mysql -pSECRET -P 3306", and one shared match would leave that password visible.
-_SQL_PASSWORD_FLAG = re.compile(
+_SQL_PASSWORD_FLAG = _pattern(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:(?:sqlcmd|osql)(?:\.exe)?"
     r"|bcp(?:\.exe)?" + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
     + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola))(?:" + _ARG_GAP + ")?" + _FLAG_VALUE)
@@ -517,7 +521,7 @@ _SQL_PASSWORD_FLAG = re.compile(
 # the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
 # "Token authentication is required." stays text. After a digit it goes on to its end (user:key),
 # since a masked start would hide the visible rest from every later pattern.
-_QUOTED_AUTHORIZATION = re.compile(
+_QUOTED_AUTHORIZATION = _pattern(
     r"""(?i)\bauthorization(?:\\{0,8}["'][ \t]*:[ \t]*(?:\\{0,8}["'])?|[ \t]*:[ \t]*\\{0,8}["'])"""
     r"""(?P<redact>(?:token|api-?key)[ \t]+(?:(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"""
     r"""(?:[^\s"'\x60\\]*[^\s"'\x60\\,;)\]}])?"""
@@ -572,8 +576,8 @@ _PHRASE_DIGIT = (r"[\d\u00b2\u00b3\u00b9\u1369-\u1371\u19da\u2070\u2074-\u2079\u
                  r"\U00010a40-\U00010a43\U00010e60-\U00010e68\U00011052-\U0001105a\U0001f100-\U0001f10a]")
 _PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHRASE_FILL
                + r"){0,2}(?:" + _PHRASE_DIGIT + r"{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
-_PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
-_PHRASE_TOKEN = re.compile(_PHRASE_WORD)
+_PHRASE_RUN = _pattern(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
+_PHRASE_TOKEN = _pattern(_PHRASE_WORD)
 # A numbered list or a card: a list number before or after a word (`13. `, `| 13 | `,
 # `"13": "`, `shift (1)`), table cells, or a column gap (a tab, or two spaces or more)
 # between two words of a line; indentation and trailing spaces are not a column. The wallet
@@ -581,8 +585,8 @@ _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 # it (a card in two columns typed row by row, numbers sorted as strings: 1, 10, 11, 2, ...).
 # A run laid out like this is masked whole, without the check and without reading the
 # numbers.
-_PHRASE_LAYOUT = re.compile(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
-_PHRASE_NUMBER = re.compile(_PHRASE_DIGIT + "+")
+_PHRASE_LAYOUT = _pattern(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
+_PHRASE_NUMBER = _pattern(_PHRASE_DIGIT + "+")
 _PHRASE_MIN_WORDS = 12
 _BIP39_WORDS = None
 # A recovery-phrase label (English or Turkish) shortly before a run, or an object key on the
@@ -591,7 +595,7 @@ _BIP39_WORDS = None
 # secret name too (GPG_PASSPHRASE, passphrase:), and Algorand calls its 25-word recovery
 # phrase one. A Turkish key label (gizli or özel anahtar) is not a phrase label: "özel
 # anahtar kelimeler" are special keywords, and a private key is not a word list.
-_PHRASE_LABEL = re.compile(
+_PHRASE_LABEL = _pattern(
     r"(?i)(?<![^\W\d_])(?:mnemonic|seed|recovery|kurtarma|c[üu]zdan|wallet|metamask|trezor"
     r"|(?:secret|backup)[\s_-]*(?:phrase|words)|pass[\s_-]*phrase)")
 _PHRASE_LABEL_REACH = 80
@@ -753,24 +757,24 @@ BUILTIN_PATTERNS = (
     # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
     # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
     # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
-    re.compile(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+    _pattern(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
                r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
                r"-----END (?P=keytype)-----"),
     # Match PEM body lines locally, independent of whether the trailer is present.
     # A second header or a prose line cannot pull the scan into the next block.
     # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
-    re.compile(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
+    _pattern(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
                r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
                r"|MessageID):[^\r\n]*){0,8}"
                r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
                r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
                r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
                r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
-    re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
+    _pattern(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop
     # at the end of the encoded signature, preserving URL fragments and markup.
-    re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
+    _pattern(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
     _XML_SECRET,
     _CURL_USER,
@@ -783,7 +787,7 @@ BUILTIN_PATTERNS = (
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
     # "setx TYPESAFE_API_KEY komutunu kullan" stays text.
-    re.compile(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
+    _pattern(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
                r"""[ \t]+["\']?""" + _SECRET_NAME + r"""["\']?[ \t]+|setenvironmentvariable\([ \t]*["\']"""
                + _SECRET_NAME + r"""["\'][ \t]*,[ \t]*)"""
                + "(?:" + _QUOTED_VALUE + r"|(?=\S{0,%d}?\d)" % _SETX_DIGIT_REACH + _backtick_span() + "|"
@@ -795,7 +799,7 @@ BUILTIN_PATTERNS = (
     # --max-tokens stay text, as do --no-password and a next flag in place of
     # a value. An unquoted value needs a digit, as after setx, so prose such as
     # "the --password flag" stays text.
-    re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
+    _pattern(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
                + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
     # URL userinfo. A pasted connection string often holds a raw @, #, ? or /
@@ -818,7 +822,7 @@ BUILTIN_PATTERNS = (
     # not stop at an @ that another @ follows before the path: a piece of the
     # password (P@ss.w0rd"x@host, Pa@ss:5432,x@host) is not the host, and the
     # later branches read on to the last @.
-    re.compile(r"(?<=://)(?!\[)(?:"
+    _pattern(r"(?<=://)(?!\[)(?:"
                r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
                r"(?!@[^\s/?#@]*@)"
                r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
@@ -830,43 +834,43 @@ BUILTIN_PATTERNS = (
                r"(?=[^\s/@\x22\x27]*[#?])[^\s/@\x22\x27]{1,256}"
                r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
                r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))"),
-    re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
+    _pattern(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
+    _pattern(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
     # Hugging Face access token: hf_ plus exactly 34 letters or digits. A fixed length
     # keeps identifiers such as hf_TransformersAutoModelLoader out.
-    re.compile(r"\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])"),
+    _pattern(r"\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])"),
     # The key alphabet includes - and _, so only a key character may not follow; a period
     # or dash before the key, or a sentence-ending period after it, still redacts.
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])"),
-    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    _pattern(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])"),
+    _pattern(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     # A PuTTY .ppk file holds its private key as the base64 lines after
     # Private-Lines: N; the public lines and the MAC line stay.
     _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
     # A copied API-key header ends at the line or its shell/Markdown quote. The secret after a
     # colon (Frappe's token key:secret) goes with the key.
-    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+    _pattern(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
                r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
                r"""(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
     _QUOTED_AUTHORIZATION,
-    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
-    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    _pattern(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
+    _pattern(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # Provider formats with a fixed, distinctive prefix. Stripe keys use underscores,
     # so the dashed sk- pattern above never sees them (#151).
-    re.compile(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{16,255}\b"),
-    re.compile(r"\bxox[abeoprs]-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
-    re.compile(r"\bxapp-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
-    re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
-    re.compile(r"\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),
-    re.compile(r"(?<![A-Za-z0-9_.-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
+    _pattern(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{16,255}\b"),
+    _pattern(r"\bxox[abeoprs]-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
+    _pattern(r"\bxapp-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
+    _pattern(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
+    _pattern(r"\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),
+    _pattern(r"(?<![A-Za-z0-9_.-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
     # A JWT header is base64url JSON, so it always opens with eyJ; three dot-separated
     # base64url segments are required (five for an encrypted JWE). Plain base64
     # (images, blobs) has no dots.
-    re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])"),
+    _pattern(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])"),
     # Discord bot token: base64 of a numeric user id (so it starts with M, N or O),
     # a 6 character timestamp and an HMAC of at least 27 characters. Like SendGrid it
     # must stand alone: a segment of a longer dotted name is not a token.
-    re.compile(r"(?<![A-Za-z0-9_.-])[MNO][A-Za-z0-9_-]{22,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
+    _pattern(r"(?<![A-Za-z0-9_.-])[MNO][A-Za-z0-9_-]{22,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
     # Formats below follow the gitleaks default rules. A webhook URL is its own
     # credential: anyone holding the path can post, so the path is masked whole.
     # canary. and ptb. Discord hosts end in a dot, so the prefix boundary holds.
@@ -876,7 +880,7 @@ BUILTIN_PATTERNS = (
     # The Bot API writes the token right after bot in its URLs (api.telegram.org/bot<id>:...,
     # /file/bot<id>:...), as curl lines, client logs and HTTP errors show it; a browser may
     # copy the colon percent-encoded.
-    re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
+    _pattern(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
     _prefixed(r"shp", r"(?:at|ca|pa|ss)_[a-fA-F0-9]{32}(?![A-Za-z0-9_])"),
     _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
     _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
@@ -892,7 +896,7 @@ BUILTIN_PATTERNS = (
     # Artifactory, Dynatrace and Scalingo. A shorter run or another alphabet stays text.
     _prefixed(r"pplx-", r"[A-Za-z0-9]{48}(?![A-Za-z0-9])"),
     _prefixed(r"hv", r"(?:s\.[A-Za-z0-9_-]{90,120}|b\.[A-Za-z0-9_-]{138,300})(?![A-Za-z0-9_-])"),
-    re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}(?![A-Za-z0-9_=-])"),
+    _pattern(r"(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}(?![A-Za-z0-9_=-])"),
     _prefixed(r"gl", r"(?:(?:rt|dt|ft|soat|ffct|cbt|imt|agent)-[A-Za-z0-9_-]{20,}|ptt-[a-f0-9]{40}"
               r"|oas-[A-Za-z0-9_-]{64})(?![A-Za-z0-9_-])"),
     _prefixed(r"gl", r"(?:c_[A-Za-z0-9+/]{32,400}={0,3}|sa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8})(?![A-Za-z0-9+/=_])"),
@@ -935,7 +939,7 @@ BUILTIN_PATTERNS = (
     # Azure AD client secret: three characters, a digit, Q~ and 31 to 34 more. The match
     # starts at Q~ so re can search for that literal; the four characters before it stay,
     # and the first three are the hint the Azure portal itself shows for every secret.
-    re.compile(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
+    _pattern(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
 
     # Signing and client secrets with a fixed prefix: a Google OAuth client secret is
     # GOCSPX- and 28 characters; a Stripe or Svix webhook signing secret is whsec_ and
@@ -987,14 +991,14 @@ def _custom_literals(state):
     return values
 
 
-_BASIC_AUTH = re.compile(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
+_BASIC_AUTH = _pattern(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
 
 
 # Default_Ignorable_Code_Point characters outside category Cf (DerivedCoreProperties),
 # plus the blank Braille cell: each renders as nothing or as a blank, so a token
 # written with one inside still reads and copies as the whole token. The tag block
 # U+E0000-E0FFF holds the supplementary variation selectors.
-_INVISIBLE = re.compile(
+_INVISIBLE = _pattern(
     '[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f'
     '\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]')
 # A Markdown backslash escape of token punctuation next to a token character, another
@@ -1005,7 +1009,7 @@ _INVISIBLE = re.compile(
 # render as the bare character. The neighbours are read before any reference is decoded,
 # so ';' (a reference's end) and '&' (its start) count as token neighbours. A backslash
 # elsewhere (C:\Users, \n, a lone \- before a list item) is left alone.
-_ESCAPE_OR_ENTITY = re.compile(
+_ESCAPE_OR_ENTITY = _pattern(
     r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
     r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
     r"|\\{1,2}(?=[:=])"
@@ -1015,7 +1019,7 @@ _ESCAPE_OR_ENTITY = re.compile(
 # A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
 # some copied texts hold it. Each of these pairs composes to one letter, so the probe reads the
 # label rules' spelling (şifre, özel) and a custom literal in either form.
-_DECOMPOSED = re.compile('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|[aAiIuU]\u0302|I\u0307')
+_DECOMPOSED = _pattern('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|[aAiIuU]\u0302|I\u0307')
 
 
 def _composed(text):
@@ -1095,7 +1099,7 @@ def _without_format(text, positions=None):
     return visible
 
 
-_STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
+_STATUS_LABEL = _pattern(_TURKISH_NAME, re.IGNORECASE)
 _PLACEHOLDER_WORDS = frozenset({
     'pass', 'passwd', 'password', 'secret', 'token', 'apikey', 'api_key',
     'api-key', 'passphrase', 'changeme', 'change_me', 'change-me', 'changeit',
@@ -1104,7 +1108,7 @@ _PLACEHOLDER_WORDS = frozenset({
     'your-api-key', 'your_passphrase', 'your-passphrase', 'none', 'null',
     'empty', 'undefined',
 })
-_PLACEHOLDER_TEMPLATE = re.compile(
+_PLACEHOLDER_TEMPLATE = _pattern(
     r"(?:\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^{}\s]+\}|\([^()\s]+\))"
     r"|#\{[^{}\s]+\}|\{\{[^{}\s]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%"
     r"|@[A-Za-z0-9_.-]+@|<[^<>\s]+>)"
@@ -1143,12 +1147,12 @@ def _is_curl_user_placeholder(raw):
 # What stands in the value of a short password flag in documentation and code: a template
 # (<parola>, [parola], {password}, {{ password }}, %s), a variable name and a port mapping
 # (docker run --name mysql -p3306:3306).
-_FLAG_TEMPLATE = re.compile(
+_FLAG_TEMPLATE = _pattern(
     r"<[^<>]+>|\[[^\[\]]+\]|\{[^{}]+\}|\{\{[^{}]+\}\}|%s|%\([^()\s]+\)s|[A-Z]+(?:_[A-Z]+)+"
     r"|(?:[0-9.]+:)?[0-9]{1,5}(?:-[0-9]{1,5})?:[0-9]{1,5}(?:-[0-9]{1,5})?(?:/(?:tcp|udp))?")
 _TURKISH_PLACEHOLDERS = frozenset({'parola', 'şifre', 'sifre'})
-_FLAG_SUFFIX = re.compile(r"[\u2018\u2019][a-zçğıöşü]{1,20}")
-_CREDENTIAL_LOOK = re.compile(r"[0-9@#$%^&*+=~!]|[a-z][A-Z]|\A[a-z]{16,}\Z")
+_FLAG_SUFFIX = _pattern(r"[\u2018\u2019][a-zçğıöşü]{1,20}")
+_CREDENTIAL_LOOK = _pattern(r"[0-9@#$%^&*+=~!]|[a-z][A-Z]|\A[a-z]{16,}\Z")
 
 
 def _is_flag_text(raw, attached):
@@ -1185,12 +1189,12 @@ def _is_flag_text(raw, attached):
 
 # A variable or a template beside a Markdown label. The shell expands $PASS and $pass, while
 # $ecretVal9 is a password that starts with a dollar sign.
-_SHELL_VARIABLE = re.compile(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
-_WEB_ADDRESS = re.compile(r"(?i)<?[a-z][a-z0-9+.-]{1,20}://")
+_SHELL_VARIABLE = _pattern(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
+_WEB_ADDRESS = _pattern(r"(?i)<?[a-z][a-z0-9+.-]{1,20}://")
 _ALGORITHM_NAME = r"(?i:argon2(?:id|i|d)|base(?:32|58|64)url|[a-z]{2,8}[0-9]{1,4}with[a-z]{2,8})"
 # One piece of a table cell that explains a field: a word, a number, a word with a short
 # number (SHA256) or a number with a unit (128k), and algorithm names of another shape.
-_TABLE_WORD = re.compile(
+_TABLE_WORD = _pattern(
     r"[A-Za-z]*[0-9]{0,4}|[0-9]+[A-Za-z]{0,3}|[0-9]{2}T[0-9]{2}|" + _ALGORITHM_NAME)
 
 
@@ -1276,7 +1280,7 @@ def _match_span(pattern, text, match):
 
 # A status word is a known password-lifecycle verb in a finite form, or a
 # fixed word. Any other lowercase word (zorbalikxq) may be the password itself.
-_STATUS_WORD = re.compile(
+_STATUS_WORD = _pattern(
     r"(?:(?:değiştiril|değiş|yenilen|sıfırlan|güncellen|doğrulan|belirlen|ertelen|unutul)"
     r"(?:[dt][ıiuü]|m[ae]d[ıi]|(?:m[ae]y)?[ae]c[ae]k|(?:m[ae])?m[ıiuü]ş(?:t[ıiuü]r)?)"
     r"|yok|unchanged)")

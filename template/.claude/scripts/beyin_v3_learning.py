@@ -25,6 +25,10 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 LEARNING_STATE_FILE = "learning-state.jsonl"
 LEARNING_LOCK_FILE = "learning-state.lock"
@@ -32,10 +36,10 @@ LEARNING_LOCK_FILE = "learning-state.lock"
 
 # A receipt is an agent's account of work. A label is a reason for a review, never evidence
 # that a claim is correct or permission to promote it to a user preference.
-_LEARNING_LABEL = re.compile(
+_LEARNING_LABEL = _pattern(
     r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
     r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$", re.I)
-_NO_LEARNING = re.compile(
+_NO_LEARNING = _pattern(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
     r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
@@ -593,7 +597,7 @@ def _created_at(item: dict) -> float | None:
         return None
 
 
-_HASHED_SESSION = re.compile(r"[0-9a-f]{24}")
+_HASHED_SESSION = _pattern(r"[0-9a-f]{24}")
 
 
 def _matches_session(item: dict, target: str | None, *, include_cli_fallback: bool = False) -> bool:

@@ -26,7 +26,6 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
     else:
         sys.path.append(_folder)
     del _guarded, _folder, _first
-import argparse
 import base64
 import contextlib
 import hashlib
@@ -40,6 +39,10 @@ import stat
 import subprocess
 import sys
 import time
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 try:
     from beyin_v3_files import about, explain, remove_file, write_file
@@ -448,7 +451,7 @@ def _powershell_literal(value):
 # The fail-open guard of a global hook command (shell_command); hook_arguments strips it again.
 # POSIX: `test -f <script> && exec <argv> ; exit 0` (this shape also holds in csh-family shells).
 _POWERSHELL_GUARD = 'if (-not (Test-Path -LiteralPath {} -PathType Leaf)) {{ exit 0 }}; '
-_POWERSHELL_GUARD_RE = re.compile(r"if \(-not \(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)\) \{ exit 0 \}; ")
+_POWERSHELL_GUARD_RE = _pattern(r"if \(-not \(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)\) \{ exit 0 \}; ")
 
 
 def _powershell_unescape(value):
@@ -521,14 +524,14 @@ def global_opencode_settings_path(home=None):
 # The markers count only on a line of their own: an earlier release wrote project roots inside
 # the block, and a folder name may hold the literal end marker. Install, uninstall and doctor
 # share this one matcher, so a replacement never leaves a root behind that doctor calls current.
-GEMINI_BLOCK = re.compile(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
+GEMINI_BLOCK = _pattern(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
                           re.S | re.M)
-_GEMINI_SPAN = re.compile(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
+_GEMINI_SPAN = _pattern(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
 # Every earlier writer opened its block with this line before the vault path (3.12: "Vault konumu:").
-_GEMINI_LEGACY_LINE = re.compile(r"^Vault konumu(?: \(veri\))?:", re.M)
+_GEMINI_LEGACY_LINE = _pattern(r"^Vault konumu(?: \(veri\))?:", re.M)
 # Left outside every complete block, a marker or the earlier vault line means an old install was cut
 # short (a root named with the end marker, installed twice): which lines are ours is unclear there.
-_GEMINI_STRAY = re.compile(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
+_GEMINI_STRAY = _pattern(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
 
 
 def _read_gemini_md(path):
@@ -1772,11 +1775,15 @@ class _ParserExit(SystemExit):
     """Only this bridge parser may ask the embedding entry point to return a code."""
 
 
-class _BridgeParser(argparse.ArgumentParser):
-    def exit(self, status=0, message=None):
-        if message:
-            self._print_message(message, sys.stderr)
-        raise _ParserExit(status)
+def _bridge_parser(**options):
+    import argparse  # every hook imports this module for its helpers, none for its command line
+
+    class BridgeParser(argparse.ArgumentParser):
+        def exit(self, status=0, message=None):
+            if message:
+                self._print_message(message, sys.stderr)
+            raise _ParserExit(status)
+    return BridgeParser(**options)
 
 
 RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
@@ -1828,8 +1835,8 @@ def main(argv=None):
 def _main(argv=None):
     # Python 3.14 argparse names `python -m <module>` as prog when __main__ came from -m;
     # pin the pre-3.14 script-name behaviour so embedders and the CLI print the same usage.
-    parser = _BridgeParser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
-                           description=__doc__)
+    parser = _bridge_parser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
+                            description=__doc__)
     parser.add_argument('--vault', type=Path, help='Path to vault root')
     parser.add_argument('--state', type=Path, help='Defaults to the installed vault runtime locator')
     parser.add_argument('--harness', choices=('claude', 'codex', 'antigravity', 'pi', 'opencode', 'openbot'), required=True)
