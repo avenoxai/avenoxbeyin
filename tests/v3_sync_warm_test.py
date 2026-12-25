@@ -406,7 +406,7 @@ class WarmSyncTest(unittest.TestCase):
 
     def test_fast_walk_requires_both_tables_and_original_schema(self):
         self.settle()
-        with patch.object(self.engine, '_scan_path', wraps=self.engine._scan_path) as checked:
+        with patch.object(self.engine, '_settled_id', wraps=self.engine._settled_id) as checked:
             self.assertEqual(self.engine.sync()['indexed'], 1)
             checked.assert_not_called()
             for statement in ('UPDATE markdown_sources SET source=source',
@@ -419,7 +419,7 @@ class WarmSyncTest(unittest.TestCase):
                         db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)', snapshot)
                     checked.reset_mock()
                     self.engine.sync()
-                    checked.assert_any_call('notes/note.md')
+                    self.assertIn('notes/note.md', [call.args[1] for call in checked.call_args_list])
 
     def test_partial_walk_discards_hits_on_change_and_deletion(self):
         self.settle()
@@ -444,26 +444,26 @@ class WarmSyncTest(unittest.TestCase):
                              encoding='utf-8')
         self.write('notes/Sezon 2.md', id='season')
         self.settle()
-        with patch.object(self.engine, '_scan_path', wraps=self.engine._scan_path) as checked:
+        with patch.object(self.engine, '_settled_id', wraps=self.engine._settled_id) as checked:
             result = self.engine.sync()
             self.assertEqual((result['status'], result['indexed']), ('succeeded', 2))
             checked.assert_not_called()
             # The same file stops being generated: only the full scan may index it.
             generated.write_text(subject.render({'id': 'list', 'kind': 'note'}, 'Now a note.\n'), encoding='utf-8')
             self.assertEqual(self.engine.sync()['indexed'], 3)
-            checked.assert_any_call('catalog/list.md')
+            self.assertIn('catalog/list.md', [call.args[1] for call in checked.call_args_list])
             # A numbered copy beside its original is listed by the full scan.
             self.write('notes/Sezon.md', id='season-original')
             checked.reset_mock()
             result = self.engine.sync()
-            checked.assert_any_call('notes/Sezon 2.md')
+            self.assertIn('notes/Sezon 2.md', [call.args[1] for call in checked.call_args_list])
             self.assertIn('notes/Sezon 2.md', [warning['source'] for warning in result['warnings']])
 
     def fast_and_full(self, require_fast=True):
         """(engine, sync result) twice for the same unchanged vault and state: as sync runs it, then full."""
         make_engine = lambda: subject.SyncEngine(self.vault, self.root / 'state')
         fast_engine = make_engine()
-        with patch.object(fast_engine, '_scan_path', wraps=fast_engine._scan_path) as checked:
+        with patch.object(fast_engine, '_settled_id', wraps=fast_engine._settled_id) as checked:
             fast = fast_engine.sync()
             if require_fast:
                 checked.assert_not_called()
@@ -508,7 +508,7 @@ class WarmSyncTest(unittest.TestCase):
                 engine.sync()
                 with patch.object(subject.time, 'time_ns', return_value=subject.time.time_ns() + 5_000_000_000):
                     engine.sync()
-                with patch.object(engine, '_scan_path', wraps=engine._scan_path) as checked:
+                with patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
                     engine.sync()
                     checked.assert_not_called()  # the fast walk served the unchanged vault
                 swapped = vault if level == 'vault' else outer
