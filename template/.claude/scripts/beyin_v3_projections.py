@@ -588,6 +588,56 @@ def render_receipt(event):
     return render(metadata, event['summary'] + '\n')
 
 
+def private_sources(records):
+    """Sources of the records a doctor report counts but never names."""
+    return {record.get('source') for record in records if effective_visibility(record) not in ('public', 'internal')}
+
+
+def bounded_rows(records, **lists):
+    """Doctor's `<name>_count`, first 20 rows and truncation for each `name=(key, rows)`.
+
+    Doctor output reaches agents, and in Obsidian a path is the note's title. A row about a private
+    note stays in the count but leaves the list; `<name>_private_count`, present only then, says how
+    many did. agent_sync_warnings follows the same rule for sync warnings.
+    """
+    hidden, report, truncated = private_sources(records), {}, False
+    for name, (key, rows) in lists.items():
+        named = [row for row in rows if row.get('source') not in hidden]
+        report[name + '_count'], report[key] = len(rows), named[:20]
+        if len(named) < len(rows):
+            report[name + '_private_count'] = len(rows) - len(named)
+        truncated = truncated or len(named) > 20
+    return dict(report, truncated=truncated)
+
+
+def withhold_private_rows(sync, records):
+    """The lists of a stored sync result under the rule of bounded_rows, before doctor prints them.
+
+    A note the index no longer holds may have been private, so its rows are held back as well."""
+    hidden = private_sources(records)
+    shown = {record.get('source') for record in records} - hidden
+
+    def held(row):
+        return isinstance(row, dict) and any(row.get(key) not in shown for key in ('source', 'original') if key in row)
+
+    for key in ('supersedes_issues', 'sync_copy_candidates'):
+        rows = sync.get(key)
+        if isinstance(rows, list) and any(map(held, rows)):
+            sync[key] = [row for row in rows if not held(row)]
+            sync[key + '_private_count'] = len(rows) - len(sync[key])
+    if isinstance(sync.get('warnings'), list):
+        # As a privacy_refused warning: it stays, without its path. A source sync could not index stays named.
+        sync['warnings'] = [{key: value for key, value in row.items() if key != 'source'}
+                            if isinstance(row, dict) and row.get('source') in hidden else row for row in sync['warnings']]
+    homepages = sync.get('workspace_homepages')
+    for key in ('conflicts', 'warnings') if isinstance(homepages, dict) else ():
+        # The row stays, because doctor's status counts it, without the page, the field and its values.
+        # A page and its sources share one visibility, so a source that moved away is named with its page.
+        if isinstance(homepages.get(key), list):
+            homepages[key] = [{'reason': row.get('reason'), 'private': True} if isinstance(row, dict) and 'homepage' in row and (
+                row['homepage'] not in shown or row.get('source') in hidden) else row for row in homepages[key]]
+
+
 def review_health(store, today=None, source_verified=False):
     """Notes whose own `review_at` date has come: an idea to revisit, not a task to do.
 
@@ -604,7 +654,8 @@ def review_health(store, today=None, source_verified=False):
         records = [json.loads(row[0]) for row in db.execute(
             'SELECT payload FROM records WHERE instr(payload, ?) > 0 ORDER BY id', ('"review_at":',))]
     # Triage is a source-facing read without sync: never advertise stale/private
-    # indexed metadata. Doctor retains its existing diagnostic index view.
+    # indexed metadata. Doctor retains its existing diagnostic index view, private
+    # notes counted without their names.
     stale_count = 0
     if source_verified:
         records, stale_count = store._eligible(records=records)
@@ -634,8 +685,7 @@ def review_health(store, today=None, source_verified=False):
                         'days_overdue': (today - when).days})
     due.sort(key=lambda entry: (-entry['days_overdue'], entry['source'] or ''))
     invalid.sort(key=lambda entry: entry['source'] or '')
-    result = {'due_count': len(due), 'due': due[:20], 'invalid_count': len(invalid), 'invalid': invalid[:20],
-              'truncated': len(due) > 20 or len(invalid) > 20}
+    result = bounded_rows(records, due=('due', due), invalid=('invalid', invalid))
     if source_verified:
         result['stale_count'] = stale_count
     return result
@@ -1382,9 +1432,9 @@ def is_receipt_view_conflict(item):
 def is_informational_sync_warning(item):
     """True for a warning whose source is indexed: it keeps the sync succeeded and blocks no write.
 
-    Numbered copy, missing-receipt-source and privacy-frontmatter (#963) warnings are these."""
+    Numbered copy, missing-receipt-source, privacy-frontmatter (#963) and unread due date warnings are these."""
     return isinstance(item, dict) and (str(item.get('reason', '')).startswith('possible file sync copy') or
-                                       item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter'))
+                                       item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter', 'task_date'))
 
 
 def is_actionable_sync_warning(item):
@@ -1922,6 +1972,29 @@ def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
     return False
 
 
+def follow_relinked_views(engine, db, relinked):
+    """Keep owning a view in which an editor updated the same note links as in its receipts.
+
+    relinked maps a receipt source to its (old, new) summary. Undoing those updates must give
+    exactly the bytes this engine wrote; a view with any other edit stays a conflict.
+    """
+    _hash, _, _ = engine.projection_helpers()
+    for relative, tracked in receipt_view_rows(db):
+        try:
+            raw = engine._path(relative, existing=True).read_bytes()
+        except (ValueError, OSError):
+            continue  # the projection reports it
+        written = raw
+        for source in re.findall(rb'\[\[(receipts/[0-9a-f]{64}\.md)(?:\||\]\])', raw):
+            if source.decode('ascii') in relinked:
+                # A summary read from a CRLF receipt keeps its final CR (_receipt_event); no text follows from it.
+                old, new = (_receipt_lf(_literal_unclosed_tags(summary.removesuffix('\r'))).encode('utf-8')
+                            for summary in relinked[source.decode('ascii')])
+                written = written.replace(new, old)
+        if written != raw and _hash(written) == tracked:
+            db.execute(f'UPDATE {_receipt_view_table(relative)} SET hash=? WHERE path=?', (_hash(raw), relative))
+
+
 def project_receipts(engine, db, warnings=None, recover_views=False, recovered=None, desired=None,
                      allow_view_writes=True):
     _hash, atomic, _ = engine.projection_helpers()
@@ -2061,10 +2134,10 @@ NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
 def is_distillation_path_excluded(relative):
-    """Exclude receipt views and legacy index seeds from knowledge counts."""
+    """Exclude receipt views, legacy index seeds and `beyin.py moc` maps from knowledge counts."""
     folded = relative.casefold()
-    return any(folded.startswith(item) if item.endswith('/') else folded == item
-               for item in NOT_DISTILLATION)
+    return folded.endswith('/moc.md') or any(folded.startswith(item) if item.endswith('/') else folded == item
+                                             for item in NOT_DISTILLATION)
 
 
 def is_distilled_note(relative):
@@ -2084,7 +2157,8 @@ def _note_frontmatter(path):
         while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---') and raw.find(b'\n---', 3) == -1
                and len(raw) < 1024 * 1024 and (more := handle.read(len(raw)))):
             raw += more
-    head = raw.decode('utf-8-sig', errors='ignore')
+    from beyin_v3_hygiene import note_text
+    head = note_text(raw)
     end_idx = head.find('\n---', 3) if head.startswith('---') else -1
     return head[3:end_idx] if end_idx != -1 else ''
 
@@ -2103,9 +2177,10 @@ def knowledge_freshness(vault, db, now=None):
     """Diagnose knowledge distillation recency, with no receipts when no index exists."""
     if now is None:
         now = time.time()
+    from beyin_v3_hygiene import sensitive_source
     vault = Path(vault)
     latest_mtime = None
-    latest_source = None
+    latest_source = latest_header = None
 
     for root in DISTILLATION_ROOTS:
         knowledge_dir = vault / root
@@ -2138,7 +2213,12 @@ def knowledge_freshness(vault, db, now=None):
                     pass
             if latest_mtime is None or mtime > latest_mtime:
                 latest_mtime = mtime
-                latest_source = relative
+                latest_source, latest_header = relative, frontmatter
+
+    if latest_header:
+        from beyin_v3_hygiene import private_note
+        if private_note('---' + latest_header + '\n---\n'):
+            latest_source = None  # the date is enough; doctor does not name a private note
 
     total_receipts = 0
     receipts_since = 0
@@ -2161,7 +2241,8 @@ def knowledge_freshness(vault, db, now=None):
         'days_ago': days_ago,
         'receipts_since': receipts_since,
         'total_receipts': total_receipts,
-        'latest_source': latest_source,
+        # doctor says these folders are skipped, so it dates such a note without naming it.
+        'latest_source': None if sensitive_source(latest_source) else latest_source,
     }
 
 

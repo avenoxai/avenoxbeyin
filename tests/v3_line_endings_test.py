@@ -1,4 +1,6 @@
-"""A CRLF rewrite of a managed file must not block install, uninstall or rollback."""
+"""A CRLF rewrite of a managed file must not block install, uninstall or rollback.
+
+Nor does a file the user already deleted block the uninstall: what it would do to it is done."""
 import base64
 import hashlib
 import importlib.util
@@ -111,6 +113,8 @@ class LineEndingGateTest(unittest.TestCase):
         for name in self.managed:
             for case in ('edited', 'edited_crlf', 'deleted'):
                 for gate, run in (('install', self.reinstall), ('uninstall', self.uninstall), ('rollback', self.rollback)):
+                    if (case, gate) == ('deleted', 'uninstall'):
+                        continue  # test_uninstall_counts_deleted_files_as_done
                     with self.subTest(file=name, case=case, gate=gate):
                         self.mutate(name, case)
                         # Every previous gate was restored. Only mutate()'s target differs.
@@ -142,6 +146,8 @@ class LineEndingGateTest(unittest.TestCase):
             for gate, run, prefix in (('install', self.reinstall, 'Reinstall conflict: managed file changed '),
                                       ('uninstall', self.uninstall, 'Uninstall conflict: managed file changed; preserve and reconcile '),
                                       ('rollback', self.rollback, 'rollback conflict: changed managed file ')):
+                if (case, gate) == ('deleted', 'uninstall'):
+                    continue
                 with self.subTest(case=case, gate=gate):
                     self.restore()
                     self.mutate(target, case)
@@ -163,6 +169,13 @@ class LineEndingGateTest(unittest.TestCase):
                 self.assertEqual(data, stock[name])
                 self.assertEqual(hashlib.sha256(data).hexdigest(), manifest[name]['installed_hash'])
                 self.assertEqual(base64.b64decode(manifest[name]['installed_content']), data)
+
+    def test_uninstall_counts_deleted_files_as_done(self):
+        for name in self.managed:
+            (self.vault / name).unlink()
+        done = self.uninstall()
+        self.assertEqual((done['status'], done['restored'], done['already_gone']), ('uninstalled', 0, sorted(self.managed)))
+        self.assertFalse((self.state / 'v3-install.json').exists())
 
     def test_uninstall_after_crlf_restores_the_pre_install_state(self):
         for name in self.managed:

@@ -24,6 +24,7 @@ NFD-encoded from macOS or iCloud. Names are folded (NFC, Turkish İ/ı, ASCII)
 before any word match so a rule cannot silently stop applying on a real
 folder name.
 """
+import codecs
 from datetime import datetime
 from itertools import chain
 import json
@@ -95,9 +96,9 @@ SORU_SKIP_DIRS = _pattern(r'(?:daily|knowledge|receipts|tasks|notes|nodes|node_m
 # Kasa-class folders: personal or financial content that must never reach the
 # session context through the hygiene channels. The MMS vault answered this with
 # a dedicated 🔐 kasa/ folder its loader never opens; a V3 vault has no such
-# folder, so the same guarantee is enforced by name and by finding: any
-# top-level folder whose name carries one of these words is skipped by every
-# scan here and reported in boundary() so the owner knows the guarantee is active.
+# folder, so the same guarantee is enforced by name and by finding: any folder,
+# at any depth as in sync, whose name carries one of these words is skipped by the
+# signals here. boundary() names the top-level ones; doctor counts the deeper ones, whose path can tell too much.
 #
 # Matching is word-based on a folded name, not an anchored regex over the raw
 # name: real folders are "🔐 Kasa", "410-Şifreler", "MÜŞTERİLER" or arrive NFD
@@ -369,6 +370,11 @@ def _front_values(text, keys):
     return found
 
 
+def untitled(stem):
+    """Obsidian's name for a new note. `Adsız 2` counts notes nobody named yet, not copies of `Adsız`."""
+    return fold(stem) in ('adsiz', 'untitled')
+
+
 def flat_front_value(value):
     """A one-line YAML value as text, read as sync reads it; None when sync would reject it.
 
@@ -401,6 +407,17 @@ def _front_status(text):
     return _status_word(dict(front, kind='task'))
 
 
+def private_note(text):
+    """True for a note doctor counts without its name: private, or a header that cannot say so."""
+    from beyin_v3 import effective_visibility
+    from beyin_v3_sync import parse
+    try:
+        front, _ = parse(text)
+    except (TypeError, ValueError, RecursionError):
+        return True
+    return effective_visibility(front) not in ('public', 'internal')
+
+
 def _archived_body(text):
     """Frontmatter marks an archive or a closed record: its body grows by design."""
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
@@ -413,8 +430,8 @@ def _archived_body(text):
 def _excluded(relative, companions=frozenset()):
     parts = _nfc(relative).replace('\\', '/').split('/')
     return (any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
-                SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') for part in parts[:-1]) or
-            sensitive_excluded(parts[0]) and len(parts) > 1 or
+                SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') or
+                sensitive_excluded(part) for part in parts[:-1]) or
             parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].lower().endswith('.md') or
             parts[-1].startswith('.'))
 
@@ -510,13 +527,16 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
 
 
 def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
-    """Over-cap user notes across the vault. Informational; the doctor runs it only when opted in."""
+    """Over-cap user notes across the vault. Informational; the doctor runs it only when opted in.
+
+    Doctor output reaches agents, so a private note is counted (`over_private_count`), never named.
+    """
     vault = Path(vault).resolve()
     from beyin_v3_companion import enabled
     skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
-    over, checked, visited, truncated = [], 0, 0, False
+    over, private, checked, visited, truncated = [], 0, 0, 0, False
     for directory, folders, files in os.walk(vault):
         visited += 1
         if visited > WALK_LIMIT:
@@ -528,7 +548,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             continue
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CAP_EXCLUDED_DIRS
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
-                      and not (top and sensitive_excluded(name)) and not skipped(name, top=top)]
+                      and not sensitive_excluded(name) and not skipped(name, top=top)]
         for name in files:
             if SKILL_OR_INDEX.search(name) or not name.lower().endswith('.md') or name.startswith('.'):
                 continue
@@ -539,18 +559,20 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             if (skip_handoffs and name.casefold() in HANDOFF_NAMES) or _excluded(relative, companions):
                 continue
             try:
-                text = path.read_text(encoding='utf-8', errors='replace')
+                text = note_text(path.read_bytes())
             except (OSError, ValueError):
                 continue
             if _archived_body(text):
                 continue
             checked += 1
             words = _words(text)
-            if words > cap:
+            if words > cap and private_note(text):
+                private += 1
+            elif words > cap:
                 over.append({'file': relative, 'words': words})
     over.sort(key=lambda entry: (-entry['words'], entry['file']))
-    return {'cap': cap, 'checked': checked, 'over_count': len(over),
-            'over': over[:limit], 'truncated': len(over) > limit or truncated}
+    return {'cap': cap, 'checked': checked, 'over_count': len(over) + private, 'over': over[:limit],
+            **({'over_private_count': private} if private else {}), 'truncated': len(over) > limit or truncated}
 
 
 def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
@@ -746,12 +768,22 @@ def _only_entry_bytecode(cache):
         return False
 
 
+def _differs(first, second):
+    """True only when both files could be read and hold different bytes."""
+    try:
+        return not second.is_symlink() and (first.stat().st_size != second.stat().st_size
+                                            or first.read_bytes() != second.read_bytes())
+    except OSError:
+        return False
+
+
 def boundary(vault):
     """Repository and vault-root boundary checks; information for the doctor.
 
     The MMS denetci guards four invariants here: one code root inside the vault
     (node_modules / venv), one nested second repo, an Obsidian index above or
-    below the root, and privacy-facing leftovers. Each check reads only paths.
+    below the root, and privacy-facing leftovers. Each check reads only paths; two notes named
+    `Adsız` and `Adsız 2` are compared as well.
     The kasa check reports the sensitive folders the hygiene scans already
     exclude, naming the active guarantee instead of leaving it implicit.
     """
@@ -789,11 +821,12 @@ def boundary(vault):
             folders[:] = []
             continue
         for name in folders:
+            relative = name if relative_dir == '.' else relative_dir + '/' + name
             if name in CODE_DIRS:
                 if (relative_dir == '.' and name == '__pycache__' and 'beyin.py' in files
                         and _only_entry_bytecode(vault / name)):
                     continue
-                code.append(name if relative_dir == '.' else relative_dir + '/' + name)
+                code.append(relative)
         # Never descend into hidden folders or code trees: they are the finding, and a
         # node_modules walk would cost the doctor its latency on exactly the vault it warns about.
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CODE_DIRS
@@ -814,7 +847,8 @@ def boundary(vault):
         # A sync conflict copy ("Plan 2.md") counts only beside its original ("Plan.md");
         # a note that merely ends in a number is not a leftover.
         copy = re.fullmatch(r'(.+) \d{1,2}(\.md)', entry.name)
-        if entry.name.endswith(('.bak', '.orig', '.yedek')) or (copy and copy[1] + copy[2] in names):
+        if entry.name.endswith(('.bak', '.orig', '.yedek')) or (
+                copy and copy[1] + copy[2] in names and not (untitled(copy[1]) and _differs(entry, vault / (copy[1] + copy[2])))):
             leftovers.append(entry.name)
     if leftovers:
         report['backup_artifacts'] = leftovers
@@ -823,6 +857,27 @@ def boundary(vault):
     if report['findings']:
         report['status'] = 'attention'  # information only; doctor status is raised by sync, not here
     return report
+
+
+def _windows_turkish(error):
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    text = error.object[error.start:error.end].decode('cp1254', 'replace')
+    # Only a Turkish letter or a no-break space is read; any other stray byte must not become part of the word beside it.
+    return ''.join(char if char in 'çğıöşüÇĞİÖŞÜ\xa0' else '\ufffd' for char in text), error.end
+
+
+codecs.register_error('beyin-cp1254', _windows_turkish)
+
+
+def note_text(raw):
+    """The words of a note that may not be UTF-8, to ask what its header says: UTF-16 by its mark, and
+    Windows Turkish for only the bytes that are not UTF-8. Never the text to write back."""
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        text = raw.decode('utf-16', 'replace')
+    else:
+        text = raw.decode('utf-8-sig', 'beyin-cp1254')
+    return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
 def closed_tasks(vault, days=30, limit=20, now=None):
@@ -836,17 +891,17 @@ def closed_tasks(vault, days=30, limit=20, now=None):
     that happens to start with "status: done" is not a task status. V3 keeps
     source paths in the runtime database; a kapanis move would sever every
     receipt ref and revision history, so nothing here moves or writes a file.
-    Lists the oldest first.
+    Lists the oldest first; a private task is counted (`closed_private_count`), never named.
     """
     vault = Path(vault).resolve()
     now = time.time() if now is None else now
     cutoff = now - days * 86400
-    closed = []
+    closed, private = [], 0
     folder = vault / 'tasks'
     if not folder.is_dir() or folder.is_symlink():
         return {'closed_count': 0, 'closed': [], 'truncated': False, 'days': days}
     for directory, folders, files in os.walk(folder):
-        folders[:] = sorted(name for name in folders if not name.startswith('.'))
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
         for name in sorted(files):
             path = Path(directory) / name
             if not name.lower().endswith('.md') or name.startswith('.') or path.is_symlink():
@@ -855,16 +910,19 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 modified = path.stat().st_mtime
                 if modified > cutoff:
                     continue
-                text = path.read_text(encoding='utf-8-sig', errors='replace')
+                text = note_text(path.read_bytes())
             except (OSError, ValueError):
                 continue
             if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
                 continue
+            if private_note(text):
+                private += 1
+                continue
             closed.append({'source': path.relative_to(vault).as_posix(),
                            'days_old': int((now - modified) // 86400)})
     closed.sort(key=lambda entry: (-entry['days_old'], entry['source']))
-    return {'closed_count': len(closed), 'closed': closed[:limit], 'truncated': len(closed) > limit,
-            'days': days}
+    return {'closed_count': len(closed) + private, 'closed': closed[:limit],
+            **({'closed_private_count': private} if private else {}), 'truncated': len(closed) > limit, 'days': days}
 
 
 def _inbox_folder(name, configured):

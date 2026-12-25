@@ -288,6 +288,39 @@ class OutsideSecretRefusalTest(unittest.TestCase):
             'text': 'AWS anahtarı AKIA ile başlar; GITHUB_TOKEN ortam değişkeninden okunur.'})
         self.assertEqual(result['secrets_redacted'], 0)
 
+    def test_a_text_masked_as_the_refusal_asks_is_written_and_stays_editable(self):
+        # The JSON form of the request glues the next line to the mask: `[REDACTED]\\nModem`.
+        for index, line in enumerate(('Şifre: [REDACTED]', '(**şifre:** [REDACTED].)',
+                                      'DB_PASSWORD=[REDACTED]\nDB_USER=ahmet')):
+            with self.subTest(line=line):
+                source, text = f'notes/masked-{index}.md', line + '\nKullanıcı adı: ahmet, modem salonda\n'
+                self.assert_written(self.repo, 'note-create', payload={'source': source, 'text': text})
+                digest = self.assert_written(self.vault, 'note-read', source)['sha256']
+                self.assert_written(self.repo, 'note-edit', payload={
+                    'source': source, 'expected_sha256': digest,
+                    'edits': [{'old': 'salonda', 'new': 'koridorda'}]})
+                self.assertIn(line, (self.vault / source).read_text(encoding='utf-8'))
+        self.assert_refused('text', 'note-create', payload={
+            'source': 'notes/half-masked.md', 'text': 'Şifre: [REDACTED]Synthetic0nlyValue\nModem salonda\n'})
+
+    def test_a_secret_behind_a_literal_backslash_n_or_an_outer_label_is_refused(self):
+        # A shell keeps "...\\n..." as a backslash and an n; the receipt stored the second value in clear.
+        for index, text in enumerate(('Kullanım: token: 12.500.000\\nŞifre: Synthetic0nlyValue',
+                                      'Şifre: [REDACTED]\\nParola: Synthetic0nlyValue',
+                                      'Token (panel): **Şifre:** Synthetic0nlyValue')):
+            with self.subTest(text=text):
+                self.assert_refused('--summary', 'receipt', '--event-id', f'gizli-{index}', '--harness', 'claude',
+                                    '--summary', text, '--ref', 'notes/reference.md')
+
+    def test_a_place_or_a_usage_count_beside_a_label_is_written(self):
+        text = ('Kullanıcı adı ve şifre: bkz [[hesaplar-2026]]\nKullanıcı adı / şifre: admin 192.168.1.100\n'
+                'Token (giriş/çıkış): 48.213/12.500\nEski satır\n')
+        self.assert_written(self.repo, 'note-create', payload={'source': 'notes/yerler.md', 'text': text})
+        digest = self.assert_written(self.vault, 'note-read', 'notes/yerler.md')['sha256']
+        self.assert_written(self.repo, 'note-edit', payload={
+            'source': 'notes/yerler.md', 'expected_sha256': digest, 'edits': [{'old': 'Eski', 'new': 'Yeni'}]})
+        self.assertIn(text.replace('Eski', 'Yeni'), (self.vault / 'notes/yerler.md').read_text(encoding='utf-8'))
+
 
     # review round 1 --------------------------------------------------------------------
     def test_a_pretty_printed_facts_list_is_read_like_the_metadata_filter(self):

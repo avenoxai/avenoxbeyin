@@ -39,6 +39,10 @@ SELECTIONS = 'homepage-selections.json'
 SELECTIONS_MAX_BYTES = 4 * 1024 * 1024
 UNSELECTED = ('homepage-create did not select this field; source not written (if you moved the page, '
               'move it back; then rerun homepage-create with the same request)')
+EMPTY_FACT = 'an empty fact cannot be filled from the homepage; write the value in its source note'
+FACT_TYPE = 'keep the selected fact scalar type'
+# metadata row: what the last refresh could not apply, for doctor, which refreshes nothing itself.
+OPEN_ROWS = 'homepage_open_rows'
 UNCONFIRMED = ('homepage shows values that were not written to their source; set them back to the source '
                'values, rerun homepage-create with the same request, then edit again')
 
@@ -613,6 +617,34 @@ def _edit(engine, snapshot, old, new):
                                  edits=[dict(old=old, new=new)]))
 
 
+def _proposed(displayed, base, value):
+    """The value typed into a cell, as the scalar its base is."""
+    if isinstance(base, str) or (base is None and displayed == value):
+        return displayed  # over an empty fact: the source note already holds the same text
+    try:
+        proposed = _binding(displayed)
+    except json.JSONDecodeError:
+        raise ValueError(EMPTY_FACT if base is None else FACT_TYPE) from None
+    if type(proposed) is not type(base) and not {type(proposed), type(base)} <= {int, float}:
+        raise ValueError(EMPTY_FACT if base is None else FACT_TYPE)
+    return proposed
+
+
+def remember_open(store, outcome):
+    """Keep what this refresh could not apply; a state whose pages never had such a row stores nothing."""
+    rows = {key: outcome[key][:20] for key in ('conflicts', 'warnings') if outcome[key]}
+    with store._connect() as db:
+        stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
+        if rows if stored is None else json.loads(stored[0]) != rows:
+            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (OPEN_ROWS, json.dumps(rows)))
+
+
+def remembered_open(db):
+    """The rows of remember_open, or None when no refresh by this release had one."""
+    stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
+    return json.loads(stored[0]) if stored else None
+
+
 def reconcile(engine, *, on_write=None):
     """Re-read live files for every cell; report only divergent fields for choice."""
     def live_note(source):
@@ -646,6 +678,7 @@ def reconcile(engine, *, on_write=None):
         # Only a cell homepage-create recorded for this page may write its source.
         selected = selections.get(page, {})
         unselected = False
+        cell_of = {}  # the source and field a warning is about, once they are read
         try:
             snapshot = live_note(page)
             home, _ = parse(snapshot['content'])
@@ -660,9 +693,11 @@ def reconcile(engine, *, on_write=None):
             if len(keys) != len(set(keys)):
                 raise ValueError('duplicate homepage field binding')
             for original in matches:
+                cell_of = {}
                 binding = _binding(original[1])
                 field = binding['field']
                 source = binding['source']
+                cell_of = dict(source=source, field=field)
                 if source not in indexed or source == page:
                     raise ValueError('selected source must be a separate indexed human note')
                 current = live_note(source)
@@ -676,10 +711,8 @@ def reconcile(engine, *, on_write=None):
                 displayed = _shown(original[2])
                 allowed = selected.get((source, binding['record_id'], field))
                 try:
-                    proposed = displayed if isinstance(base, str) else _binding(displayed)
+                    proposed = _proposed(displayed, base, value)
                     _display(proposed)
-                    if type(proposed) is not type(base) and not {type(proposed), type(base)} <= {int, float}:
-                        raise ValueError('keep the selected fact scalar type')
                     grouped = re.compile(r'-?[1-9][0-9]{0,2}\.[0-9]{3}')
                     if type(base) in (int, float) and grouped.fullmatch(displayed.strip()) and not grouped.fullmatch(_display(base)):
                         raise ValueError('18.500 is eighteen thousand in Turkish, not 18.5')
@@ -730,5 +763,5 @@ def reconcile(engine, *, on_write=None):
             if unselected:
                 result['warnings'].append(dict(homepage=page, reason=UNSELECTED))
         except (ValueError, KeyError, TypeError, OSError, NoteConflict) as exc:
-            result['warnings'].append(dict(homepage=page, reason=str(exc)))
+            result['warnings'].append(dict(homepage=page, **cell_of, reason=str(exc)))
     return result

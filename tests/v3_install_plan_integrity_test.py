@@ -16,7 +16,6 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -585,7 +584,7 @@ class DeletedManagedFilesTest(InstallerCase):
                 path.write_bytes(kept)
         # A missing file of the user's is not one of them, whatever its name and whatever else is missing.
         self.lose(vault, '.claude/scripts/beyin_v3_update.py')
-        self.assertNotIn('hint', json.loads(said('--json', 'receipt', '--file', 'beyin_v3_is.json')))
+        self.assertNotIn('install_v3.py', said('--json', 'receipt', '--file', 'beyin_v3_is.json'))
         self.lose(vault, '.claude')
         for command in ('doctor', 'update'):
             self.assertIn('install_v3.py', json.loads(said('--json', command))['hint'])
@@ -618,7 +617,7 @@ class DeletedManagedFilesTest(InstallerCase):
                     path.write_bytes(damage)
                     before = tree(vault)
                     message = self.refused(vault, state)
-                    self.assertRegex(message, re.escape(name) + ' is not (valid JSON|a JSON object)')
+                    self.assertIn(name + (' is not a JSON object' if damage == b'[]' else ' is not valid JSON'), message)
                     self.assertIn('This file was not changed', message)
                     self.assertEqual(tree(vault), before)
                     path.unlink() if kept is None else path.write_bytes(kept)
@@ -884,11 +883,8 @@ class StateOutsideVaultByIdentityTest(InstallerCase):
                                      encoding='utf-8', env=self.env, cwd=str(self.base), timeout=600)
                 self.assertEqual(cli.returncode, 1, cli.stdout)
                 self.assertIn('--state must be outside the vault', cli.stderr)
-                # Either installer check may answer first: Windows paths compare without letter case, so
-                # the migration guard's spelling check already refuses there; on macOS the file
-                # identity check in the install does. Both refuse before anything is written.
-                self.assertIn(self.refused(vault, state), ('Existing vault and state outside vault required',
-                                                           'migration state must be outside vault'))
+                # By file identity, before anything is written, whatever the paths look like.
+                self.assertIn('State klas\u00f6r\u00fc kasan\u0131n i\u00e7inde olamaz', self.refused(vault, state))
                 with self.assertRaisesRegex(ValueError, 'outside vault'):
                     beyin_v3_skills.sync_skills(vault, state)
                 project = self.base / ('proje-' + label)

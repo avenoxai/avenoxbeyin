@@ -382,8 +382,11 @@ class SourceSyncTest(unittest.TestCase):
         self.write(name='notes/task.md')
         self.write(name='notes/task 2.md')
         report = self.engine.sync()
-        self.assertEqual(report['status'], 'conflict')
-        self.assertEqual(report['conflicts'], [{'id': 'nebula-task', 'reason': 'duplicate source id; all copies quarantined'}])
+        # A copied note costs its own copies, not the rest of the vault: a warning, no conflict.
+        self.assertEqual((report['status'], report['conflicts']), ('degraded', []))
+        both = ['notes/task 2.md', 'notes/task.md']
+        self.assertEqual([(w['source'], w['id'], w['sources']) for w in report['warnings'] if w.get('kind') == 'duplicate_id'],
+                         [(source, 'nebula-task', both) for source in both])
         self.assertEqual(report['sync_copy_candidates'],
                          [{'source': 'notes/task 2.md', 'original': 'notes/task.md', 'same_content': True}])
 
@@ -470,7 +473,8 @@ class SourceSyncTest(unittest.TestCase):
         self.engine.sync()
         self.write('notes/conflicting.md', body='Nebula calibration has different owner.\n')
         report = self.engine.sync()
-        self.assertTrue(report['conflicts'])
+        self.assertEqual([w['source'] for w in report['warnings'] if w.get('kind') == 'duplicate_id'],
+                         ['notes/conflicting.md', 'notes/task.md'])
         self.assertEqual(self.records(), [])
         self.assertTrue((self.vault / 'notes/task.md').exists())
         self.assertTrue((self.vault / 'notes/conflicting.md').exists())
@@ -576,7 +580,7 @@ class SourceSyncTest(unittest.TestCase):
         self.engine.sync()
         before = self.records()[0]['revision']
         duplicate = self.write('notes/duplicate.md')
-        self.assertTrue(self.engine.sync()['conflicts'])
+        self.assertEqual({w.get('kind') for w in self.engine.sync()['warnings']}, {'duplicate_id'})
         with self.engine.store._connect() as db:
             db.execute('DELETE FROM events')
         duplicate.unlink()
@@ -843,7 +847,7 @@ class SourceSyncTest(unittest.TestCase):
             'field:\n  - [nested]', 'field:\n  - {nested: value}',
             'field:\n  - - nested', 'field:\n  - nested: value',
             'field:\n  - a\n    - b', 'field:\n    - a\n  - b',
-            'field: |\n  multiline', 'field: >\n  folded', 'field: [a,\n  b]',
+            'field: |2\n  multiline', 'field: > folded', 'field: [a,\n  b]',
             'field:\n  - |\n    multiline', 'field:\n  - >\n    folded',
             'field: &anchor value', 'field: *alias', 'field: !tag value',
             'field: [a, &anchor b]', 'field: [*alias]', 'field: [!tag value]',
@@ -852,7 +856,7 @@ class SourceSyncTest(unittest.TestCase):
             'field: [# comment]', 'field: [a\t# comment]',
             'field: [a]\nfield: [b]', 'field:\nfield: value',
             'field:\n\t- a', 'field:\n \t- a', 'field:\n  - a\n\t- b',
-            '  field: value', '\tfield: value', 'field:\n- a',
+            '  field: value', '\tfield: value', 'field:\n- a\n  - b',
             'field:\n  - ', 'field:\n  - a\n  continuation',
             'field: [a,,b]', 'field: [a,]', 'field: [a', 'field: [a] trailing',
             'field: ["a" trailing]', "field: ['unclosed]", 'field: ["unclosed]',

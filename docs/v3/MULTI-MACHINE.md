@@ -298,7 +298,8 @@ göre sıralar, en yenisini korur.
     `sync_copy_candidates` alanında iki dosya ve içeriklerinin aynı olup olmadığı (`same_content`)
     görünür, ikisi de indekste kalır ve sync durumu değişmez. Böyle adlandırılmış gerçek bir not
     (`Sezon 2.md`) düşmez; listeden çıkarmak için adını değiştir. Kopya notun `id`'sini de taşıyorsa
-    iki dosya ayrıca `duplicate source id` çakışmasıyla bağlamdan çıkar.
+    iki dosya da `duplicate_id` uyarısıyla indeksten çıkar, kasanın geri kalanı çalışmaya devam eder.
+    Fazla kopyayı sil ya da ona kendi `id`'sini ver.
   - `receipts/` altında `<özet>.md` adına eklenmiş her şey (`<özet> 2.md`, `<özet> (conflicted copy).md`)
     receipt kopyasıdır: indekslenmez, `file sync copy of a receipt` uyarısıyla görünür. Receipt'ler
     yalnız eklenir; kopyayı asılla karşılaştırıp sil.
@@ -454,27 +455,33 @@ junction yolları reddedilir.
 
 ## Vault'u başka klasöre ya da hesaba taşımak
 
-Vault içindeki hook dosyaları kurulumun mutlak yollarını taşır (Python, `beyin_v3_hook.py`, `--vault`,
-`--state`). Kurulu bir vault başka bir klasöre ya da başka bir Windows hesabına taşınınca
-(`C:\Users\<eski>\...`) hiçbir yaşam döngüsü hook'u çalışmaz: Claude Code ve Kiro sessizce Beyin
-hafızası olmadan sürer. Codex'te onarımdan önce hook'ları yeni klasörde onaylama; eski yolu taşıyan
-hook onaylanırsa Codex her istemi engeller. `doctor` bunu
-`hook_paths: stale` ve `needs_attention` olarak gösterir; her satır dosyayı, olayı ve eski
-yolu (`hook_script_missing`, `other_vault`, `python_missing`) verir ([#204](https://github.com/avenoxai/avenoxbeyin/issues/204)).
-
-Çözüm, kurucuyu bu makinede yeni vault yoluyla yeniden çalıştırmaktır. Eski state klasörünü
-(ya da kopyasını) `--state` ile ver; kurulum kaydı oradadır ve kurucu yolları taşıyan
-yönetilen vault içi dosyaları yeniden üretir. State'teki indeks (`memory.sqlite3`) de kurulduğu vault yoluna
-bağlıdır ve başka bir yoldaki vault'a açılmaz. Vault taşındıysa bu bağı `--rebind-state`
-açıkça yeni yola çeker ([#593](https://github.com/avenoxai/avenoxbeyin/issues/593)):
+**En kısa yol klasöre eski adını ve yerini geri vermektir.** Beyin yeniden çalışır, başka bir adım
+gerekmez. Yeni ad ya da yer kalacaksa yeni klasörde (Windows'ta `py -3` ile) çalıştır:
 
 ```text
-py -3 scripts/install_v3.py --vault "C:\Users\<yeni>\Beynim" --state "<eski state klasörü ya da kopyası>" --rebind-state
+python3 beyin.py update --rebind-state
 ```
 
-macOS ve Linux'ta aynı komut `python3 scripts/install_v3.py --vault "/yeni/yol/Beynim" --state
-"<eski state klasörü>" --rebind-state` biçimindedir. Eski state yolu vault'taki
-`.beyin-runtime.json` dosyasının `state` alanındadır.
+Bu komut 3.37.0 ile geldi. Kurulu sürüm daha eskiyse, vault başka bir makineden geldiyse ya da state'in
+bir kopyasını kullanıyorsan paketi [indir](https://github.com/avenoxai/avenoxbeyin/releases/latest) ve
+kurucuyu çalıştır. Eski state yolu vault'taki `.beyin-runtime.json` dosyasının `state` alanındadır:
+
+```text
+python3 scripts/install_v3.py --vault "/yeni/yol/Beynim" --state "<eski state klasörü>" --rebind-state
+```
+
+Vault içindeki hook dosyaları kurulumun mutlak yollarını taşır (Python, `beyin_v3_hook.py`, `--vault`,
+`--state`). Vault taşınınca Claude Code ve Kiro hook'ları betiği bulamaz ve sessizce çıkar: istemci hata
+göstermez ama hafıza da gelmez. Codex'te onarımdan önce hook'ları yeni klasörde onaylama; eski yolu taşıyan
+hook onaylanırsa Codex her istemi engeller. 3.36.0'dan önceki hook'lar hata verir. `beyin.py` komutları iki yolu yazıp durur. Vault
+başka bir makineden ya da hesaptan geldiyse `doctor` bunu `hook_paths: stale` ve `needs_attention` olarak
+gösterir; her satır dosyayı, olayı ve eski yolu (`hook_script_missing`, `other_vault`, `python_missing`)
+verir ([#204](https://github.com/avenoxai/avenoxbeyin/issues/204)).
+
+Kurucu yolları taşıyan yönetilen vault içi dosyaları yeniden üretir; kurulum kaydını `--state` ile
+verdiğin klasörden okur. State'in bir kopyası da olur. State'teki indeks (`memory.sqlite3`)
+kurulduğu vault yoluna bağlıdır; bu bağı yeni yola yalnız `--rebind-state` çeker
+([#593](https://github.com/avenoxai/avenoxbeyin/issues/593)).
 
 **Genel köprü kurduysan ayrı olarak yenile:** `--rebind-state` genel istemci ayarlarını
 ve bu ayarlardaki eski vault yolunu değiştirmez. Yeni vault klasöründe, köprü kurduğun
@@ -627,8 +634,9 @@ Git for Windows varsayılanı `core.autocrlf=true`, `.gitattributes` ile sabitle
 receipt dosyalarını CRLF olarak çıkarabilir. Güncel motor yeni özetleri LF ile yazar,
 CRLF/CR/LF farkını aynı receipt kabul eder ve eski kaynak dosyayı yeniden yazmaz.
 3.12.0 ve öncesinin CRLF çıkışını okurken indekste bıraktığı son CR de aynı receipt sayılır.
-Gerçek özet, refs veya links değişiklikleri hala çakışmadır. Eski istemcilerde
-satır sonu farkı `event id collision` hatasına yol açabilir.
+Gerçek özet, refs veya links değişiklikleri hala çakışmadır. Yalnız bir not bağlantısının
+hedefi değiştiyse çakışma sayılmaz ([ayrıntı](RUNTIME.md#receipt-görünümü-çakışması-ve-kurtarma)).
+Eski istemcilerde satır sonu farkı `event id collision` hatasına yol açabilir.
 
 `doctor`, Git deposunda `core.autocrlf=true` iken `receipts/` için `-text` veya `eol=lf`
 yoksa `receipt_line_endings.warning` bildirir. Bu bilgi durum değiştirmez ve dosyalara
@@ -661,11 +669,12 @@ Bu kimlik dosyasını vault ile eşitleme. `doctor` kimlik veya presence dosyas�
 taşıma, cihaz yetkilendirmesi, onay protokolü ya da otomatik eşitleme yapmaz; bunlar
 [#205](https://github.com/avenoxai/avenoxbeyin/issues/205) altında açık tasarım işidir.
 
-**Varsayılan olarak kapalıdır.** Her makinede ayrı açılır:
+**Varsayılan olarak kapalıdır.** Her makinede ayrı açılır. İkinci komut durumu ve kuyruktaki
+sayıları gösterir; `--disable` kapatır, kuyruktaki kayıtlar korunur:
 
 ```
-python3 beyin.py mutation-queue --enable     # kapatmak için --disable; kuyruktaki kayıtlar korunur
-python3 beyin.py mutation-queue              # durum: enabled, bekleyen/çakışan/başarısız sayıları
+python3 beyin.py mutation-queue --enable
+python3 beyin.py mutation-queue
 ```
 
 Anahtar `<state>/mutation-queue-settings.json` dosyasındadır, `.beyin-preferences.json`'a alan

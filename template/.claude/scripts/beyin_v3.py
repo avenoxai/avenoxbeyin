@@ -63,8 +63,8 @@ MAX_REVISION = 2 ** 53 - 1
 # accepted it, and the JSON decoder's own limit moves with the Python version. A fixed bound,
 # far above any real frontmatter, keeps every stored record readable by every reader.
 MAX_RECORD_DEPTH = 64
-PRIVACY_ALIAS_KEYS = ("private", "gizli")
-# A `private`/`gizli` flag is honored unless its value is an explicit no (fail closed):
+PRIVACY_ALIAS_KEYS = ("private", "gizli", "özel", "ozel")
+# A `private`/`gizli`/`özel` flag is honored unless its value is an explicit no (fail closed):
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
@@ -130,7 +130,7 @@ def _privacy_tag_match(entries):
             continue
         for item in items:
             token = _fold_privacy_token(item.lstrip("#"))
-            if token in PRIVACY_ALIAS_KEYS or token.startswith(("private/", "gizli/")):
+            if token.partition("/")[0] in PRIVACY_ALIAS_KEYS:
                 return key, item
     return None
 
@@ -141,6 +141,11 @@ def _privacy_alias_match(entries):
         if _fold_privacy_token(key) in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return key
     return None
+
+
+def _near_visibility(name):
+    """`visibilty`, `visiblity`, `vizibility`: a typing mistake in the one name that hides a note."""
+    return name != "visibility" and 8 <= len(name) <= 12 and _within_edits(name, "visibility", 2)
 
 
 def _unread_privacy_wish(metadata):
@@ -154,8 +159,9 @@ def _unread_privacy_wish(metadata):
         name = _privacy_name(key)
         if (name in _PRIVACY_WISH_FLAGS and _is_privacy_truthy(value)
                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
+                or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
                 or name in PRIVACY_TAG_KEYS and isinstance(value, str)
-                and any(tag in ("gizli", "#gizli", "#private") for tag in _fold_privacy_token(value).split())):
+                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())):
             return key
     return None
 
@@ -440,12 +446,17 @@ def agent_sync_warnings(warnings):
     header says private: the user most likely meant to hide it. It stays in the list, counted
     and actionable, without its path. So does the notice about a file sync copy ("Not 2.md") that
     says private.
+
+    A warning marked `hidden` is about a private note (a copied id, a due date): it keeps only its
+    kind and reason.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
     withheld = len(warnings) - len(kept)
     kept = [{key: value for key, value in w.items() if key != "source"}
-            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else w for w in kept]
+            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else
+            {key: w.get(key) for key in ("kind", "reason")}
+            if isinstance(w, dict) and w.get("hidden") else w for w in kept]
     return kept, withheld
 
 
@@ -728,6 +739,8 @@ CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
+# The words an opening brings up, as _status_word folds them. blocked, an unknown word or none stays out.
+OPEN_TASK_STATUSES = frozenset(("active", "waiting", "inbox", "aktif", "acik", "bekliyor", "beklemede"))
 
 
 TASK_SEARCH_FIELDS = ("next_action", "completion_criterion")
@@ -750,10 +763,45 @@ def _due_order(records):
     return oldest[:1] + [r for r in newest if r["id"] != oldest[0]["id"]]
 
 
+def iso_date_text(value):
+    """A written date as text that starts YYYY-MM-DD, or None. Also reads YYYY/MM/DD and day-first
+    DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish templates write it. A converted value must be a
+    real date: month-first text such as 12/31/2026 is None instead of becoming 2026-31-12."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    match = re.match(r"^(\d{4})/(\d{2})/(\d{2})(.*)$", text)
+    parts = (match[1], match[2], match[3], match[4]) if match else None
+    if parts is None:
+        match = re.match(r"^(\d{2})([-/.])(\d{2})\2(\d{4})(.*)$", text)
+        parts = (match[4], match[3], match[1], match[5]) if match else None
+    if parts is not None:
+        try:
+            datetime(int(parts[0]), int(parts[1]), int(parts[2]))
+        except ValueError:
+            return None
+        text = f"{parts[0]}-{parts[1]}-{parts[2]}{parts[3]}"
+    return text if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
+
+
+def unread_due_date(record):
+    """True for a task whose `due_at` holds something no reader can take for a day: it never comes due."""
+    due = record.get("due_at")
+    if due is None or not _is_task(record) or isinstance(due, str) and (not due.strip() or due.strip().startswith("{{")):
+        return False  # empty, or a template placeholder
+    try:
+        date.fromisoformat(str(due)[:10])
+    except ValueError:
+        return True
+    return False
+
+
+def _is_open_task(record):
+    return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES
+
+
 def is_due_task(record, today=None):
-    if not _is_task(record):
-        return False
-    if _status_word(record) not in ("active", "waiting", "inbox"):
+    if not _is_open_task(record):
         return False
     raw_due = record.get("due_at")
     if not raw_due:
@@ -2608,26 +2656,11 @@ class MemoryStore:
             # recency tie-break is empty for every note. Non-ISO text would sort as ancient,
             # and file mtime is not a date: synced vaults rewrite it.
             for alias in RECENCY_ALIASES:
-                value = record.get(alias)
-                if isinstance(value, str):
-                    v = value.strip()
-                    # YYYY/MM/DD, or day-first DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish
-                    # templates write it. A converted value must be a real date: month-first text such
-                    # as 12/31/2026 stays unset instead of becoming 2026-31-12.
-                    m = re.match(r"^(\d{4})/(\d{2})/(\d{2})(.*)$", v)
-                    parts = (m[1], m[2], m[3], m[4]) if m else None
-                    if parts is None:
-                        m = re.match(r"^(\d{2})([-/.])(\d{2})\2(\d{4})(.*)$", v)
-                        parts = (m[4], m[3], m[1], m[5]) if m else None
-                    if parts is not None:
-                        try:
-                            datetime(int(parts[0]), int(parts[1]), int(parts[2]))
-                        except ValueError:
-                            continue
-                        v = f"{parts[0]}-{parts[1]}-{parts[2]}{parts[3]}"
-                    if re.match(r"^\d{4}-\d{2}-\d{2}", v):
-                        record["updated_at"] = v
-                        break
+                if (written := iso_date_text(record.get(alias))) is not None:
+                    record["updated_at"] = written
+                    break
+        if (due := iso_date_text(record.get("due_at"))) is not None:
+            record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):
             # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:
@@ -2753,20 +2786,24 @@ class MemoryStore:
                     return []
             except (ValueError, OSError, TypeError):
                 return []
-        elif "private" not in allowed:
-            try:  # sync dropped the note but its file stands: the header it cannot read may say private
-                from beyin_v3_sync import _note_says_private
-                source = self.vault_root / self._source(boundary.get("source"))
-                if _note_says_private(source, refused=True):
-                    return []
-            except (ImportError, ValueError, OSError, TypeError):
-                pass  # a removed source keeps its audit trail
+        elif self._hidden_since(boundary.get("source"), allowed):
+            return []
         # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
                  "record": dict(record, remote_allowed=False) if local_only else record}
                 for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
                 row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
+
+    def _hidden_since(self, source, allowed):
+        """Whether the note of a record that left the index is still there and now hides itself. A copied
+        id or an unreadable header drops the record with its last open snapshot, so the note is asked."""
+        from beyin_v3_sync import raw_header_hides
+        try:
+            raw = (self.vault_root / self._source(source)).read_bytes()
+        except (ValueError, OSError):
+            return False  # deleted: the audit trail stays
+        return raw_header_hides(raw, allowed, trust=True)
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()
@@ -3473,7 +3510,8 @@ class MemoryStore:
             _check_deadline()
             if record["id"] in superseded:
                 continue
-            if not _status_allowed(record, allowed_statuses):
+            # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
+            if not _status_allowed(record, allowed_statuses) and not (snapshot and _is_open_task(record)):
                 continue
             if strict:
                 source = str(record.get("source", ""))

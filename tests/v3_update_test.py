@@ -394,14 +394,14 @@ class OfflineUpdateTest(unittest.TestCase):
 
     def test_rollback_waits_for_an_index_in_use_empties_it_or_says_so(self):
         # Windows deletes no file that another process has open.
-        real, truncate = Path.unlink, os.truncate
+        real, truncate = os.unlink, os.truncate
         for refusals, emptied in ((2, True), (10 ** 6, True), (10 ** 6, False)):
             with self.subTest(refusals=refusals, emptied=emptied):
                 index = self.update_that_brought_the_index()
                 tries = []
 
                 def unlink(path, *args, **kwargs):
-                    if path in index and len(tries) < refusals:
+                    if Path(path) in index and len(tries) < refusals:
                         tries.append(path)
                         raise PermissionError(13, 'in use')
                     return real(path, *args, **kwargs)
@@ -410,7 +410,7 @@ class OfflineUpdateTest(unittest.TestCase):
                     if not emptied:
                         raise PermissionError(13, 'in use')
                     truncate(path, size)
-                with patch.object(Path, 'unlink', unlink), patch.object(self.module.os, 'truncate', empty), \
+                with patch.object(os, 'unlink', unlink), patch.object(self.module.os, 'truncate', empty), \
                         patch.object(self.module, 'INDEX_WAIT', 0.3 if refusals > 2 else 30):
                     result = self.module.rollback(self.vault, self.state)
                 self.assertEqual((result['status'], self.version()), ('rolled_back', '3.0.0'))

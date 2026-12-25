@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
+import unicodedata
 try:
     from beyin_v3_files import remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
@@ -517,6 +518,21 @@ def snapshot_status(store, event):
     return 'unknown'
 
 
+def _stored_form(indexed, vault, ref):
+    """The indexed source that `ref` names in another Unicode form, or None.
+
+    macOS opens a typed `ç` for a name Finder stored as c + cedilla. Letter case is not folded, and
+    where the two forms are two files the typed one is not this note."""
+    form = unicodedata.normalize('NFC', ref)
+    for source in () if ref.isascii() else indexed:
+        try:
+            if unicodedata.normalize('NFC', source) == form and os.path.samefile(Path(vault) / source, Path(vault) / ref):
+                return source
+        except OSError:
+            continue
+    return None
+
+
 def receipt_evidence(store, vault, event, audience='internal'):
     """`verified`, `partial`, `claim_only` or `unknown` for an accepted receipt event, with a state per ref."""
     result = {'status': 'unknown', 'limits': EVIDENCE_LIMITS}
@@ -546,8 +562,10 @@ def receipt_evidence(store, vault, event, audience='internal'):
         return {'status': 'external', 'reason': reason, 'limits': 'Agent-declared outside-vault work.'}
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
-    keys = {ref: source_key(ref) for ref in refs if ref in indexed}  # the exact stored spelling only
-    if len(keys) != len(set(refs)):
+    # Rows are kept under the stored spelling, so an exact name comes first.
+    stored_as = {ref: ref if ref in indexed else _stored_form(indexed, vault, ref) for ref in refs}
+    keys = {ref: source_key(source) for ref, source in stored_as.items() if source is not None}
+    if len(keys) != len(stored_as):
         return dict(result, reason='not available')
     with connect_log(store) as log:
         if not _has_log(log):

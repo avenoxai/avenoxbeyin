@@ -384,6 +384,18 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(reasons["../outside.md"], "invalid_path_or_symlink")
         self.assertEqual(reasons["knowledge/concepts/not-md.txt"], "invalid_path_or_symlink")
 
+    def test_ozet_leaves_out_a_note_that_is_not_utf8(self):
+        vault = make_vault(self.base)
+        header = "---\nözel: true\nkind: task\nid: t\nrevision: 1\nstatus: active\nowner: a\ntitle: GIZLI_BASLIK\n---\nGIZLI_GOVDE\n"
+        (vault / "tasks" / "t.md").write_bytes(header.encode("cp1254"))
+        (vault / "knowledge/concepts/n.md").write_bytes(header.encode("cp1254"))
+        cfg, out = self.base / "c.json", self.base / "OZET.md"
+        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/n.md"]}), encoding="utf-8")
+        info = json.loads(self.run_cli("ozet", "--vault", str(vault), "--config", str(cfg), "--out", str(out), "--json").stdout)
+        self.assertNotIn("GIZLI", out.read_text(encoding="utf-8"))
+        self.assertEqual([row["reason"] for row in info["skipped"] if row["source"] in ("tasks/t.md", "knowledge/concepts/n.md")],
+                         ["invalid_utf8", "invalid_utf8"])
+
     def test_ozet_remote_policy_turkish_nfc_dup_keys_and_preserves_existing_out(self):
         ozel_dir = self.vault / "Özel"
         ozel_dir.mkdir()

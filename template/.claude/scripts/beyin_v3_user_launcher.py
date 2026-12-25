@@ -306,15 +306,51 @@ def settings_lock(directory):
         yield
 
 
-def uninstall_bound(vault):
+def vault_gone(path):
+    """True only when nothing is at the recorded vault path any more: it was renamed, moved or deleted.
+    A path that cannot be checked (another disk, no permission) proves nothing."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    return False
+
+
+def same_vault(path, vault):
+    """The recorded path is this folder: spelled the same, in another letter case or Unicode form on a
+    volume that does not tell them apart, or through a link left at the old name."""
+    try:
+        return path == str(vault) or os.path.samefile(path, vault)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def bound_vault():
+    """The vault path the user command opens; None without one or with settings that cannot be read."""
     _, config = directories()
-    if config.is_file() and not config.is_symlink():
-        try:
-            data = json.loads(config.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return
-        if isinstance(data, dict) and data.get('vault') == str(vault):
-            manage(vault, ['uninstall'])
+    if not config.is_file() or config.is_symlink():
+        return None
+    try:
+        data = json.loads(config.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data.get('vault') if isinstance(data, dict) else None
+
+
+def uninstall_bound(vault, moved_from=None):
+    """moved_from: the path this vault had when it was installed, once nothing is there any more."""
+    bound = bound_vault()
+    if same_vault(bound, vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
+        manage(vault, ['uninstall'])
+
+
+def renew_bound(vault, moved_from):
+    """Point the command of a vault that moved at its new path; None when it opens another vault."""
+    if bound_vault() != moved_from or not vault_gone(moved_from):
+        return None
+    return manage(vault, ['repair'], report=False)
 
 
 def manage(vault, argv, report=True):
@@ -342,17 +378,28 @@ def manage_locked(vault, opt, directory, config, report):
         data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
         if not isinstance(data, dict):
             raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
-    if exists and data.get('vault') != str(vault):
-        raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(config))
+    # A vault that is gone from its recorded path cannot be opened by the command any more, so the
+    # settings are free for the vault the user stands in: the same one renamed, or another one.
+    moved = exists and not same_vault(data.get('vault'), vault)
+    if moved and not vault_gone(data.get('vault')):
+        raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(data.get('vault')) + ' (' + str(config) + ')')
     if opt.action == 'status':
-        print(json.dumps({'installed': exists and command.is_file(), 'command': str(command), **data}, ensure_ascii=False))
+        report = {'installed': exists and command.is_file(), 'command': str(command), **data}
+        if moved:
+            report.update(vault_missing=True, hint='Kayıtlı kasa artık bu yolda değil. Komutu bu kasaya bağlamak için: '
+                          'beyin.py launcher repair')
+        print(json.dumps(report, ensure_ascii=False))
         return 0
+    if moved and opt.action == 'configure':
+        raise ValueError('Kayıtlı kasa artık yerinde değil: ' + str(data.get('vault')) + '. Önce beyin.py launcher repair çalıştırın.')
     if opt.action != 'install' and not exists:
         raise ValueError('Önce launcher install --default ile kurun')
     if opt.action == 'install' and not (opt.default or data.get('default')):
         raise ValueError('--default gerekli')
+    # An interrupted takeover leaves the new command beside the old settings: that one is Beyin's too.
     if command.is_symlink() or (command.exists() and (not exists or
-            hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256'))):
+            hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256')) and
+            not (moved and command.read_bytes() == wrapper(vault))):
         raise ValueError('Mevcut komut korundu: ' + str(command) + '. Bu dosyayı başka yere taşıyıp yeniden deneyin.')
     if opt.action == 'uninstall':
         try:
@@ -372,7 +419,15 @@ def manage_locked(vault, opt, directory, config, report):
         data.setdefault('permissions', {})[client] = opt.permission
     if opt.add_path:
         data['add_path'] = True
-    if not command.exists():
+    if moved and command.exists():
+        content = wrapper(vault)
+        try:
+            write_file(command, content, mode=0o700)
+        except PermissionError as exc:
+            raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher repair') from exc
+        data['sha256'] = hashlib.sha256(content).hexdigest()
+        save(config, data)
+    elif not command.exists():
         other = path_command('beyin')
         if not other and os.name == 'nt':
             # A dormant .cmd/.ps1 in this directory would acquire a new competitor on PATH.
@@ -388,10 +443,19 @@ def manage_locked(vault, opt, directory, config, report):
         write_file(command, content, create=True)
     else:
         save(config, data)
+    missing = None
+    try:
+        native(data['default'])
+    except ValueError:
+        # Said before the shell profile changes, so the user can still stop and pick another client.
+        missing = (data['default'] + ' bu terminalin PATH ayarında bulunamadı. beyin komutu, bu istemci kurulup yeni bir '
+                   'terminal açılınca çalışır. Başka istemci seçmek için: beyin.py launcher configure --default <istemci>')
+        print(missing, file=sys.stderr, flush=True)
     if opt.add_path or (opt.action == 'repair' and data.get('add_path')):
         update_path(directory, data, config)
     if not report:
-        return {'command': str(command), 'default': data['default'], 'path_setup': data.get('path_setup')}
+        return {'command': str(command), 'default': data['default'], 'path_setup': data.get('path_setup'),
+                **({'client_missing': missing} if missing else {})}
     print(str(command))
     if data.get('path_setup'):
         print('Yeni oturumda beyin komutunu kullanabilirsiniz.')

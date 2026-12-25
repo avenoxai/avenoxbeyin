@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from datetime import date, datetime, timezone, timedelta, time
 from contextlib import contextmanager
+from time import sleep
 import hashlib, os, sys, json, re, argparse
 
 HERE = Path(__file__).resolve().parent
@@ -158,7 +159,6 @@ def inputs(mode, end, now):
         try:
             stamp=snapshot()
             view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now)
-            if not stamp==snapshot(): raise RuntimeError("project changed")
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
                          skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
                          sessions=view["sessions"])
@@ -193,9 +193,24 @@ def run_review(mode,end,now,dest,*,probe=False):
         # The notes were chosen under this scope. Narrowing it stops the run, widening it changes nothing.
         return (config.permitted(mode,"astra",*extra,stops=(HERE,PRIVATE))
                 and config.allowed("expanded_astra") is notes_auto.EXPANDED)
+    def same_chat():
+        # The user may keep writing while the answer is on its way. A message later than the scan waits for the
+        # next week and must not discard the paid report. A change in the scanned batch still stops the run.
+        nonlocal stamp
+        for wait in (0,1,1,1,1): # the reader refuses a transcript that grows while it is read
+            sleep(wait)
+            current=snapshot()
+            if stamp==current: return True
+            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now)
+            except (OSError,ValueError,ozet.Hata): continue
+            if found["batch"]!=view["batch"]: return False # the stamp stays old, so every later look refuses too
+            # Rows that land during this scan are later than the batch too. The next look scans them.
+            stamp=current
+            return True
+        return False
     def guard():
         return ((probe and config.permitted(stops=(HERE,PRIVATE)) or permitted())
-                and (stamp is None or stamp == snapshot())
+                and (stamp is None or same_chat())
                 and notes_auto.guard(VAULT,STATE,PRIVATE,notes,mapping,raw))
     if probe:
         if view:

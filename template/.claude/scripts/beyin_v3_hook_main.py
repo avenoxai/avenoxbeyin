@@ -75,6 +75,26 @@ def _sync_attention_notice(sync):
             "`beyin.py doctor --human` names them); consult current sources and doctor.\n")
 
 
+def _other_vault_notice(vault, payload, harness):
+    """One line when the session's folder is a vault of its own but this hook serves another one.
+
+    A Finder copy of a vault keeps the hook commands of the original, so the answers come from the
+    original while the person looks at the copy."""
+    cwd = None if harness == 'antigravity' else payload.get('cwd')
+    if isinstance(cwd, str) and os.path.isabs(cwd):
+        folder = Path(cwd)  # the ordinary turn: no import, and no file access in the vault's own folder
+    else:
+        from beyin_v3_bridge import working_directory
+        folder = working_directory(payload, harness)
+    for path in (folder, *folder.parents) if folder is not None else ():
+        if path == vault or os.path.samefile(path, vault):
+            return ''
+        if (path / '.beyin-runtime.json').is_file():
+            return (f"This session's folder ({path}) is another vault or a copy of one; "
+                    f'the notes below come from {vault}.\n')
+    return ''
+
+
 def abstain_coverage():
     """Opt-in per-turn abstention (#909): the share of prompt terms the matched records must
     contain, from BEYIN_V3_ABSTAIN_COVERAGE in (0, 1]; anything else (unset, 0, junk) is off.
@@ -469,6 +489,12 @@ def _retrieval_query(harness, payload):
     text = prompt_text(payload)
     if harness == 'claude' and '<pasted_content' in text:
         return _PASTE_MARK.sub('', text)
+    if harness == 'codex' and text.lstrip().startswith('# Context from my IDE setup:'):
+        # The active file, the selection and the open tabs come before the typed text. Codex reads
+        # its own message back from the last heading, because a selection can quote one.
+        _, heading, request = text.rpartition('## My request for Codex:')
+        if heading:
+            text = request.strip()
     if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
         return text
     header, marker, body = text.partition('<response-annotations>')
@@ -673,6 +699,17 @@ def _has_knowledge_update(vault, receipt, since):
     return False
 
 
+def _vault_anchor(resolved, root):
+    """The vault folder as this resolved path spells it, or None outside the vault. resolve() keeps the
+    letter case and Unicode form it was given, and a client may report another one than the hook is
+    pinned to: the folder itself decides, as in beyin_v3_shell_edits."""
+    anchor = Path(*resolved.parts[:len(root.parts)])
+    try:
+        return anchor if anchor == root or os.path.samefile(anchor, root) else None
+    except OSError:
+        return None
+
+
 def _edits_knowledge(vault, payload):
     """True when this PostToolUse wrote a distilled note through an editor tool.
 
@@ -686,7 +723,9 @@ def _edits_knowledge(vault, payload):
         try:
             if path.is_symlink():
                 continue
-            if is_distillation(root, path.resolve().relative_to(root).as_posix()):
+            resolved = path.resolve()
+            anchor = _vault_anchor(resolved, root)
+            if anchor is not None and is_distillation(root, resolved.relative_to(anchor).as_posix()):
                 return True
         except (ValueError, OSError):
             continue
@@ -745,7 +784,7 @@ def _edits_only_outside_vault(vault, payload):
     try:
         root = Path(vault).resolve()
         paths = edited_paths(payload, limit=None, include_deleted=True)
-        return bool(paths) and all(not path.resolve().is_relative_to(root) for path in paths)
+        return bool(paths) and all(_vault_anchor(path.resolve(), root) is None for path in paths)
     except (ValueError, OSError, RuntimeError):
         return False
 
@@ -1079,14 +1118,24 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, gra
 EDITOR_WRITE_MAX_BYTES = 8 * 1024 * 1024
 
 
-def _exact_editor_path(anchor, parts):
-    """Only observe the spelling the directory inventory uses, including on case-insensitive disks."""
+def _stored_editor_path(anchor, parts):
+    """The path below anchor as the directory inventory spells it, or None.
+
+    macOS opens a typed `ç` for a name Finder stored as c + cedilla: that one name is the note's.
+    Letter case must match, including on case-insensitive disks."""
+    stored = Path()
     for part in parts:
-        with os.scandir(anchor) as entries:
-            if not any(entry.name == part for entry in entries):
-                return False
-        anchor = anchor / part
-    return True
+        with os.scandir(anchor / stored) as entries:
+            names = {entry.name for entry in entries}
+        if part not in names:
+            import unicodedata
+            form = unicodedata.normalize('NFC', part)
+            same = [name for name in names if unicodedata.normalize('NFC', name) == form]
+            if len(same) != 1:
+                return None
+            part, = same
+        stored = stored / part
+    return stored
 
 
 def _editor_writes(vault, state, payload):
@@ -1116,12 +1165,15 @@ def _editor_writes(vault, state, payload):
     writes = []
     for path in paths:
         try:
-            relative = path.resolve().relative_to(root)
-            *folders, name = relative.parts
+            resolved = path.resolve()
+            spelled = _vault_anchor(resolved, root)
+            if spelled is None:
+                continue
+            *folders, name = resolved.relative_to(spelled).parts
             # A scan never follows a redirected entry. Compare the editor's spelling
             # below the vault root, allowing a platform alias above it (e.g. /var).
             anchor = path.parents[len(folders)]
-            if anchor.resolve() != root or (path.is_relative_to(root) and anchor != root):
+            if anchor.resolve() != spelled or (path.is_relative_to(spelled) and anchor != spelled):
                 continue
             if any(_path_redirected(parent) for parent in (path, *path.parents[:len(folders) + 1])):
                 continue
@@ -1129,8 +1181,8 @@ def _editor_writes(vault, state, payload):
                     or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders)
                     or (folders and dir_key(folders[0]) in root_excluded)):
                 continue
-            relative = path.relative_to(anchor)
-            if not _exact_editor_path(anchor, relative.parts):
+            relative = _stored_editor_path(anchor, path.relative_to(anchor).parts)
+            if relative is None:
                 continue
             if not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
                 continue
@@ -2517,8 +2569,10 @@ def main(*, grant_origin=None, gate=None):
         # A refused state write stops the main body before this bookkeeping, so its Stop answers {}
         # (#417); an earlier edit marker must not reopen that path as a block in a state this client
         # cannot write. The writable path keeps its reminder untouched.
+        # An opening mapped from Antigravity's PreInvocation is the user's message as well: its [kaydetme] counts.
+        opening_message = args.harness == 'antigravity' and event == 'SessionStart' and not native_start
         reminder = None if args.metadata_only or sync_note else receipt_reminder(
-            payload, state, args.harness, event, vault=vault, gate=gate)
+            payload, state, args.harness, 'UserPromptSubmit' if opening_message else event, vault=vault, gate=gate)
         if event == "UserPromptSubmit" and reminder:
             notice = (notice + "\n" if notice else "") + reminder["context"] + "\n"
             reminder = None
@@ -2671,6 +2725,10 @@ def main(*, grant_origin=None, gate=None):
                            'Read current sources or use beyin.py context for fresh information.' + skip_hint + '\n')
             else:
                 warning = ''
+            try:
+                warning = _other_vault_notice(vault, payload, args.harness) + warning
+            except Exception:
+                pass  # a hint about the folder can never cost the turn
             coverage_notice = ''
             health_present, sync = _read_hook_health(state / "hook-health.json")
             if health_present and sync is None:

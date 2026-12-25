@@ -323,7 +323,30 @@ class KnowledgeLintTest(unittest.TestCase):
         linter.generate_moc(self.vault)
         headings = [line for line in (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8').splitlines()
                     if line.startswith('### ')]
-        self.assertEqual(headings, ['### KİŞİSEL', '### İş planı'])
+        self.assertEqual(headings, ['### İş planı', '### KİŞİSEL'])
+
+    def test_a_lower_cased_turkish_capital_i_sorts_as_i(self):
+        # 'İ'.lower() in Python and JavaScript is an i and a combining dot, not one letter.
+        from beyin_v3_index import turkish_order
+        words = ['ışık', 'İğde'.lower(), 'ikaz', 'İzmir'.lower(), 'jandarma']
+        self.assertEqual(sorted(reversed(words), key=turkish_order), words)
+
+    def test_moc_follows_the_turkish_alphabet(self):
+        words = ['2027', 'Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Kâğıt', 'Kahve', 'Öneri', 'Şeker', 'Üzüm', 'Zeytin', 'Éclair']
+        for number, word in enumerate(reversed(words)):
+            for source, title in ((f'knowledge/{word}/a.md', 'Not'), (f'knowledge/liste/{number:02}.md', word)):
+                path = self.vault / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f'# {title}\n', encoding='utf-8')
+        for name in ('ikinci', 'birinci'):  # one title twice: the path decides, not the order on disk
+            (self.vault / f'knowledge/liste/{name}.md').write_text('# aynı\n', encoding='utf-8')
+        linter.generate_moc(self.vault)
+        lines = (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8').splitlines()
+        headings = [line[4:] for line in lines if line.startswith('### ')]
+        self.assertEqual(headings, words[:8] + ['Liste'] + words[8:])
+        listed = [line[len('- [[knowledge/liste/'):-2].split('|') for line in lines if 'knowledge/liste/' in line]
+        self.assertEqual([title for _, title in listed], ['2027', 'Ada', 'aynı', 'aynı'] + words[2:])
+        self.assertEqual([name for name, title in listed if title == 'aynı'], ['birinci.md', 'ikinci.md'])
 
     def test_lint_lists_are_bounded_but_counts_are_complete(self):
         for index in range(linter.LINT_REPORT_LIMIT + 5):
@@ -766,11 +789,34 @@ class KnowledgeLintTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'\x89PNG')
         result = linter.lint_vault(self.vault)
-        self.assertEqual(sorted(link['raw'] for link in result['broken_links']),
-                         ['![[yok.png]]', '[[diagram.png]]'])
+        # gizli/diagram.png exists in a folder lint does not list: withheld like a note there, not broken.
+        self.assertEqual([link['raw'] for link in result['broken_links']], ['![[yok.png]]'])
+        self.assertEqual(result['withheld_targets_count'], 1)
         self.assertNotIn('notlar/Sürüm v1.2.md', result['orphans'])
         self.assertIn('notlar/Sürüm v1.md', result['orphans'])
         self.assertIn('diagram.md', result['orphans'])
+
+    def test_links_to_existing_files_that_lint_skips_are_withheld_not_broken(self):
+        for relative in ('notlar/Codex.md', 'notlar/Setup.md', 'AGENTS.md', 'Arşiv/logo.png', 'Arşiv/Rapor v1.2.md',
+                         'Faturalar/2026-12 elektrik.pdf'):
+            path = self.vault / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('# Var\n', encoding='utf-8')
+        note = self.vault / 'notlar/araçlar.md'
+        existing = ('[[Codex]] [[notlar/Setup#Masa]] [[AGENTS]] [talimat](../AGENTS.md) ![[logo.png]] '
+                    '![logo](../Arşiv/logo.png) [[Faturalar/2026-12 elektrik.pdf]] [[Rapor v1.2]]')
+        note.write_text(existing, encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual((result['status'], result['broken_links'], result['withheld_targets_count']), ('ok', [], 8))
+        self.assertNotIn('elektrik', json.dumps(result, ensure_ascii=False))
+        missing = ('[[Kodex]]', '![[amblem.png]]', '![logo](logo.png)', '[[Arşiv/elektrik.pdf]]')
+        note.write_text(' '.join(missing), encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual(sorted(link['raw'] for link in result['broken_links']), sorted(missing))
+        self.assertEqual((result['broken_links_count'], result['withheld_targets_count']), (4, 0))
+        # A map of the folder keeps listing these notes.
+        linter.generate_moc(self.vault, 'notlar')
+        self.assertIn('[[notlar/Codex.md|Var]]', (self.vault / 'notlar/MOC.md').read_text(encoding='utf-8'))
 
     def test_lint_folder_must_exist_inside_the_vault(self):
         (self.vault / 'knowledge').mkdir()

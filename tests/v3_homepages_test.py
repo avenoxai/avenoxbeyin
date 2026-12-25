@@ -205,6 +205,106 @@ class HomepageTest(unittest.TestCase):
         self.assertFalse(result.get('workspace_homepages', {}).get('conflicts'))
         self.assert_replay()
 
+    def source_address(self):
+        return parse((self.vault/'notes/aksam.md').read_text(encoding='utf-8'))[0]['facts']['adres']
+
+    def test_a_typed_web_address_reaches_the_source_unchanged(self):
+        # `&region`, `&currency` and `&section` start with the old entity names reg, curren and sect.
+        address = 'https://ornek.com/ilan?id=5&region=tr&currency=TRY&section=2'
+        self.home_edit('-->Eski adres<!--', '-->' + address + '<!--')
+        self.assertEqual(self.cli('sync')['status'], 'succeeded')
+        self.assertEqual(self.source_address(), address)
+        self.assertIn('-->' + address.replace('&', '&amp;') + '<!--', self.home.read_text(encoding='utf-8'))
+        self.assertNotIn('workspace_homepages', self.cli('sync'), 'the next sync finds nothing to write')
+        self.assertEqual(self.source_address(), address)
+        # A closed reference still stands for its character, as the page itself writes them.
+        self.home_edit(address.replace('&', '&amp;'), 'a &lt; b &#124; Ar&Ge &region;')
+        self.cli('sync')
+        self.assertEqual(self.source_address(), 'a < b | Ar&Ge &region;')
+
+    def test_replaying_the_request_reads_a_typed_web_address_as_sync_does(self):
+        address = 'https://ornek.com/ilan?id=5&region=tr'
+        self.home_edit('-->Eski adres<!--', '-->' + address + '<!--')
+        self.source_edit('adres', address)
+        self.assertEqual(self.cli('homepage-create', '--file', str(Path(self.tmp.name)/'homepage-create.json'))['status'], 'unchanged')
+
+    def human(self, command):
+        """The readable output of a command, and its result."""
+        result = self.cli(command)
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
+        import beyin_entry
+        return beyin_entry.human_result(result, command, '3.4.0'), result
+
+    def assert_open(self, *parts, times=1):
+        """Both commands name what is open, and doctor does not only send the reader back to sync."""
+        for command in ('sync', 'doctor'):
+            text, result = self.human(command)
+            lines = [line for line in text.splitlines() if 'notes/Ana Sayfa.md' in line]
+            self.assertEqual(len(lines), times, text)
+            for part in parts:
+                self.assertIn(part, lines[0])
+            self.assertNotIn('Her şey yolunda', text)
+            self.assertNotIn('durumu düzeltmek için', text)
+        self.assertEqual(result['status'], 'needs_attention')
+        self.assertEqual(result['sync_status'], 'degraded')
+
+    def assert_settled(self):
+        self.assertEqual(self.cli('sync')['status'], 'succeeded')
+        text, result = self.human('doctor')
+        self.assertNotIn('Ana Sayfa.md', text)
+        self.assertNotIn('workspace_homepages', result)
+        self.assertNotIn(result['sync_status'], ('degraded', 'conflict'))
+
+    def test_readable_output_names_the_page_the_field_and_both_values(self):
+        self.home_edit('-->12 Kasım<!--', '-->13 Kasım<!--')
+        self.source_edit('gorusme', '14 Kasım')
+        # No hook ran here: doctor has to know it from this command line sync.
+        self.assert_open('"gorusme"', '"13 Kasım"', 'notes/aksam.md', '"14 Kasım"')
+        self.home_edit('-->13 Kasım<!--', '-->14 Kasım<!--')
+        self.assert_settled()
+
+    def test_an_empty_fact_typed_on_the_page_says_where_to_write_it(self):
+        self.source_edit('adres', None)
+        self.cli('sync')
+        self.home_edit('-->null<!--', '-->Olumlu döndüler<!--')
+        warning = self.cli('sync')['workspace_homepages']['conflicts'][0]
+        self.assertEqual((warning['homepage'], warning['source'], warning['field']),
+                         ('notes/Ana Sayfa.md', 'notes/aksam.md', 'facts.adres'))
+        self.assertEqual(warning['reason'], 'invalid_value')
+        self.assert_open('"adres"', 'boş', 'notes/aksam.md', 'yeniden null yazın')
+        self.source_edit('adres', 'Olumlu döndüler')  # the advice of that line is enough
+        self.assert_settled()
+        self.assertIn('-->Olumlu döndüler<!--', self.home.read_text(encoding='utf-8'))
+        self.home_edit('-->Olumlu döndüler<!--', '-->Vazgeçtiler<!--')
+        self.cli('sync')
+        self.assertEqual(self.source_address(), 'Vazgeçtiler')
+
+    def test_a_number_replaced_by_other_text_names_the_kind_of_value(self):
+        self.source_edit('adres', 15)
+        self.cli('sync')
+        for typed in ('15,5', '"15"'):
+            self.home_edit('-->15<!--', '-->' + typed + '<!--')
+            self.assert_open('"adres"', 'aynı türde', 'eski değeri geri koyun')
+            self.home_edit('-->' + typed + '<!--', '-->15<!--')
+        self.assert_settled()
+
+    def test_doctor_does_not_name_a_private_homepage_or_its_values(self):
+        for path in (self.home, self.vault/'notes/aksam.md', self.vault/'notes/gunduz.md'):
+            metadata, body = parse(path.read_text(encoding='utf-8'))
+            path.write_text(render(dict(metadata, visibility='private'), body), encoding='utf-8')
+        self.cli('sync')
+        self.home_edit('-->12 Kasım<!--', '-->13 Kasım<!--')
+        self.source_edit('gorusme', '14 Kasım')
+        text = self.human('sync')[0]
+        self.assertIn('notes/Ana Sayfa.md', text)
+        text, result = self.human('doctor')
+        for leak in ('Ana Sayfa', 'aksam', 'gorusme', '13 Kasım', '14 Kasım'):
+            self.assertNotIn(leak, text)
+            self.assertNotIn(leak, json.dumps(result, ensure_ascii=False))
+        self.assertIn('özel bir ana sayfa', text.casefold())
+        self.assertEqual(result['status'], 'needs_attention')
+
     def test_crash_after_source_write_then_latest_note_and_resume(self):
         self.home_edit('-->12 Kasım<!--', '-->15 Kasım<!--')
         import beyin_v3_homepages as module

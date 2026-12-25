@@ -167,6 +167,13 @@ yolunu çağırmaya devam eder ([#618](https://github.com/avenoxai/avenoxbeyin/i
   `doctor` içindeki `hook_paths: ok` yalnız vault içi hook'ları denetler; genel
   köprünün doğru yere baktığı anlamına gelmez.
 
+Köprü komutu, kurulumu çalıştıran Python'un tam yolunu taşır. O Python kaldırılırsa (eski sürüm
+silindi, etkin olan `.venv` klasörü gitti) o istemcinin köprü kancaları hiçbir klasörde
+başlayamaz. `doctor` bunu `global_bridge_paths` altında `python_missing` olarak, `beyin.py durum` da
+istemcinin adıyla söyler. `hook-reconcile` yalnız vault içi hook'ları onarır; köprüyü Kapı ile
+kurduysan `beyin.py kapi kur`, proje köküyle kurduysan önceki seçimlerle `bridge --install`
+komutunu kalıcı bir Python ile yeniden çalıştır.
+
 Pi kullanıyorsan kişisel ayar veya takma addaki `-e` extension yolunu yeni vault'a
 yönelt; proje kapsamı, olay ve bütçe seçimlerini koru. Pi için hook JSON üretilmez.
 
@@ -229,7 +236,7 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   yolu bir kez yazılır; alt komutlar onunla başlar, böylece uzun yollar bütçeyi
   tüketmez. Companion, Last-Session, eski receipt veya kişisel not
   gövdesi harici projeye otomatik taşınmaz. Çalışma klasörü kasadaki bir projeye
-  eşlenirse proje adı ve `context "konu" --project PROJE` örneği de verilir; eşlenmeyen
+  eşlenirse proje adı (kasadaki yazımıyla) ve `context "konu" --project PROJE` örneği de verilir; eşlenmeyen
   klasörde ne klasör adı ne de proje filtreli örnek gösterilir. Genel teknik soru için
   arama gerekmediği de yazılır. Issue'daki geçici sarmalayıcıdan bu noktada
   bilinçli olarak daha dar bir davranış seçildi.
@@ -240,8 +247,9 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   [tercihler belgesinde](PREFERENCES.md#projeyi-tanıyan-oturum-başı).
   Görev durumunun ilk sözcüğü, vault açılışındaki gibi büyük/küçük harf ve
   Türkçe harf farklarından arındırılır: `Active` ve `waiting - tedarikçi` de
-  kapsanır. İzinli durumlar yine `active`, `waiting`, `inbox` ile sınırlıdır;
-  `blocked`, kapalı veya durumu eksik görevler bu listeye eklenmez.
+  kapsanır. İzinli durumlar `active`, `waiting`, `inbox` ile elle yazılan Türkçe
+  `aktif`, `açık`, `bekliyor`, `beklemede` sözcükleridir; `blocked`, kapalı veya
+  durumu eksik görevler bu listeye eklenmez.
 - Yerel `auto_sync: false` / manual profil köprüyü susturur; `context_mode: off`
   başlangıç metnini susturur. Global seçenekler yerel tercih dosyasını değiştirmez.
   Mevcut kontrol aralığı korunur.

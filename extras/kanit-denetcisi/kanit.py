@@ -2,8 +2,9 @@
 """Kanıt denetçisi: "unutma" türü kurallar için Stop kancası.
 
 Bir kural bir istek türünü (niyet) bir kanıt kaydına bağlar. Bileşik araç işini bitirince
-`kaydet` ile kanıt bırakır; Stop kancası tur biterken son kullanıcı isteği bir niyete uyuyorsa
-o istekten sonra yazılmış kanıtı arar. Varsayılan mod `rapor`: yalnız sayar, turu durdurmaz.
+`kaydet` ile kanıt bırakır; Stop kancası tur biterken son kullanıcı isteği ya da ajan çalışırken
+yazılan bir mesaj bir niyete uyuyorsa o istekten sonra yazılmış kanıtı arar. Varsayılan mod `rapor`:
+yalnız sayar, turu durdurmaz.
 `engelle` modunda eksik kanıt turu bir kez geri çevirir.
 
     python3 kanit.py kaydet --durum DIR --ad posta-kontrol [--parca Gmail=tamam --parca Outlook=hata]
@@ -176,6 +177,25 @@ def son_istek(dokum):
     return yazi, zaman(kayit.get('timestamp')), yanit
 
 
+def kuyruktakiler(dokum):
+    """[(metin, zaman)]: ajan çalışırken yazılan mesajlar.
+
+    Claude Code bunları user satırı değil, queued_command eki olarak yazar; kökeni insan olmayan ek
+    (görev bildirimi, başka ajanın mesajı) istek sayılmaz."""
+    sonuc = []
+    for kayit in dokum:
+        ek = kayit.get('attachment')
+        if kayit.get('type') != 'attachment' or not isinstance(ek, dict) or ek.get('type') != 'queued_command':
+            continue
+        koken = ek.get('origin')
+        if (koken.get('kind') if isinstance(koken, dict) else koken) != 'human' or kayit.get('isMeta') or ek.get('isMeta'):
+            continue
+        yazi = yazilan(metin(ek.get('prompt')))
+        if yazi and not yazi.startswith('<'):
+            sonuc.append((yazi, zaman(kayit.get('timestamp'))))
+    return sonuc
+
+
 def kurallari_oku(yol):
     try:
         with open(yol, encoding='utf-8-sig') as girdi:  # Not Defteri ve PowerShell 5.1 başa BOM koyar
@@ -248,18 +268,22 @@ def stop(olay, kurallar_yolu, durum):
     dokum_yolu = olay.get('transcript_path')
     if not isinstance(dokum_yolu, str) or not dokum_yolu:
         return {}
+    dokum = satirlar(Path(dokum_yolu))
     try:
-        istek, istek_zamani, yanit = son_istek(satirlar(Path(dokum_yolu)))
+        istek, istek_zamani, yanit = son_istek(dokum)
     except (AttributeError, TypeError):
         raise DosyaHatasi(f'{dokum_yolu} (oturum dökümü) beklenen biçimde değil. Yeni bir oturum aç.') from None
     if not istek or not istek_zamani:
         return {}
+    # Araya yazılan "hızlı ol" turu başlatan isteği düşürmesin: kural turun bütün isteklerine sorulur.
+    istekler = [(istek, istek_zamani)] + [(y, z) for y, z in kuyruktakiler(dokum) if z and z >= istek_zamani]
     kurallar = kurallari_oku(kurallar_yolu)
     engel = []
     for kural in kurallar:
-        if not eslesir(kural, istek):
+        uyan = [z for y, z in istekler if eslesir(kural, y)]
+        if not uyan:
             continue
-        sonuc, anilmayan = denetle(kural, istek_zamani, yanit, durum)
+        sonuc, anilmayan = denetle(kural, max(uyan), yanit, durum)
         ekle(durum, OLAY_DOSYASI, {'zaman': simdi(), 'oturum': str(olay.get('session_id', ''))[:64],
                                    'kural': kural['ad'], 'sonuc': sonuc, 'mod': kural['mod']})
         if sonuc == 'tamam' or kural['mod'] != 'engelle':

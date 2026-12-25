@@ -10,7 +10,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
+import unicodedata
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -1128,6 +1131,29 @@ class ReceiptEvidenceTest(unittest.TestCase):
         self.edit_as('notes/r.md', 'base', 'later', 'ev-a')   # a write after the receipt
         self.edit_as('notes/r.md', 'later', 'other', 'ev-b')  # another session writes and replays it
         self.assertEqual(self.receipt('ev-r', ['notes/r.md'], 'ev-b')['evidence']['status'], 'claim_only')
+
+    def test_a_name_in_two_unicode_forms_is_never_guessed(self):
+        import beyin_v3_hook as hook
+        import beyin_v3_writelog as write_log
+        composed, split = (unicodedata.normalize(form, 'Bahçe Düzeni.md') for form in ('NFC', 'NFD'))
+        half = 'Bahc\u0327e Düzeni.md'  # a third spelling of the same letters
+
+        def stored(typed, *names):
+            listing = patch.object(hook.os, 'scandir')
+            with listing as scandir:
+                scandir.return_value.__enter__.return_value = [SimpleNamespace(name=name) for name in names]
+                found = hook._stored_editor_path(self.vault, (typed,))
+            return found and found.as_posix()
+        self.assertEqual(stored(composed, split, 'duz.md'), split)
+        self.assertEqual(stored(composed, split, composed), composed)  # two files on Linux: the exact one
+        self.assertIsNone(stored(composed, split, half))
+        self.assertIsNone(stored(composed.upper(), composed))  # letter case is not folded
+        # A receipt's name counts for the indexed spelling only when both open one file.
+        (self.vault / split).write_bytes(b'# Not\n')
+        same = (self.vault / composed).exists()
+        self.assertEqual(write_log._stored_form({split, 'duz.md'}, self.vault, composed), split if same else None)
+        self.assertIsNone(write_log._stored_form({split}, self.vault, composed.upper()))
+        self.assertIsNone(write_log._stored_form({split}, self.vault / 'yok', composed))
 
     def test_a_receipt_file_edited_after_acceptance_borrows_no_evidence(self):
         self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'base'}, session='ev-other')

@@ -467,11 +467,14 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertFalse(template.exists())
         self.assertEqual(next(p['state'] for p in self.beyin('parts')['parts']
                               if p['id'] == 'seed/person-template'), 'off')
-        names = [parts.PARTS_FILE, '.beyin-person-template.json', '.beyin-note-write']
+        names = [parts.PARTS_FILE, '.beyin-person-template.json']
         before = tree(self.vault, *names)
+        self.assertEqual(sorted(tree(self.vault, '.beyin-note-write')),
+                         ['.beyin-note-write/', '.beyin-note-write/.gitignore', '.beyin-note-write/writer.lock'])
         done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state, '--uninstall'], ROOT, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(tree(self.vault, *names), before)
+        self.assertEqual(tree(self.vault, '.beyin-note-write'), {})  # only the writers' lock was in it
         for key in ('preferences', 'daily-layout', 'person-template', 'note-language', 'parts', 'projects',
                     'workspaces', 'remote'):
             with self.subTest(key):

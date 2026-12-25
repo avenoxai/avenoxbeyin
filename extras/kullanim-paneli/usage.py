@@ -1,9 +1,9 @@
 """Token kullanımı: Claude Code transkriptlerinden ham mesaj metinsiz kalıcı ambar ve özetler.
 
-Kaynak: ~/.claude/projects/<proje>/<oturum>.jsonl ve <oturum>/subagents/agent-*.jsonl
-(veya CLAUDE_CONFIG_DIR altındaki projects/). Eski transkriptler istemci tarafından
-silinse bile ölçülen sayaçlar state klasöründeki SQLite ambarında birikir; vault'a
-hiçbir şey yazılmaz.
+Kaynak: ~/.claude/projects/<proje>/<oturum>.jsonl, <oturum>/subagents/agent-*.jsonl ve workflow
+ajanları için <oturum>/subagents/workflows/<workflow>/agent-*.jsonl (veya CLAUDE_CONFIG_DIR
+altındaki projects/). Eski transkriptler istemci tarafından silinse bile ölçülen sayaçlar state
+klasöründeki SQLite ambarında birikir; vault'a hiçbir şey yazılmaz.
 
 Gizlilik sınırı: kullanıcı mesajlarının metni, oturum başlıkları/özetleri ve subagent
 görev açıklamaları hiçbir tabloda saklanmaz ve API çıktısında dönmez. Yalnız token
@@ -413,8 +413,10 @@ def _discover(root):
         project = _project_name(folder)
         for path in sorted(folder.glob('*.jsonl')):
             yield path, path.stem, project, None, None
-        for path in sorted(folder.glob('*/subagents/agent-*.jsonl')):
-            session = path.parent.parent.name
+        # Workflow klasörü başka oturumun klasörüne bağlantı olabilir; aynı kimlikleri görünümler teke indirir.
+        for path in sorted([*folder.glob('*/subagents/agent-*.jsonl'),
+                            *folder.glob('*/subagents/workflows/*/agent-*.jsonl')]):
+            session = path.relative_to(folder).parts[0]
             agent_id = path.stem[len('agent-'):]
             meta = path.with_name(path.stem + '.meta.json')
             agent_type = 'bilinmeyen'

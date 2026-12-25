@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import inherited_env, isolated_env
 
@@ -62,22 +63,22 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         wrong = self.run_cli(*installer, '--state', self.base / 'baska')
         self.assertEqual(wrong.returncode, 1, wrong.stdout)
         message = json.loads(wrong.stderr)['message']
-        self.assertIn('Nothing was uninstalled', message)
+        self.assertIn('Hiçbir şey değiştirilmedi', message)
         self.assertIn('--state ' + str(self.state.resolve()), message)
         self.assertTrue((self.vault / 'beyin.py').exists())
         self.assertGreater(self.ok(*installer)['restored'], 0)
         self.assertFalse((self.vault / 'beyin.py').exists())
-        self.assertEqual(self.ok(*installer), {'status': 'uninstalled', 'restored': 0})
+        self.assertEqual(self.run_cli(*installer).returncode, 1)  # nothing left to uninstall
 
     def test_a_stopped_uninstall_is_finished_by_the_same_command(self):
         self.env.update(isolated_env(self.base / 'home'))
         self.install()
         script = self.base / 'stop.py'
-        script.write_text("import pathlib, runpy, sys\nreal = pathlib.Path.unlink\n"
+        script.write_text("import os, pathlib, runpy, sys\nreal = os.unlink\n"
                           "def unlink(path, *args, **kwargs):\n"
-                          "    if path.name == 'AGENTS.md': raise PermissionError('in use')\n"
+                          "    if os.path.basename(path) == 'AGENTS.md': raise PermissionError('in use')\n"
                           "    return real(path, *args, **kwargs)\n"
-                          "pathlib.Path.unlink = unlink\nsys.argv = sys.argv[1:]\n"
+                          "os.unlink = unlink\nsys.argv = sys.argv[1:]\n"
                           "sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))\n"
                           "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding='utf-8')
         installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
@@ -105,7 +106,7 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                     result = self.run_cli(installer, '--vault', copy, '--uninstall', *flags)
                     self.assertEqual(result.returncode, 1, result.stdout)
                     message = json.loads(result.stderr)['message']
-                    self.assertIn('another vault: ' + str(self.vault.resolve()), message.replace('/', os.sep))
+                    self.assertIn('başka bir kasaya ait: ' + str(self.vault.resolve()), message.replace('/', os.sep))
                     self.assertEqual(everything(), before)
         refused()
         # An uninstall of the original that stopped part way is not finished from the copy either.
@@ -511,6 +512,60 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         result = self.uninstall()
         self.assertEqual(result['status'], 'uninstalled')
         self.assertEqual(result['restored'], len(files))
+
+    def test_a_stopped_uninstall_follows_what_the_user_changed_meanwhile(self):
+        import importlib.util
+        for stop_after in ('AGENTS.md', '.claude/settings.local.json', None):  # None: before the first file
+            with self.subTest(stop_after=stop_after):
+                self.fresh()
+                self.seed('CLAUDE.md', CLAUDE)
+                self.seed('.claude/settings.local.json', '{"model": "opus"}\n')
+                self.install()
+                spec = importlib.util.spec_from_file_location('v3_uninstall_stop', ROOT / 'scripts/install_v3.py')
+                installer = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(installer)
+                names = []
+                load = importlib.util.module_from_spec
+
+                def with_stop(spec):
+                    module = load(spec)
+                    if spec.name == 'beyin_uninstall_transaction':
+                        run = spec.loader.exec_module
+
+                        def execute(target):
+                            run(target)
+                            apply = target._apply
+
+                            def stopped(vault, state, journal, migration=None):
+                                names[:] = [row['name'] for row in journal['operations']]
+
+                                def hook(stage, index):
+                                    if stop_after and names[index] == stop_after:
+                                        raise OSError('stopped')
+                                if stop_after is None:
+                                    raise OSError('stopped')
+                                target.transaction_hook = hook
+                                return apply(vault, state, journal, migration)
+                            target._apply = stopped
+                        spec.loader.exec_module = execute
+                    return module
+                with patch.object(importlib.util, 'module_from_spec', with_stop), \
+                        patch.dict(os.environ, self.env), self.assertRaisesRegex(OSError, 'stopped'):
+                    installer.install(self.vault, self.state, uninstall=True)
+                settings = json.loads(self.path('.claude/settings.local.json').read_text(encoding='utf-8'))
+                settings['kendi'] = True
+                self.path('.claude/settings.local.json').write_text(json.dumps(settings), encoding='utf-8')
+                with open(self.path('CLAUDE.md'), 'a', encoding='utf-8', newline='') as stream:
+                    stream.write(NOTE)
+                self.path('AGENTS.md').unlink(missing_ok=True)
+                result = self.uninstall()
+                self.assertTrue(result['resumed'])
+                self.assertEqual(json.loads(self.path('.claude/settings.local.json').read_text(encoding='utf-8')),
+                                 {'model': 'opus', 'kendi': True})
+                self.assertEqual(self.path('CLAUDE.md').read_text(encoding='utf-8').replace('\n\n', '\n'), CLAUDE + NOTE)
+                self.assertFalse(self.path('AGENTS.md').exists())
+                self.assertFalse(self.path('beyin.py').exists())
+                self.assertFalse((self.state / 'update-journal.json').exists())
 
     @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
     def test_install_after_a_stopped_uninstall_installs(self):

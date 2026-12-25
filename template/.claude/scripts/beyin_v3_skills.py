@@ -330,6 +330,28 @@ def _entry_identity(path):
     return entry.st_dev, entry.st_ino
 
 
+def _dead(link):
+    try:
+        link.stat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _drop_dead_links(roots, names):
+    """Unlink the mirrors sync wrote for a recorded skill whose folder is gone.
+
+    Counted as a copy, such a link kept a skill deleted everywhere else in conflict and its name taken.
+    It holds no content; a link of any other form, or one whose target cannot be looked up, stays."""
+    for link in (root / name for root in roots[1:] for name in names):
+        try:
+            target = os.readlink(link).replace('\\', '/')
+            if target in ['../../' + side + '/skills/' + link.name for side in ('.agents', '.claude', '.kiro')] and _dead(link):
+                link.unlink()
+        except (OSError, ValueError):
+            continue  # most often there is no link here
+
+
 def _state_in_vault(state, vault):
     """By file identity too: another letter case or Unicode form of the vault folder is the vault."""
     try:
@@ -370,6 +392,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                 except (ValueError,OSError):pass
         db.execute('BEGIN IMMEDIATE')
         cache.begin()
+        _drop_dead_links(roots,[name for name, in db.execute('SELECT name FROM skills')])
         if skill_import is not None:
             source,name=skill_import
             for root,harness in zip(roots,('.agents','.claude','.kiro')):

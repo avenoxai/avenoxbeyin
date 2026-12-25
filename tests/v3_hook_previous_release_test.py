@@ -10,6 +10,9 @@ The documented exceptions (PARTS.md, invariant 1) are asserted as exactly what t
 where the user moved Beyin's handler or changed its timeout keeps that edit instead of having it
 rebuilt or refused, and the plan gains its new fields while every older field keeps its value. The
 human update preview of a vault that leaves every registration on reads as the previous one did.
+Every Beyin command also carries the guard that ends it quietly once the hook script is gone (a
+renamed vault), and the AGENTS.md block opens with a line that says where the user's own rules go:
+the comparison takes exactly these two off and nothing else.
 """
 import base64
 import importlib.util
@@ -56,7 +59,7 @@ def without_later_changes(name, raw):
         raw = re.sub(rb'"test -f [^"]*? && exec ([^"]*) ; exit 0"', rb'"\1"', raw)
         return re.sub(rb'( -EncodedCommand )([\w+/=]+)', encoded, raw)
     if name == ROUTER:
-        return re.sub(rb'(?ms)^<!-- [^\n]*?start[^\n]*?-->.*?^<!-- [^\n]*?end[^\n]*?-->', b'BLOCK', raw, flags=re.I)
+        return re.sub(rb'(?s)<!-- beyin-v3:start -->.*?<!-- beyin-v3:end -->', b'BLOCK', raw)
     return raw
 
 

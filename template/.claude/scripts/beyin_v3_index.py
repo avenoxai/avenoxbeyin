@@ -52,12 +52,13 @@ ARCHIVE_HINT_DIRS = frozenset({
 # Matched against whole folded words, so "Vaultwarden Notes" or "Keyboard" are not named. Only a
 # review list: the user decides, and a release that adds a word here leaves the index as it was.
 # Left out on purpose because ordinary notes folders carry them: key (Key Ideas), bank (Memory
-# Bank), personal, health, accounts, tokens, anahtar (Anahtar Kelimeler). A pattern string, not a
+# Bank), personal, accounts, tokens, anahtar (Anahtar Kelimeler). A pattern string, not a
 # compiled one: sync imports this module on the hook path and never needs it.
 REVIEW_WORDS = (
     r'(?:vault|wallet|finance|passport|invoice|keychain)s?|financial|banking|tax(?:es)?|salary|salaries|payroll'
     r'|passwd|keys|confidential|sensitive'
-    r'|(?:cuzdan|banka|pasaport|hassas|mahrem)(?:lar|ler)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
+    r'|(?:patient|client|clinic|therapist)s?|clinical|therap(?:y|ies)|health(?:care)?'
+    r'|(?:cuzdan|banka|pasaport|hassas|mahrem|danisan|hasta|terapi|terapist|seans|klini[kg]|sagli[kg])(?:lar|ler)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|anahtarlar(?:i|im|in|imiz|iniz|m|n|miz|niz)?')
 REVIEW_LIMIT = 20
 
@@ -73,6 +74,20 @@ def dir_key(name):
         return name.casefold()
     text = unicodedata.normalize('NFC', name).replace('\u0130', 'i').replace('\u0131', 'i')
     return unicodedata.normalize('NFC', text.casefold().replace('i\u0307', 'i'))
+
+
+_ALPHABET = {letter: (1, rank) for rank, letter in enumerate('abcçdefgğhıijklmnoöpqrsştuüvwxyz')}
+_ALPHABET.update({'â': _ALPHABET['a'], 'î': _ALPHABET['i'], 'û': _ALPHABET['u']})
+
+
+def turkish_order(text):
+    """Sort key for a list a person reads: the Turkish alphabet, letter case ignored.
+
+    Code points put Ç, Ö, Ü, İ and Ş after Z. Digits and signs stay before the letters, every
+    other character after them. A key for order only, never for a comparison.
+    """
+    folded = unicodedata.normalize('NFC', text).replace('I', 'ı').casefold().replace('i\u0307', 'i')
+    return [_ALPHABET.get(char, (0 if char < 'a' else 2, ord(char))) for char in folded]
 
 
 _PROTECTED_KEYS = frozenset(dir_key(name) for name in PROTECTED_DIRS + (DEFAULT_DIRECTORY,))

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -484,6 +485,23 @@ class MemoryAuditorTest(unittest.TestCase):
     def _public_twin(self):
         (self.knowledge / 'kuyruk.md').write_text(
             "---\ntitle: Kuyruk\nupdated_at: 2026-09-01\n---\n" + self.SHARED, encoding='utf-8')
+
+    def test_target_typed_in_another_spelling_is_not_a_duplicate_of_itself(self):
+        decomposed = unicodedata.normalize('NFD', 'Görüşme.md')
+        for name, text in (('Plan.md', 'Bahçe düzeni, sulama hattı, gübre miktarı, fidan sırası ve çit boyası.'),
+                           (decomposed, 'Müşteri fiyat listesi, teslim tarihi, garanti süresi ve ödeme planı.')):
+            (self.knowledge / name).write_text(f'# Not\n\n{text}\n', encoding='utf-8')
+        spellings = [(typed, disk) for typed, disk in (
+            ('knowledge/plan.md', 'knowledge/Plan.md'), ('Knowledge/PLAN.md', 'knowledge/Plan.md'),
+            (unicodedata.normalize('NFC', 'knowledge/Görüşme.md'), 'knowledge/' + decomposed))
+            if (self.vault / typed).exists()]
+        if not spellings:
+            self.skipTest('this disk keeps every spelling apart')
+        for typed, disk in spellings:
+            with self.subTest(typed=ascii(typed)):
+                report = audit_module.audit_memory(self.vault, state=self.state, target_file=typed)
+                self.assertEqual(report['findings'], [])
+                self.assertEqual(report['target'], disk)
 
     def test_private_or_kasa_target_is_refused_without_printing_its_terms(self):
         """An explicit target passes the same boundary as the scan; nothing of it reaches the report."""

@@ -21,7 +21,7 @@ from beyin_v3 import (
     _trusted_record,
     effective_visibility,
 )
-from beyin_v3_compact import DATE as _WRITTEN_DATE_RE, MONTHS as _MONTH_NAMES, _frontmatter_end
+from beyin_v3_compact import DATE as _WRITTEN_DATE_RE, MONTHS as _MONTH_NAMES, _frontmatter_end, archive_directory
 from beyin_v3_hygiene import companion_names, fold
 from beyin_v3_projections import (
     _hidden_ref_sources,
@@ -403,6 +403,14 @@ def _collect_closed_threads(vault: Path, state: Path | None, allowed, opening_co
     return months, undated, source
 
 
+def _has_archived_threads(threads_source: Path | None) -> bool:
+    """Whether companion-compact moved text out of Threads.md. The archive is private: it is not opened or counted."""
+    if threads_source is None:
+        return False
+    folder = threads_source.parent
+    return next((folder / archive_directory(folder)).glob('Threads-????-??.md'), None) is not None
+
+
 def _collect_journal_entries(vault: Path, state: Path | None, threads_source: Path | None,
                              allowed) -> tuple[list[str], int]:
     """Return (list of YYYY-MM for dated Journal.md headings, undated heading count)."""
@@ -685,6 +693,7 @@ def collect_journey(
         'omitted': {
             'undated': {**undated, 'total': undated_total},
             'missing_receipt_sources': missing_receipt_sources,
+            'archived_threads': _has_archived_threads(threads_source),
         },
         'meaning': (
             'Read-only monthly counts of records with verifiable dates and sources; '
@@ -852,6 +861,8 @@ def format_human(result: dict) -> str:
         lines.append(f'Tarihi doğrulanamayan {undated_total} kayıt aylık sayıma dahil edilmedi.')
     if missing_receipts > 0:
         lines.append(f'Dosyası artık bulunmayan {missing_receipts} eski iş kaydı sayıma dahil edilmedi.')
+    if omitted.get('archived_threads'):
+        lines.append('Arşivde kapanmış konu varsa sayılmaz; geçmiş ayların kapanan konu sayısı eksik olabilir.')
     if result.get('partial') or (result.get('source_sync') or {}).get('status') == 'degraded':
         lines.append('Uyarı: bazı kaynaklar okunamadı; sayılar eksik olabilir.')
     for month, count in result.get('opened_threads', {}).items():

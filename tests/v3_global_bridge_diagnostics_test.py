@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import HANG_GUARD, ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import HANG_GUARD, ROOT, install, isolated_env, run_as_python, run_python, snapshot
 
 
 class GlobalBridgeDiagnosticsTest(unittest.TestCase):
@@ -87,6 +87,31 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(recovered['global_bridge_paths']['status'], 'ok')
         self.assertEqual(recovered['status'], report['status'])
         self.assertNotIn('Genel köprü yolları', self.cli(self.vault, 'doctor', '--human'))
+
+    def test_a_removed_python_is_reported_with_its_repair(self):
+        harnesses = ('claude', 'codex', 'antigravity', 'opencode')
+        gone = self.root / 'removed venv/bin/python3'
+        for harness in harnesses:
+            done = run_as_python(gone, self.old / 'beyin.py',
+                                 ['bridge', '--harness', harness, '--project-root', self.project, '--install'],
+                                 self.root, self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        before = snapshot(self.home)
+        report = json.loads(self.cli(self.old, 'doctor', '--json'))
+        self.assertEqual(report['hook_paths']['status'], 'ok')  # the vault's own hooks were not touched
+        paths = report['global_bridge_paths']
+        self.assertEqual(paths['status'], 'stale', paths)
+        self.assertEqual({(row['harness'], row['reason']) for row in paths['stale']},
+                         {(harness, 'python_missing') for harness in harnesses})
+        self.assertNotIn('removed venv', json.dumps(paths))
+        human = self.cli(self.old, 'doctor', '--human')
+        self.assertIn('Python artık yok (bilgi): antigravity, claude, codex, opencode.', human)
+        self.assertIn('beyin.py kapi kur', human)
+        self.assertNotIn('eski kuruluma işaret ediyor', human)
+        self.assertEqual(snapshot(self.home), before)
+        for harness in harnesses:
+            self.bridge(self.old, harness)
+        self.assertEqual(json.loads(self.cli(self.old, 'doctor'))['global_bridge_paths']['status'], 'ok')
 
     def test_bom_global_settings_are_used_for_bridge_install_and_uninstall(self):
         for harness, relative in (

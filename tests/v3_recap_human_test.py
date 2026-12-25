@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -305,10 +306,10 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertNotIn('Kapalı eski görev', text)
 
     def test_a_due_date_that_is_no_iso_date_is_named_instead_of_ignored(self):
-        """`due_at: 24.12.2020` never became due and the page said nothing needed attention."""
+        """Such a task never becomes due and the page said nothing needed attention. `24.12.2020` is read."""
         _, vault, _, env = self._make_vault()
         (vault / 'tasks').mkdir(parents=True, exist_ok=True)
-        for name, field in (('Kira öde', 'due_at: 24.12.2020'), ('Dişçiyi ara', 'due: 24 Aralık 2020'),
+        for name, field in (('Kira öde', 'due_at: 24.13.2020'), ('Dişçiyi ara', 'due: 24 Aralık 2020'),
                             ('Balkonu boya', 'due_at: yakında'), ('Rafı tak', 'due_at:'),
                             ('Şablon', 'due_at: "{{date:YYYY-MM-DD}}"'), ('Pasaport', 'due_at: 2999-01-31'),
                             ('Vize', 'due_at: <% tp.date.now("YYYY-MM-DD", 7) %>')):
@@ -319,10 +320,26 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         text = done.stdout.decode('utf-8')
         self._assert_no_jargon(text)
         attention = _section_text(text, 'Sizden beklenen')
-        self.assertIn('"Kira öde" görevinin son tarihi okunamıyor (24.12.2020)', attention)
+        self.assertIn('"Kira öde" görevinin son tarihi okunamıyor (24.13.2020)', attention)
         self.assertIn('"Dişçiyi ara" görevinin son tarihi okunamıyor (24 Aralık 2020)', attention)
         self.assertEqual(attention.count('okunamıyor'), 2, attention)
         self.assertNotIn('bir sorun görünmüyor', attention)
+
+    def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
+        _, vault, _, env = self._make_vault()
+        words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        for due in ('2020-01-15', '2999-01-15'):
+            for number, word in enumerate(reversed(words)):
+                (vault / 'tasks' / f'{due}-{number}.md').write_text(
+                    f'---\nid: gorev-{due}-{number}\nkind: task\ntitle: {word} {due[:4]}\nstatus: active\n'
+                    f'due_at: {due}\nrevision: 1\n---\nİş.\n', encoding='utf-8')
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        text = done.stdout.decode('utf-8')
+        for year in ('2020', '2999'):
+            with self.subTest(year=year):
+                self.assertEqual(re.findall(r'"(\w+) ' + year + '"', text), words)
 
     def test_empty_vault_shows_all_three_headings_with_calm_turkish_sentences(self):
         _, vault, _, env = self._make_vault()
@@ -648,6 +665,45 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
                      '"Boş adım" için açık kalan iş: gerçek iş'):
             self.assertIn(line, pending)
         for text in ('ikinci satır', 'gölgede kalan', 'Bitmiş', 'Benzer sözcük', 'kapalı konu'):
+            self.assertNotIn(text, pending)
+
+    def test_a_topic_under_a_decorated_active_heading_reaches_the_summary(self):
+        pending = self._pending('# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
+                                '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n')
+        self.assertIn('"Taşınma" için sıradaki adım: kolileri say', pending)
+        self.assertNotIn('kapalı konu', pending)
+
+    def test_steps_below_a_label_that_stands_alone_reach_the_summary(self):
+        pending = self._pending(
+            '## Active Threads\n'
+            '### Kalın etiket\n**Durum:** 🟢 Aktif\n\n**Sonraki adım:**\n- Vanayı pazartesi\n  yeniden ölç\n- Depoya sor\n'
+            '### Düz etiket\nSonraki adım:\n\n1. Teklifi oku\n2. Yanıtla\n'
+            '### İki nokta dışarıda\n**Next**:\n* Call the bank\n'
+            '### Açık liste\n**Açık:**\n- [x] Biten madde\n- [ ] Alan adını yenile\n'
+            '### Alt satır\n**Sonraki adım:**\nFaturayı gönder\n'
+            '### Madde etiket\n- **Sonraki adım:**\n\t- Raporu yaz\n- Komşu madde\n'
+            '### Boş madde etiket\n- **Sonraki adım:**\n- Komşu not\n- **Açık:** gerçek iş\n'
+            '### Boş adım\n**Sonraki adım:**\n\n**Açık:** formu düzelt\n'
+            '### Yalnız etiket\n**Sonraki adım:**\n'
+            '### Girintili liste\n**Sonraki adım:**\n    - Anahtarı al\n    - Kapıyı aç\n'
+            '### Sekmeli liste\n**Sonraki adım:**\n\n\t- Boyayı seç\nNot: başka satır\n'
+            '### Kalın sözcük\n**Sonraki adım:**\n- **Pompa** için ölçüm yap\n'
+            '### Başka etiket\n**Next:**\nDurum: beklemede\n\n**Açık:**\n- **Dosyalar:** a.md\n'
+            '### Başka bölüm\n**Next:**\n#### Geçmiş\n- 2026-12-01: ilk kayıt\n'
+            '## Closed Threads\n### Eski\n**Next:**\n- kapalı adım\n')
+        for line in ('"Kalın etiket" için sıradaki adım: Vanayı pazartesi yeniden ölç.',
+                     '"Düz etiket" için sıradaki adım: Teklifi oku.',
+                     '"İki nokta dışarıda" için sıradaki adım: Call the bank.',
+                     '"Açık liste" için açık kalan iş: Alan adını yenile.',
+                     '"Alt satır" için sıradaki adım: Faturayı gönder.',
+                     '"Madde etiket" için sıradaki adım: Raporu yaz.',
+                     '"Girintili liste" için sıradaki adım: Anahtarı al.',
+                     '"Sekmeli liste" için sıradaki adım: Boyayı seç.',
+                     '"Kalın sözcük" için sıradaki adım: Pompa için ölçüm yap.',
+                     '"Boş madde etiket" için açık kalan iş: gerçek iş.',
+                     '"Boş adım" için açık kalan iş: formu düzelt.'):
+            self.assertIn(line, pending)
+        for text in ('*', 'Biten madde', 'Komşu', 'Yalnız etiket', 'Başka etiket', 'Başka bölüm', 'kapalı adım'):
             self.assertNotIn(text, pending)
 
     def test_every_item_companion_compact_carried_is_listed(self):

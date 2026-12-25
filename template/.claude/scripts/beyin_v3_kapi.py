@@ -244,7 +244,8 @@ def _vault_owned(folder, vault):
 
 
 def _name(text):
-    clean = ''.join(c for c in str(text) if c.isalnum() or c in ' ._-').strip()[:NAME_LIMIT].strip()
+    # Composed first: Finder stores ğ as g and a separate mark, which is not alphanumeric and would be dropped.
+    clean = ''.join(c for c in _nfc(str(text)) if c.isalnum() or c in ' ._-').strip()[:NAME_LIMIT].strip()
     return clean or 'proje'
 
 
@@ -828,7 +829,7 @@ def legacy_roots_covering(state, folder):
 
 def _hook_info(harness, state):
     """This state's bridge in one client's settings: None (none), 'unreadable', or its
-    --project-root list and the bridge scripts its commands run."""
+    --project-root list, the bridge scripts its commands run and whether their Python is gone."""
     import beyin_v3_bridge as bridge
     try:
         if harness == 'opencode':
@@ -849,7 +850,7 @@ def _hook_info(harness, state):
                                     commands.append(bridge.hook_arguments(command))
     except (OSError, ValueError):
         return 'unreadable'
-    roots, scripts, mine = [], [], False
+    roots, scripts, mine, python_gone = [], [], False, False
     for arguments in commands:
         if (not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments)
                 or arguments.count('--state') != 1):
@@ -863,9 +864,11 @@ def _hook_info(harness, state):
         mine = True
         roots.extend(arguments[i + 1] for i, value in enumerate(arguments[:-1]) if value == '--project-root')
         scripts.extend(value for value in arguments if value.replace('\\', '/').endswith('/beyin_v3_bridge.py'))
+        # OpenCode's settings keep the interpreter beside the command, the others start with it.
+        python_gone = python_gone or bridge.python_gone(settings.get('python') if harness == 'opencode' else arguments[0])
     if not mine:
         return None
-    return {'roots': list(dict.fromkeys(roots)), 'scripts': list(dict.fromkeys(scripts))}
+    return {'roots': list(dict.fromkeys(roots)), 'scripts': list(dict.fromkeys(scripts)), 'python_gone': python_gone}
 
 
 def _runs_this_vault(info, vault):
@@ -913,6 +916,8 @@ def status(vault, state, target=None, everything=False):
                 owner = 'unreadable'
             elif not _runs_this_vault(info, vault):
                 owner = 'other_script'  # e.g. installed from a source checkout: it never reads Kapı links
+            elif info['python_gone']:
+                owner = 'python_missing'  # the Python that ran the install was removed: no hook can start
         clients[harness] = owner
     return {'status': 'ok' if not problem else problem, 'count': len(links), 'links': rows, 'here': here,
             'clients': clients, 'skills': sorted(record.get('skills', {})), 'delivery': 'unknown'}
@@ -1071,6 +1076,9 @@ def install(vault, state, harnesses=None):
                     # A bridge this state owns that runs another script (installed from a source
                     # checkout or an older layout) never reads Kapı links: no skill that would promise it.
                     row['hooks'] = 'other_script'
+                    continue
+                elif info['python_gone']:  # hooks with project roots of their own are not rewritten here
+                    row['hooks'] = 'python_missing'
                     continue
                 row['hooks'] = 'kept'
             else:
@@ -1248,6 +1256,10 @@ def _lines(command, result):
         if stale:
             lines.append('Bağlı klasörleri okumayan eski bir köprü komutu: ' + ', '.join(stale) +
                          ' (bridge --install ile bu kasadan yeniden kur). Kapı orada çalışmaz.')
+        gone = [LABELS[h] for h, owner in result['clients'].items() if owner == 'python_missing']
+        if gone:
+            lines.append('Köprü komutundaki Python artık yok: ' + ', '.join(gone) + '. Beyin orada çalışmaz. Kapı ile '
+                         'kurduysan beyin.py kapi kur, proje köküyle kurduysan önceki seçimlerle bridge --install çalıştır.')
         lines.append('Kapı bu sürümde Pi\'de, ikinci bir istemci profilinde ve Hermes\'te çalışmaz.')
         lines.append('Teslim: Kapı istemcinin metni modele ulaştırdığını göremez. Yeni oturumda ajan '
                      '"Beyin bridge active" notunu görüyorsa çalışıyor.')
@@ -1263,7 +1275,9 @@ def _lines(command, result):
                  'error': 'kancalar yazılamadı, ayar dosyası olduğu gibi kaldı',
                  'other_profile': 'Kapı bu istemcinin başka bir ayar klasörüne kurulu, ikinci profil desteklenmiyor',
                  'other_script': 'bu kasanın eski bir köprü komutu var ve bağlı klasörleri okumuyor; '
-                                 'önce beyin.py bridge --install ile yeniden kur'}
+                                 'önce beyin.py bridge --install ile yeniden kur',
+                 'python_missing': 'proje köküyle kurulmuş köprünün komutundaki Python artık yok; '
+                                   'önceki seçimlerle beyin.py bridge --install ile yeniden kur'}
         skills = {'written': 'skill yazıldı', 'kept': 'skill güncel', 'foreign': 'aynı yerde başka bir skill var, dokunulmadı',
                   'error': 'skill yazılamadı, kurulumu yeniden dene'}
         lines = ['Kapı kurulum sonucu:']

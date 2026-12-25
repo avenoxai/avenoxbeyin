@@ -529,8 +529,9 @@ class SecretValuePatternsTest(unittest.TestCase):
                 for p in secrets.BUILTIN_PATTERNS
                 if isinstance(getattr(p, 'pattern', None), str) and secrets._QUOTED_ALTERNATIVES in p.pattern]
         self.assertTrue(all(secrets._QUOTED_ALTERNATIVES not in p.pattern for p in base))
-        # The assignment, the assignment with a Markdown label (#1753), setx and the long flag.
-        self.assertEqual(len(base), 4)
+        # The login pair, the assignment, the assignment with a Markdown label (#1753), setx and
+        # the long flag.
+        self.assertEqual(len(base), 5)
 
         def masked(text):
             spans, positions = [], list(range(len(text)))

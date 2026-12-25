@@ -134,7 +134,9 @@ def _remote_control(payload):
 def _automated(harness, payload):
     """Turns the chat-trace pilot (human_turn) already names as automated, without its stricter allow list."""
     if harness == 'codex':
-        return payload.get('originator') == 'codex_exec'
+        from beyin_v3_chat_trace import codex_meta
+        # Codex's hook payload has no originator; the first line of its session file names it.
+        return 'codex_exec' in (payload.get('originator'), codex_meta(payload).get('originator'))
     if harness == 'claude':
         return ((os.environ.get('CLAUDE_CODE_ENTRYPOINT', '') == 'sdk-cli'
                  or os.environ.get('CLAUDE_CODE_SESSION_ATTENDED', '').lower() in ('0', 'false'))
@@ -165,7 +167,7 @@ def record_prompt(vault, state, harness, payload, opt_out_only=False):
     prompt = prompt_text(payload)
     opt_out = has_opt_out(prompt)
     if not opt_out and (opt_out_only or not has_cue(prompt) or _automated(harness, payload)):
-        return  # an unattended turn is no correction, but its opt-out still holds
+        return  # an unattended turn (a Codex one costs a file read) is no correction, but its opt-out still holds
     folder = Path(state) / FOLDER
     name = f'{harness}-{session_hash(raw)}'
     cue, marker = folder / (name + '.json'), folder / (name + '.optout')

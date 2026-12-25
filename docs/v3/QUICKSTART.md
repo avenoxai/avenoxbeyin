@@ -250,7 +250,8 @@ shows today's activity, pending work, and items needing attention in Turkish;
 receipt summaries remain agent-authored claims. `recap --human --days 7` covers the
 last seven local calendar days. The human view refreshes only the local index and
 changes no vault file; with `--since`/`--until` it keeps the dated receipt list.
-Stored control characters are shown as `?`.
+Stored control characters are shown as `?`. Captured sources waiting in Yakala are counted without their
+titles, because Yakala keeps its cards private.
 The daily summary flags clipped rule files and warns when its project rule scan is incomplete.
 
 `recap --since DATE` and `--until DATE` replace the `--days` window with an explicit
@@ -322,12 +323,19 @@ python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURU
 Varsa gerçek oturum kimliğini kullan. Oturum kimliği komut satırında verilmezse
 CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olmadan
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
-için sonraki çağrılarda aynı kimliği ver. Yeni veya güncellenen Checkpoint
+için sonraki çağrılarda aynı kimliği ver. Karta yazıldıktan sonra elle bir şey
+eklenmişse güncelleme o kartı silmez: eski kart, eklenen satırla birlikte yeni kartın
+altında ayrı bir kart olarak kalır. Yerine yenisi geldiği için bu eski kartın `**Açık:**` ve
+`**Karar:**` satırları arşivlenirken `Threads.md` ve `Kararlar.md` dosyalarına taşınmaz. Yeni veya güncellenen Checkpoint
 kartlarının başlığında ham kimlik değil, receipt oturum anahtarının ilk sekiz
 karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son gerçek
 isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç
 çağrıları ve yanıtın bitmesi bu süreyi uzatmaz. Eski sürümde ham kimlik önekiyle yazılmış
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
+
+Kart ve Threads her oturumun açılışında düz metin olarak görünür. Aynı istekteki receipt ya da
+`learn` özel bir notu veya indeks dışında tuttuğun bir klasörü kaynak gösteriyorsa bu iki adım yazılmaz,
+`needs_attention` döner. O nottaki bilgiyi metinden çıkar, sonra kartı o kaynağı içermeyen ayrı bir istekle gönder.
 
 `threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
 aktif bölümün dışındaysa (ör. `## Closed Threads` ya da `## Beklemede` altında) isteğin Threads adımlarının
@@ -346,7 +354,13 @@ durumu `steps` alanındadır. `partial` sonucu bazı adımların tamamlandığı
 `failed` sonucu hiçbir adımın tamamlanmadığını bildirir. Geçici bir hatadan
 sonra aynı oturum kimliği ve aynı istekle tekrar çalıştır. Receipt için aynı
 `event_id` değerini koru. Kart ve Threads içindeki görünmez Markdown işaretleri
-tekrar denemede tamamlanan yazıların tanınmasını sağlar.
+tekrar denemede tamamlanan yazıların tanınmasını sağlar. Aynı oturumda eski metin geri
+gelmiş ve yeni metin dosyadan çıkmışsa, `old` konunun `###` başlığını da içeriyorsa aynı
+`old`/`new` isteği yeniden uygulanır (ör. durumu `bekliyor` ve `sürüyor` arasında gidip gelen
+konu). Başlık yoksa metin artık başka bir konunun olabilir ve istek uygulanmaz. Daha önce
+yazılıp konudan çıkmış bir `next_step` ya da eski metni koruyup yalnız satır ekleyen bir
+`old`/`new` isteği de geri eklenmez. Yazılmayanı sonuçtaki `threads_not_written` adıyla verir;
+hala gerekiyorsa farklı sözcüklerle (durum değişikliğinde konu başlığıyla) gönder.
 
 Sıkıştırma adımı kart ve Threads yazımından sonra çalışır; yeni kart dosyayı
 sınırın üstüne çıkarırsa aynı çağrı bunu görür. Bu çağrının kartı, üstüne yeni
@@ -427,8 +441,9 @@ preserves simultaneous conflicting changes and reports them. `skill-import`
 imports only the explicitly selected directory; no global skill scan occurs.
 After a skill is removed from all three roots, `skill-sync` clears its recorded
 state so the same name can be recreated, and `skill-import` can reuse the name
-without an intervening sync. Removing only the canonical or Claude copy of a
-managed skill still requires conflict review.
+without an intervening sync. A mirror link that `skill-sync` wrote and whose skill
+folder is gone is not a copy: `skill-sync` removes it. Removing only the canonical
+or Claude copy of a managed skill still requires conflict review.
 Uninstall preserves canonical skills and skill mirror state as user content.
 Entries beside the skills that are not skill directories, such as a license file
 or a shared helper folder, are never owned: `doctor` lists them under
@@ -454,7 +469,10 @@ the file contents and raw error message are not printed.
 
 After moving a vault, `doctor` also reports stale global Claude, Codex,
 Antigravity, and OpenCode bridge paths under `global_bridge_paths` when the command is explicitly
-bound to this vault's current state directory. Bridges bound to another state,
+bound to this vault's current state directory. It also reports a bridge whose command names a
+Python that no longer exists (`python_missing`: an uninstalled version, a deleted `.venv`): no hook
+of that client can start until `beyin.py kapi kur`, or `bridge --install` for a bridge with project
+roots, runs with another Python. Bridges bound to another state,
 missing settings and invalid settings are ignored. This is an informational path
 check, not a complete global-hook health check. It does not execute hook commands
 or modify global settings. Reinstall each affected bridge from the new vault with
@@ -517,8 +535,8 @@ To roll back adapter installation using the saved exact originals:
 python3 scripts/install_v3.py --vault /absolute/path/to/vault --uninstall
 ```
 
-Without `--state`, uninstall uses the folder named in the vault's
-`.beyin-runtime.json`. Uninstall refuses files
+Uninstall reads the state folder from `.beyin-runtime.json` in the vault, and stops
+with an error when it finds nothing to remove. It refuses files
 whose managed part changed since installation rather than overwriting edits. Text
 you added outside that part (below the block in `AGENTS.md`, permissions in
 `.claude/settings.local.json`, tables in `.codex/config.toml`) stays, also after a
@@ -550,6 +568,8 @@ configured/discovered companion `Threads.md`, alongside the existing task report
 Topics under active sections (Active/Open/Aktif/Açık) or the top-level title are
 considered open; closed/other sections, fenced code examples and
 Obsidian `%% comments %%` are ignored.
+An emoji, a number or bold marks around the section name do not matter: `## 🟢 Aktif Konular`
+is an active section. `## Aktif olmayan konular` and a crossed out heading are closed ones.
 
 The Companion summary also ignores fenced examples when counting active threads,
 including legacy headingless `Status`/`Durum` entries. Existing counting behavior

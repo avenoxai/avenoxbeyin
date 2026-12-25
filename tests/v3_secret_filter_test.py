@@ -1622,6 +1622,30 @@ class SecretFilterTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             edit('Yeni satır.', 'parola: Synth3ticValue77')
 
+    def test_a_masked_value_with_marks_around_it_is_not_masked_again(self):
+        save(self.vault, {'secret_filter': True})
+        for index, line in enumerate(('Şifre: [REDACTED].', '(şifre: [REDACTED])', 'Şifre: **[REDACTED]**',
+                                      'Şifre: `[REDACTED]`…', 'api_key=[REDACTED]!')):
+            with self.subTest(line=line):
+                self.assertEqual(redact(line, self.state), (line, 0))
+                source = f'notes/maskeli-{index}.md'
+                self.engine.note_create(source, line + '\nEski satır.\n')
+                self.engine.note_edit({'source': source, 'edits': [{'old': 'Eski', 'new': 'Yeni'}],
+                                       'expected_sha256': self.engine.note_read(source)['sha256']})
+                self.assertIn(line + '\nYeni satır.', (self.vault / source).read_text(encoding='utf-8'))
+        # What is glued to the mask, or fills a field on a line written with an escaped break, is masked.
+        for text in ('Şifre: [REDACTED]Synth3ticValue99', 'Şifre: Synth3ticValue99[REDACTED]',
+                     'Şifre: [REDACTED].Synth3ticValue99', '"şifre: [REDACTED]\\nparola:Synth3ticValue99"'):
+            with self.subTest(text=text):
+                shown, count = redact(text, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn('Synth3ticValue99', shown)
+        chain = 'password:[REDACTED]\\n' * 300
+        self.assertEqual(redact(chain, self.state), (chain, 0))
+        started = time.monotonic()
+        redact(chain * 40, self.state)
+        self.assertLess(time.monotonic() - started, 5)
+
     def test_completion_criterion_is_redacted_like_other_free_text_metadata(self):
         save(self.vault, {'secret_filter': True})
         created = self.engine.task_create('tasks/strict.md', 'Body.', {
