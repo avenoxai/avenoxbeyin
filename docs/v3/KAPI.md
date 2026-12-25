@@ -24,13 +24,13 @@ Komut her istemcinin sonucunu yazar. Hepsi hazırsa çıkış kodu 0, biri bile 
 | Sonuç | Ne yapmalı |
 | --- | --- |
 | `kancalar zaten bu kasanın` | Bir şey yapma. `bridge --install` ile verdiğin kökler de durur |
-| `başka bir kasanın köprüsü var, dokunulmadı` | Bir istemciye tek kasa hizmet eder. Bu kasaya geçirmek için o kasada `kapi kaldir` (köprüyü kökle kurduysan [`bridge --uninstall`](GLOBAL-BRIDGE.md#kaldır)) çalıştır, sonra yinele |
+| `başka bir kasanın köprüsü var, dokunulmadı` | Bir istemciye tek kasa hizmet eder. Bu kasaya geçirmek için o kasada `kapi kaldir` (o kasanın bütün bağlarını da siler; köprüyü kökle kurduysan [`bridge --uninstall`](GLOBAL-BRIDGE.md#kaldır)) çalıştır, sonra yinele |
 | `bu kasanın eski bir köprü komutu var` | Bu kasadan `bridge --harness ... --project-root ... --install` çalıştır, sonra yinele |
 | `ayar dosyası okunamadı, dokunulmadı` | İstemcinin ayar dosyasını düzelt, yinele |
 | `ikinci profil desteklenmiyor` | Kapı istemci başına tek ayar klasörüyle çalışır (ör. tek `CLAUDE_CONFIG_DIR`) |
 | `aynı yerde başka bir skill var, dokunulmadı` | O skill senin ya da elle değiştirilmiş. Kaldırırsan `kur` yenisini yazar |
 
-Güncellemeden sonra `kapi kur` komutunu yineleyebilirsin; kancalar ve skill yenilenir, bağların kalır.
+Güncellemeden sonra `kapi kur` komutunu yineleyebilirsin; kancalar ve skill yenilenir, bağların kalır. Kendi köklerinle kurduğun köprüyü yenilemek için `bridge --install` komutunu aynı seçeneklerle yinele.
 
 ## Bağlama
 
@@ -55,14 +55,18 @@ Yeni oturumun projedeki son makbuz özetiyle açılmasını istiyorsan **bağlam
 python3 beyin.py preferences --project-context on
 ```
 
-Bağ, pencerede gördüğün paylaşımla sınırlıdır. Ayarı sonradan açtıysan klasörü `ayir` ile ayırıp yeniden bağla. Yeni bağ eski bağın özetini almaz. Yalnız bu bağ altında yazılan son özet gelir (en çok 700 karakterlik blok, sığmazsa hiç); görevler ve başka projelerin özetleri gelmez. Özeti elle görmek için proje klasöründe `kapi baglam` çalıştır ya da ajana "bu projenin son özetini göster" de.
+Bağ, pencerede gördüğün paylaşımla sınırlıdır. Ayarı sonradan açtıysan klasörü `ayir` ile ayırıp yeniden bağla. Yeni bağ eski bağın özetini almaz. Yalnız bu bağ altında yazılan son özet gelir (en çok 700 karakterlik blok, sığmazsa hiç); görevler ve başka projelerin özetleri gelmez.
+
+Bu ayar bütün bilgisayar için geçerlidir: `bridge --install` ile verdiğin köklerdeki oturumlar da kendi projelerinin son özetini ve tarihi gelmiş görevlerini almaya başlar. Kapatmak için aynı komutu `off` ile çalıştır.
+
+Özeti elle görmek için proje klasöründe `kapi baglam` çalıştır ya da ajana "bu projenin son özetini göster" de.
 
 ## Bağlı klasördeki oturum ne alır, ne yazar
 
 | Yön | Ne |
 | --- | --- |
 | Beyin'den oturuma | Beyin komutu (kasanın bu bilgisayardaki yeriyle), proje adı, kısa kayıt talimatı, tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi. Bağ içeriyorsa son oturum özeti |
-| Ajan isterse | **Bütün Beyin'de arama**, yalnız bu projede değil (`visibility: private` notlar aramada çıkmaz). Yolunu bildiği notu `note-read` ile okuyabilir |
+| Ajan isterse | **Bütün Beyin'de arama**, yalnız bu projede değil (`visibility: private` notlar aramada çıkmaz). Yolunu bildiği notu, `private` olsa da, `note-read` ile okuyabilir |
 | Oturumdan Beyin'e | Oturum özetleri (makbuz) ve ajanın kaydettiği notlar |
 | Proje klasörüne | Hiçbir şey |
 
@@ -78,7 +82,7 @@ Bağlamak eski notlarının etiketini değiştirmez.
 
 ## Birden çok Git deposuyla çalışma
 
-Her depoyu ayrı bağla; her biri kendi penceresini açar:
+Kasa klasöründe çalıştır, yolları kendininkilerle değiştir. Her depoyu ayrı bağla; her biri kendi penceresini açar:
 
 ```sh
 python3 beyin.py bagla "../kod/mağaza" --ad "Mağaza"
@@ -100,6 +104,8 @@ python3 beyin.py kapi baglam "../kod/ödeme"
 
 ## Görmek ve geri almak
 
+Tablodaki komutları proje klasöründe tam yolla yaz: `python3 /tam/yol/Beynim/beyin.py durum`.
+
 | Komut | Ne yapar |
 | --- | --- |
 | `beyin.py durum` | Bulunduğun klasör bağlı mı, köprü hangi istemcilerde kurulu |
@@ -117,7 +123,7 @@ python3 beyin.py kapi baglam "../kod/ödeme"
 - Ev klasörün ve onun üst klasörleri, disk ya da bağlı birim kökü, kasanın içi ve kasayı ya da durum klasörünü içeren klasörler bağlanamaz.
 - Ağ sürücüsündeki veya exFAT gibi kalıcı klasör kimliği vermeyen diskteki klasör bağlanamaz.
 - Klasör taşınır, yeniden klonlanır veya yedekten dönerse bağ çalışmaz. Yeniden bağla. macOS'ta yeniden başlatmadan sonra eski bir bağ geçersiz görünürse de aynısını yap.
-- Kasayı taşıdıysan yeni yerden `kapi kur` çalıştır; bağların kalır. Kopyalanmış kasa asıl kasanın bağlarını değiştiremez, kendi durum klasörüyle kurulmalıdır.
+- Kasayı taşıdıysan önce [taşıma adımlarını](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak) tamamla, sonra yeni yerden `kapi kur` çalıştır; bağların kalır. Kopyalanmış kasa asıl kasanın bağlarını değiştiremez, kendi durum klasörüyle kurulmalıdır.
 
 ## Dürüst sınırlar
 
