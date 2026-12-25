@@ -39,12 +39,22 @@ def _hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _is_link(path):
+    info = os.lstat(path)
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    )
+
+
 def _legacy_root(vault):
     path = vault/'.claude/scripts/.state'
     cursor = path
     while cursor != vault:
-        if cursor.is_symlink():
-            raise RuntimeError('legacy state symlink requires explicit reconciliation')
+        try:
+            if _is_link(cursor):
+                raise RuntimeError('legacy state symlink requires explicit reconciliation')
+        except FileNotFoundError:
+            pass
         cursor = cursor.parent
     return path
 
@@ -262,13 +272,34 @@ def migration_guard(vault_root, state_dir):
         yield plan
 
 
+def _safe_contained_path(root, name, label):
+    if (not isinstance(name, str) or not name or '\x00' in name or '\\' in name
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+        raise RuntimeError(label + ' path is unsafe')
+    if name.startswith('/') or (len(name) >= 2 and name[1] == ':' and name[0].isalpha()):
+        raise RuntimeError(label + ' path is unsafe')
+    parts = name.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise RuntimeError(label + ' path is unsafe')
+    current = root
+    for part in parts:
+        current = current / part
+        try:
+            if _is_link(current):
+                raise RuntimeError(label + ' symlink requires explicit reconciliation')
+        except FileNotFoundError:
+            break
+    target = root.joinpath(*parts)
+    if not target.resolve().is_relative_to(root.resolve()):
+        raise RuntimeError(label + ' path escapes root')
+    return target
+
+
 def finalize_migration(vault_root, state_dir, plan):
     vault, state = Path(vault_root).resolve(), Path(state_dir).resolve()
     kept = set(plan.get('kept_legacy', []))
     for name in LEGACY_RUNNERS:
-        path = vault/name
-        if path.is_symlink():
-            raise RuntimeError('legacy runner symlink requires explicit reconciliation')
+        path = _safe_contained_path(vault, name, 'legacy runner')
         if name in kept:
             continue
         if path.exists() and ('BEYIN_V3_LEGACY_RETIRED' not in path.read_text(encoding='utf-8')):
@@ -278,6 +309,10 @@ def finalize_migration(vault_root, state_dir, plan):
         # write here. The plan's source digests may be old (recovering an interrupted update),
         # and a note edited since must not make recovery impossible.
         return plan['previous']
+    preserved_root = state/'v2-preserved-state'
+    for name in plan['legacy_state']:
+        _safe_contained_path(vault, name, 'legacy state')
+        _safe_contained_path(preserved_root, name, 'preserved state')
     sources, states = _inventory(vault)
     if any(sources.get(name) != digest for name, digest in plan['sources'].items()) or states != plan['legacy_state']:
         raise RuntimeError('source or legacy state changed during migration; no success receipt')
@@ -285,11 +320,15 @@ def finalize_migration(vault_root, state_dir, plan):
     written = []
     try:
         for name in plan['legacy_state']:
-            destination = state/'v2-preserved-state'/name
+            source = _safe_contained_path(vault, name, 'legacy state')
+            if not stat.S_ISREG(os.lstat(source).st_mode):
+                raise RuntimeError('legacy state source is not a regular file')
+            destination = _safe_contained_path(preserved_root, name, 'preserved state')
             destination.parent.mkdir(parents=True, exist_ok=True)
+            destination = _safe_contained_path(preserved_root, name, 'preserved state')
             # Recorded before the copy: a copy that fails half way leaves a partial file too.
             written.append(destination)
-            shutil.copyfile(vault/name, destination)
+            shutil.copyfile(source, destination)
             destination.chmod(0o600)
         result = dict(plan, status='succeeded', historical_replay=False,
                       compiler_policy='New outcomes use explicit semantic receipts and knowledge notes; no automatic model compiler. External schedules require operator review.')
