@@ -1,0 +1,886 @@
+diff --git a/bench/install_compare.py b/bench/install_compare.py
+new file mode 100644
+index 00000000..7192016d
+--- /dev/null
++++ b/bench/install_compare.py
+@@ -0,0 +1,122 @@
++"""Offline transaction benchmark. Run python3 -B bench/install_compare.py 5.
++
++Both writers start from the live installer's read-only plan. Exclude this shared
++policy pass, fixture construction and verification from the transaction times.
++"""
++import os
++from pathlib import Path
++from statistics import median
++import sys
++from time import perf_counter
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++LOCAL = [str(ROOT / folder) for folder in ("bench", "scripts", "tests")]
++with patch.object(sys, "path", LOCAL + sys.path), patch.object(sys, "dont_write_bytecode", True):
++    import install_engine as e
++    from install_v3 import install
++    from v3_package_helpers import ScratchDirectory, isolated_env
++
++u = e.update
++RECORD = "v3-install.json"
++
++
++def release(vault, state, first):
++    p = install(vault, state, plan_only=True, version="3.0.0" if first else "3.0.1", legacy_hashes={})
++    if first:  # Synthetic preceding release. Change one script and one owned block.
++        script = ".claude/scripts/beyin_v3_files.py"
++        p["planned"][script] += b"\n# synthetic\n"
++        end = e.managed.END.encode()
++        p["planned"]["AGENTS.md"] = p["planned"]["AGENTS.md"].replace(end, b"synthetic\n" + end)
++        for name in (script, "AGENTS.md"):
++            data = p["planned"][name]
++            p["manifest"]["files"][name].update(installed_hash=u.digest(data), installed_content=u.encode(data))
++    return p
++
++
++def legacy(vault, state, p):
++    with u.locked(vault, state):
++        ops = []
++        for name, data in p["planned"].items():
++            old = u._planned_preimage(vault, name, p["preimage_hashes"])
++            op = dict(scope="vault", name=name, old=u.encode(old), new=u.encode(data))
++            if name == e.STAMP:
++                stamp = op
++                continue
++            if old is not None:
++                info = (vault / name).stat()
++                op.update(old_mode=info.st_mode & 0o7777, old_mtime=info.st_mtime)
++            ops.append(dict(op, new_mode=p["modes"].get(name, 0o644)))
++        ops.append(dict(scope="state", name=RECORD, old=u.encode(e.read(state / RECORD)[0]),
++                        new=u.encode(u.jbytes(p["manifest"]))))
++        journal = dict(schema=1, vault=str(vault), direction="update", from_version=u.current_version(vault),
++                       to_version=p["manifest"]["version"], operations=[*ops, stamp])
++        u.atomic(state / "update-journal.json", u.jbytes(journal))
++        u._apply(vault, state, journal)
++    return state / "last-update.json"
++
++
++def prototype(vault, state, p):
++    engine = e.Engine(vault, state)
++    items = []
++    for name, data in p["planned"].items():
++        if name == "AGENTS.md":
++            old = u._planned_preimage(vault, name, p["preimage_hashes"])
++            items.append(e.Block(name, e.split(data)[1], e.digest(e.split(old)[1])))
++        else:
++            mode = 0o600 if name == e.STAMP else p["modes"].get(name, 0o644)
++            items.append(e.File(name, data, p["preimage_hashes"][name], mode))
++    items.append(e.File(e.RECORD, u.jbytes(p["manifest"]), e.digest(e.read(state / RECORD)[0]), 0o600))
++    engine.apply(engine.plan(items))
++    return engine.work / e.LAST
++
++
++def snapshot(vault, state):
++    return {p.relative_to(vault.parent): (p.read_bytes(), p.stat().st_mode)
++            for p in [*vault.rglob("*"), state / RECORD] if p.is_file()}
++
++
++def trial(root, write):
++    vault, state = root / "vault", root / "state"
++    vault.mkdir()
++    (vault / "AGENTS.md").write_bytes(b"# Benim\n")
++    trees, times, sizes = [], [], []
++    for first in (True, False):
++        p = release(vault, state, first)
++        start = perf_counter()
++        backup = write(vault, state, p)
++        times.append(perf_counter() - start)
++        sizes.append(backup.stat().st_size)
++        trees.append(snapshot(vault, state))
++    start = perf_counter()
++    if write is legacy:
++        u.rollback(vault, state)
++    else:
++        e.Engine(vault, state).undo()
++    times.append(perf_counter() - start)
++    if snapshot(vault, state) != trees[0]:
++        raise AssertionError("undo did not restore the first release")
++    return (*times, *sizes), trees
++
++
++def compare(rounds=5):
++    samples = {"legacy": [], "prototype": []}
++    for index in range(rounds):
++        outcomes = []
++        for write in ((prototype, legacy) if index % 2 else (legacy, prototype)):
++            # The same absolute names are embedded in both sets of hook commands.
++            with ScratchDirectory(prefix="install-compare-") as tmp:
++                root = Path(tmp).resolve()
++                with patch.dict(os.environ, isolated_env(root / "home"), clear=True):
++                    sample, trees = trial(root, write)
++                samples[write.__name__].append(sample)
++                outcomes.append(trees)
++        if outcomes[0] != outcomes[1]:
++            raise AssertionError("vault or install record differs between writers")
++    return samples
++
++
++if __name__ == "__main__":
++    print("writer fresh_s update_s undo_s fresh_backup_B update_backup_B")
++    for name, rows in compare(int(sys.argv[1]) if sys.argv[1:] else 5).items():
++        print(name, *(round(median(column), 6) for column in zip(*rows)))
+diff --git a/bench/install_engine.py b/bench/install_engine.py
+new file mode 100644
+index 00000000..b4dcad9d
+--- /dev/null
++++ b/bench/install_engine.py
+@@ -0,0 +1,343 @@
++"""Offline transaction experiment for synthetic vaults. No package or CLI entry point.
++
++The caller owns release policy and declares the exact old hashes it accepts.
++One immutable ZIP, never extracted, is both redo and undo. Its name is the
++only progress record. Apply publishes the version last, after verification.
++After a stop, recover() follows the recorded direction. Before intent was
++published nothing changed, so retry the request. undo() cancels an active
++apply or consumes the last completed installation.
++"""
++from contextlib import contextmanager
++from dataclasses import dataclass, field
++import errno
++import io
++import json
++import os
++from pathlib import Path
++import stat
++import sys
++from typing import NamedTuple
++from zipfile import ZipFile
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template/.claude/scripts"))
++try:
++    import beyin_v3_files as files
++    import beyin_v3_managed as managed
++    import beyin_v3_update as update
++finally:
++    sys.path.pop(0)
++
++STAMP = ".beyin-version"
++RECORD = "@record"  # the only destination outside the vault
++FORWARD, LAST, BACK, CANCEL = "applying", "installed", "undoing", "cancelling"
++
++
++def digest(data):
++    return None if data is None else update.digest(data)
++
++
++@dataclass(frozen=True)
++class File:
++    name: str
++    data: bytes | None = field(repr=False)  # None retires an owned file
++    expected: str | None = None  # missing by default
++    mode: int = 0o644
++
++
++class Block(File):
++    """data and expected describe just one complete Beyin block, including markers."""
++
++
++def split(data):
++    text = (data or b"").decode()
++    managed.unpaired_block_refusal("router", text, appending=True)
++    matches = list(managed.AGENTS_BLOCK.finditer(text))
++    if len(matches) > 1:
++        raise ValueError("ambiguous Beyin blocks")
++    if not matches:
++        return text.encode(), None, b""
++    match, = matches
++    return text[:match.start()].encode(), match.group().encode(), text[match.end():].encode()
++
++
++class Change(NamedTuple):
++    name: str
++    old_hash: str | None
++    new_hash: str | None
++    old_mode: int | None
++    new_mode: int | None
++    block: bool
++    original_mtime: int | None = None
++
++    def changed(self):
++        return (self.old_hash, self.old_mode) != (self.new_hash, self.new_mode)
++
++    def inverse(self):
++        return self._replace(old_hash=self.new_hash, new_hash=self.old_hash,
++                             old_mode=self.new_mode, new_mode=self.old_mode)
++
++
++@dataclass
++class Plan:
++    roots: tuple[str, str]
++    token: str
++    rows: list[Change]
++    blobs: dict[str, bytes] = field(repr=False)
++
++    def changed(self):
++        return [r.name for r in self.rows if r.changed()]
++
++    def pack(self):
++        out = io.BytesIO()
++        with ZipFile(out, "w") as z:
++            z.writestr("plan", json.dumps([self.roots, self.token, self.rows]))
++            for key, data in self.blobs.items():
++                z.writestr(key, data)
++        return out.getvalue()
++
++    @classmethod
++    def load(cls, path):
++        with ZipFile(path) as z:
++            roots, token, rows = json.loads(z.read("plan"))
++            blobs = {key: z.read(key) for key in z.namelist() if key != "plan"}
++        return cls(tuple(roots), token, [Change(*r) for r in rows], blobs)
++
++
++def read(path):
++    try:
++        info = path.lstat()
++    except FileNotFoundError:
++        return None, None
++    if not stat.S_ISREG(info.st_mode):
++        raise ValueError("expected regular file: " + path.name)
++    mode = stat.S_IMODE(info.st_mode)
++    # Windows synthesizes execute bits from the extension (e.g. a .cmd launcher).
++    return path.read_bytes(), mode & 0o666 if os.name == "nt" else mode
++
++
++def sync(folder):
++    if os.name != "nt":
++        fd = os.open(folder, os.O_RDONLY)
++        try:
++            os.fsync(fd)
++        except OSError as exc:
++            if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
++                raise
++        finally:
++            os.close(fd)
++
++
++def publish(path, temp, data, mode, check, mtime=None):
++    if data is None:
++        check()
++        files.remove_file(path, recheck=check)
++    else:
++        path.parent.mkdir(parents=True, exist_ok=True)
++        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
++        try:
++            rest = memoryview(data)
++            while rest:
++                sent = os.write(fd, rest)
++                if not sent:
++                    raise OSError("short write")
++                rest = rest[sent:]
++            if os.name != "nt" and mode != 0o600:
++                os.chmod(temp, mode)
++            os.fsync(fd)
++        finally:
++            os.close(fd)
++        if mtime is not None:
++            os.utime(temp, ns=(mtime, mtime))
++        check()  # after staging, and again if Windows made us wait
++        files.replace_file(temp, path, recheck=check)
++    sync(path.parent)
++
++
++class Engine:
++    def __init__(self, vault, state):
++        self.vault, self.state = update.roots(vault, state)
++        if managed.within(self.state, self.vault) or managed.within(self.vault, self.state):
++            raise ValueError("separate vault and private state required")
++        self.roots = str(self.vault), str(self.state)
++        self.work = self.state / ".beyin-trial"
++
++    def path(self, name):
++        root = self.state if name == RECORD else self.vault
++        name = "v3-install.json" if name == RECORD else name
++        relative = Path(name)
++        if relative.anchor or ".." in relative.parts or relative.as_posix() != name:
++            raise ValueError("unsafe path: " + name)
++        path = root
++        for part in relative.parts:
++            path /= part
++            try:
++                if update._is_link(path):
++                    raise ValueError("linked destination: " + name)
++            except FileNotFoundError:
++                break
++        return root / relative
++
++    def plan(self, declarations):
++        rows, blobs = {}, {}
++        for item in declarations:
++            name, data = item.name, item.data
++            if name in rows:
++                raise ValueError("duplicate: " + name)
++            path = self.path(name)
++            old, before = read(path)
++            block = isinstance(item, Block)
++            old_hash = owned_hash = digest(old)
++            if block:
++                prefix, owned, suffix = split(old)
++                owned_hash = digest(owned)
++                if data is None or split(data) != (b"", data, b""):
++                    raise ValueError("expected one block")
++                if owned is None:
++                    prefix += b"\n" if prefix.endswith(b"\n") else b"\n\n"
++                    suffix = b"\n"
++                data = prefix + data + suffix
++            if owned_hash != item.expected:
++                raise ValueError("conflict: " + name)
++            after = update._planned_mode(item.mode, before) if data is not None else None
++            if os.name == "nt":
++                if before == 0o444:
++                    raise ValueError("read-only: " + name)
++                after = 0o666 if data is not None else None
++            row = rows[name] = Change(name, old_hash, digest(data), before, after, block)
++            if row.changed():
++                if old is not None:
++                    rows[name] = row._replace(original_mtime=path.stat().st_mtime_ns)
++                for key, raw in ((row.old_hash, old), (row.new_hash, data)):
++                    if key is not None:
++                        blobs[key] = raw
++        stamp = rows.pop(STAMP)
++        return Plan(self.roots, os.urandom(12).hex(), [*rows.values(), stamp], blobs)
++
++    def _check(self, row):
++        data, mode = read(self.path(row.name))
++        if (digest(data), mode) != (row.old_hash, row.old_mode):
++            raise ValueError("changed: " + row.name)
++
++    @contextmanager
++    def _locked(self):
++        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
++        if self.state.resolve() != self.state or self.vault.resolve() != self.vault:
++            raise ValueError("roots moved since planning")
++        with update.locked(self.vault, self.state):
++            self.work.mkdir(mode=0o700, exist_ok=True)
++            if update._is_link(self.work):
++                raise ValueError("linked transaction folder")
++            files.remove_file(self.work / "writing")
++            yield next((p for p in (FORWARD, BACK, CANCEL) if (self.work / p).exists()), None)
++
++    def _validate(self, plan):
++        if plan.roots != self.roots or plan.rows[-1].name != STAMP:
++            raise ValueError("wrong vault or missing stamp")
++        for key, data in plan.blobs.items():
++            if digest(data) != key:
++                raise ValueError("damaged plan")
++        for row in plan.rows:
++            if row.changed():
++                for key in (row.old_hash, row.new_hash):
++                    if key is not None and key not in plan.blobs:
++                        raise ValueError("missing payload")
++
++    def _move(self, source, target):
++        files.replace_file(self.work / source, self.work / target)
++        sync(self.work)
++
++    def apply(self, plan):
++        with self._locked() as phase:
++            if phase:
++                raise ValueError("recover first")
++            if (self.work / LAST).exists():
++                with ZipFile(self.work / LAST) as z:
++                    if tuple(json.loads(z.read("plan"))[0]) != self.roots:
++                        raise ValueError("backup belongs to another vault")
++            self._validate(plan)
++            for row in plan.rows:
++                self._check(row)
++            if plan.changed():
++                publish(self.work / FORWARD, self.work / "writing", plan.pack(), 0o600, lambda: None)
++                self._finish(plan, FORWARD)
++
++    def recover(self):
++        with self._locked() as phase:
++            if phase:
++                plan = Plan.load(self.work / phase)
++                self._validate(plan)
++                return self._finish(plan, phase)
++
++    def undo(self):
++        with self._locked() as pending:
++            phase = pending or LAST
++            plan = Plan.load(self.work / phase)
++            self._validate(plan)
++            target = {LAST: BACK, FORWARD: CANCEL}.get(phase, phase)
++            return self._finish(plan, target, source=phase)
++
++    def _steps(self, plan, phase, strict=False):
++        rows = plan.rows
++        if phase != FORWARD:
++            rows = [r.inverse() for r in reversed(rows[:-1])] + [rows[-1].inverse()]
++        steps, kept = [], []
++        for row in rows:
++            actual, mode = read(self.path(row.name))
++            here = digest(actual), mode
++            data = plan.blobs.get(row.new_hash)
++            if here not in ((row.old_hash, row.old_mode), (row.new_hash, row.new_mode)):
++                if phase == FORWARD:
++                    raise ValueError("changed: " + row.name)
++                if not row.changed():
++                    continue  # nothing of ours to undo
++                try:
++                    if not row.block or actual is None:
++                        raise ValueError
++                    left, part, right = split(actual)
++                    prior, desired = (split(plan.blobs.get(k))[1] for k in (row.old_hash, row.new_hash))
++                    if part not in (prior, desired):
++                        raise ValueError
++                    data = left + (desired or b"") + right
++                    row = Change(row.name, here[0], digest(data), mode, mode, True)
++                except ValueError:
++                    if strict:
++                        raise ValueError("changed: " + row.name) from None
++                    kept.append(row.name)
++                    continue
++            steps.append((row, data, here != (row.new_hash, row.new_mode)))
++        return steps, kept
++
++    def _finish(self, plan, phase, source=None):
++        # A completed install is reversible only after a clean preflight.
++        # For a stopped transaction, leave subsequent edits and report them.
++        steps, kept = self._steps(plan, phase, strict=source == LAST)
++        if source and source != phase:
++            self._move(source, phase)
++        scratch = ".beyin-" + plan.token
++        for temp in {self.path(row.name).with_name(scratch) for row in plan.rows}:
++            files.remove_file(temp)  # even if cancellation keeps the target
++        verified = []
++        for row, data, needed in steps:
++            path = self.path(row.name)
++
++            def confirm():
++                if row.name == STAMP:
++                    update._runtime_health(self.state)
++                    for prior in verified:
++                        self._check(prior)
++                self._check(row if needed else row.inverse())
++
++            if needed:
++                mtime = None if phase == FORWARD else row.original_mtime
++                publish(path, path.with_name(scratch), data, row.new_mode, confirm, mtime)
++            elif row.name == STAMP:
++                confirm()
++            verified.append(row.inverse())
++        if phase == FORWARD:
++            self._move(phase, LAST)
++        elif kept:
++            self._move(phase, "abandoned-" + plan.token)
++        else:
++            files.remove_file(self.work / phase)
++            sync(self.work)
++        return kept
+diff --git a/tests/v3_install_engine_test.py b/tests/v3_install_engine_test.py
+new file mode 100644
+index 00000000..c62b50cd
+--- /dev/null
++++ b/tests/v3_install_engine_test.py
+@@ -0,0 +1,403 @@
++"""Offline installer prototype. Add --kill for a real process death at each write."""
++import json
++import os
++from pathlib import Path
++import signal
++import sqlite3
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from v3_package_helpers import ROOT, isolated_env
++
++sys.path.insert(0, str(ROOT / "bench"))
++try:
++    import install_engine as e
++    import install_compare
++finally:
++    sys.path.pop(0)
++
++ROUTER = "AGENTS.md"
++MODULE = ".claude/scripts/beyin_v3.py"
++OLD = ".claude/scripts/beyin_v3_old.py"
++NOTE = "özel.md"
++PRIVATE = b"---\nprivate: true\n---\nSynthetic note\n"
++USER = "\ufeffÜstte <!-- beyin-v3:start --> örneği.  \r\n".encode()
++LATER = "Sonradan eklenen kural. \r\n".encode()
++BLOCKS = [None, *(f"{e.managed.START}\nrelease {n}\n{e.managed.END}".encode() for n in (1, 2))]
++# Two synthetic packages. The old module is withdrawn in the second.
++RELEASE = [{}, *({e.STAMP: f"3.0.{n}\n".encode(), MODULE: bytes([n]), ROUTER: BLOCKS[n],
++                 "beyin.py": b"same", OLD: b"old" if n == 1 else None, e.RECORD: bytes([n, n])}
++                for n in (1, 2))]
++
++
++def recipe(before, after):
++    for name, data in RELEASE[after].items():
++        expected = e.digest(RELEASE[before].get(name))
++        if name == ROUTER:
++            yield e.Block(name, data, expected)
++        else:
++            yield e.File(name, data, expected, 0o755 if name == "beyin.py" else 0o600)
++
++
++def fixture(root, version=0):
++    vault = root / "Kasa"
++    vault.mkdir()
++    (vault / NOTE).write_bytes(PRIVATE)
++    (vault / NOTE).chmod(0o600)
++    (vault / ROUTER).write_bytes(USER)
++    (vault / ROUTER).chmod(0o600)
++    engine = e.Engine(vault, root / "state")
++    for n in range(version):
++        engine.apply(engine.plan(recipe(n, n + 1)))
++    return engine
++
++
++def tree(engine):
++    return {p.relative_to(engine.vault).as_posix(): e.read(p)
++            for p in engine.vault.rglob("*") if p.is_file()} | {e.RECORD: e.read(engine.path(e.RECORD))}
++
++
++def expected(version, note=PRIVATE):
++    """Independent of the engine and its on-disk record, including the router's raw user bytes."""
++    data = {name: raw for name, raw in RELEASE[version].items() if raw is not None}
++    data[NOTE] = note
++    data[ROUTER] = USER + (b"\n" + BLOCKS[version] + b"\n" if version else b"")
++    mode = 0o666 if os.name == "nt" else 0o600
++    result = {name: (raw, mode) for name, raw in data.items()}
++    if version and os.name != "nt":
++        result["beyin.py"] = b"same", 0o755
++    return {e.RECORD: (None, None), **result}
++
++
++def stop_after(action, target):
++    replace = os.replace
++
++    def stop(source, destination):
++        replace(source, destination)
++        if destination == target:
++            raise InterruptedError
++
++    with patch.object(os, "replace", stop), unittest.TestCase().assertRaises(InterruptedError):
++        action()
++
++
++class EngineTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        self.engine = fixture(self.root)
++        self.router = self.engine.path(ROUTER)
++
++    def apply(self, n):
++        self.engine.apply(self.engine.plan(recipe(n - 1, n)))
++
++    def test_real_release_plan_matches_both_ways(self):
++        samples = install_compare.compare(1)
++        self.assertLess(samples["prototype"][0][-1], samples["legacy"][0][-1])
++
++    def test_installed_cli_only_returns_the_public_match(self):
++        x = self.engine
++        env = isolated_env(self.root / "home") | {"BEYIN_UPDATES_OFF": "1"}
++        self.router.write_bytes(b"# Benim\n")
++        hidden = x.vault / "Özel" / "hidden.md"
++        hidden.parent.mkdir()
++        hidden.write_bytes(b"Quartz rollout PRIVATE_CANARY")
++        (x.vault / "safe.md").write_bytes(b"Quartz rollout PUBLIC_CANARY")
++        with patch.dict(os.environ, env, clear=True):
++            for action in ("fresh", "update", "undo"):
++                if action == "undo":
++                    x.undo()
++                else:
++                    plan = install_compare.release(x.vault, x.state, action == "fresh")
++                    backup = install_compare.prototype(x.vault, x.state, plan)
++                    self.assertNotIn(b"PRIVATE_CANARY", backup.read_bytes())
++                result = subprocess.run([sys.executable, "-B", "beyin.py", "context", "Quartz rollout"],
++                                        cwd=x.vault, env=env, capture_output=True, check=True, timeout=60)
++                self.assertEqual([r["source"] for r in json.loads(result.stdout)["records"]], ["safe.md"])
++                self.assertNotIn(b"PRIVATE_CANARY", result.stdout)
++                self.assertEqual(hidden.read_bytes(), b"Quartz rollout PRIVATE_CANARY")
++
++    def test_plan_is_read_only_sparse_and_noop_keeps_undo(self):
++        x = self.engine
++        os.utime(self.router, (1500000000, 1500000000))
++        start = tree(x)
++        plan = x.plan(recipe(0, 1))
++        self.assertFalse(x.state.exists())
++        self.assertEqual(start, tree(x))
++        self.assertEqual(plan.changed()[-1], e.STAMP)
++        x.apply(plan)
++        x.undo()
++        self.assertEqual(tree(x), start)
++        self.assertEqual(self.router.stat().st_mtime, 1500000000)
++        self.apply(1)
++        first = tree(x)
++        self.assertEqual(first[ROUTER][0], USER + b"\n" + BLOCKS[1] + b"\n")
++        self.assertEqual(first[ROUTER][1], start[ROUTER][1])
++        if os.name != "nt":
++            self.assertEqual(first["beyin.py"][1], 0o755)
++            self.assertEqual(e.read(x.work / e.LAST)[1], 0o600)
++        plan = x.plan(recipe(1, 2))
++        self.assertNotIn(e.digest(b"same"), plan.blobs)
++        x.apply(plan)
++        backup = (x.work / e.LAST).read_bytes()
++        self.assertNotIn(PRIVATE, backup)
++        noop = x.plan(recipe(2, 2))
++        self.assertFalse(noop.changed())
++        x.apply(noop)
++        self.assertEqual(backup, (x.work / e.LAST).read_bytes())
++        x.undo()
++        self.assertEqual(tree(x), first)
++
++    def test_reject_unowned_or_unclear_before_writing(self):
++        for name in ("../note", str(self.router), ROUTER):
++            with self.assertRaises(ValueError):
++                self.engine.plan([*recipe(0, 1), e.File(name, b"x")])
++        for raw in (b"\xff", BLOCKS[1], BLOCKS[1] + b"\n" + BLOCKS[1], e.managed.START.encode()):
++            self.router.write_bytes(raw)
++            with self.assertRaises(ValueError):
++                self.apply(1)
++            self.assertEqual(self.router.read_bytes(), raw)
++        self.router.write_bytes(USER)
++        self.engine.path("beyin.py").write_bytes(b"user script")
++        with self.assertRaisesRegex(ValueError, "beyin.py"):
++            self.apply(1)
++        self.assertFalse(self.engine.state.exists())
++
++    def test_stale_plan_and_wrong_vault(self):
++        x = self.engine
++        plan = x.plan(recipe(0, 1))
++        self.router.write_bytes(USER + LATER)
++        before = tree(x)
++        with self.assertRaisesRegex(ValueError, ROUTER):
++            x.apply(plan)
++        self.assertEqual(tree(x), before)
++        self.apply(1)
++        other = self.root / "copy"
++        other.mkdir()
++        second = e.Engine(other, x.state)
++        with self.assertRaisesRegex(ValueError, "vault"):
++            second.undo()
++        with self.assertRaisesRegex(ValueError, "vault"):
++            second.apply(second.plan([e.File(e.STAMP, b"other")]))
++        self.assertFalse(list(other.iterdir()))
++
++    def test_state_redirected_into_vault_after_plan(self):
++        x = self.engine
++        plan = x.plan(recipe(0, 1))
++        try:
++            x.state.symlink_to(x.vault, target_is_directory=True)
++        except OSError as exc:
++            self.skipTest(str(exc))
++        with self.assertRaisesRegex(ValueError, "roots"):
++            x.apply(plan)
++        self.assertEqual(tree(x), expected(0))
++
++    def test_missing_or_corrupted_payload_stops_before_writing(self):
++        for corrupt in (True, False):
++            plan = self.engine.plan(recipe(0, 1))
++            key = e.digest(RELEASE[1][MODULE])
++            if corrupt:
++                plan.blobs[key] = b"wrong"
++            else:
++                del plan.blobs[key]
++            with self.assertRaises(ValueError):
++                self.engine.apply(plan)
++            self.assertEqual(tree(self.engine), expected(0))
++
++    def test_link_planted_after_planning(self):
++        x = self.engine
++        plan = x.plan(recipe(0, 1))
++        try:
++            (x.vault / ".claude").symlink_to(self.root, target_is_directory=True)
++        except OSError as exc:
++            self.skipTest(str(exc))
++        with self.assertRaisesRegex(ValueError, "linked"):
++            x.apply(plan)
++        self.assertFalse((self.root / "scripts").exists())
++
++    def test_router_keeps_surrounding_edits_and_rejects_changed_block(self):
++        self.apply(1)
++        self.router.write_bytes(self.router.read_bytes() + LATER)
++        self.apply(2)
++        saved = self.router.read_bytes()
++        self.router.write_bytes(saved.replace(b"release 2", b"edit"))
++        before = tree(self.engine)
++        with self.assertRaisesRegex(ValueError, ROUTER):
++            self.engine.undo()
++        self.assertEqual(tree(self.engine), before)
++        self.router.write_bytes(LATER + saved)
++        self.engine.undo()
++        self.assertEqual(self.router.read_bytes(), LATER + saved.replace(BLOCKS[2], BLOCKS[1]))
++
++    def test_pending_block_edit_and_cancellation_keep_prior_backup(self):
++        x = self.engine
++        self.apply(1)
++        last = (x.work / e.LAST).read_bytes()
++        stop_after(lambda: self.apply(2), self.router)
++        self.router.write_bytes(BLOCKS[2].replace(b"release 2", b"mine"))
++        with self.assertRaisesRegex(ValueError, ROUTER):
++            x.recover()
++        self.assertEqual(x.undo(), [ROUTER])
++        self.assertIn(b"mine", self.router.read_bytes())
++        self.assertEqual((x.work / e.LAST).read_bytes(), last)
++        self.assertEqual(x.path(MODULE).read_bytes(), RELEASE[1][MODULE])
++        self.assertEqual(len(list(x.work.glob("abandoned-*"))), 1)
++
++    def edit_during_write(self, staging, other):
++        write = os.write
++
++        def edit(fd, data):
++            n = write(fd, data)
++            if data == RELEASE[2][staging]:
++                self.engine.path(other).write_bytes(b"late")
++            return n
++
++        with patch.object(os, "write", edit), self.assertRaisesRegex(ValueError, other):
++            self.apply(2)
++
++    def test_recheck_unchanged_file_during_stamp_and_keep_late_edit(self):
++        x = self.engine
++        self.apply(1)
++        self.edit_during_write(e.STAMP, "beyin.py")
++        with self.assertRaisesRegex(ValueError, "beyin.py"):
++            x.recover()
++        self.assertEqual(x.path(e.STAMP).read_bytes(), RELEASE[1][e.STAMP])
++        x.undo()
++        self.assertEqual(x.path("beyin.py").read_bytes(), b"late")
++
++    def test_recheck_destination_during_staging_and_clean_up_on_cancel(self):
++        x = self.engine
++        self.apply(1)
++        self.edit_during_write(MODULE, MODULE)
++        self.assertEqual(x.undo(), [MODULE])
++        self.assertEqual(tree(x), expected(1) | {MODULE: (b"late", expected(1)[MODULE][1])})
++
++    def test_stopped_undo_does_not_reverse_again(self):
++        x = self.engine
++        self.apply(1)
++        self.apply(2)
++        stop_after(x.undo, x.path(OLD))
++        x.path(MODULE).write_bytes(b"mine")
++        self.assertEqual(x.undo(), [MODULE])
++        self.assertEqual(x.path(MODULE).read_bytes(), b"mine")
++        self.assertEqual(x.path(e.STAMP).read_bytes(), RELEASE[1][e.STAMP])
++
++
++CASES = {"fresh": (0, 1), "update": (1, 2), "undo-fresh": (1, 0), "undo-update": (2, 1),
++         "resume": (1, 2), "cancel": (1, 1)}
++
++
++def worker(root, action, cut):
++    """Observe successful OS mutations independently of the engine. Split every multi-byte write."""
++    x = e.Engine(root / "Kasa", root / "state")
++    count = 0
++    partial = False
++
++    def intercept(module, name):
++        real = getattr(module, name)
++
++        def call(*args, **kw):
++            nonlocal count, partial
++            if name == "write":
++                if not partial and len(args[1]) > 1:
++                    args = args[0], args[1][:1]
++                    partial = True
++                else:
++                    partial = False
++            result = real(*args, **kw)
++            if name != "open" or args[1] & os.O_CREAT:
++                count += 1
++                if count == cut:
++                    os.kill(os.getpid(), 77 if os.name == "nt" else signal.SIGKILL)
++            return result
++
++        setattr(module, name, call)
++
++    for name in ("mkdir", "open", "write", "chmod", "utime", "fsync", "replace", "unlink"):
++        intercept(os, name)
++    intercept(sqlite3, "connect")  # lock database creation, no SQL data writes
++    if action in ("fresh", "update"):
++        x.apply(x.plan(recipe(*CASES[action])))
++    elif action == "resume":
++        x.recover()
++    else:
++        x.undo()
++    print(count)
++
++
++@unittest.skipUnless("--kill" in sys.argv, "run this file with --kill for the exhaustive matrix")
++class KillTest(unittest.TestCase):
++    def attempt(self, action, cut=0, cancel=False):
++        before, after = CASES[action]
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp).resolve()
++            x = fixture(root, before)
++            if action in ("resume", "cancel"):
++                stop_after(lambda: x.apply(x.plan(recipe(1, 2))), x.path(ROUTER))
++            run = subprocess.run([sys.executable, "-B", __file__, "--worker", str(root), action, str(cut)],
++                                 capture_output=True, env=isolated_env(root / "home"), timeout=60)
++            if not cut:
++                self.assertEqual(run.returncode, 0, run.stderr)
++                self.assertEqual(tree(x), expected(after))
++                return int(run.stdout)
++            self.assertEqual(run.returncode, 77 if os.name == "nt" else -signal.SIGKILL, run.stderr)
++            # Inspect the stopped tree too. Only private staging files can be partial.
++            current = tree(x)
++            left, right = expected(before), expected(2 if action == "cancel" else after)
++            for name in left.keys() | right.keys():
++                self.assertIn(current.get(name), (left.get(name), right.get(name)), name)
++            for name, (data, _) in current.items():
++                if name != NOTE and data:
++                    self.assertNotIn(PRIVATE, data)
++            stamped = e.read(x.path(e.STAMP))[0] == RELEASE[after].get(e.STAMP)
++            if before != after and stamped:
++                self.assertEqual(current, right, "stamp visible too soon")
++            x.path(NOTE).write_bytes(PRIVATE + LATER)
++            pending = (x.work / e.FORWARD).exists()
++            if cancel:
++                # Even before the stamp we can go straight back. A cancellation
++                # leaves the previous backup, undo of a completed update consumes it.
++                if pending or stamped:
++                    x.undo()
++                else:
++                    x.recover()
++                after = before
++                backup = before and (pending or not stamped)
++            else:
++                # Before the atomic intent rename retry the original request.
++                # Otherwise use only the persisted transaction, even on a second stop.
++                if (action == "cancel" and pending) or (action.startswith("undo") and (x.work / e.LAST).exists()):
++                    x.undo()
++                elif action in ("fresh", "update") and not pending and not stamped:
++                    x.apply(x.plan(recipe(before, after)))
++                else:
++                    x.recover()
++                backup = not action.startswith("undo")
++            self.assertIsNone(x.recover())
++            self.assertEqual(tree(x), expected(after, PRIVATE + LATER))
++            self.assertEqual({p.name for p in x.work.iterdir()}, {e.LAST} if backup else set())
++            if backup:
++                x.undo()
++                self.assertEqual(tree(x), expected(after - 1, PRIVATE + LATER))
++
++    def test_each_write(self):
++        for action in CASES:
++            count = self.attempt(action)
++            self.assertGreater(count, 0)
++            for cancel in ((False, True) if action in ("fresh", "update") else (False,)):
++                for cut in range(1, count + 1):
++                    with self.subTest(action=action, cancel=cancel, cut=cut):
++                        self.attempt(action, cut, cancel)
++                print(action, "cancel" if cancel else "finish", count, "kills", flush=True)
++
++
++if __name__ == "__main__" and sys.argv[1:2] == ["--worker"]:
++    worker(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
++elif __name__ == "__main__" and "--kill" in sys.argv:
++    unittest.main(argv=[__file__, "KillTest"])
++elif __name__ == "__main__":
++    unittest.main(argv=[__file__, "EngineTest", *sys.argv[1:]])

@@ -1,0 +1,1462 @@
+diff --git a/docs/v3/INGEST-SERVER.md b/docs/v3/INGEST-SERVER.md
+index 9f6fd37d..265de8b3 100644
+--- a/docs/v3/INGEST-SERVER.md
++++ b/docs/v3/INGEST-SERVER.md
+@@ -29,6 +29,9 @@ python3 beyin.py ingest-server
+ 
+ Varsayılan adres `127.0.0.1`, varsayılan port `8484`; portu `--port` değiştirir.
+ 
++Aynı bilgisayarı birden fazla kişi kullanıyorsa yerel bağlantıda da `--token-file` seçeneğini kullan.
++Tokensiz çalıştırdığında bu bilgisayardaki diğer hesaplar da gelen kutuna not ekleyebilir.
++
+ Notlar `000-Inbox/` klasörüne gider. Kasanın en üstünde `📥 000-Inbox`, `Inbox` veya `Gelen Kutusu`
+ varsa o kullanılır. Yoksa adı gelen kutusu olan tek klasör (`📥 Gelen Kutusu`, `00_INBOX`) kullanılır. Böyle birden
+ fazla klasör varsa Beyin tahmin etmez, `000-Inbox/` açar.
+@@ -139,6 +142,7 @@ bir JSON nesnesiyse alanlarıyla işlenir.
+ 
+ ## Sınırlar
+ 
++- Her POST isteğinde gövdenin bayt sayısını tek bir `Content-Length` başlığıyla gönder. Parçalı aktarım desteklenmez.
+ - Başlıklar 5 saniyede, bütün istek 30 saniyede tamamlanmalıdır. Gövde 5 saniye duraklarsa istek düşer.
+ - Ağdaki bir adres aynı anda en çok 8 bağlantı açabilir. Toplam en çok 256'dır (Windows'ta 128, açık dosya
+   sınırı düşük sistemlerde daha az). Sınır dolunca başlıklarını göndermemiş en eski bağlantı kapatılır.
+diff --git a/docs/v3/WEB.md b/docs/v3/WEB.md
+index d3888d79..a163f589 100644
+--- a/docs/v3/WEB.md
++++ b/docs/v3/WEB.md
+@@ -72,13 +72,14 @@ silinmişse özetin yerinde bunu yazar.
+ - `web durdur` ve `web ac` çalışan sunucuya `web/running.json` içindeki ayrı belirteçle bağlanır.
+   Belirteç, porttaki program onu bildiğini kanıtlamadan gönderilmez. Bu dosyaların izni macOS ve
+   Linux'ta 0600'dür; Windows bu izni uygulamaz.
+-- Bir isteğin tamamı 10 saniye içinde sunucuya ulaşmalıdır; ulaşmazsa bağlantı kesilir. Başlamış iş
+-  (örneğin uzun bir eşitleme) kesilmez; işler sırayla yapılır.
+-
+-**Bilinen sınır:** Tarayıcı oturum çerezini `127.0.0.1` üzerindeki başka portlara da gönderir. Aynı
+-bilgisayarda çalışan başka bir yerel sunucu (geliştirme sunucusu, `127.0.0.1`'e açılmış konteyner) bu
+-çerezi alıp oturumu kullanabilir. Böyle sunucular çalışırken `--read-only` kullan ve işin bitince
+-`beyin.py web durdur` ile kapat.
++- Bir istek 10 saniyede ulaşmalıdır. Başlıklar en çok 64 KiB, gönderilen gövde en çok 64 KiB olabilir.
++  Aynı anda en çok 32 bağlantı kabul edilir. İşler sırayla yürür. Sunucu başlamış işi kesmez. Yer açamazsa
++  503 (meşgul) döner. Birkaç saniye sonra yeniden dene.
++
++**Oturumu yeniden açmak için** `beyin.py web ac` çalıştır. Kök adres yalnız giriş ekranını gösterir.
++Her açılışta sunucu rastgele bir yol seçer. Tarayıcı çerezi yalnız bu yola gönderir.
++Çerezler porta göre ayrılmaz. Yol tarayıcı geçmişinde görünebilir ve aynı bilgisayarda bu yolu bilen
++başka bir sunucu da çerezi alabilir. Adresi paylaşma, işin bitince `beyin.py web durdur` ile kapat.
+ 
+ ### Envanter
+ 
+diff --git a/template/.claude/scripts/beyin_v3_http.py b/template/.claude/scripts/beyin_v3_http.py
+new file mode 100644
+index 00000000..8c921afa
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_http.py
+@@ -0,0 +1,274 @@
++"""One HTTP/1.0 request per connection. Only complete headers get a worker."""
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++import io
++import ipaddress
++import os
++import re
++import selectors
++import socket
++import socketserver
++import sys
++import threading
++import time
++
++MAX_HEADER_BYTES = 64 * 1024
++_HEADER_END = re.compile(rb"\r?\n\r?\n")
++_Selector = getattr(selectors, "PollSelector", selectors.SelectSelector)
++_COMMON = (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"))
++
++
++def _refusal(handler, status, body, extra=""):
++    headers = "".join(f"{name}: {value}\r\n" for name, value in handler.response_headers)
++    return (f"HTTP/1.0 {status}\r\nContent-Type: application/json; charset=utf-8\r\n"
++            f"Content-Length: {len(body)}\r\n{headers}{extra}Connection: close\r\n\r\n").encode() + body
++
++
++class _Connection(io.RawIOBase):
++    """Read buffered bytes first, then give each receive only the remaining time."""
++
++    def __init__(self, sock, address, key, header_seconds, request_seconds):
++        self.sock, self.address, self.key = sock, address, key
++        started = time.monotonic()
++        self.deadline = started + header_seconds
++        self.request_deadline = started + request_seconds
++        self.buffer = bytearray()
++
++    def readable(self):
++        return True
++
++    def readinto(self, buffer):
++        if self.buffer:
++            n = min(len(buffer), len(self.buffer))
++            buffer[:n] = self.buffer[:n]
++            del self.buffer[:n]
++            return n
++        left = self.deadline - time.monotonic()
++        if left <= 0:
++            raise TimeoutError("request deadline exceeded")
++        timeout = self.sock.gettimeout()
++        self.sock.settimeout(min(left, timeout))
++        try:
++            return self.sock.recv_into(buffer)
++        finally:
++            self.sock.settimeout(timeout)
++
++
++class LocalHTTPServer(ThreadingHTTPServer):
++    """The serving thread owns pending sockets. Workers only release their slots.
++
++    At capacity, make room from the oldest unfinished headers. Never evict a
++    worker, even if the handler is still reading the body of a capture.
++    """
++    allow_reuse_address = os.name != "nt" and sys.platform != "cygwin"
++    request_queue_size = 64
++
++    def __init__(self, address, handler, *, max_connections, per_address=0):
++        self.max_connections, self.per_address = max_connections, per_address
++        self._busy = _refusal(handler, "503 Service Unavailable",
++                              b'{"error": "busy", "message": "Sunucu mesgul, birazdan tekrar deneyin."}',
++                              "Retry-After: 5\r\n")
++        self._large = _refusal(handler, "431 Request Header Fields Too Large",
++                               b'{"error": "headers_too_large", "message": "Istek basliklari cok buyuk."}')
++        self._lock = threading.Lock()
++        self._slots = {}
++        self._pending = {}
++        self._selector = None
++        self._stop = False
++        self._done = threading.Event()
++        super().__init__(address, handler)
++
++    def server_bind(self):
++        # The listener already has a numeric address. Skip HTTPServer's reverse DNS.
++        socketserver.TCPServer.server_bind(self)
++        self.server_name, self.server_port = self.server_address[:2]
++
++    @staticmethod
++    def _address_key(address):
++        return address[0]
++
++    @staticmethod
++    def _per_address_limited(key):
++        address = ipaddress.ip_address(key.partition("%")[0])
++        return not (getattr(address, "ipv4_mapped", None) or address).is_loopback
++
++    def _remote_count(self, key):
++        if not self._per_address_limited(key):
++            return 0
++        return sum(c.key == key for c in self._slots.values())
++
++    def has_spare_room(self, address):
++        """Leave half of each limit available for new clients."""
++        with self._lock:
++            return (len(self._slots) <= self.max_connections // 2 and
++                    self._remote_count(self._address_key(address)) <= self.per_address // 2)
++
++    def process_request(self, request, client_address):
++        key = self._address_key(client_address)
++        conn = _Connection(request, client_address, key, *self.deadlines())
++        while True:
++            with self._lock:
++                address_full = self.per_address and self._remote_count(key) >= self.per_address
++                if not address_full and len(self._slots) < self.max_connections:
++                    self._slots[request] = conn
++                    break
++            oldest = next((c for c in self._pending.values() if not address_full or c.key == key), None)
++            if oldest is None:
++                self._refuse(request, self._busy)
++                return
++            # A page may already have sent its headers while waiting for the selector.
++            self._advance(oldest, evict=True)
++        if self._selector is None:  # handle_request() without a serving loop
++            super().process_request(request, client_address)
++            return
++        request.setblocking(False)
++        self._selector.register(request, selectors.EVENT_READ, conn)
++        self._pending[request] = conn
++
++    def shutdown_request(self, request):
++        try:
++            super().shutdown_request(request)
++        finally:
++            with self._lock:
++                self._slots.pop(request, None)
++
++    def _refuse(self, request, response):
++        try:
++            request.setblocking(False)
++            request.send(response)
++            request.shutdown(socket.SHUT_WR)
++            request.recv(65536)  # drain available bytes so the close preserves the reply
++        except OSError:
++            pass
++        self.shutdown_request(request)
++
++    def serve_forever(self, poll_interval=0.5):
++        self._done.clear()
++        try:
++            with _Selector() as selector:
++                self._selector = selector
++                selector.register(self, selectors.EVENT_READ)
++                while not self._stop:
++                    timeout = poll_interval
++                    if self._pending:
++                        first = min(c.deadline for c in self._pending.values())
++                        timeout = max(0, min(timeout, first - time.monotonic()))
++                    for key, _ in selector.select(timeout):
++                        if self._stop:
++                            break
++                        if key.data is None:
++                            self._handle_request_noblock()
++                        elif key.data.sock in self._pending:
++                            self._advance(key.data)
++                    now = time.monotonic()
++                    for conn in list(self._pending.values()):
++                        if now >= conn.deadline:
++                            self._remove(conn)
++                            self.shutdown_request(conn.sock)
++                    self.service_actions()
++        finally:
++            self._selector = None
++            for sock in self._pending:
++                self.shutdown_request(sock)
++            self._pending.clear()
++            self._stop = False
++            self._done.set()
++
++    def shutdown(self):
++        self._stop = True
++        self._done.wait()
++
++    def _remove(self, conn):
++        self._selector.unregister(conn.sock)
++        del self._pending[conn.sock]
++
++    def _advance(self, conn, evict=False):
++        try:
++            if time.monotonic() < conn.deadline:
++                self._read_headers(conn)
++                if not evict:
++                    return
++        except Exception:  # a failed receive or thread start ends just this connection
++            pass
++        if conn.sock in self._pending:
++            self._remove(conn)
++            self.shutdown_request(conn.sock)
++
++    def _read_headers(self, conn):
++        buf = conn.buffer
++        try:
++            chunk = conn.sock.recv(MAX_HEADER_BYTES - len(buf))
++        except (BlockingIOError, InterruptedError):
++            return
++        if not chunk:
++            self._remove(conn)
++            self.shutdown_request(conn.sock)
++            return
++        start = max(0, len(buf) - 3)
++        buf.extend(chunk)
++        if not _HEADER_END.search(buf, start):
++            if len(buf) >= MAX_HEADER_BYTES:
++                self._remove(conn)
++                self._refuse(conn.sock, self._large)
++            return
++        self._remove(conn)
++        try:
++            super().process_request(conn.sock, conn.address)
++        except Exception:
++            self.shutdown_request(conn.sock)
++            raise
++
++    def connection(self, sock):
++        with self._lock:
++            return self._slots[sock]
++
++
++class BodyError(ValueError):
++    def __init__(self, status, message):
++        super().__init__(message)
++        self.status = status
++
++
++def body_length(headers, limit):
++    """Both applications accept a single explicit byte count and no transfer coding."""
++    lengths = headers.get_all("Content-Length", [])
++    if not lengths:
++        raise BodyError(411, "Content-Length header required")
++    if len(lengths) != 1 or "Transfer-Encoding" in headers:
++        raise BodyError(400, "Invalid Content-Length")
++    value = lengths[0].strip(" \t")
++    if value.startswith("-"):
++        raise BodyError(400, "Negative Content-Length")
++    if not value.isascii() or not value.isdecimal():
++        raise BodyError(400, "Invalid Content-Length")
++    digits = value.lstrip("0") or "0"
++    if len(digits) > len(str(limit)) or int(digits) > limit:
++        raise BodyError(413, f"Payload exceeds {limit} bytes")
++    return int(digits)
++
++
++class LocalHandler(BaseHTTPRequestHandler):
++    response_headers = _COMMON
++
++    def setup(self):
++        super().setup()
++        self.reader = self.server.connection(self.request)
++        self.rfile.close()
++        self.rfile = io.BufferedReader(self.reader)
++
++    def parse_request(self):
++        if not super().parse_request():
++            return False
++        self.reader.deadline = self.reader.request_deadline
++        return True
++
++    def read_body(self, limit):
++        size = body_length(self.headers, limit)
++        body = self.rfile.read(size)
++        if len(body) != size:
++            raise BodyError(400, "Incomplete request body")
++        return body
++
++    def end_headers(self):
++        for name, value in self.response_headers:
++            self.send_header(name, value)
++        super().end_headers()
+diff --git a/template/.claude/scripts/beyin_v3_ingest_server.py b/template/.claude/scripts/beyin_v3_ingest_server.py
+index 9ee3eca1..b917afd6 100644
+--- a/template/.claude/scripts/beyin_v3_ingest_server.py
++++ b/template/.claude/scripts/beyin_v3_ingest_server.py
+@@ -7,21 +7,18 @@ from __future__ import annotations
+ 
+ from datetime import datetime, timezone
+ import hmac
+-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+-import io
+-import ipaddress
+ import json
+ import os
+ from pathlib import Path
+ import re
+-import selectors
+ import socket
+-import socketserver
+ import sys
+ import threading
+ import time
+ import unicodedata
+ 
++from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer
++
+ MAX_PAYLOAD_BYTES = 1024 * 1024  # 1 MB
+ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+ # A LAN or tailnet bind is guarded by the token alone: it must not be guessable.
+@@ -255,7 +252,7 @@ def token_warnings(token: str | None, loopback: bool) -> list[str]:
+     return warnings
+ 
+ 
+-class IngestHandler(BaseHTTPRequestHandler):
++class IngestHandler(LocalHandler):
+     vault: Path
+     token: str | None = None
+     auth_failures: dict | None = None
+@@ -292,32 +289,6 @@ class IngestHandler(BaseHTTPRequestHandler):
+                 while len(failures) > AUTH_TRACKED_CLIENTS:
+                     del failures[next(iter(failures))]
+ 
+-    def setup(self):
+-        super().setup()
+-        self.connection.settimeout(READ_TIMEOUT_SECONDS)
+-        # IngestServer reads the header block before it starts this thread and
+-        # hands over those bytes and the time the connection was accepted.
+-        prefix, started = b"", time.monotonic()
+-        take_handoff = getattr(self.server, "take_handoff", None)
+-        handoff = take_handoff(self.request) if take_handoff is not None else None
+-        if handoff is not None:
+-            prefix, started = handoff
+-        self.connection_started = started
+-        self.read_deadline = self.connection_started + HEADER_DEADLINE_SECONDS
+-        # Drop the makefile() reader so its socket reference does not keep the
+-        # descriptor open after close; read through the deadline-aware reader.
+-        self.rfile.close()
+-        self.rfile = io.BufferedReader(_DeadlineSocketReader(self.connection, self, prefix))
+-
+-    def parse_request(self):
+-        parsed = super().parse_request()
+-        if not parsed:
+-            return parsed
+-        if hasattr(self, "connection_started"):
+-            # Headers are in; the body may use the rest of the request budget.
+-            self.read_deadline = self.connection_started + REQUEST_DEADLINE_SECONDS
+-        return parsed
+-
+     def handle(self):
+         try:
+             super().handle()
+@@ -334,7 +305,7 @@ class IngestHandler(BaseHTTPRequestHandler):
+             return
+         try:
+             self.connection.shutdown(socket.SHUT_WR)
+-            self.read_deadline = time.monotonic() + REFUSED_BODY_SECONDS
++            self.reader.deadline = time.monotonic() + REFUSED_BODY_SECONDS
+             while self.rfile.read1(65536):
+                 pass
+         except OSError:
+@@ -421,41 +392,20 @@ class IngestHandler(BaseHTTPRequestHandler):
+                 self._send_json(401, {"error": "unauthorized", "message": "Invalid or missing Bearer token"})
+                 return
+ 
+-        # Read and bound request body
+-        cl_header = self.headers.get("Content-Length")
+-        if cl_header is None:
+-            self.close_connection = True
+-            self._send_json(411, {"error": "length_required", "message": "Content-Length header required"})
+-            return
+-
+         try:
+-            length = int(cl_header)
+-        except ValueError:
+-            self.close_connection = True
+-            self._send_json(400, {"error": "bad_request", "message": "Invalid Content-Length"})
+-            return
+-
+-        if length < 0:
+-            self.close_connection = True
+-            self._send_json(400, {"error": "bad_request", "message": "Negative Content-Length"})
+-            return
+-        if length > MAX_PAYLOAD_BYTES:
+-            self.close_connection = True
+-            self._send_json(413, {"error": "payload_too_large", "message": "Payload exceeds 1MB limit"})
+-            return
+-
+-        self._refused_early = False
+-        try:
+-            raw = self.rfile.read(length)
+-            if len(raw) != length:
+-                raise ValueError("Incomplete request body")
++            raw = self.read_body(MAX_PAYLOAD_BYTES)
++            self._refused_early = False
+             # A BOM (a file saved by Notepad or PowerShell 5, sent as is) is not part of the capture.
+             body = raw.decode("utf-8-sig", errors="strict")
++        except BodyError as exc:
++            error = {411: "length_required", 413: "payload_too_large"}.get(exc.status, "bad_request")
++            self._send_json(exc.status, {"error": error, "message": str(exc)})
++            return
+         except UnicodeDecodeError:
+             self.close_connection = True
+             self._send_json(400, {"error": "bad_request", "message": "Invalid UTF-8 payload"})
+             return
+-        except (ValueError, OSError) as exc:
++        except OSError as exc:
+             self.close_connection = True
+             self._send_json(400, {"error": "bad_request", "message": str(exc)})
+             return
+@@ -535,328 +485,21 @@ def _default_connection_cap() -> int:
+ MAX_CONNECTIONS = _default_connection_cap()
+ # Applies to remote peers only: every local client shares the loopback address.
+ MAX_CONNECTIONS_PER_ADDRESS = 8
+-# A header block that has not ended within this many bytes is refused before
+-# any thread is started for it (http.server allows 64 KiB per line).
+-MAX_HEADER_BYTES = 64 * 1024
+-_HEADER_END = re.compile(rb"\r?\n\r?\n")
+-_BUSY_BODY = b'{"error": "busy", "message": "Sunucu mesgul, birazdan tekrar deneyin."}'
+-_BUSY_RESPONSE = (b"HTTP/1.0 503 Service Unavailable\r\n"
+-                  b"Content-Type: application/json; charset=utf-8\r\n"
+-                  b"Content-Length: " + str(len(_BUSY_BODY)).encode("ascii") + b"\r\n"
+-                  b"Retry-After: 5\r\nConnection: close\r\n\r\n" + _BUSY_BODY)
+-_TOO_LARGE_BODY = b'{"error": "headers_too_large", "message": "Istek basliklari cok buyuk."}'
+-_TOO_LARGE_RESPONSE = (b"HTTP/1.0 431 Request Header Fields Too Large\r\n"
+-                       b"Content-Type: application/json; charset=utf-8\r\n"
+-                       b"Content-Length: " + str(len(_TOO_LARGE_BODY)).encode("ascii") + b"\r\n"
+-                       b"Connection: close\r\n\r\n" + _TOO_LARGE_BODY)
+-# Same choice as socketserver: poll() has no descriptor ceiling; Windows has select() only.
+-_ServerSelector = getattr(selectors, "PollSelector", selectors.SelectSelector)
+-
+-
+-class _DeadlineSocketReader(io.RawIOBase):
+-    """Socket reader where every recv also honours the handler's absolute deadline.
+-
+-    A plain socket timeout bounds each recv, so a client sending one byte at a
+-    time could keep a request open forever. Bytes the server already read for
+-    this connection (`prefix`) are returned first.
+-    """
+-
+-    def __init__(self, sock: socket.socket, handler: "IngestHandler", prefix: bytes = b""):
+-        super().__init__()
+-        self._sock = sock
+-        self._handler = handler
+-        self._prefix = memoryview(prefix)
+-
+-    def readable(self):
+-        return True
+-
+-    def readinto(self, buffer):
+-        if self._prefix:
+-            count = min(len(buffer), len(self._prefix))
+-            buffer[:count] = self._prefix[:count]
+-            self._prefix = self._prefix[count:]
+-            return count
+-        remaining = self._handler.read_deadline - time.monotonic()
+-        if remaining <= 0:
+-            raise socket.timeout("request deadline exceeded")
+-        self._sock.settimeout(min(READ_TIMEOUT_SECONDS, remaining))
+-        try:
+-            return self._sock.recv_into(buffer)
+-        finally:
+-            try:
+-                self._sock.settimeout(READ_TIMEOUT_SECONDS)
+-            except OSError:
+-                pass
+-
+-
+-class _PendingConnection:
+-    """A connection whose header block has not arrived yet; it has no thread."""
+-    __slots__ = ("sock", "address", "key", "accepted", "deadline", "buffer")
+ 
+-    def __init__(self, sock, address, key: str, accepted: float):
+-        self.sock = sock
+-        self.address = address
+-        self.key = key
+-        self.accepted = accepted
+-        self.deadline = accepted + HEADER_DEADLINE_SECONDS
+-        self.buffer = bytearray()
+ 
++class IngestServer(LocalHTTPServer):
++    def __init__(self, address, handler):
++        super().__init__(address, handler, max_connections=MAX_CONNECTIONS, per_address=MAX_CONNECTIONS_PER_ADDRESS)
+ 
+-class IngestServer(ThreadingHTTPServer):
+-    """Threading HTTP server with platform-safe address reuse.
++    def deadlines(self):
++        return HEADER_DEADLINE_SECONDS, REQUEST_DEADLINE_SECONDS
+ 
+-    On POSIX, allow_reuse_address allows fast restart without waiting for
+-    TIME_WAIT sockets to clear. On Windows (nt/cygwin), SO_REUSEADDR permits
+-    multiple listeners to bind the exact same port simultaneously, so address
+-    reuse is disabled there (see socket.create_server() in Python stdlib).
+ 
+-    Open connections are capped in total and per remote address. The serving
+-    thread itself reads each connection's request line and headers without
+-    blocking; a handler thread is started only once the header block is in.
+-    A slow client therefore never holds a thread, and at the cap the serving
+-    thread closes the oldest connection still sending its headers to make room.
+-    That close needs no other thread to wake up, so the caps hold the same way
+-    on every platform. Only when every open connection is past its headers does
+-    the newcomer get a short 503 instead.
+-    """
+-    allow_reuse_address = os.name not in ("nt", "cygwin")
+-    # Slow clients that reconnect when cut keep arriving; a deeper accept queue
+-    # keeps a real client's connect from being refused while they are processed.
+-    request_queue_size = 64
+-
+-    def __init__(self, *args, **kwargs):
+-        self._slot_lock = threading.Lock()
+-        # Open connections: request socket -> [address key, headers done].
+-        self._slots: dict[socket.socket, list] = {}
+-        self._open_by_address: dict[str, int] = {}
+-        # Connections still sending headers, in arrival order. Serving thread only.
+-        self._pending: dict[socket.socket, _PendingConnection] = {}
+-        # Header bytes and accept time for a handler thread that has not started yet.
+-        self._handoff: dict[socket.socket, tuple[bytes, float]] = {}
+-        self._selector = None
+-        self._stop_serving = False
+-        self._serving_done = threading.Event()
+-        super().__init__(*args, **kwargs)
+-
+-    def server_bind(self):
+-        # HTTPServer.server_bind asks getfqdn(), a DNS lookup that can stall startup.
+-        socketserver.TCPServer.server_bind(self)
+-        self.server_name, self.server_port = self.server_address[:2]
+-
+-    @staticmethod
+-    def _address_key(client_address) -> str:
+-        if isinstance(client_address, tuple) and client_address:
+-            return str(client_address[0])
+-        return str(client_address)
+-
+-    @staticmethod
+-    def _per_address_limited(key: str) -> bool:
+-        try:
+-            address = ipaddress.ip_address(key.partition("%")[0])
+-        except ValueError:
+-            return True
+-        mapped = getattr(address, "ipv4_mapped", None)
+-        return not (mapped or address).is_loopback
+-
+-    def serve_forever(self, poll_interval=0.5):
+-        """Accept connections and read their headers until shutdown()."""
+-        self._serving_done.clear()
+-        try:
+-            with _ServerSelector() as selector:
+-                self._selector = selector
+-                selector.register(self, selectors.EVENT_READ)
+-                while not self._stop_serving:
+-                    timeout = poll_interval
+-                    if self._pending:
+-                        first = min(conn.deadline for conn in self._pending.values())
+-                        timeout = max(0.0, min(timeout, first - time.monotonic()))
+-                    ready = selector.select(timeout)
+-                    if self._stop_serving:
+-                        break
+-                    for key, _ in ready:
+-                        if key.data is None:
+-                            # get_request, verify_request and process_request, as socketserver does.
+-                            self._handle_request_noblock()
+-                        elif key.data.sock in self._pending:
+-                            try:
+-                                self._read_headers(key.data)
+-                            except Exception:
+-                                # This thread serves everyone: one connection's failure ends that
+-                                # connection, never the loop.
+-                                self._abandon_pending(key.data)
+-                    now = time.monotonic()
+-                    for conn in [c for c in self._pending.values() if c.deadline <= now]:
+-                        self._abandon_pending(conn)
+-                    self.service_actions()
+-        finally:
+-            self._selector = None
+-            for conn in list(self._pending.values()):
+-                self._drop_pending(conn)
+-            self._stop_serving = False
+-            self._serving_done.set()
+-
+-    def shutdown(self):
+-        """Stop serve_forever() and wait for it, like socketserver's shutdown()."""
+-        self._stop_serving = True
+-        self._serving_done.wait()
+-
+-    def _read_headers(self, conn: _PendingConnection):
+-        """Read what has arrived; start the handler once the header block is complete."""
+-        try:
+-            chunk = conn.sock.recv(16384)
+-        except (BlockingIOError, InterruptedError):
+-            return
+-        except OSError:
+-            self._drop_pending(conn)
+-            return
+-        if not chunk:
+-            # The client stopped sending: the handler answers whatever arrived.
+-            if conn.buffer:
+-                self._start_handler(conn)
+-            else:
+-                self._drop_pending(conn)
+-            return
+-        start = max(0, len(conn.buffer) - 3)
+-        conn.buffer += chunk
+-        if _HEADER_END.search(conn.buffer, start):
+-            self._start_handler(conn)
+-        elif len(conn.buffer) > MAX_HEADER_BYTES:
+-            self._drop_pending(conn, _TOO_LARGE_RESPONSE)
+-
+-    def _start_handler(self, conn: _PendingConnection):
+-        self._release_pending(conn)
+-        with self._slot_lock:
+-            slot = self._slots.get(conn.sock)
+-            if slot is not None:
+-                slot[1] = True
+-        self._handoff[conn.sock] = (bytes(conn.buffer), conn.accepted)
+-        try:
+-            super().process_request(conn.sock, conn.address)
+-        except Exception:
+-            self.handle_error(conn.sock, conn.address)
+-            self.shutdown_request(conn.sock)
+-
+-    def _release_pending(self, conn: _PendingConnection):
+-        self._pending.pop(conn.sock, None)
+-        if self._selector is not None:
+-            try:
+-                self._selector.unregister(conn.sock)
+-            except (KeyError, ValueError):
+-                pass
+-
+-    def _abandon_pending(self, conn: _PendingConnection):
+-        """_drop_pending for the serving loop itself: whatever closing this connection raises stays here."""
+-        try:
+-            self._drop_pending(conn)
+-        except Exception:
+-            pass
+-
+-    def _drop_pending(self, conn: _PendingConnection, response: bytes | None = None):
+-        """Close a connection that has no thread; done by the serving thread itself."""
+-        self._release_pending(conn)
+-        if response is not None:
+-            self._refuse(conn.sock, response)
+-            with self._slot_lock:
+-                self._forget(conn.sock)
+-            return
+-        self.shutdown_request(conn.sock)
+-
+-    def _refuse(self, request, response: bytes):
+-        try:
+-            # A fresh socket's send buffer is empty: this never blocks the serving thread.
+-            request.setblocking(False)
+-            request.send(response)
+-            request.shutdown(socket.SHUT_WR)
+-            # Read what already arrived so the close does not reset the reply away.
+-            request.recv(65536)
+-        except OSError:
+-            pass
+-        self.close_request(request)
+-
+-    def _make_room(self, key: str | None) -> bool:
+-        """Close the oldest connection still sending headers (of `key` if given).
+-
+-        A connection whose complete header block is already waiting is handed
+-        to its thread instead of being closed. False when nothing can be closed.
+-        """
+-        for conn in list(self._pending.values()):
+-            if key is not None and conn.key != key:
+-                continue
+-            self._read_headers(conn)
+-            if conn.sock in self._pending:
+-                self._drop_pending(conn)
+-            return True
+-        return False
+-
+-    def _claim_slot(self, request, key: str) -> bool:
+-        while True:
+-            with self._slot_lock:
+-                address_full = (self._per_address_limited(key) and
+-                                self._open_by_address.get(key, 0) >= MAX_CONNECTIONS_PER_ADDRESS)
+-                if not address_full and len(self._slots) < MAX_CONNECTIONS:
+-                    self._slots[request] = [key, False]
+-                    self._open_by_address[key] = self._open_by_address.get(key, 0) + 1
+-                    return True
+-            if not self._make_room(key if address_full else None):
+-                return False
+-
+-    def has_spare_room(self, client_address) -> bool:
+-        """At most half of each cap is in use; the other half is kept for clients with a capture."""
+-        key = self._address_key(client_address)
+-        with self._slot_lock:
+-            return (len(self._slots) <= MAX_CONNECTIONS // 2 and
+-                    (not self._per_address_limited(key) or
+-                     self._open_by_address.get(key, 0) <= MAX_CONNECTIONS_PER_ADDRESS // 2))
+-
+-    def _forget(self, request) -> bool:
+-        slot = self._slots.pop(request, None)
+-        if slot is None:
+-            return False
+-        left = self._open_by_address.get(slot[0], 0) - 1
+-        if left > 0:
+-            self._open_by_address[slot[0]] = left
+-        else:
+-            self._open_by_address.pop(slot[0], None)
+-        return True
+-
+-    def take_handoff(self, request):
+-        """Header bytes already read for `request` and its accept time, once."""
+-        return self._handoff.pop(request, None)
+-
+-    def process_request(self, request, client_address):
+-        """Admit a new connection through the caps; its headers are read without a thread."""
+-        if not self._claim_slot(request, self._address_key(client_address)):
+-            self._refuse(request, _BUSY_RESPONSE)
+-            return
+-        if self._selector is None:
+-            # handle_request(): no serving loop reads the headers, so the thread does.
+-            with self._slot_lock:
+-                self._slots[request][1] = True
+-            super().process_request(request, client_address)
+-            return
+-        request.setblocking(False)
+-        conn = _PendingConnection(request, client_address, self._address_key(client_address),
+-                                  time.monotonic())
+-        self._pending[request] = conn
+-        try:
+-            self._selector.register(request, selectors.EVENT_READ, conn)
+-        except Exception:
+-            self._pending.pop(request, None)
+-            raise
+-
+-    def shutdown_request(self, request):
+-        # Also reached when starting the thread fails.
+-        with self._slot_lock:
+-            self._forget(request)
+-        self._handoff.pop(request, None)
+-        super().shutdown_request(request)
+-
+-
+-def create_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: str | None = None) -> ThreadingHTTPServer:
++def create_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: str | None = None) -> IngestServer:
+     token = token or os.environ.get("BEYIN_INGEST_TOKEN")
+ 
+     class BoundHandler(IngestHandler):
+-        pass
++        timeout = READ_TIMEOUT_SECONDS
+ 
+     BoundHandler.vault = Path(vault).resolve()
+     BoundHandler.token = token
+diff --git a/template/.claude/scripts/beyin_v3_web.py b/template/.claude/scripts/beyin_v3_web.py
+index a476dc6d..a422e468 100644
+--- a/template/.claude/scripts/beyin_v3_web.py
++++ b/template/.claude/scripts/beyin_v3_web.py
+@@ -47,16 +47,12 @@ import hashlib
+ import hmac
+ import html
+ import http.client
+-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ import importlib.util
+-import io
+ import json
+ import os
+ from pathlib import Path
+ import re
+ import secrets
+-import socket
+-import socketserver
+ import sys
+ import tempfile
+ import threading
+@@ -71,6 +67,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+     def write_file(path, data, **_):
+         from beyin_v3_update import atomic
+         atomic(path, data)
++from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer
+ import beyin_v3_releases as releases
+ import beyin_v3_web_ui as ui
+ 
+@@ -96,18 +93,16 @@ LAUNCH_FILES = 'ac-*.html'
+ LINUX = sys.platform.startswith('linux')
+ PROOF_LABEL = b'beyin-web-kimlik\0'
+ LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
+-              '<meta http-equiv="refresh" content="0;url=/"><title>Beyin</title></head>'
+-              '<body><p><a href="/">Beyin web görünümüne geç</a></p></body></html>\n')
++              '<meta http-equiv="refresh" content="0;url={app}"><title>Beyin</title></head>'
++              '<body><p><a href="{app}">Beyin web görünümüne geç</a></p></body></html>\n')
+ 
+ SECURITY_HEADERS = (
+     ('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                                 "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+-    ('X-Content-Type-Options', 'nosniff'),
+     ('X-Frame-Options', 'DENY'),
+     ('Referrer-Policy', 'no-referrer'),
+     ('Cross-Origin-Resource-Policy', 'same-origin'),
+     ('Cross-Origin-Opener-Policy', 'same-origin'),
+-    ('Cache-Control', 'no-store'),
+ )
+ STATIC = {
+     '/app.css': ('text/css; charset=utf-8', ui.APP_CSS),
+@@ -492,30 +487,25 @@ class Core:
+         return {'durum': _text(result.get('status')), 'dosyalar': moved, 'neden': _text(result.get('reason'))}
+ 
+ 
+-class WebServer(ThreadingHTTPServer):
+-    """Each connection reads its request in its own thread, so a client that sends slowly holds
+-    only itself; the work (the CLI, sessions, tokens) then runs one request at a time under
+-    work_lock, as in a single-threaded server."""
+-    # SO_REUSEADDR lets a second Windows listener bind a port that is already in use.
+-    allow_reuse_address = os.name != 'nt'
+-    request_queue_size = 64  # a page load's burst never overflows the listen backlog
++class WebServer(LocalHTTPServer):
++    """Read requests in parallel, serialize CLI work and session changes under work_lock."""
++
++    def deadlines(self):
++        return REQUEST_SECONDS, REQUEST_SECONDS
+ 
+     def __init__(self, port, core, read_only=False, token=None):
+         self.core = core
+         self.read_only = bool(read_only)
+         self.token = token or secrets.token_urlsafe(32)
+         self.launch_token = secrets.token_urlsafe(32)
++        # Browsers scope cookies by host and path, not by port.
++        self.app_path = '/s/' + secrets.token_urlsafe(18) + '/'
+         self.sessions = {}
+         self.last_activity = time.monotonic()
+         self.work_lock = threading.Lock()
+         self.closing = False
+-        super().__init__((HOST, port), Handler)
+-        self.port = self.server_address[1]
+-
+-    def server_bind(self):
+-        # HTTPServer.server_bind asks getfqdn(), a DNS lookup that can stall startup.
+-        socketserver.TCPServer.server_bind(self)
+-        self.server_name, self.server_port = HOST, self.server_address[1]
++        super().__init__((HOST, port), Handler, max_connections=32)
++        self.port = self.server_port
+ 
+     def touch(self):
+         self.last_activity = time.monotonic()
+@@ -547,39 +537,14 @@ class WebServer(ThreadingHTTPServer):
+         super().server_close()
+ 
+ 
+-class _DeadlineSocketIO(socket.SocketIO):
+-    """The request reader: every receive waits only for what is left of the request's deadline,
+-    so a client that drips one byte at a time is cut off when the deadline passes."""
+-
+-    def __init__(self, handler):
+-        super().__init__(handler.connection, 'rb')
+-        self._handler = handler
+-
+-    def readinto(self, buffer):
+-        left = self._handler.deadline - time.monotonic()
+-        if left <= 0:
+-            raise TimeoutError('istek zamanında tamamlanmadı')
+-        self._sock.settimeout(min(left, SOCKET_SECONDS))
+-        try:
+-            return super().readinto(buffer)
+-        finally:
+-            self._sock.settimeout(SOCKET_SECONDS)
+-
+-
+-class Handler(BaseHTTPRequestHandler):
++class Handler(LocalHandler):
+     server_version = 'BeyinWeb'
+     sys_version = ''
+-
+-    def setup(self):
+-        super().setup()
+-        self.connection.settimeout(SOCKET_SECONDS)
+-        self.deadline = time.monotonic() + REQUEST_SECONDS
+-        self.rfile.close()  # the socket stays open; only the reader changes
+-        self.rfile = io.BufferedReader(_DeadlineSocketIO(self))
+-        self._working = False
++    response_headers = LocalHandler.response_headers + SECURITY_HEADERS
++    timeout = SOCKET_SECONDS
++    _working = False
+ 
+     def handle_one_request(self):
+-        self.deadline = time.monotonic() + REQUEST_SECONDS
+         try:
+             super().handle_one_request()
+         finally:
+@@ -593,7 +558,11 @@ class Handler(BaseHTTPRequestHandler):
+         if not super().parse_request():
+             return False
+         if self.command == 'POST':
+-            self._buffer_body()
++            try:
++                self.body = self.read_body(MAX_BODY)
++            except BodyError as exc:
++                self._fail(exc.status, 'İstek gövdesi çok büyük' if exc.status == 413 else 'Geçersiz istek gövdesi')
++                return False
+         self.server.work_lock.acquire()
+         self._working = True
+         if self.server.closing:
+@@ -601,30 +570,15 @@ class Handler(BaseHTTPRequestHandler):
+             return False
+         return True
+ 
+-    def _buffer_body(self):
+-        """A body _read_body will accept is read now, within the request deadline; one it rejects
+-        is left unread, as before."""
+-        length = self.headers.get('Content-Length')
+-        if (self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal()
+-                or int(length) > MAX_BODY):
+-            return
+-        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(int(length)))
+-        stream.close()
+-
+     def handle(self):
+         try:
+             super().handle()
+-        except (ConnectionError, TimeoutError, socket.timeout):
++        except (ConnectionError, TimeoutError):
+             pass
+ 
+     def log_message(self, format, *args):
+         pass  # a request line can carry the launch token
+ 
+-    def end_headers(self):
+-        for name, value in SECURITY_HEADERS:
+-            self.send_header(name, value)
+-        super().end_headers()
+-
+     # --- responses -------------------------------------------------------
+     def _send(self, status, body, content_type='application/json; charset=utf-8', headers=()):
+         self.send_response(status)
+@@ -672,7 +626,11 @@ class Handler(BaseHTTPRequestHandler):
+             return False
+         return True
+ 
+-    def _session(self):
++    def _app_request(self, path):
++        """Only browser routes carry a session. CLI paths stay at the root."""
++        if not path.startswith(self.server.app_path):
++            return path, None
++        path = '/' + path[len(self.server.app_path):]
+         name = f'beyin_web_{self.server.port}'
+         for header in self.headers.get_all('Cookie') or []:
+             for part in header.split(';'):
+@@ -680,8 +638,8 @@ class Handler(BaseHTTPRequestHandler):
+                 if key == name and value:
+                     for known in list(self.server.sessions):
+                         if hmac.compare_digest(known.encode(), value.encode()):
+-                            return known
+-        return None
++                            return path, known
++        return path, None
+ 
+     def _runtime_changed(self):
+         """Never serve the CLI and engine of one version against another version's files."""
+@@ -696,24 +654,6 @@ class Handler(BaseHTTPRequestHandler):
+         value = self.headers.get('Authorization', '')
+         return value.startswith('Bearer ') and hmac.compare_digest(value[7:].encode(), self.server.token.encode())
+ 
+-    def _read_body(self):
+-        """A bounded body, read before any rejection: a Windows socket closed with unread bytes resets."""
+-        length = self.headers.get('Content-Length')
+-        if self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal():
+-            self.close_connection = True
+-            self._fail(411 if length is None else 400, 'Geçersiz istek gövdesi')
+-            return None
+-        if int(length) > MAX_BODY:
+-            self.close_connection = True
+-            self._fail(413, 'İstek gövdesi çok büyük')
+-            return None
+-        body = self.rfile.read(int(length)) if int(length) else b''
+-        if len(body) != int(length):
+-            self.close_connection = True
+-            self._fail(400, 'Eksik istek gövdesi')
+-            return None
+-        return body
+-
+     # --- GET -------------------------------------------------------------
+     def do_GET(self):
+         url = urllib.parse.urlsplit(self.path)
+@@ -723,10 +663,12 @@ class Handler(BaseHTTPRequestHandler):
+             content_type, text = STATIC[url.path]
+             self._send(200, text.encode('utf-8'), content_type)
+             return
+-        if url.path == '/':
+-            self._page(urllib.parse.parse_qs(url.query).get('token', [''])[0])
++        path, session = self._app_request(url.path)
++        if path == '/':
++            token = urllib.parse.parse_qs(url.query).get('token', [''])[0] if url.path == '/' else ''
++            self._page(token, session)
+             return
+-        if not url.path.startswith('/api/'):
++        if not path.startswith('/api/'):
+             self._fail(404, 'Bulunamadı')
+             return
+         if url.path == '/api/kimlik':  # before any credential: the server proves itself first
+@@ -738,7 +680,6 @@ class Handler(BaseHTTPRequestHandler):
+                 return
+             self._json(200, {'kanit': server_proof(self.server.token, nonce)})
+             return
+-        session = self._session()
+         if not (session or self._bearer()):
+             self._fail(401, 'Oturum yok; beyin.py web ac ile yeniden aç')
+             return
+@@ -762,9 +703,9 @@ class Handler(BaseHTTPRequestHandler):
+             '/api/envanter/baglantilar': core.inventory_links,
+             '/api/gozden-gecir': core.review,
+         }
+-        self._route(routes.get(url.path))
++        self._route(routes.get(path))
+ 
+-    def _page(self, token):
++    def _page(self, token, session):
+         if token:
+             launch = self.server.launch_token
+             if not launch or not hmac.compare_digest(token.encode(), launch.encode()):
+@@ -774,16 +715,16 @@ class Handler(BaseHTTPRequestHandler):
+             clear_launch_files(self.server.core.state)  # every token they hold is spent now
+             cookie = self.server.new_session()
+             self.server.touch()
+-            set_cookie = ('Set-Cookie', f'beyin_web_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/')
++            app = self.server.app_path
++            set_cookie = ('Set-Cookie', f'beyin_web_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path={app}')
+             if self._cross_site():
+                 # A redirect would keep the cross-site start, and the Strict cookie would not go with
+                 # it: the next load starts from this page, so it is same-origin.
+-                self._send(200, LAUNCH_HOP.encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
++                self._send(200, LAUNCH_HOP.format(app=app).encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
+                 return
+             # The token leaves the address bar at once; the session lives only in the HttpOnly cookie.
+-            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', '/')))
++            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', app)))
+             return
+-        session = self._session()
+         if not session:
+             self._send(401, ui.unlock_page(False).encode('utf-8'), 'text/html; charset=utf-8')
+             return
+@@ -804,8 +745,7 @@ class Handler(BaseHTTPRequestHandler):
+ 
+     # --- POST ------------------------------------------------------------
+     def do_POST(self):
+-        body = self._read_body()
+-        if body is None or not self._guard():
++        if not self._guard():
+             return
+         path = urllib.parse.urlsplit(self.path).path
+         if self._bearer() and self.headers.get('Origin') is None:
+@@ -818,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
+                     return
+                 self._json(200, {'token': self.server.new_launch_token()})
+                 return
+-        session = self._session()
++        path, session = self._app_request(path)
+         if not session:
+             self._fail(401, 'Oturum yok; beyin.py web ac ile yeniden aç')
+             return
+@@ -832,7 +772,7 @@ class Handler(BaseHTTPRequestHandler):
+             self._fail(403, 'CSRF belirteci geçersiz; sayfayı yenile')
+             return
+         try:
+-            data = json.loads(body.decode('utf-8') or '{}')
++            data = json.loads(self.body.decode('utf-8') or '{}')
+         except (UnicodeDecodeError, ValueError):
+             data = None
+         if not isinstance(data, dict):
+@@ -948,6 +888,8 @@ def _proven(running):
+     """True when the listener proves it holds the record's token; the token itself is not sent."""
+     nonce = secrets.token_urlsafe(24)
+     status, body = _request(running, 'GET', '/api/kimlik?n=' + nonce, bearer=False)
++    if status == 503:
++        raise BlockingIOError('Web görünümü meşgul')
+     try:
+         proof = json.loads(body).get('kanit') if status == 200 else None
+     except (ValueError, AttributeError):
+@@ -963,7 +905,7 @@ def alive(running):
+ 
+ 
+ # A full listen backlog resets new connections on macOS instead of queueing them.
+-_BUSY_ERRORS = (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
++_BUSY_ERRORS = (BlockingIOError, TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
+ 
+ 
+ def server_state(running):
+diff --git a/template/.claude/scripts/beyin_v3_web_ui.py b/template/.claude/scripts/beyin_v3_web_ui.py
+index ae241d24..3ff871a4 100644
+--- a/template/.claude/scripts/beyin_v3_web_ui.py
++++ b/template/.claude/scripts/beyin_v3_web_ui.py
+@@ -145,7 +145,7 @@ APP_JS = r"""
+       options.headers['X-Beyin-CSRF'] = CSRF;
+       options.body = JSON.stringify(body);
+     }
+-    const response = await fetch(path, options);
++    const response = await fetch('.' + path, options);
+     let data = null;
+     try { data = await response.json(); } catch (error) { data = null; }
+     if (response.status === 401) { window.location.replace('/'); }
+diff --git a/tests/v3_ingest_server_test.py b/tests/v3_ingest_server_test.py
+index de84b78b..7f1da042 100644
+--- a/tests/v3_ingest_server_test.py
++++ b/tests/v3_ingest_server_test.py
+@@ -1,5 +1,6 @@
+ """Unit tests for mobile / external ingest server (Issue #288 Item 4)."""
+ from datetime import datetime, timedelta, timezone
++from http.client import HTTPMessage
+ from io import BytesIO
+ import json
+ import os
+@@ -637,7 +638,9 @@ class IngestServerTest(unittest.TestCase):
+         handler = object.__new__(ingest_server.IngestHandler)
+         handler.path = '/ingest'
+         handler.vault = self.vault
+-        handler.headers = {'Content-Type': content_type, 'Content-Length': str(len(body))}
++        handler.headers = HTTPMessage()
++        handler.headers['Content-Type'] = content_type
++        handler.headers['Content-Length'] = str(len(body))
+         handler._send_json = Mock()
+         with BytesIO(body) as handler.rfile:
+             handler.do_POST()
+diff --git a/tests/v3_local_http_test.py b/tests/v3_local_http_test.py
+new file mode 100644
+index 00000000..e392adea
+--- /dev/null
++++ b/tests/v3_local_http_test.py
+@@ -0,0 +1,116 @@
++"""Synthetic client contracts shared by the local HTTP services."""
++import http.client
++import http.cookiejar
++import io
++import json
++from pathlib import Path
++import socketserver
++import sys
++import tempfile
++import threading
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++import urllib.request
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3_ingest_server as ingest
++import beyin_v3_web as web
++
++
++class LocalHTTPTest(unittest.TestCase):
++    def setUp(self):
++        scratch = tempfile.TemporaryDirectory()
++        self.addCleanup(scratch.cleanup)
++        self.root = Path(scratch.name)
++
++    def start(self, server):
++        self.addCleanup(server.server_close)
++        thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
++        thread.start()
++        self.addCleanup(thread.join, 5)
++        self.addCleanup(server.shutdown)
++        return f'http://127.0.0.1:{server.server_port}'
++
++    def test_browser_preconnections_start_no_workers_until_used(self):
++        accepted = threading.Event()
++        clients = []
++
++        class Page(web.WebServer):
++            count = 0
++
++            def process_request(self, sock, address):
++                super().process_request(sock, address)
++                self.count += 1
++                if self.count == 6:
++                    accepted.set()
++
++        server = Page(0, None)
++        self.start(server)
++        mixin = socketserver.ThreadingMixIn
++        with patch.object(mixin, 'process_request', autospec=True, side_effect=mixin.process_request) as dispatch:
++            for _ in range(6):
++                client = http.client.HTTPConnection(web.HOST, server.port, timeout=5)
++                self.addCleanup(client.close)
++                client.connect()
++                clients.append(client)
++            self.assertTrue(accepted.wait(5))
++            idle = dispatch.call_count
++            clients[0].request('GET', '/app.css')
++            with clients[0].getresponse() as response:
++                self.assertEqual(response.read(), web.ui.APP_CSS.encode())
++            self.assertEqual((idle, dispatch.call_count), (0, 1))
++
++    def test_cookie_jar_keeps_the_session_on_the_app_path(self):
++        server = web.WebServer(0, SimpleNamespace(state=self.root))
++        base = self.start(server)
++        jar = http.cookiejar.CookieJar()
++        browser = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar))
++        with browser.open(base + '/?token=' + server.launch_token, timeout=5) as page:
++            self.assertIn(b'beyin-csrf', page.read())
++            app = page.geturl()
++
++        def sends_cookie(url):
++            request = urllib.request.Request(url)
++            jar.add_cookie_header(request)
++            return request.has_header('Cookie')
++
++        self.assertTrue(sends_cookie(app + 'api/durum'))
++        self.assertEqual(sum(sends_cookie(base + asset) for asset in web.STATIC), 0)
++        self.assertFalse(sends_cookie(base + '/'))
++        self.assertFalse(sends_cookie(base + '/api/durum'))
++
++    def test_capture_receipt_and_health_are_typed_and_not_cached(self):
++        server = ingest.create_server(self.root, port=0, token='synthetic')
++        self.start(server)
++        # Cross the selector's buffer boundary, preserving every byte of the note.
++        note = ('Öğle\n' * 20000 + 'İzmir').encode()
++        for method, path, body, status in [('GET', '/health', None, 200), ('POST', '/yakala', note, 201)]:
++            with self.subTest(path=path):
++                client = http.client.HTTPConnection(web.HOST, server.server_port, timeout=5)
++                self.addCleanup(client.close)
++                client.request(method, path, body, {'Authorization': 'Bearer synthetic', 'Content-Type': 'text/plain'})
++                with client.getresponse() as response:
++                    self.assertEqual(response.status, status)
++                    result = json.load(response)
++                    if body:
++                        self.assertTrue((self.root / result['file']).read_bytes().endswith(body + b'\n'))
++                    self.assertEqual(response.headers.get_content_type(), 'application/json')
++                    self.assertEqual(response.headers.get('Cache-Control'), 'no-store')
++                    self.assertEqual(response.headers.get('X-Content-Type-Options'), 'nosniff')
++
++    def test_one_byte_count_before_either_handler_reads(self):
++        for handler in (web.Handler, ingest.IngestHandler):
++            for extra in (None, 'Content-Length', 'Transfer-Encoding'):
++                with self.subTest(handler=handler.__name__, extra=extra):
++                    request = object.__new__(handler)
++                    request.headers = http.client.HTTPMessage()
++                    request.headers['Content-Length'] = '02'
++                    request.rfile = io.BytesIO('ğ'.encode())
++                    if extra is None:
++                        self.assertEqual(request.read_body(2), 'ğ'.encode())
++                    else:
++                        request.headers[extra] = '2' if extra == 'Content-Length' else 'identity'
++                        with self.assertRaisesRegex(ValueError, 'Invalid Content-Length'):
++                            request.read_body(2)
++                        self.assertEqual(request.rfile.tell(), 0)
+diff --git a/tests/v3_web_launch_token_liveness_test.py b/tests/v3_web_launch_token_liveness_test.py
+index 4455a215..4e7d5e42 100644
+--- a/tests/v3_web_launch_token_liveness_test.py
++++ b/tests/v3_web_launch_token_liveness_test.py
+@@ -155,9 +155,8 @@ class Base(unittest.TestCase):
+         self.vault.mkdir()
+         self.state.mkdir()
+ 
+-    def follow_launch_file(self, opened, folder, port, scoped=False):
+-        """What a browser does with the file the CLI opened: load it, follow its refresh.
+-        scoped: the session cookie is bound to a random app path instead of the root (panel)."""
++    def follow_launch_file(self, opened, folder, port):
++        """What a browser does with the file the CLI opened: load it, follow its refresh."""
+         self.assertTrue(opened.startswith('file:'), opened)
+         self.assertNotIn('token=', opened)
+         path = Path(urllib.request.url2pathname(urllib.parse.urlsplit(opened).path))
+@@ -177,11 +176,8 @@ class Base(unittest.TestCase):
+         self.assertIn('SameSite=Strict', cookie)
+         # The next hop starts from the server's own page, so the Strict cookie goes with it.
+         hop = re.search(rb'http-equiv="refresh" content="0;url=([^"]+)"', body).group(1).decode()
+-        if scoped:  # cookies are not split by port, so the panel's cookie never covers the root
+-            self.assertRegex(hop, r'^/s/[A-Za-z0-9_-]{16,}/$')
+-            self.assertIn('Path=' + hop, cookie)
+-        else:
+-            self.assertEqual(hop, '/')
++        self.assertRegex(hop, r'^/s/[A-Za-z0-9_-]{16,}/$')
++        self.assertIn('Path=' + hop, cookie)
+         status, _, page = request(port, 'GET', hop, {'Cookie': cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin',
+                                                      **NAVIGATION})
+         self.assertEqual(status, 200)
+@@ -407,7 +403,7 @@ class PanelLaunchTokenTest(Base):
+         token = urllib.parse.parse_qs(urllib.parse.urlsplit(started['adres']).query)['token'][0]
+         (url,), _ = opened.call_args
+         self.assertNotIn(token, url)
+-        self.assertIn(b'panel-csrf', self.follow_launch_file(url, self.state / 'kullanim-paneli', running['port'], scoped=True))
++        self.assertIn(b'panel-csrf', self.follow_launch_file(url, self.state / 'kullanim-paneli', running['port']))
+         self.assertEqual(panel.stop(self.state)['durum'], 'durduruldu')
+         self.assertEqual(list((self.state / 'kullanim-paneli').glob('ac-*.html')), [])
+ 
+diff --git a/tests/v3_web_receipt_count_test.js b/tests/v3_web_receipt_count_test.js
+index 07aadc89..b49f78c5 100644
+--- a/tests/v3_web_receipt_count_test.js
++++ b/tests/v3_web_receipt_count_test.js
+@@ -34,7 +34,7 @@ const document = {
+ };
+ // /api/makbuzlar counts every receipt of the window and sends only the newest ones.
+ const answer = (toplam, sayi) => ({ gun: 14, toplam, makbuzlar: Array.from({ length: sayi }, () => ({ ozet: 'is' })) });
+-const answers = { '/api/durum': { kasa: 'sentetik' }, '/api/makbuzlar': answer(35, 30) };
++const answers = { './api/durum': { kasa: 'sentetik' }, './api/makbuzlar': answer(35, 30) };
+ const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
+ vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
+ document.DOMContentLoaded();
+@@ -46,7 +46,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+   const note = get('makbuz-notu');
+   assert.match(note.textContent, /^Son 14 gün, 35 receipt\. En yeni 30 tanesi gösteriliyor\. Özetler/);
+   for (const [toplam, sayi] of [[30, 30], [0, 0]]) {
+-    answers['/api/makbuzlar'] = answer(toplam, sayi);
++    answers['./api/makbuzlar'] = answer(toplam, sayi);
+     window.hashchange();
+     await settle();
+     assert.ok(note.textContent.startsWith(`Son 14 gün, ${toplam} receipt. Özetler`), note.textContent);
+diff --git a/tests/v3_web_review_navigation_test.js b/tests/v3_web_review_navigation_test.js
+index 602727f3..a25026ba 100644
+--- a/tests/v3_web_review_navigation_test.js
++++ b/tests/v3_web_review_navigation_test.js
+@@ -39,7 +39,7 @@ const document = {
+   addEventListener(name, handler) { this[name] = handler; },
+ };
+ const pending = [];
+-const fetch = url => url === '/api/durum'
++const fetch = url => url === './api/durum'
+   ? Promise.resolve({ ok: true, json: async () => ({ kasa: 'sentetik' }) })
+   : new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
+ vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch });
+@@ -58,7 +58,7 @@ function respond(request, data) {
+   request.resolve({ ok: true, json: async () => data });
+ }
+ const flush = () => new Promise(resolve => setImmediate(resolve));
+-const route = '/api/gozden-gecir';
++const route = './api/gozden-gecir';
+ const inbox = get('gozden-inbox');
+ const preview = get('gozden-onizleme');
+ 
+@@ -79,7 +79,7 @@ async function test() {
+   const topic = get('gozden-konular').children[0];
+   const button = topic.children[1].children[0];
+   button.events.get('click')();
+-  const oldPreview = next('/api/kayit?id=current');
++  const oldPreview = next('./api/kayit?id=current');
+   navigate('#arama');
+   respond(oldPreview, { baslik: 'Late', kaynak: 'notes/current.md', metin: 'Late preview' });
+   await flush();
+diff --git a/tests/v3_web_task_board_test.js b/tests/v3_web_task_board_test.js
+index 8505ee07..57be0522 100644
+--- a/tests/v3_web_task_board_test.js
++++ b/tests/v3_web_task_board_test.js
+@@ -57,8 +57,8 @@ const document = {
+   body: new Element('body'),
+ };
+ const answers = {
+-  '/api/gorevler': gorevler, '/api/durum': { kasa: 'sentetik' }, '/api/doktor': { durum: 'observed_metadata' },
+-  '/api/makbuzlar': { makbuzlar: [], gun: 7 },
++  './api/gorevler': gorevler, './api/durum': { kasa: 'sentetik' }, './api/doktor': { durum: 'observed_metadata' },
++  './api/makbuzlar': { makbuzlar: [], gun: 7 },
+ };
+ const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
+ vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
+@@ -89,7 +89,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+   const open = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
+   assert.equal(open.children[1].textContent, '5');
+ 
+-  answers['/api/gorevler'] = {
++  answers['./api/gorevler'] = {
+     ...gorevler, toplam: 8, kisaltildi: true, gorevler: [gorevler.gorevler[0]],
+     acik_sayilari: { toplam: 7, aktif: 3, engellenmis: 2 },
+   };
+diff --git a/tests/v3_web_test.py b/tests/v3_web_test.py
+index 57c8a8fb..a66399aa 100644
+--- a/tests/v3_web_test.py
++++ b/tests/v3_web_test.py
+@@ -98,6 +98,8 @@ class WebFixture(unittest.TestCase):
+         try:
+             sent = {'Host': self.host}
+             sent.update(headers or {})
++            if 'Cookie' in sent and path not in web.STATIC:
++                path = self.server.app_path + path[1:]
+             data = raw if raw is not None else (json.dumps(body).encode('utf-8') if body is not None else None)
+             if method == 'POST' and 'Content-Length' not in sent:
+                 sent['Content-Length'] = str(len(data or b''))
+@@ -162,8 +164,10 @@ class WebGuardTest(WebFixture):
+         token = self.server.launch_token
+         response, _ = self.request('GET', '/?token=' + token)
+         self.assertEqual(response.status, 303)
+-        self.assertEqual(response.getheader('Location'), '/')
++        self.assertEqual(response.getheader('Location'), self.server.app_path)
++        self.assertRegex(self.server.app_path, r'^/s/[A-Za-z0-9_-]{16,}/$')
+         cookie = response.getheader('Set-Cookie')
++        self.assertIn('Path=' + self.server.app_path, cookie)
+         self.assertIn('HttpOnly', cookie)
+         self.assertIn('SameSite=Strict', cookie)
+         self.assertNotIn(self.server.token, cookie)
+@@ -1026,6 +1030,8 @@ class WebLifecycleTest(unittest.TestCase):
+         self.assertIsNone(web.read_running(self.state))
+ 
+     def test_a_busy_server_is_not_read_as_dead(self):
++        with patch.object(web, '_request', return_value=(503, b'')), patch.object(web, '_owner_alive', return_value=True):
++            self.assertEqual(web.server_state({'pid': 1, 'token': 'test'}), 'busy')
+         with patch.object(web, '_request', side_effect=TimeoutError), patch.object(web, '_owner_alive', return_value=True):
+             self.assertEqual(web.server_state({'pid': 1}), 'busy')
+ 
+diff --git a/tests/v3_web_withheld_test.js b/tests/v3_web_withheld_test.js
+index 99943dc3..b9022d16 100644
+--- a/tests/v3_web_withheld_test.js
++++ b/tests/v3_web_withheld_test.js
+@@ -33,7 +33,7 @@ const document = {
+   createTextNode: text => Object.assign(new Element(), { textContent: text }),
+   addEventListener(name, handler) { this[name] = handler; },
+ };
+-const answers = { '/api/durum': { kasa: 'sentetik' } };
++const answers = { './api/durum': { kasa: 'sentetik' } };
+ const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
+ vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
+ 
+@@ -48,15 +48,15 @@ const show = async (view, path, answer) => {
+   document.DOMContentLoaded();
+   // The inventory says how many files it leaves out, and nothing when it lists them all.
+   const skills = { 'Skill’ler': [{ grup: 'Kasa', ad: 'rapor-yaz', yol: '/k/SKILL.md', bilgi: '10 bayt' }] };
+-  await show('envanter', '/api/envanter', { kategoriler: skills, gizlenen: 3 });
++  await show('envanter', './api/envanter', { kategoriler: skills, gizlenen: 3 });
+   assert.match(get('envanter-kategoriler').text(), /rapor-yaz.*\| 3 Markdown dosyası gösterilmiyor: /);
+-  await show('envanter', '/api/envanter', { kategoriler: skills, gizlenen: 0 });
++  await show('envanter', './api/envanter', { kategoriler: skills, gizlenen: 0 });
+   assert.match(get('envanter-kategoriler').text(), /rapor-yaz/);
+   assert.doesNotMatch(get('envanter-kategoriler').text(), /gösterilmiyor/);
+ 
+   // A receipt whose source was renamed or deleted hides its summary for that reason, not for a private source.
+   const receipt = async gizlenen => {
+-    await show('makbuzlar', '/api/makbuzlar', { gun: 14, toplam: 1, makbuzlar: [{ ozet: 'YER TUTUCU', ozet_gizli: true, gizlenen }] });
++    await show('makbuzlar', './api/makbuzlar', { gun: 14, toplam: 1, makbuzlar: [{ ozet: 'YER TUTUCU', ozet_gizli: true, gizlenen }] });
+     return get('makbuz-listesi').text();
+   };
+   const moved = await receipt({ private: 0, missing: 1 });
