@@ -28,6 +28,7 @@ import json
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
+import stat
 import time
 import unicodedata
 from urllib.parse import unquote
@@ -1060,7 +1061,7 @@ def _placeholder(item):
 def _threads_check(target, vault, *, preview_text=None):
     path = target / 'Threads.md'
     _inside(path, vault)
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    if _is_link_or_reparse(path) or (path.exists() and not path.is_file()):
         raise ValueError('Threads.md must be a real UTF-8 file inside the vault')
     text = preview_text
     if text is None:
@@ -1178,7 +1179,7 @@ def _decision_source_allowed(text):
 def _decision_ledger_check(target, vault):
     path = target / DECISIONS
     _inside(path, vault)
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    if _is_link_or_reparse(path) or (path.exists() and not path.is_file()):
         raise ValueError('decision ledger must be a real UTF-8 file inside the vault')
     if path.exists():
         from beyin_v3_sync import parse
@@ -1215,7 +1216,7 @@ def _archive_private(text):
 def _archive_text(vault, relative):
     path = vault / relative
     _inside(path, vault)
-    if path.is_symlink() or not path.is_file():
+    if _is_link_or_reparse(path) or not path.is_file():
         raise ValueError('companion archive must be a real UTF-8 file inside the vault')
     return path.read_bytes().decode('utf-8')
 
@@ -1260,7 +1261,7 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
     """
     path = target / DECISIONS
     _inside(path, vault)
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    if _is_link_or_reparse(path) or (path.exists() and not path.is_file()):
         raise ValueError('decision ledger must be a real UTF-8 file inside the vault')
     previous = path.read_bytes() if path.exists() else None
     existing = previous.decode('utf-8') if previous is not None else None
@@ -1295,10 +1296,21 @@ def _write(path, text):
     atomic_note(path, text)
 
 
+def _is_link_or_reparse(path):
+    """True for symlinks, Windows junctions/reparse points, or unstatable existing paths."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+
+
 def _inside(path, vault):
     cursor = path
     while cursor != vault and cursor != cursor.parent:
-        if cursor.is_symlink():
+        if _is_link_or_reparse(cursor):
             raise ValueError('symlink in companion archive path')
         cursor = cursor.parent
     if not path.resolve().is_relative_to(vault):
@@ -1326,7 +1338,7 @@ def _compact_lock(target, timeout=10.0, step=0.1):
     """
     lock_path = Path(target).resolve() / LOCK_NAME
     try:
-        if lock_path.is_symlink():
+        if _is_link_or_reparse(lock_path):
             raise OSError('compaction lock must not be a symlink')
         handle = lock_path.open('a+b')
     except OSError as exc:
@@ -1437,12 +1449,12 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         path = target / name
         limit = configured[name]
         if dry_run and overrides and name in overrides:
-            if path.is_symlink() or (path.exists() and not path.is_file()):
+            if _is_link_or_reparse(path) or (path.exists() and not path.is_file()):
                 continue
             _inside(path, vault)
             text = overrides[name]
         else:
-            if path.is_symlink() or not path.is_file():
+            if _is_link_or_reparse(path) or not path.is_file():
                 continue
             _inside(path, vault)
             raw = path.read_bytes()
