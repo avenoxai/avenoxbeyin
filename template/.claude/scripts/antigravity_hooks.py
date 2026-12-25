@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,32 @@ def _read_payload(stream: Any = sys.stdin) -> dict[str, Any]:
     return payload
 
 
+def _is_link_or_reparse(path: Path) -> bool:
+    """Return True for POSIX symlinks or Windows reparse points (including NTFS junctions)."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & reparse)
+
+
+def _has_link_or_reparse(path: Path) -> bool:
+    current = Path(path)
+    while True:
+        if _is_link_or_reparse(current):
+            return True
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    if _is_link_or_reparse(path.parent) or _is_link_or_reparse(path):
+        raise ValueError("Refusing to write through a linked path")
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
@@ -103,9 +129,13 @@ def pre_invocation(
         return {}
 
     state_path = _start_state_path(conversation_id)
+    if _is_link_or_reparse(STATE_DIR) or _is_link_or_reparse(state_path):
+        return {}
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     _sweep_stale_states()
     lock_path = state_path.with_suffix(".lock")
+    if _is_link_or_reparse(lock_path):
+        return {}
     with lock_path.open("a+b") as lock_file:
         with _portalock.exclusive(lock_file):
             if state_path.is_file():
@@ -120,6 +150,12 @@ def pre_invocation(
             environment = os.environ.copy()
             environment["CLAUDE_PROJECT_DIR"] = str(VAULT_ROOT)
             environment["BEYIN_MODEL_RUNNER"] = "antigravity"
+            if os.name == "nt":
+                environment = {
+                    k: v for k, v in environment.items()
+                    if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+                }
+                environment["NoDefaultCurrentDirectoryInExePath"] = "1"
             try:
                 result = runner(
                     _session_start_command(),
@@ -179,7 +215,7 @@ def _run_worker(payload: dict[str, Any]) -> None:
         return
     transcript = Path(transcript_value).expanduser()
     try:
-        if transcript.is_symlink() or not transcript.is_file():
+        if _has_link_or_reparse(transcript) or not transcript.is_file():
             return
         turns = _latest_exchange(flush.read_transcript(transcript))
     except (OSError, ValueError, json.JSONDecodeError):
@@ -191,6 +227,8 @@ def _run_worker(payload: dict[str, Any]) -> None:
     session_id = f"antigravity:{conversation_id}:{digest}"
     state_path = _conversation_state_path(conversation_id)
     lock_path = state_path.with_suffix(".lock")
+    if _is_link_or_reparse(STATE_DIR) or _is_link_or_reparse(state_path) or _is_link_or_reparse(lock_path):
+        return
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as lock_file:
         with _portalock.exclusive(lock_file):
@@ -304,15 +342,25 @@ def stop(payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _worker_from_path(path: Path) -> int:
+    if _is_link_or_reparse(STATE_DIR) or _is_link_or_reparse(path):
+        return 0
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        state_root = STATE_DIR.resolve(strict=True)
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return 0
+    if resolved.parent != state_root or not resolved.name.startswith("antigravity-stop-") or resolved.suffix != ".json":
+        return 0
+    try:
+        payload = json.loads(resolved.read_text(encoding="utf-8"))
         if isinstance(payload, dict):
             _run_worker(payload)
     except (OSError, ValueError, json.JSONDecodeError):
         pass
     finally:
         try:
-            path.unlink()
+            if not _is_link_or_reparse(resolved):
+                resolved.unlink()
         except FileNotFoundError:
             pass
     return 0
