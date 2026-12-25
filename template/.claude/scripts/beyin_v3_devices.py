@@ -546,6 +546,8 @@ def _eligibility(found):
     else:
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
+        elif not comp.get('branch'):
+            computers_needs.append('checkout a branch before setting an upstream (HEAD is detached)')
         elif not comp.get('upstream'):
             computers_needs.append('set an upstream tracking branch (e.g. git branch --set-upstream-to=origin/main)')
     return {
@@ -619,8 +621,10 @@ def _plan_computers(vault, location, manual, warnings):
     else:
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
-        if not comp['upstream']:
-            manual.append('Track your remote branch: git branch --set-upstream-to=origin/' + (comp['branch'] or 'main'))
+        if not comp['branch']:
+            manual.append('HEAD is detached; checkout a branch before setting an upstream (e.g. git checkout main).')
+        elif not comp['upstream']:
+            manual.append('Track your remote branch: git branch --set-upstream-to=origin/' + comp['branch'])
     attrs = comp['gitattributes']
     scope = _archive_union_scope()
     if attrs['archive_union_conflict']:
