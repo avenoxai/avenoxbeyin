@@ -8,11 +8,22 @@ would make a delayed duplicate eligible again.
 from contextlib import contextmanager, closing
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sqlite3
 import stat
 import time
+
+
+def _is_link_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return (stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+            or bool(getattr(info, "st_file_attributes", 0) & reparse))
 
 RETENTION_SECONDS = 7 * 86400
 CHECK_INTERVAL_SECONDS = 86400
@@ -44,7 +55,7 @@ def recover_index(state):
 def _reader(state):
     """Read only an existing bound runtime DB; never create one from a hook/doctor."""
     database = Path(state) / "memory.sqlite3"
-    if database.is_symlink():
+    if _is_link_or_reparse(database):
         raise ValueError("hook ledger database must not be a symlink")
     if not database.is_file():
         yield None
@@ -81,7 +92,7 @@ def prune(store, now=None):
     """
     now = time.time() if now is None else now
     done = store.state_dir / "hook-done"
-    if done.is_symlink() or not done.is_dir():
+    if _is_link_or_reparse(done) or not done.is_dir():
         return 0
     batch = []
     try:
@@ -133,7 +144,7 @@ def prune(store, now=None):
     handled = 0
     for path, _key, _harness, _event in batch:
         try:
-            if not path.is_symlink():
+            if not _is_link_or_reparse(path):
                 path.unlink()
                 removed += 1
                 handled += 1
@@ -169,7 +180,7 @@ def summary(state, harnesses):
     observed = {harness: set() for harness in harnesses}
     paths = []
     done = Path(state) / "hook-done"
-    for path in (() if done.is_symlink() else done.glob("*.json")):
+    for path in (() if _is_link_or_reparse(done) else done.glob("*.json")):
         try:
             if path.is_symlink() or path.stat().st_size > MAX_EVENT_BYTES:
                 continue
