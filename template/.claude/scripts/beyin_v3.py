@@ -2306,11 +2306,14 @@ class MemoryStore:
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state_dir.chmod(0o700)
         with self._connect() as db:
-            if not db.execute("PRAGMA page_count").fetchone()[0]:
+            new = not db.execute("PRAGMA page_count").fetchone()[0]
+            if new:
                 # Only a new file can take this without a VACUUM: pages freed by event retention
                 # return to the file system in bounded steps (#585). Older releases read it unchanged.
                 db.execute("PRAGMA auto_vacuum=INCREMENTAL")
-            db.executescript("""
+            # A new index gets its tables in one transaction: each statement on its own would flush the
+            # disk four times. An existing index takes no write lock here.
+            db.executescript(("BEGIN IMMEDIATE;" if new else "") + """
                 CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -2322,7 +2325,7 @@ class MemoryStore:
                     record TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS events_record_sequence ON events(record_id,sequence);
-            """)
+            """ + ("COMMIT;" if new else ""))
             root = str(self.vault_root)
             binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
             if binding and not same_vault_spelling(binding[0], root):
