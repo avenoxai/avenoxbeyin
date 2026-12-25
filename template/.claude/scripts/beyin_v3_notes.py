@@ -1021,8 +1021,11 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
         if source not in by_source:
             lines = {}
             if Path(source).name == 'Kurallar.md' and allowed(source):
-                raw = (Path(vault) / source).read_bytes()
-                if hashlib.sha256(raw).hexdigest() == record[2]:
+                try:
+                    raw = _bytes(Path(vault) / source)
+                except (OSError, ValueError):
+                    raw = None
+                if raw is not None and hashlib.sha256(raw).hexdigest() == record[2]:
                     for line in _rule_lines(decode_utf8(raw)):
                         lines[hashlib.sha256(line.encode()).hexdigest()] = line
             by_source[source] = lines
