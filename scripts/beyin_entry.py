@@ -2702,6 +2702,10 @@ def main(argv=None):
     if argv[:1] in (['launcher'], ['user-launch']):
         vault = Path(__file__).resolve().parent
         module_path = vault / '.claude/scripts/beyin_v3_user_launcher.py'
+        try:
+            _guard_scripts_folder(module_path.parent)  # its messages come from the module beside it
+        except (OSError, ValueError):
+            pass
         spec = importlib.util.spec_from_file_location('beyin_user_launcher', module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

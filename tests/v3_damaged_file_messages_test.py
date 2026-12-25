@@ -16,6 +16,7 @@ from v3_package_helpers import INSTALLER, ROOT, install, isolated_env, run_pytho
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_files as files
+import beyin_v3_update as updater
 
 PRIVATE = 'GIZLIMETIN'  # stands for note text: no message may repeat what a file holds
 BREAKAGES = {  # breakage -> (content, or None for a folder; what the sentence says)
@@ -219,7 +220,8 @@ class InputFileTest(InstalledVault):
         path = self.root / 'girdi.json'
         breakages = {name: BREAKAGES[name] for name in ('empty', 'cut off', 'wrong encoding', 'folder')}
         for args in (('ingest', '--file', str(path)), ('checkpoint', '--dry-run', '--file', str(path)),
-                     ('receipt', '--file', str(path)), ('context', '--file', str(path))):
+                     ('receipt', '--file', str(path)), ('context', '--file', str(path)),
+                     ('jev-review', '--project', 'p', '--file', str(path))):
             with self.subTest(args[0]):
                 self.check(path, lambda: self.beyin('--json', *args), breakages=breakages, step=files.INPUT)
         self.check(path, lambda: self.beyin('--json', 'receipt', '--event-id', 'x', '--ref', 'a.md', '--summary-file', str(path)),
@@ -315,6 +317,15 @@ class ClientFileTest(InstalledVault):
                    breakages=dict(BREAKAGES, hooks=(b'{"hooks": []}', 'geçersiz ya da eksik bir değer içeriyor')))
 
     def test_launcher_settings(self):
+        config = self.home / ('AppData/Local/Beyin' if os.name == 'nt' else '.local') / 'beyin-launcher.json'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(self.break_file(config, b'{'))
+        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'launcher', 'status'], cwd=self.vault,
+                              env=self.env, capture_output=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(config.name + ' geçerli JSON değil', done.stderr.decode('utf-8'))
+
+    def test_launcher_settings_in_process(self):
         import beyin_v3_user_launcher as launcher
         config = self.root / 'launcher.json'
         with patch.object(launcher, 'directories', return_value=(self.root, config)):
@@ -375,6 +386,11 @@ class UpdaterFileTest(InstalledVault):
         self.check(self.vault / '.beyin-version', lambda: self.beyin('--json', 'recover'),
                    breakages={'wrong encoding': BREAKAGES['wrong encoding'],
                               'wrong type': (b'elma', 'geçersiz ya da eksik bir değer içeriyor')}, step=files.REINSTALL)
+
+    def test_a_refusal_with_its_own_step_shows_it(self):
+        error = ValueError('rollback conflict: changed managed file x.py (content differs)')
+        error.beyin_hint = updater.CHANGED_HINT.format('x.py')
+        self.assertIn('x.py son guncellemeden sonra degismis', files.explain(error)['hint'])
 
 
 if __name__ == '__main__':

@@ -4580,7 +4580,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.command == "jev-memory":
                 from beyin_v3_memory_assessment import assess_memory
                 handler = assess_memory
-            result = handler(sync.store, json.loads(raw), project=args.project)
+            with reading_input(args.file):
+                proposal = json.loads(raw)
+            result = handler(sync.store, proposal, project=args.project)
         elif args.command == "receipt-forget":
             _ensure_scripts_path()
             from beyin_v3_receipt_forget import apply, plan

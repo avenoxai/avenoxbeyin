@@ -158,6 +158,8 @@ def explain(exc, state=None):
     """{'file', 'hint'} for an exception that is about one file, or {} for every other error.
 
     The hint stands under the reader's own message, so it does not repeat it."""
+    if isinstance(getattr(exc, 'beyin_hint', None), str):  # the refusal brings its own next step
+        return {'hint': exc.beyin_hint}
     path, step = _named(exc, state), None
     if not path:
         return {}

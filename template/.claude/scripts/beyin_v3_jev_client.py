@@ -1617,7 +1617,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         raise ValueError('credential_in_setting')  # `jev off` must work on any file
     folder=Path(vault); folder.mkdir(parents=True,exist_ok=True)
     path=folder/'jev.json'
-    if path.is_symlink(): raise ValueError('config_invalid')
+    if path.is_symlink(): _damaged_block(folder)
     with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=folder,delete=False) as handle:
         os.chmod(handle.name,0o600)
         json.dump(supplied,handle,ensure_ascii=False)
