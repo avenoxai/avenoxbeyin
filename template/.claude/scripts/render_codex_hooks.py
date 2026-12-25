@@ -22,13 +22,18 @@ HOOKS = {
 }
 
 
+_UNSAFE_WINDOWS_CHARS = '\r\n\x00"%!&|<>^`$;'
+
+
 def _command(path: Path, platform: str) -> str:
+    value = str(path)
+    if "\x00" in value:
+        raise ValueError("Unsupported hook path")
     if platform == "windows":
-        quoted = '"' + str(path).replace('"', '\\"') + '"'
-        return (
-            "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File " + quoted
-        )
-    return shlex.quote(str(path))
+        if any(char in value for char in _UNSAFE_WINDOWS_CHARS) or value.endswith("\\"):
+            raise ValueError("Unsupported Windows hook path")
+        return "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File " + f'"{value}"'
+    return shlex.quote(value)
 
 
 def _managed(command: str) -> bool:
