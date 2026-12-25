@@ -84,8 +84,9 @@ kadraj olmalı; aynı kapağın kırk farklı cümlesi değil.
 
 Her tur için yeni bir `--out` klasörü aç (`tur1`, `tur2-acilar`, ...). Önceki turun üstüne yazma.
 Aynı komutu aynı klasörde yeniden çalıştırmak yalnız eksik, hatalı ve kopya işleri yeniden üretir;
-bitmiş iş atlanır. Bitmiş bir görsel sonradan elle değiştirildiyse o da atlanır ve betik uyarır;
-düzeltmenin üstüne yazmaz. Bu yarıda kalan turu tamamlamak içindir, yeni tur için değil. `--yeniden`
+bitmiş iş atlanır. Bitmiş bir görsel sonradan elle değiştirildiyse ya da bir işin `<id>.png` dosyasını
+sen koyduysan o da atlanır ve üstüne yazılmaz; betik elle değişen, hatalı işin yerine konan ya da içeriği
+PNG olmayan dosyayı uyarıyla bildirir. Bu yarıda kalan turu tamamlamak içindir, yeni tur için değil. `--yeniden`
 bitmiş işlerin de üstüne yazar; yalnız kullanıcı isterse kullan.
 
 Çıktı düzeni üç yolda da aynı:

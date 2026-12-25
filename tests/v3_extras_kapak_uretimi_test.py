@@ -528,6 +528,57 @@ class ApiPathTest(Base):
             self.assertEqual(len(api.posts()), sent + 3)
             self.assertNotEqual((out / "v02.png").read_bytes(), edited)
 
+    def test_rerun_keeps_an_image_that_was_put_there_by_hand(self):
+        # v01 is a JPEG named .png, v02 a real PNG: neither came from this script, so neither is overwritten.
+        out = self.tmp / "tur1"; out.mkdir()
+        own = {"v01.png": jpeg_header(1280, 720), "v02.png": png_bytes(64, 36, rgba=(10, 20, 30, 255))}
+        for name, data in own.items():
+            (out / name).write_bytes(data)
+        with FakeApi() as api:
+            for run in (1, 2, 3):
+                with self.subTest(run=run):
+                    code, stdout, stderr = self.run_api(api, out)
+                    self.assertEqual(code, 0, stdout + stderr)
+                    self.assertEqual({name: (out / name).read_bytes() for name in own}, own)
+                    self.assertEqual(len(api.posts()), 1)  # only v03, only in the first run
+                    self.assertEqual("v01: elle konmuş görsel var, dosya PNG değil (jpeg)" in stderr, run == 1)
+            rows = {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+            self.assertEqual((rows["v01"]["durum"], rows["v01"]["notlar"]), ("atlandi", ["dosya PNG değil (jpeg)"]))
+            code, report, _ = run_main(["denetle", str(out)])
+            self.assertEqual(code, 1)
+            self.assertIn("v01: adı .png ama içeriği JPEG", report)
+            self.assertEqual(self.run_api(api, out, "--yeniden")[0], 0)
+            self.assertNotEqual((out / "v01.png").read_bytes(), own["v01.png"])
+
+    def test_rerun_keeps_an_image_put_in_place_of_a_failed_or_duplicate_job(self):
+        out = self.tmp / "tur1"
+        same = {"data": [{"b64_json": base64.b64encode(png_bytes(64, 36)).decode()}]}
+        with FakeApi() as api:
+            api.script["close-up"] = [(200, same)]
+            api.script["top-down"] = [(200, same)]
+            api.script["side view"] = [(400, {"error": {"code": "moderation_blocked", "message": "rejected"}})]
+            self.assertEqual(self.run_api(api, out)[0], 1)
+            own = {name: png_bytes(64, 36, rgba=(seed, 20, 30, 255)) for seed, name in ((1, "v01.png"), (2, "v03.png"))}
+            for name, data in own.items():
+                (out / name).write_bytes(data)
+            code, stdout, stderr = self.run_api(api, out)
+            self.assertEqual(code, 0, stdout + stderr)
+            self.assertEqual({name: (out / name).read_bytes() for name in own}, own)
+            self.assertEqual(len(api.posts()), 4)  # the untouched duplicate v02 is the only one made again
+            for rid in ("v01", "v03"):
+                self.assertIn(f"{rid}: elle konmuş görsel var, üstüne yazılmadı", stderr)
+
+    def test_failed_regeneration_is_still_retried(self):
+        # The old image left behind by a failed --yeniden is not something the user put there.
+        out = self.tmp / "tur1"
+        with FakeApi() as api:
+            self.assertEqual(self.run_api(api, out)[0], 0)
+            api.script["side view"] = [(400, {"error": {"code": "moderation_blocked", "message": "rejected"}})]
+            self.assertEqual(self.run_api(api, out, "--yeniden")[0], 1)
+            sent = len(api.posts())
+            code, stdout, stderr = self.run_api(api, out)
+            self.assertEqual((code, len(api.posts())), (0, sent + 1), stdout + stderr)
+
     def test_references_go_as_multipart_edits(self):
         ref = self.tmp / "ref.png"; ref.write_bytes(png_bytes(32, 32))
         with FakeApi() as api:
