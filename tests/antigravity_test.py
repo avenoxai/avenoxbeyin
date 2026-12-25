@@ -263,7 +263,7 @@ class AntigravityTest(unittest.TestCase):
                 calls.append(command)
                 hook_path = Path(command[command.index("--hook-input") + 1])
                 session_id = json.loads(hook_path.read_text(encoding="utf-8"))["session_id"]
-                flush_state = hooks._flush_state_path(session_id)
+                flush_state = flush._session_state_path(state, session_id)
                 flush_state.write_bytes(b'\xef\xbb\xbf{"status":"ok"}\n')
                 return subprocess.CompletedProcess(command, 0)
 

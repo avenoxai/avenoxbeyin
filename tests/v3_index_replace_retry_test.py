@@ -1,4 +1,4 @@
-"""Tests that beyin_v3_index.save() retries transient Windows sharing violations via _safe_replace."""
+"""Tests that beyin_v3_index.save() retries transient Windows sharing violations."""
 import json
 import os
 from pathlib import Path
@@ -12,8 +12,8 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "template" / ".claude" / "script
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import beyin_v3_files  # noqa: E402
 import beyin_v3_index  # noqa: E402
-import beyin_v3_sync  # noqa: E402
 
 
 class IndexReplaceRetryTest(unittest.TestCase):
@@ -38,8 +38,8 @@ class IndexReplaceRetryTest(unittest.TestCase):
 
             # Only this module's view of os: patching os.name itself breaks Path() on Linux and macOS.
             windows_os = SimpleNamespace(**{**vars(os), "name": "nt", "replace": flaky_replace})
-            with mock.patch.object(beyin_v3_sync, "os", windows_os), \
-                    mock.patch.object(beyin_v3_sync.time, "sleep"):
+            with mock.patch.object(beyin_v3_files, "os", windows_os), \
+                    mock.patch.object(beyin_v3_files.time, "sleep"):
                 result = beyin_v3_index.save(state, vault, add=("vendor",))
 
             self.assertEqual(result, ["vendor"])

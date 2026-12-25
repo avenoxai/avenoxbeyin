@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
 
 import beyin_v3_exclusions as exclusions
+import beyin_v3_files as files
 
 
 def _win_perm_error(winerror):
@@ -38,8 +39,8 @@ class ExclusionsReplaceRetryTest(unittest.TestCase):
                 return real_replace(src, dst)
 
             with (
-                mock.patch.object(exclusions, 'os', windows_os(flaky_replace)),
-                mock.patch.object(exclusions.time, 'sleep'),
+                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+                mock.patch.object(files.time, 'sleep'),
             ):
                 saved = exclusions.save_exclusions(vault, ['launchers'])
 
@@ -58,9 +59,9 @@ class ExclusionsReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(5)
 
             with (
-                mock.patch.object(exclusions, 'os', windows_os(denied)),
-                mock.patch.object(exclusions, '_read_only', return_value=True),
-                mock.patch.object(exclusions.time, 'sleep') as sleep,
+                mock.patch.object(files, 'os', windows_os(denied)),
+                mock.patch.object(files, '_read_only', return_value=True),
+                mock.patch.object(files.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
                     exclusions.save_exclusions(vault, ['launchers'])
@@ -80,12 +81,12 @@ class ExclusionsReplaceRetryTest(unittest.TestCase):
                 raise PermissionError(13, 'Permission denied')
 
             with (
-                mock.patch.object(exclusions.os, 'name', 'posix'),
-                mock.patch.object(exclusions.os, 'replace', side_effect=denied),
-                mock.patch.object(exclusions.time, 'sleep') as sleep,
+                mock.patch.object(files.os, 'name', 'posix'),
+                mock.patch.object(files.os, 'replace', side_effect=denied),
+                mock.patch.object(files.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
-                    exclusions._safe_replace(src, dst)
+                    files.replace_file(src, dst)
 
             self.assertEqual(len(calls), 1)
             sleep.assert_not_called()
@@ -101,17 +102,16 @@ class ExclusionsReplaceRetryTest(unittest.TestCase):
                 raise _win_perm_error(33)
 
             with (
-                mock.patch.object(exclusions, 'os', windows_os(locked)),
-                mock.patch.object(exclusions, '_read_only', return_value=False),
-                mock.patch.object(exclusions.time, 'sleep') as sleep,
+                mock.patch.object(files, 'os', windows_os(locked)),
+                mock.patch.object(files, '_read_only', return_value=False),
+                mock.patch.object(files.time, 'sleep') as sleep,
             ):
                 with self.assertRaises(PermissionError):
                     exclusions.save_exclusions(vault, ['launchers'])
 
-            self.assertEqual(len(calls), 5)
-            self.assertEqual(sleep.call_count, 4)
-            leftovers = list(vault.glob('.beyin-exclusions-*'))
-            self.assertEqual(leftovers, [])
+            self.assertEqual(len(calls), len(files.WAITS) + 1)
+            self.assertEqual(sleep.call_count, len(files.WAITS))
+            self.assertEqual(list(vault.iterdir()), [])
 
 
 if __name__ == '__main__':

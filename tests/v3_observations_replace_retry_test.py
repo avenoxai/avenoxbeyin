@@ -51,8 +51,8 @@ class ObservationsReplaceRetryTest(unittest.TestCase):
             return real_replace(src, dst)
 
         with (
-            mock.patch("beyin_v3_sync.os", windows_os(flaky_replace)),
-            mock.patch("beyin_v3_sync.time.sleep"),
+            mock.patch("beyin_v3_files.os", windows_os(flaky_replace)),
+            mock.patch("beyin_v3_files.time.sleep"),
         ):
             observations._moved_to_private(ledger)
 
