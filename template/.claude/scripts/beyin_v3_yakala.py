@@ -2543,6 +2543,9 @@ def _completeness_check(html, markdown):
 
 
 _ROW, _CELL = '\x1e', '\x1f'  # marks an HTML reader leaves at a table row and between its cells
+_EDGE = '\x03'  # the start or end of a block: a line break only where two words would touch
+_BLOCKS = frozenset(('address', 'article', 'blockquote', 'dd', 'details', 'div', 'dl', 'dt', 'figcaption', 'figure', 'h1',
+                     'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'main', 'ol', 'p', 'pre', 'section', 'summary', 'ul'))
 
 
 def _table_text(parts):
@@ -2568,6 +2571,8 @@ def via_stdlib(url):
             self.row_open = False
 
         def handle_starttag(self, tag, attrs):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip:
                 self.depth += 1
             if tag == 'title':
@@ -2583,6 +2588,8 @@ def via_stdlib(url):
                 self.row_open = True
 
         def handle_endtag(self, tag):
+            if tag in _BLOCKS:
+                self.parts.append(_EDGE)
             if tag in self.skip and self.depth:
                 self.depth -= 1
             if tag == 'table':
@@ -2601,6 +2608,8 @@ def via_stdlib(url):
         return None
     parser = Text()
     parser.feed(html)
+    read = re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', '\n', ''.join(parser.parts))
+    parser.parts = [read.replace(_EDGE, '')]
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
 
