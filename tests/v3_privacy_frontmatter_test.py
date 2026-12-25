@@ -87,6 +87,8 @@ class PrivacyFrontmatterTest(unittest.TestCase):
     def test_history_of_a_note_whose_unreadable_header_says_private_is_withheld(self):
         for front, shown in (('visibility: private\nplan: {a: [}', False), ('tags:\n- GİZLİ', False),
                              ('visibility: gizli', False), ('Visibility: "hidden"', False),
+                             ('özel not: evet', False), ('Kişiye özel: "evet"  # aile', False),
+                             ('paylaşım izni: yok', False), ('özel not: hayırlısı\nplan: {a: [}', True),
                              ('visibility: public\nplan: {a: [}', True), ('plan: {a: [}', True), (None, True)):
             with self.subTest(front=front):
                 self.write_note('notes/dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY.\n')
@@ -955,6 +957,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         held = {
             'notes/Bosanma Davasi.md': '---\nvisibility: private\nplan: {a: [}\n---\nZirkon dava.\n',
             'notes/Tahlil Sonucu.md': '---\ntags:\n- GİZLİ\n- ev\n---\nZirkon tahlil.\n',
+            'notes/Terapi Notu.md': '---\nkişiye özel: evet\n---\nZirkon terapi.\n',
             'notes/Maas Pazarligi.md': '---\ntitle: Bir\ntitle: İki\nprivate: true\n---\nZirkon maas.\n',
         }
         for name, text in {**named, **held}.items():
@@ -967,7 +970,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
                 self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
         shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
         self.assertEqual([w['source'] for w in shown['warnings'] if 'source' in w], [*named])
-        self.assertEqual(shown['warning_count'], 5)
+        self.assertEqual(shown['warning_count'], 6)
 
     def test_only_sync_names_a_file_sync_copy_of_a_private_note(self):
         private = '---\nvisibility: private\n---\nZirkon seans.\n'

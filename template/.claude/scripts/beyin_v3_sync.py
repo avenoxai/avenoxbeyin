@@ -304,6 +304,10 @@ _GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted
 _GATE_VALUES = ('private', 'gizli', 'untrusted')
 
 
+def _uncommented(value):
+    return re.split(r'[ \t]#', value, maxsplit=1)[0]
+
+
 def _spaced_property(line):
     """Match a property whose name holds spaces, or None. A name with a privacy or trust word
     (`is private`, `remote allowed`) or such a value (`erişim izni: private`) is no gate, so its
@@ -311,7 +315,7 @@ def _spaced_property(line):
     match = _SPACED_PROPERTY.fullmatch(line)
     if match:
         words = '_' + re.sub(r'[ _-]+', '_', _fold_privacy_token(match[1])) + '_'
-        value = _fold_privacy_token(re.split(r'[ \t]#', match[2], maxsplit=1)[0].strip(' \t"\''))
+        value = _fold_privacy_token(_uncommented(match[2]).strip(' \t"\''))
         if value in _GATE_VALUES or any('_' + word + '_' in words for word in _GATE_WORDS):
             return None
     return match
@@ -537,12 +541,15 @@ _PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)|'
 def _header_says_private(text):
     """True when a refused note's header holds the word itself: `visibility: private` above a line
     sync cannot read, or `tags:` with an unindented `- gizli`; or a visibility that is neither
-    public nor internal (`visibility: hidden`). Its path is withheld the same way."""
+    public nor internal (`visibility: hidden`); or a spaced property that says so (`özel not: evet`).
+    Its path is withheld the same way."""
     lines = text.splitlines()
     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return False
     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), len(lines))
-    return any(_PRIVACY_WORD.search(_fold_privacy_token(line)) for line in lines[1:end])
+    return any(_PRIVACY_WORD.search(_fold_privacy_token(line)) or
+               (match := _SPACED_PROPERTY.fullmatch(line)) and _says_private(match[1], _uncommented(match[2]))
+               for line in lines[1:end])
 
 
 def _copy_says_private(path):
