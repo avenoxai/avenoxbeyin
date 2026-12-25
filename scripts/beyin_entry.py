@@ -2660,12 +2660,6 @@ def _refuse_other_vaults_state(cli, vault, state):
                          'bir klasor ya da bu kasanin klasorunu verin.')
 
 
-def _extract_command(argv):
-    """Extract the subcommand after leading global options, defaulting to 'doctor'."""
-    command, _ = _scan_leading_argv(argv)
-    return command if command is not None else 'doctor'
-
-
 def _print_version(as_json):
     """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
     import re
