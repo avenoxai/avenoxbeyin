@@ -728,6 +728,11 @@ class HookInstallerTest(unittest.TestCase):
         payload = {'prompt': [{'type': 'text', 'text': prompt}]}
         self.assertEqual(self.hook._retrieval_query('codex', payload), 'süre\nrenk\nkaç?')
         self.assertEqual(self.hook._retrieval_query('claude', payload), prompt)
+        for end in ('\n', '\r\n'):
+            pasted = {'prompt': end.join(('Şuna bak', '<pasted_content id="b2f1">', 'Bulut fırını', '</pasted_content id="b2f1">'))}
+            self.assertEqual(self.hook._retrieval_query('claude', pasted), 'Şuna bak' + end + 'Bulut fırını' + end)
+        inline = {'prompt': 'HTML içinde <pasted_content> etiketi nedir?'}
+        self.assertEqual(self.hook._retrieval_query('claude', inline), inline['prompt'])
         self.assertTrue(self.hook.has_opt_out(self.hook.prompt_text(payload)))
         only_selection = header + json.dumps([{'text': 'Nebula'}]) + ending
         self.assertEqual(self.hook._retrieval_query('codex', {'prompt': only_selection}), 'Nebula')

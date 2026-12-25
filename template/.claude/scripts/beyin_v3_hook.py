@@ -521,9 +521,15 @@ def prompt_text(payload):
     return ""
 
 
+# Claude Code puts pasted text between two such lines (code.claude.com/docs/en/hooks, UserPromptSubmit input).
+_PASTE_MARK = re.compile(r'^</?pasted_content(?: id="[^"\r\n]*")?>[ \t]*(?:\r?\n|\Z)', re.M)
+
+
 def _retrieval_query(harness, payload):
     """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
     text = prompt_text(payload)
+    if harness == 'claude' and '<pasted_content' in text:
+        return _PASTE_MARK.sub('', text)
     if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
         return text
     header, marker, body = text.partition('<response-annotations>')
