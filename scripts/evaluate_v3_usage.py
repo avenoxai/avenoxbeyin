@@ -110,12 +110,42 @@ def slash(path):
     return nfc(str(path)).replace('\\', '/')
 
 
+def _is_link_or_reparse(path):
+    """Return True for symlinks, Windows junctions/reparse points, or unreadable entries."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if getattr(info, 'st_reparse_tag', 0) & 0x20000000:
+        return True
+    isjunction = getattr(os.path, 'isjunction', None)
+    return bool(isjunction and isjunction(path))
+
+
+def _safe_under(root, path):
+    """Return True only when every component from `root` through `path` is not a link/reparse point."""
+    try:
+        rel = Path(path).relative_to(Path(root))
+    except ValueError:
+        return False
+    current = Path(root)
+    if _is_link_or_reparse(current):
+        return False
+    for part in rel.parts:
+        current = current / part
+        if _is_link_or_reparse(current):
+            return False
+    return True
+
+
 def transcripts(folder, since):
     """(path, is_subagent) for main transcripts and <session>/subagents/*.jsonl, newest window only."""
     for path, subagent in [(p, False) for p in sorted(folder.glob('*.jsonl'))] + \
                           [(p, True) for p in sorted(folder.glob('*/subagents/*.jsonl'))]:
         try:
-            if path.is_file() and not path.is_symlink() and (since is None or path.stat().st_mtime >= since):
+            if _safe_under(folder, path) and path.is_file() and (since is None or path.stat().st_mtime >= since):
                 yield path, subagent
         except OSError:
             continue
@@ -761,13 +791,13 @@ def _hermes_served_keys(vault):
         from beyin_v3_hermes import load_turns
         state = None
         pin = Path(vault) / '.beyin-runtime.json'
-        if pin.is_file() and not pin.is_symlink() and pin.stat().st_size <= 64 * 1024:
+        if not _is_link_or_reparse(pin) and pin.is_file() and pin.stat().st_size <= 64 * 1024:
             saved = json.loads(pin.read_text(encoding='utf-8-sig')).get('state')
             if isinstance(saved, str) and saved.strip() and Path(saved).expanduser().is_absolute():
                 state = beyin_v3.resolve_state(Path(vault), Path(saved))
         state = Path(state or beyin_v3.default_state(Path(vault)))
         turns = state / 'hermes-turns.json'
-        if not turns.is_file() or turns.is_symlink() or turns.stat().st_size > 1024 * 1024:
+        if _is_link_or_reparse(turns) or not turns.is_file() or turns.stat().st_size > 1024 * 1024:
             return set()
         return set(load_turns(state))
     except Exception:
