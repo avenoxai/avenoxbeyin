@@ -1262,7 +1262,8 @@ _VOWEL_LOSS_AFTER = {
 
 
 _O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
-                      "gazino disko bistro tempo dinamo avokado kakao stereo makro").split())
+                      "gazino disko bistro tempo dinamo avokado kakao stereo makro tiyatro kripto espresso trello intro ambargo "
+                      "plato mango turbo torpido casino promo nintendo arduino tokyo").split())
 # içindeki, üzerindeki, şu andaki only point at another word. Peeled, they would meet the "için", "üzerinde"
 # and "işte" of any note, so these keep their own stem, as before the -ki rule.
 _POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
