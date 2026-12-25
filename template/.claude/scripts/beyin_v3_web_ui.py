@@ -272,13 +272,18 @@ APP_JS = r"""
   }
 
   // --- arama ------------------------------------------------------------
+  let sonAramaIstek = 0;
+  let sonAramaOnizleme = 0;
   async function ara(event) {
     event.preventDefault();
+    const istek = ++sonAramaIstek;
+    sonAramaOnizleme += 1;
     const sorgu = $('arama-sorgu').value.trim();
     const liste = bosalt($('arama-sonuclari'));
     if (sorgu.length < 2) { liste.append(el('li', { class: 'bos', text: 'En az iki harf yaz.' })); return; }
     try {
       const veri = await api('/api/ara?q=' + encodeURIComponent(sorgu));
+      if (istek !== sonAramaIstek) { return; }
       if (!veri.sonuclar.length) { liste.append(el('li', { class: 'bos', text: 'Sonuç yok.' })); }
       veri.sonuclar.forEach(function (s) {
         const satir = el('li', { class: 'sonuc', tabIndex: 0 },
@@ -290,15 +295,23 @@ APP_JS = r"""
         satir.addEventListener('keydown', function (e) { if (e.key === 'Enter') { ac(); } });
         liste.append(satir);
       });
-    } catch (error) { liste.append(el('li', { class: 'bos', text: error.message })); }
+    } catch (error) {
+      if (istek === sonAramaIstek) { liste.append(el('li', { class: 'bos', text: error.message })); }
+    }
   }
   async function onizle(id) {
+    const istek = ++sonAramaOnizleme;
     const alan = $('onizleme'); const baslik = $('onizleme-baslik');
     try {
       const kayit = await api('/api/kayit?id=' + encodeURIComponent(id));
+      if (istek !== sonAramaOnizleme) { return; }
       baslik.textContent = kayit.baslik + ' (' + kayit.kaynak + ')';
       alan.textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
-    } catch (error) { baslik.textContent = 'Önizleme'; alan.textContent = error.message; }
+    } catch (error) {
+      if (istek !== sonAramaOnizleme) { return; }
+      baslik.textContent = 'Önizleme';
+      alan.textContent = error.message;
+    }
   }
 
   // --- receipt'ler --------------------------------------------------------
@@ -519,6 +532,10 @@ APP_JS = r"""
     if (ad !== 'gozden-gecir') {
       sonGozdenYukleme += 1;
       sonGozdenOnizleme += 1;
+    }
+    if (ad !== 'arama') {
+      sonAramaIstek += 1;
+      sonAramaOnizleme += 1;
     }
     document.querySelectorAll('.gorunum').forEach(function (g) { g.hidden = g.id !== 'gorunum-' + ad; });
     document.querySelectorAll('.yan nav a').forEach(function (a) { a.classList.toggle('secili', a.dataset.gorunum === ad); });
