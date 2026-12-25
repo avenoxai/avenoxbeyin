@@ -1,135 +1,81 @@
-# Yerel Windows portu — ne değişti, neden
+# V2'nin yerel Windows portu
 
-Bu belge `SETUP-WINDOWS.md` yolunun neden var olduğunu ve upstream'den nerede
-ayrıldığını anlatır. Her madde ölçülmüş bir gözleme dayanır; ölçülmemiş olanlar
-en sonda ayrıca listelenir.
+> **V2 içindir.** Güncel V3 Windows'ta doğrudan kurulur: [SETUP-V3.md](../SETUP-V3.md).
 
-## Tek satırlık `beyin.md` girişi artık doğru lane'i seçer
+V2'yi yerel Windows'a kurma adımları [`SETUP-WINDOWS.md`](../SETUP-WINDOWS.md) dosyasındadır. Bu
+belge, Windows kancalarının ve kurucusunun POSIX sürümünden nerede ve neden ayrıldığını anlatır.
 
-Yerel Windows motorunun var olması tek başına yeterli değildi. Public giriş dosyası
-`docs/beyin-v2.md`, platformu ayırmadan `/tmp`, Bash ve `SETUP.md` akışına giriyordu; dolayısıyla
-Sıfırdan izleyicisinin kopyaladığı tek satır Windows kurucusuna hiç ulaşmayabiliyordu.
+## Hangi yol kullanılır
 
-Giriş kapısı artık hedef vault'a yazmadan önce üç lane seçer:
-
-| Ortam | Seçilen yol | Sınır |
+| Ortam | Yol | Sınır |
 | --- | --- | --- |
-| macOS / Linux | Mevcut `SETUP.md` | macOS akışı değiştirilmedi |
-| Yerel Windows | Fresh temp clone -> `SETUP-WINDOWS.md` -> `install.ps1` | Yalnız temiz kurulum |
-| WSL | `SETUP.md`, tamamen aynı WSL dağıtımı içinde | Vault Linux filesystem'de; karma Windows Obsidian runtime'ı doğrulanmış değil |
+| macOS / Linux | `SETUP.md` | |
+| Yerel Windows | `SETUP-WINDOWS.md` ve `scripts/install.ps1` | Yalnız temiz kurulum |
+| WSL | `SETUP.md`, baştan sona aynı WSL dağıtımında | Kasa Linux dosya sisteminde kalır; Windows'taki Obsidian ile karma kullanım doğrulanmadı |
 
-Bu ayrım `tests/entrypoint_test.py` ile repo seviyesinde kilitlenir. Yerel Windows kurucusunun
-çalışan davranışı ayrıca Windows CI'daki preflight, temiz kurulum ve motor testleriyle ölçülür.
+Kurucu `template/` klasörünü kopyalar, sonra kurduğu kasada iki dosyayı Windows sürümüyle değiştirir:
+`.claude/settings.json` yerine `scripts/settings.windows.json`, `beyin-doktor` skill'i yerine
+`scripts/skill.beyin-doktor.windows.md`.
 
-## Neden ayrı bir yol var
+## `scripts/upgrade.sh` Windows'ta çalıştırılmaz
 
-Upstream'in kendi README'si Windows'u boşluk olarak işaretliyor:
+`upgrade.sh` yalnız POSIX `.sh` kancalarını tanır. PowerShell kancalı bir kasada `.sh` kancalarını da
+ekler; her olay iki kez bağlanır ve kasa bu halde 2.3.0 damgası alabilir. Yerel
+Windows'ta V2 sürümleri arasında yükseltme yolu yoktur. Mevcut kasayı V3'e geçirmek için
+[SETUP-V3.md](../SETUP-V3.md) dosyasını izle.
 
-> | Windows | **test edilmedi**, WSL önerilir | WSL içinde Linux yolu geçerli. Yerel Windows için kurulum yolu yok. |
+## Farklar
 
-`docs/SPEC-V2.md` ise taşınabilirliği hedef sayıyor: *"Portable. macOS + Linux
-for all shell code. Windows: documented as WSL-recommended, not silently
-broken."* Bu port o boşluğu doldurur; WSL yolunu değiştirmez.
+| Katman | POSIX | Yerel Windows |
+| --- | --- | --- |
+| Dosya kilidi | `fcntl.flock` | `msvcrt.locking` (ikisi de `_portalock.py` içinde) |
+| Arka plan derleyicisi | `start_new_session=True` | `DETACHED_PROCESS \| CREATE_NEW_PROCESS_GROUP` |
+| Kancalar | `hooks/*.sh` | `hooks/*.ps1` |
+| Kanca kaydı | Kabuk komutu | `pwsh.exe` ve `args` listesi, kabuk yok |
+| Çıktı kodlaması | UTF-8 | `lib.ps1` UTF-8'e sabitler |
+| Satır sonu | LF | `.gitattributes` LF'e sabitler |
 
-**macOS ve Linux davranışı değişmedi.** POSIX hook ayarı
-`template/.claude/settings.json` içinde kalır; Windows installer yalnız kurduğu
-vault'ta bunu `scripts/settings.windows.json` ile değiştirir. Aynı kalıp teşhis
-skill'i için de geçerlidir: POSIX `beyin-doktor` şablonda durur, installer
-kurduğu vault'ta onu `scripts/skill.beyin-doktor.windows.md` ile değiştirir.
-`upgrade.sh` ise yeni ortak kilit modülü `_portalock.py`yi iki motor scriptiyle
-birlikte kopyalar.
+### Kancaların bilinçli farkları
 
-## `scripts/upgrade.sh`'i Windows'ta çalıştırmayın
+Kancalar bash sürümlerinin çevirisidir: oturum anahtarı (UTF-8 `session_id` değerinin küçük harf
+SHA-256'sı), durum dosyası adları ve 16.000 karakterlik bağlam sınırı aynıdır. Farklar:
 
-`upgrade.sh` bir POSIX yükselticisidir ve mevcut `.sh` hook adlarını yönetir.
-PowerShell hook'lu bir vault'u güvenle tanıyıp dönüştüren bir yol henüz yoktur;
-yanlış yolu otomatik denemek aynı olayı iki kez bağlayabilir. Bu yüzden yerel
-Windows desteği şimdilik yalnız temiz kurulum içindir; mevcut vault yükseltmesi
-açıkça kapsam dışıdır.
+- **Kanca katmanı Python istemez.** `lib.sh` SHA-256 ve JSON kaçışı için `python3` çağırır;
+  PowerShell ikisini kendisi yapar. Python yalnız motor (`flush.py`, `compile.py`) için gerekir.
+- **Python çalıştırılarak doğrulanır.** `WindowsApps\python3.exe` Python kurulu olmasa da vardır,
+  Microsoft Store kısayoludur. `lib.ps1` ve `install.ps1` bu yüzden bulunan her adayı çalıştırır ve
+  kısayol öndeyse sıradakine geçer.
+- **Çıktı kodlaması sabittir.** Türkçe Windows'ta varsayılan kod sayfası (cp857) Türkçe harfleri bozar,
+  klasör adındaki 🔮 yerine `?` yazar. `lib.ps1` bunu tek yerde düzeltir.
+- **Başlatılamayan özet kaydedilir.** Hata `.claude/scripts/.state/flush_last_error` dosyasına
+  yazılır; `python3-missing` işareti de korunur.
 
-## Kırılan katmanlar
+### Kurucunun kuralları
 
-| Katman | Upstream (POSIX) | Windows'ta | Bu repodaki karşılığı |
-|---|---|---|---|
-| Dosya kilidi | `fcntl.flock` | modül yok, import'ta ölür | `_portalock.py` (`msvcrt.locking`) |
-| Ayrık süreç | `start_new_session=True` | yok sayılır | `DETACHED_PROCESS \| CREATE_NEW_PROCESS_GROUP` |
-| Kancalar | `hooks/*.sh` (bash) | bash yok | `hooks/*.ps1` + `pwsh.exe` |
-| Kanca kaydı | `"$CLAUDE_PROJECT_DIR/.../x.sh"` | `.ps1` doğrudan çalışmaz | shell'siz `pwsh.exe` + `args` exec-form |
-| Çıktı kodlaması | UTF-8 | OEM kod sayfası | `lib.ps1` UTF-8'e sabitler |
-| Satır sonu | LF | Git CRLF'e çevirir | `.gitattributes` LF pinler |
-| Symlink testi | çalışır | `WinError 1314` | `skipUnless` ile açıkça atlanır |
-| Teşhis skill'i | `beyin-doktor` `.sh`, symlink ve `command -v python3` arar | üçü de yok, sağlıklı vault'ta kalıcı kırmızı | `scripts/skill.beyin-doktor.windows.md` (installer takas eder) |
+- `install.ps1` içinde `#requires -Version 7.0` yoktur ve ön kontrol PowerShell 5.1 ile de çalışır.
+  Böylece PowerShell 7'si olmayan kullanıcı sürüm hatası yerine ne kuracağını görür. Kontrol
+  geçilince betik kendini `pwsh` altında yeniden başlatır.
+- Ön kontrol PowerShell 7, Python 3, Git ve seçilen model CLI'ını (`claude` veya `agy`) çalıştırarak
+  denetler. Biri eksikse diske hiçbir şey yazılmaz.
+- Python denemesinde çift tırnak kullanma: PowerShell 5.1 dış komutlara verilen gömülü çift
+  tırnakları siler, `print("X")` Python'a `print(X)` olarak gider.
 
-## Ölçülmüş üç Windows tuzağı
+## Sınırlar
 
-**1. `[Console]::OutputEncoding` OEM'dir.** Türkçe bir makinede cp857. Bu sistem
-baştan sona Türkçe bağlam üretir ve hafıza klasörünün adında emoji vardır.
-Ölçüm: cp857 altında "Türkçe" geçerli UTF-8 olmayan bayta dönüşüyor ve 🔮
-tamamen `?` oluyor — geri dönüşü yok. `lib.ps1` bunu **tek yerde** sabitler;
-kanca başına ayarlamak, bir kancanın unutulma biçimidir.
+- Port CI'da Windows üzerinde sınanır; Microsoft veya Anthropic'in resmi desteği değildir.
+- Symlink saldırısı testi, yetki olmadan symlink açılamayan Windows'ta (`WinError 1314`) atlanır.
+- Uzun yol desteği Windows'ta varsayılan olarak kapalıdır (260 karakter). Kasayı kısa bir yola kur;
+  `install.ps1` derin yolda uyarır.
 
-**2. `WindowsApps\python3.exe` Python kurulu olmasa da vardır.** Microsoft
-Store'u açan bir kısayoldur. `Get-Command` onu bulur, çalıştırmak hiçbir şey
-yapmaz. Varlık kontrolü yapan bir kanca onu Python sanır, motoru "başlattım"
-der ve özetleyici hiç çalışmaz. Bu yüzden hem `lib.ps1` hem `install.ps1`
-Python'u **çalıştırarak** doğrular, ve `Get-Command -All` kullanır çünkü stub
-gerçek kurulumun önünde olabilir.
+## Testler
 
-**3. PowerShell 5.1 gömülü çift tırnakları soyar.** Native komutlara argüman
-geçerken `print("X")` Python'a `print(X)` olarak ulaşır ve `NameError` fırlatır.
-Ölçüm: tırnak içeren bir probe, Python'u olan bir makinede kapıya "Python yok"
-dedirtiyordu. Probe'lar artık hiç tırnak içermez.
+Depo kökünde, Windows'ta:
 
-## `install.ps1` neden `#requires -Version 7.0` taşımaz
-
-Taşısaydı kapının hedeflediği kullanıcı — pwsh 7'si olmayan — bizim mesajımızı
-değil çıplak bir PowerShell sürüm hatası görürdü. Ön kontrol 5.1 uyumlu alt
-kümeyle yazılır; kapı geçildikten sonra script kendini `pwsh` altında yeniden
-başlatır.
-
-Kapı dört bağımlılığı da (pwsh 7, Python 3, git, claude) **çalıştırarak**
-doğrular ve biri bile eksikse **diske hiçbir şey yazmadan** durur. Upstream'in
-kendi kuralıyla aynı hizada: *"yarım kurulmuş bir v2'den dürüst bir v1 iyidir."*
-
-## Kancalar kopya değil, çeviridir
-
-PowerShell kancaları bash'ten satır satır çevrildi. Her fonksiyon karşılığı
-olduğu `.sh` satırını yorumunda adlandırır. Oturum anahtarı bash'inkiyle
-**bayt-aynıdır** (UTF-8 `session_id`'nin SHA-256'sı, küçük harf hex), state
-dosya adları ve düz düzen aynıdır, sayaç kilidi yine `mkdir` tabanlıdır,
-16.000 karakterlik bağlam bütçesi ve kademeli kırpma sırası aynıdır.
-
-Üç kasıtlı fark: yukarıdaki UTF-8 sabitlemesi, Python'un çalıştırılarak
-doğrulanması, ve başarısız flush'ın `flush_last_error`'a kalıcı yazılması
-(upstream'in `python3-missing` işareti ve uyarısı ayrıca korunur).
-
-Bir platform farkı: `lib.sh` SHA-256 ve JSON kaçışı için `python3`'e çıkar;
-PowerShell'de ikisi de yerlidir, dolayısıyla **kanca katmanı Python'a hiç
-ihtiyaç duymaz.** Python yalnız motor için gerekir.
-
-## Doğrulama
-
-```
-python tests/scripts_test_windows.py     Ran 25 tests, OK (skipped=1)
-pwsh -File tests/Test-Preflight.ps1      TAMAM: 6 test gecti
-pwsh -File tests/Test-CleanInstall.ps1   TAMAM: 18 kontrol gecti
+```powershell
+python tests/scripts_test_windows.py
+pwsh -NoProfile -File tests/Test-Preflight.ps1
+pwsh -NoProfile -File tests/Test-CleanInstall.ps1
 ```
 
-`Test-CleanInstall.ps1` sıfırdan bir vault kurar, gerçek `SessionEnd` kancasını
-gerçek bir payload ile sürer ve ayrık motorun `daily/` altına yazmasını bekler.
-Stub'lanan tek şey `claude`'dur; kurulum, kancalar, ayırma ve motor gerçektir.
-
-## Ne iddia etmiyoruz
-
-- **Bu port fiziksel bir izleyici Windows makinesinde test edilmedi.** Windows 11 + PowerShell 7 +
-  Python 3 üzerinde CI ve katkıcı doğrulamasıyla ölçüldü, resmî Microsoft/Anthropic desteği değildir.
-- **Symlink güvenlik testi Windows'ta kurulamıyor.** `WinError 1314` yüzünden
-  saldırı sahnelenemediği için `skipUnless` ile atlanır; o yüzeyde upstream'in
-  güvencesine sahip değiliz. Not: junction ve hardlink varyantları ölçüldü ve
-  `compile.py` ikisini de reddediyor (`staging-escape`, `staging-special`) —
-  savunma tek katmanlı değil.
-- **`MAX_PATH` stok bir makinede ölçülmedi.** Uzun yol desteği Windows'ta
-  varsayılan olarak kapalıdır. Ölçülen gerçek bir vault'un en uzun yolu 131
-  karakterdi, 260 sınırına geniş pay var; `install.ps1` yine de vault yolu
-  derinse uyarır.
-- **`upgrade.sh` satır numaraları** o günkü upstream sürümüne aittir.
+Temiz kurulum testi yalnız `claude` komutunu taklit eder; kurulum, kancalar ve motor gerçektir.
+Platform yönlendirmesini `tests/entrypoint_test.py` denetler.
