@@ -228,6 +228,6 @@ def plan_plugin(vault, state):
     if any(char in sys.executable for char in '\r\n\x00'):
         raise ValueError('Unsupported interpreter path')
     source = (PLUGIN.replace('__PYTHON__', json.dumps(sys.executable))
-              .replace('__VAULT__', json.dumps(str(Path(vault).resolve())))
+              .replace('__VAULT__', json.dumps(str(Path(vault).expanduser().resolve())))
               .replace('__TIMEOUT__', '20000' if os.name == 'nt' else '6000'))
     return {'.pi/extensions/beyin-v3.ts': source.encode('utf-8')}
