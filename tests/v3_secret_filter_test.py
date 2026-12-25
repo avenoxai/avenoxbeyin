@@ -1521,7 +1521,7 @@ class SecretFilterTest(unittest.TestCase):
                            ('uc', [[words[n], words[n + 4], words[n + 8]] for n in range(4)]),
                            ('yan', [{'sol': words[n], 'sag': words[n + 6]} for n in range(6)])):
             with self.subTest(name):
-                self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata={'kart': card})
+                self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata={'type': 'note', 'kart': card, 'proje': 'home'})
                 content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
                 self.assertEqual([word for word in words if f'"{word}"' in content], [])
 

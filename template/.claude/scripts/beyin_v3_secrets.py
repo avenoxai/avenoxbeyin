@@ -1660,8 +1660,8 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
     `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
     prose: the value is the header of a note, where a map of one-word values is a word list to learn
-    and a number can be a year or a level. Unless the run is as long as a wallet makes it (12, 15, 18, 21
-    or 24 words), a number there counts once, as a place on a card (1 to 24), and more than four of them
+    and a number can be a year or a level. Unless the run, or its part in one field of the header, is as
+    long as a wallet makes it (12, 15, 18, 21 or 24 words), a number there counts once, as a place on a card (1 to 24), and more than four of them
     stand between the words of a phrase.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
@@ -1731,7 +1731,13 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
 
     def whole(start, end):
         entries, first, last = 0, None, None
-        words = prose and len(_PHRASE_TOKEN.findall(probe, start, end)) not in _PHRASE_BIP39_SIZES
+        sizes = {}  # words of the run, whole and in each field: `type: note` beside a card is a list word too
+        for index, _, _ in touched(start, end) if prose else ():
+            size = len(_PHRASE_TOKEN.findall(probe, max(start, probe_starts[index]),
+                                             min(end, probe_starts[index + 1] - 1)))
+            for field in (None, leaves[index][0][:1]):
+                sizes[field] = sizes.get(field, 0) + size
+        words = prose and not set(sizes.values()) & set(_PHRASE_BIP39_SIZES)
         for index, _, _ in touched(start, end):
             _, _, named, entry, _, numbered = leaves[index]
             if words:
