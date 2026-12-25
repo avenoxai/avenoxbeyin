@@ -337,7 +337,7 @@ _PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confide
 _OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
 # Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
 _ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
-_VISIBILITY_NAME = re.compile(r'\bgorunur')
+_VISIBILITY_NAME = re.compile(r'\b(?:gorunur|gorebil|mahrem|sir\b)')
 _NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
 _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
 _PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')

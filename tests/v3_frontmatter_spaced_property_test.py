@@ -104,7 +104,7 @@ class SpacedPropertyTest(unittest.TestCase):
     def test_a_decomposed_name_about_privacy_keeps_the_note_out_whatever_its_value(self):
         # 3.33.0 and 3.34.0 refused every decomposed name, so these notes were never in the context.
         for row in ('özel: çok gizli', 'görünürlük: hidden', 'kişiye özel: high', 'erişim: engellendi', 'erişim izni:',
-                    'görünürlük:\n  - no', 'görev:\n  erişim: low'):
+                    'görünürlük:\n  - no', 'görev:\n  erişim: low', 'sır: evet\ngörev: x', 'kimler görebilir: yalnız ben'):
             with self.subTest(row), self.assertRaises(ValueError):
                 parse(unicodedata.normalize('NFD', f'---\ntitle: Bir\n{row}\n---\n') + 'Gövde.\n')
         self.assertEqual(len(parse(unicodedata.normalize('NFD', '---\ngörev: ev\nbaşlık: çok gizli\n---\n'))[0]), 2)
