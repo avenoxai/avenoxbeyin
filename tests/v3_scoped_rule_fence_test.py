@@ -135,6 +135,38 @@ class ScopedRuleFenceTests(unittest.TestCase):
         self.assertIn('Keep alpha', filtered)
         self.assertEqual(len(companion.rule_starts(filtered)), 1)
 
+    def test_a_block_that_never_closes_hides_no_rule_below_it(self):
+        for indent in ('', '  '):
+            with self.subTest(indent=indent):
+                text = ('# Rules\n- [scope:other] Deploy:\n' + indent + '```bash\n' + indent + 'ssh other\n'
+                        '- Global rule\n- [scope:alpha] Keep alpha\n')
+                filtered = companion.filter_scoped_rules(text, active_project='alpha')
+                self.assertNotIn('ssh other', filtered)
+                self.assertIn('- Global rule', filtered)
+                self.assertIn('Keep alpha', filtered)
+
+    def test_an_indented_paragraph_goes_with_its_rule(self):
+        text = '# Rules\n- [scope:other] First\n\n  second paragraph\n\n- Global rule\n\nPlain text\n'
+        self.assertNotIn('second paragraph', companion.filter_scoped_rules(text, active_project='alpha'))
+        self.assertEqual(companion.filter_scoped_rules(text, active_project='other'), text)
+        self.assertIn('Plain text', companion.filter_scoped_rules(text, active_project='alpha'))
+
+    def test_a_later_block_does_not_close_an_open_one(self):
+        text = ('- [scope:other] Deploy:\n```bash\nssh other\n- Global rule\n- [scope:other] secret host\n'
+                '- [scope:alpha] Keep alpha\n- Last rule:\n```bash\nmake\n```\n- End\n')
+        filtered = companion.filter_scoped_rules(text, active_project='alpha')
+        for kept in ('Global rule', 'Keep alpha', 'make', 'End'):
+            self.assertIn(kept, filtered)
+        for hidden in ('ssh other', 'secret host'):
+            self.assertNotIn(hidden, filtered)
+
+    def test_a_slightly_indented_rule_after_a_blank_line_stays_its_own_rule(self):
+        text = '- [scope:other] First\n\n - Global rule\n\n - Second global rule\n'
+        filtered = companion.filter_scoped_rules(text, active_project='alpha')
+        self.assertNotIn('First', filtered)
+        self.assertIn('- Global rule', filtered)
+        self.assertIn('Second global rule', filtered)
+
 
 if __name__ == '__main__':
     unittest.main()

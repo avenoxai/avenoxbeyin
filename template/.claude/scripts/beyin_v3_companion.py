@@ -1433,6 +1433,7 @@ def without_reasons(text):
 
 
 RULE = _pattern(r'^(?:[-*+]|\d+[.)])[ \t]')
+ITEM_MARK = _pattern(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]+')
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
 FENCE = _pattern(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 # A block that opens on the line of its list item, as "- ```sh".
@@ -1517,20 +1518,47 @@ def rule_scopes(rule_text):
     return scopes
 
 
+def _fence_end(lines, start, mark):
+    """The line that closes the code block opened at `start`, or -1 when it is never closed.
+
+    An indented block ends with its list item at the latest, so it cannot reach over the rules below.
+    A second opening line (```bash) in it shows that the first block was left open."""
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if lines[start][:1] in ' \t' and line.strip() and line[0] not in ' \t':
+            return -1
+        match = FENCE.match(line)
+        if match and match[1][0] == mark[0] and len(match[1]) >= len(mark):
+            words = len(line[match.end():].split())
+            if words < 2:
+                return -1 if words else index
+    return -1
+
+
+def _item_goes_on(item, following):
+    """Whether the line after a blank one is a paragraph of this list item: it reaches the item's
+    text and is no list item itself."""
+    mark = ITEM_MARK.match(item)
+    text = following.expandtabs(4)
+    return bool(mark and text.strip() and len(text) - len(text.lstrip()) >= len(mark[0].expandtabs(4))
+                and not ITEM_MARK.match(following))
+
+
 def filter_scoped_rules(text, active_project=None):
     """Keep global rules and rules matching active_project; filter out rules for other projects.
 
     If active_project is None, all rules are retained for backwards compatibility.
     Fenced code blocks (including item-line fences) stay whole with their owning rule or
     surrounding prose so comments, list items, blank lines, and example scope tags inside
-    code never split a rule, leak another project's snippet, or break fence balance.
+    code never split a rule, leak another project's snippet, or break fence balance. A block
+    that never closes hides no rule below it; an indented paragraph belongs to the rule above.
     """
     if not active_project or not isinstance(active_project, str):
         return text
     active = scope_key(active_project)
     lines = text.split('\n')
     in_item = item_line_fence(lines)
-    fence = None
+    fence_end = -1
     in_item_open = False
     filtered_lines = []
     current_rule = []
@@ -1548,15 +1576,8 @@ def filter_scoped_rules(text, active_project=None):
             is_rule = False
 
     for index, line in enumerate(lines):
-        match = FENCE.match(line)
-        if fence:
-            if is_rule:
-                current_rule.append(line)
-            else:
-                filtered_lines.append(line)
-            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
-                    and not line[match.end():].strip()):
-                fence = None
+        if index <= fence_end:
+            (current_rule if is_rule else filtered_lines).append(line)
             continue
         if in_item(index):
             if not in_item_open:
@@ -1566,19 +1587,18 @@ def filter_scoped_rules(text, active_project=None):
             current_rule.append(line)
             continue
         in_item_open = False
-        if match:
-            if is_rule:
-                current_rule.append(line)
-            else:
-                filtered_lines.append(line)
-            fence = match[1]
-            continue
+        if match := FENCE.match(line):
+            fence_end = _fence_end(lines, index, match[1])
+            if fence_end > index:
+                (current_rule if is_rule else filtered_lines).append(line)
+                continue
         if RULE.match(line):
             flush()
             is_rule = True
             current_rule.append(line)
         elif is_rule:
-            if line.strip() == '' or line.startswith('#'):
+            after = next((later for later in lines[index:index + 9] if later.strip()), '')
+            if line.startswith('#') or not line.strip() and not _item_goes_on(current_rule[0], after):
                 flush()
                 filtered_lines.append(line)
             else:
