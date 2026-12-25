@@ -284,6 +284,13 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('Mavi model', bodies[second])
         self.assertIn('Stokta', bodies[second])
 
+    def test_a_session_id_in_the_path_names_no_other_page(self):
+        page = 'https://kurum.example/duyuru.do'
+        for other in (page + ';jsessionid=A1B2.node1?id=5', page + ';JSESSIONID=C3D4?id=5'):
+            self.assertEqual(yakala.canonical(other), yakala.canonical(page + '?id=5'))
+        self.assertEqual(yakala.canonical(page + ';jsessionid=A1;id=41'), yakala.canonical(page + ';id=41'))
+        self.assertNotEqual(yakala.canonical(page + ';id=41'), yakala.canonical(page + ';id=42'))
+
     def test_canonical_merges_url_forms(self):
         self.assertEqual(yakala.canonical('https://youtu.be/abc123?t=40'), yakala.canonical('https://www.youtube.com/watch?v=abc123&list=x'))
         self.assertEqual(yakala.canonical('https://twitter.com/a/status/42'), yakala.canonical('https://x.com/b/status/42?s=20'))

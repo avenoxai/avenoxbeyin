@@ -956,7 +956,8 @@ def canonical(url):
         parts = urlsplit(url.strip())  # Keep path parameters such as /urun;id=42 in the page identity.
     except ValueError:
         return 'gecersiz:' + url.strip()
-    parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
+    path = re.sub(r';jsessionid=[^/;]*', '', parts.path, flags=re.I)  # differs on every visit to the same page
+    parts = parts._replace(path=_encoded(path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
     host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
     try:
         port = parts.port
