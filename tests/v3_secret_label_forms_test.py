@@ -135,7 +135,8 @@ class SecretLabelFormsTest(unittest.TestCase):
         for line in text:
             with self.subTest(text=line):
                 self.assertEqual(redact(line, self.state), (line, 0))
-                self.assertIsNone(secret_field({'text': line + '\nson\n'}, self.state, ''))
+                for before in ('', 'önce\n'):  # the JSON form glues the n of the break to the label
+                    self.assertIsNone(secret_field({'text': before + line + '\nson\n'}, self.state, ''))
 
     def check_linear(self, *cases):
         # Relative to plain text of the same length, so a slow runner does not fail a linear scan.
