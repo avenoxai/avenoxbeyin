@@ -442,6 +442,15 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
         self.assertEqual(json.loads(config.read_text(encoding='utf-8')), before)
 
+    def test_a_command_of_another_event_is_not_taken_for_a_rewritten_one(self):
+        def config(**events):
+            return json.dumps({'hooks': {event: [{'hooks': [{'type': 'command', 'command': command}]}]
+                                         for event, command in events.items()}}).encode()
+        # The update removed UserPromptSubmit and added Stop; the user copied the new command to a third event.
+        base, target = config(Stop='new'), config(UserPromptSubmit='old')
+        current = config(Stop='new', Notification='new')
+        self.assertEqual(self.module._with_old_commands(base, current, target), (base, current))
+
 
 if __name__ == '__main__':
     unittest.main()

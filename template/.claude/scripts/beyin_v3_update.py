@@ -1118,19 +1118,20 @@ def _with_old_commands(base, current, target):
     as one value, so a hook of the user beside a rewritten command would stop the rollback as an overlap."""
     def handlers(data):
         hooks = data.get('hooks') if isinstance(data, dict) else None
-        return [handler for groups in (hooks.values() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
+        return [(event, handler) for event, groups in (hooks.items() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
                 for group in groups if isinstance(group, dict) and isinstance(group.get('hooks'), list)
                 for handler in group['hooks'] if isinstance(handler, dict) and isinstance(handler.get('command'), str)]
     data, edited = json.loads(base), json.loads(current)
-    new, old = handlers(data), [handler['command'] for handler in handlers(json.loads(target))]
-    kept = {handler['command'] for handler in new} & set(old)
-    pairs = {(handler['command'], command) for handler, command in zip(new, old)
-             if handler['command'] not in kept and command not in kept}
-    back = dict(pairs)
-    if len(new) != len(old) or len(back) != len(pairs):  # more than the commands changed
+    new = sorted(((event, handler['command']) for event, handler in handlers(data)), key=lambda place: place[0])
+    old = sorted(((event, handler['command']) for event, handler in handlers(json.loads(target))), key=lambda place: place[0])
+    kept = {command for _, command in new} & {command for _, command in old}
+    back = dict(zip(new, old))
+    if ([event for event, _ in new] != [event for event, _ in old]  # more than the commands changed
+            or any(back[place] != then for place, then in zip(new, old))):
         return base, current
-    for handler in new + handlers(edited):
-        handler['command'] = back.get(handler['command'], handler['command'])
+    for event, handler in handlers(data) + handlers(edited):
+        if handler['command'] not in kept:
+            handler['command'] = back.get((event, handler['command']), (event, handler['command']))[1]
     return jbytes(data), jbytes(edited)
 
 
