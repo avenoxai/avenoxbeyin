@@ -2515,6 +2515,45 @@ def read_runtime_pin(vault):
         raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 
+def _is_reparse_or_symlink(path):
+    import os
+    import stat
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return bool(
+        stat.S_ISLNK(info.st_mode)
+        or (getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+    )
+
+
+def _trusted_script_file(path, root=None):
+    """Require a regular file with no symlink/NTFS junction on the path or its parents under root."""
+    import os
+    import stat
+    path = Path(path)
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise RuntimeError(f'unsafe_script_path: {path}') from exc
+    if not stat.S_ISREG(info.st_mode) or _is_reparse_or_symlink(path):
+        raise RuntimeError(f'unsafe_script_path: {path}')
+    if root is not None:
+        stop = Path(root)
+        cursor = path.parent
+        while cursor != stop and cursor != cursor.parent:
+            if _is_reparse_or_symlink(cursor):
+                raise RuntimeError(f'unsafe_script_path: {cursor}')
+            cursor = cursor.parent
+        if _is_reparse_or_symlink(stop):
+            raise RuntimeError(f'unsafe_script_path: {stop}')
+    else:
+        if _is_reparse_or_symlink(path.parent):
+            raise RuntimeError(f'unsafe_script_path: {path.parent}')
+    return path
+
+
 def _guard_scripts_folder(directory):
     """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
 
@@ -2524,8 +2563,12 @@ def _guard_scripts_folder(directory):
     cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
     after the standard library instead."""
     folder = str(directory)
-    path = Path(directory) / 'beyin_v3_import_guard.py'
+    dir_path = Path(directory)
+    path = dir_path / 'beyin_v3_import_guard.py'
+    if _is_reparse_or_symlink(dir_path) or _is_reparse_or_symlink(dir_path.parent) or _is_reparse_or_symlink(path):
+        return
     try:
+        _trusted_script_file(path, root=dir_path.parent)
         guard = sys.modules.get('beyin_v3_import_guard')
         known = getattr(guard, '__file__', None)
         if not known or Path(known).resolve() != path.resolve():
@@ -2545,7 +2588,9 @@ def _guard_scripts_folder(directory):
 
 def load_cli(directory):
     """The installed CLI module, loaded from its file like every other entry-point command."""
-    spec = importlib.util.spec_from_file_location('beyin_installed_cli', directory / 'beyin_v3_cli.py')
+    dir_path = Path(directory)
+    target = _trusted_script_file(dir_path / 'beyin_v3_cli.py', root=dir_path.parent)
+    spec = importlib.util.spec_from_file_location('beyin_installed_cli', target)
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
     return cli
@@ -2688,6 +2733,11 @@ def main(argv=None):
     if argv[:1] in (['launcher'], ['user-launch']):
         vault = Path(__file__).resolve().parent
         module_path = vault / '.claude/scripts/beyin_v3_user_launcher.py'
+        try:
+            _trusted_script_file(module_path, root=vault)
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         spec = importlib.util.spec_from_file_location('beyin_user_launcher', module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
