@@ -272,7 +272,14 @@ def _prepare_card(content, card, session, now):
     if span := _card_span(content, owner):
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
-        return content[:span[0]] + card_text + content[span[1]:], owner, marker, end, "replace"
+        # The marker names the text this session wrote. Anything else in the card came from somebody
+        # else (a line the person added): that card stays below the new one, without the markers.
+        first, _, rest = content[span[0]:span[1]].partition("\n")
+        written, rest, kept = first.rpartition(" <!-- ")[0], rest[:rest.rindex(end)], ""
+        live = rest.replace("\r\n", "\n").strip("\n")
+        if span[2] != _step_key(session, "card", written.partition(" · ")[2].rpartition(" · ")[0], live):
+            kept = newline + written + newline + rest
+        return content[:span[0]] + card_text + kept + content[span[1]:], owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     starts = _line_headings(content, 2)
     start = starts[0] if starts else len(content)

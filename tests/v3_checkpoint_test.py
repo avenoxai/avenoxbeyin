@@ -116,6 +116,30 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn("İlk gövde.", last_session_text)
         self.assertIn("12345678", last_session_text)
 
+    def test_a_line_added_by_hand_to_a_card_survives_the_next_checkpoint(self):
+        path = self.comp / "Last-Session.md"
+
+        def checkpoint(body):
+            result = run_checkpoint(self.sync, self.vault, self.state,
+                                    {"card": {"label": "tez · 2", "body": body}}, session="open-session")
+            self.assertEqual(result["steps"]["card"], "written")
+            return path.read_bytes().decode("utf-8")
+
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                path.write_bytes(f"# Last-Session{newline}".encode())
+                for body in ("", "Rapor sürüyor.\n\n- a\n  ```\n  kod", "Rapor bitti."):
+                    text = checkpoint(body)
+                    self.assertEqual(text.count("## 20"), 1)  # an untouched card is replaced
+                added = "Ayşe 14:30'da arasın."
+                path.write_bytes(text.replace("Rapor bitti.", f"Rapor bitti.{newline}{added}").encode("utf-8"))
+                text = checkpoint("Rapor gönderildi.")
+                self.assertLess(text.index("Rapor gönderildi."), text.index(f"Rapor bitti.{newline}{added}{newline}"))
+                self.assertEqual(text.count("<!-- beyin-checkpoint:"), 1)
+                text = checkpoint("Kapandı.")
+                self.assertNotIn("Rapor gönderildi.", text)
+                self.assertEqual((text.count(added), text.count("## 20")), (1, 2))
+
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"
         original = path.read_bytes().replace(b"\r\n", b"\n")  # Windows writes the fixture with CRLF
