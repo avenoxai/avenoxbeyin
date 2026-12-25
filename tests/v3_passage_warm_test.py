@@ -68,7 +68,7 @@ class PassageWarmTest(unittest.TestCase):
             return build(*args, **kwargs)
 
         with patch.object(passage, "WARM_STEP_SECONDS", -1.0), patch.object(passage, "build", counted), \
-                patch.object(passage.tempfile, "NamedTemporaryFile", side_effect=PermissionError("read-only state")):
+                patch.object(passage, "write_file", side_effect=PermissionError("read-only state")):
             result = passage.warm(self.store)
         self.assertEqual(result["status"], "pending")
         self.assertEqual(len(steps), 2)

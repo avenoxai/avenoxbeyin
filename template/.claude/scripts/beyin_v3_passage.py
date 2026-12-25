@@ -23,13 +23,19 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
-import tempfile
 import time
 import unicodedata
 
+try:
+    from beyin_v3_files import WAITS, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    WAITS = ()
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
     _name_candidates, _name_match_score, _query_compounds, _query_roots, _status_allowed,
@@ -769,24 +775,12 @@ def _signature(path):
 
 
 OVERSIZED = "oversized"
-REPLACE_WAITS = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 
-def _replace(temporary, path):
-    """os.replace, retried outside a prompt: on Windows another prompt or an antivirus scan can hold
-    the cache open for a moment. A prompt has no time to wait; its step is only repeated later."""
-    waits = REPLACE_WAITS if _context_deadline is None or _context_deadline.get() is None else ()
-    for wait in waits:
-        try:
-            return os.replace(temporary, path)
-        except PermissionError:
-            time.sleep(wait)
-    os.replace(temporary, path)
 
 
 def _write_cache(path, blob):
     """True when `blob` is now the saved cache, OVERSIZED when it is over the cap, else False."""
-    temporary = None
     try:
         # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
         # One emoji can widen the entire decoded JSON string to four bytes
@@ -801,22 +795,12 @@ def _write_cache(path, blob):
             return OVERSIZED
         if path.is_symlink():
             return False
-        with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
-                                         suffix=".tmp", delete=False) as handle:
-            temporary = handle.name
-            os.chmod(temporary, 0o600)
-            handle.write(data)
-        _replace(temporary, path)
-        temporary = None
+        # A prompt has no time to wait while another program holds the cache; its step is only repeated later.
+        prompt = _context_deadline is not None and _context_deadline.get() is not None
+        write_file(path, data, mode=0o600, durable=False, waits=() if prompt else WAITS)
         return True
     except (OSError, ValueError):
         return False  # a cache that cannot be written (or is locked on Windows) is a slow path
-    finally:
-        if temporary:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
 
 
 class Index:

@@ -7,11 +7,14 @@ from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -38,11 +41,14 @@ def refusal(code, *paths):
 
 
 @contextmanager
-def held(times, operation='replace', code=32, module=files):
-    """`os.<operation>` refuses `times` times, as Windows does while another program holds the file."""
+def held(times, operation='replace', code=32, module=files, name=None):
+    """`os.<operation>` refuses `times` times, as Windows does while another program holds the file
+    (only the one called `name`, when given)."""
     real, calls, waits = getattr(os, operation), [], []
 
     def busy(*paths, **options):
+        if name is not None and Path(paths[-1]).name != name:
+            return real(*paths, **options)
         calls.append(tuple(map(str, paths)))
         if len(calls) <= times:
             raise refusal(code, *paths)
@@ -228,6 +234,83 @@ class RenameAndRemoveTest(Folder):
             files.remove_file(first)
         self.assertEqual((len(calls), self.names()), (3, []))
         files.remove_file(first)  # already gone is fine
+
+
+PLACES = {}
+
+
+def place(waits=True):
+    """A place that writes: called with (state, vault), it writes a file twice and returns its path.
+
+    Its first write happens before `busy()`; the second one meets a file that another program holds."""
+    def add(function):
+        PLACES[function.__name__] = function, waits
+        return function
+    return add
+
+
+@place()
+def passage_cache(state, vault, busy):
+    import beyin_v3_passage as module
+    module._write_cache(state / 'passages.json', {'records': {}, 'a': 1})
+    busy()
+    module._write_cache(state / 'passages.json', {'records': {}, 'a': 2})
+    return state / 'passages.json'
+
+
+@place(waits=False)
+def token_counts(state, vault, busy):
+    import beyin_v3 as module
+    for text in ('bir', 'iki'):
+        if text == 'iki':
+            busy()
+        cache = module._CountCache(state)
+        cache.counts(text)
+        cache.save()
+    return state / 'token-counts.json'
+
+
+class PlacesTest(Folder):
+    """Every place above still writes when another program holds its file for a moment."""
+
+    def run_place(self, name, times):
+        function, _ = PLACES[name]
+        root = self.folder / (name + str(times))
+        state, vault = root / 'state', root / 'Kasa Ölçüm'
+        for folder in (state, vault):
+            folder.mkdir(parents=True)
+        seen, hold = {}, held(times)
+        shot = lambda: {path.relative_to(root).as_posix(): path.read_bytes()
+                        for path in root.rglob('*') if path.is_file() and not path.is_symlink()}
+
+        def busy():
+            seen['before'] = shot()
+            seen['calls'], seen['waits'] = hold.__enter__()
+        try:
+            try:
+                path = function(state, vault, busy)
+            except PermissionError as exc:
+                path = None
+                self.assertIn('başka bir program', str(exc))
+        finally:
+            hold.__exit__(None, None, None)
+        after = shot()
+        self.assertEqual([entry for entry in after if '.beyin-' in Path(entry).name and re.search(TEMPORARY + '$', entry)
+                          or entry.endswith('.tmp')], [])
+        return seen, after, path and path.relative_to(root).as_posix()
+
+    def test_a_short_hold_costs_a_wait_and_a_long_one_keeps_the_old_file(self):
+        for name, (_, waits) in PLACES.items():
+            with self.subTest(name):
+                if waits:
+                    seen, after, path = self.run_place(name, 2)
+                    self.assertGreaterEqual(len(seen['calls']), 3)
+                    self.assertEqual(seen['waits'][:2], list(files.WAITS[:2]))
+                    self.assertNotEqual(after[path], seen['before'].get(path))
+                seen, after, path = self.run_place(name, 999)
+                self.assertEqual(seen['waits'], list(files.WAITS) if waits else [])
+                for entry, data in seen['before'].items():  # a log may have got its new line
+                    self.assertTrue(after[entry].startswith(data), entry)
 
 
 if __name__ == '__main__':

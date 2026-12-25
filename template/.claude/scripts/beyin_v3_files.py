@@ -33,13 +33,13 @@ def _read_only(path):
         return False
 
 
-def _patiently(operation, *paths):
+def _patiently(operation, *paths, waits=WAITS):
     """Run a rename or a removal; wait only while Windows says that another program holds the file.
 
     A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
     WinError 5 for a read-only target, which no wait will lift (#230).
     """
-    for wait in (*WAITS, None):
+    for wait in (*waits, None):
         try:
             return operation(*paths)
         except PermissionError as exc:
@@ -54,8 +54,8 @@ def _patiently(operation, *paths):
         time.sleep(wait)
 
 
-def replace_file(source, destination):
-    _patiently(os.replace, source, destination)
+def replace_file(source, destination, waits=WAITS):
+    _patiently(os.replace, source, destination, waits=waits)
 
 
 def rename_file(source, destination):
@@ -69,13 +69,13 @@ def remove_file(path):
         pass
 
 
-def write_file(path, data, *, mode=None, durable=True, before_replace=None):
+def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_replace=None):
     """Give `path` exactly the bytes `data`: a reader, a full disk or a kill sees the old file or the new one.
 
     The bytes go to a temporary file in the same folder, which then takes the name. The file keeps its
     permissions; a new one is private. `mode` sets them instead. A link at `path` is replaced, not
     followed: resolve the path first to keep it. durable=False skips the disk flush, for a cache or
-    marker that can be made again. before_replace(temporary) is the caller's last look; it may raise.
+    marker that can be made again; waits=() gives up at once, where a prompt is waiting. before_replace(temporary) is the caller's last look; it may raise.
     """
     path = os.fspath(path)
     folder = os.path.dirname(path) or os.curdir
@@ -104,7 +104,7 @@ def write_file(path, data, *, mode=None, durable=True, before_replace=None):
                 pass  # a volume without permissions; the file is private there or as open as every other
         if before_replace is not None:
             before_replace(temporary)
-        replace_file(temporary, path)
+        replace_file(temporary, path, waits)
     except BaseException as exc:
         if created:
             try:

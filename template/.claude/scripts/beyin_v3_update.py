@@ -59,13 +59,13 @@ def _read_only(path):
         return False
 
 
-def _patiently(operation, *paths):
+def _patiently(operation, *paths, waits=WAITS):
     """Run a rename or a removal; wait only while Windows says that another program holds the file.
 
     A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
     WinError 5 for a read-only target, which no wait will lift (#230).
     """
-    for wait in (*WAITS, None):
+    for wait in (*waits, None):
         try:
             return operation(*paths)
         except PermissionError as exc:
