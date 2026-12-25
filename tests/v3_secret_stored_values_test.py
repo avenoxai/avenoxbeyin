@@ -41,6 +41,9 @@ class StoredValueTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - start, 6)
         self.assertNotIn('sausage', masked)
 
+    def test_a_mask_in_an_open_quote_hides_no_rest_of_the_value(self):
+        self.assertNotIn('uRRnMr', self.masked({'facts': {'mnemonic': 'session_token : "[REDACTED] uRRnMr"'}}))
+
     def test_a_recovery_phrase_under_a_secret_name_is_masked_whole(self):
         for name in ('mnemonic', 'walletMnemonic', 'seed_phrase', '_walletMnemonic', '_authToken'):
             for words in PHRASES:

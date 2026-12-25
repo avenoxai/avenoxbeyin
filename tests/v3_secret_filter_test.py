@@ -743,7 +743,7 @@ class SecretFilterTest(unittest.TestCase):
                      'DB=%s_password=[REDACTED]', '**şifre**:\n%s;mnemonic: ' + words, '**token:** `password: [REDACTED],%s`'):
             with self.subTest(text=text):
                 self.assertNotIn(value, redact(text % value, self.state)[0])
-        for text in ('{"parola": "[REDACTED]"}', 'github_token: [REDACTED]\nşifre: "[REDACTED]"', 'API_KEY=[REDACTED]'):
+        for text in ('{"parola": "[REDACTED]"}', "{'parola': '[REDACTED]'}", '{\\"parola\\": \\"[REDACTED]\\"}', 'github_token: [REDACTED]\nşifre: "[REDACTED]"', 'API_KEY=[REDACTED]'):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 

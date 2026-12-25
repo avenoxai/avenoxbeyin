@@ -315,6 +315,8 @@ _ASSIGNMENT = re.compile(
 # would leave that secret visible. A variable or a template (${NPM_TOKEN}) in its place stays text.
 _UNDERSCORE_ASSIGNMENT = re.compile(_ASSIGNMENT.pattern.replace(_SECRET_NAME, "_" + _SECRET_NAME))
 _LABEL = re.compile("(?i)" + _SECRET_NAME)
+# A mask an earlier write left, in the quotes of its value. An open quote means more of the value follows.
+_OLD_MASK = re.compile(r"""(\\{0,8}["'\x60]|)\[REDACTED\]\1""")
 _UNDERSCORE_HINT = re.compile(r"_[a-z][A-Za-z0-9]*[A-Z]")
 _ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
@@ -1418,7 +1420,7 @@ def _is_masked_field(match):
     What stands before the label has to read as the start of a name (`github_token`): glued to one, a
     secret is part of it (`DB=<secret>_password=[REDACTED]`)."""
     name = match["name"].strip()
-    if match["value"].strip("\\" + _VALUE_MARKS) != '[REDACTED]' or len(name) > 40:
+    if not _OLD_MASK.fullmatch(match["value"]) or len(name) > 40:
         return False
     prefix = name[:max(at for at in range(len(name)) if at == 0 or _LABEL.fullmatch(name, at))]
     return len(prefix) <= 12 and not any(letter.isdigit() for letter in prefix)
