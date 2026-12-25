@@ -16,7 +16,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import zipfile
 sys.dont_write_bytecode = True
@@ -635,20 +634,6 @@ def encoded_script(command):
         return base64.b64decode(match.group(1), validate=True).decode("utf-16le")
     except (ValueError, UnicodeError):
         return ""
-
-
-def atomic(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".beyin-install-")
-    try:
-        with os.fdopen(fd, "wb") as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
 
 
 def digest(data):
@@ -1515,7 +1500,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             # stops the uninstall before any vault file is touched. A profile whose PATH block was
             # edited is not refused; it is left as it is.
             user_launcher().uninstall_bound(vault)
-            atomic(journal_path, jbytes(journal))
+            updater.atomic(journal_path, jbytes(journal))
             updater._apply(vault, state, journal)
         return result
     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
@@ -2177,7 +2162,7 @@ On an empty local context search, use a configured note-language hint to retry w
         if moved:
             raise ValueError('Installation changed while this install was planned (' + ', '.join(moved[:3]) +
                              '); nothing was changed. Run the installer again.')
-        atomic(state/'update-journal.json',jbytes(journal))
+        updater.atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
         if sorted(user_excluded) != stored_excluded:
             exclusions.save_exclusions(vault, user_excluded)

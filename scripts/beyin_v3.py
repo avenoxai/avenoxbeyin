@@ -166,9 +166,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         folder.mkdir(parents=True, exist_ok=True)
 
         def put(path, value):
-            temporary = folder / (path.name + "." + str(os.getpid()) + ".tmp")
-            temporary.write_text(json.dumps(value), encoding="utf-8")
-            os.replace(temporary, path)
+            _files().write_file(path, json.dumps(value).encode("utf-8"), durable=False)
 
         has_knowledge = False
         if vault is not None and source:
@@ -662,6 +660,17 @@ def _guard_scripts_folder(directory):
             sys.path.insert(0, folder)
     elif folder not in sys.path:
         sys.path.append(folder)
+
+
+def _files():
+    """The shared way to write files; the updater's writer when an update stopped before that file."""
+    _ensure_scripts_path()
+    try:
+        import beyin_v3_files
+        return beyin_v3_files
+    except ImportError:
+        from beyin_v3_update import atomic
+        return argparse.Namespace(write_file=lambda path, data, **_: atomic(path, data))
 
 
 def _ensure_scripts_path():
@@ -1415,16 +1424,7 @@ def _backup_hook_file(path, raw):
 
 
 def _write_hook_json(path, data):
-    import tempfile
-    fd, temporary = tempfile.mkstemp(prefix='.hook-reconcile-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(data, out, ensure_ascii=False, indent=2)
-            out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    _files().write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
 def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
@@ -1719,7 +1719,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 _local_hook_file(vault, runtime_path)
                 if runtime_path.read_bytes() != original_bytes:
                     raise RuntimeError("Runtime configuration changed after backup; preserved")
-                runtime_path.write_bytes(target_bytes)
+                _files().write_file(runtime_path, target_bytes)
                 reconciled_originals[".beyin-runtime.json"] = original_bytes
                 reconciled_files.append({
                     "file": ".beyin-runtime.json",
@@ -1753,7 +1753,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 _local_hook_file(vault, lpath)
                 if lpath.read_bytes() != original_bytes:
                     raise RuntimeError("Launcher changed after backup; preserved")
-                lpath.write_bytes(expected_bytes)
+                _files().write_file(lpath, expected_bytes)
                 reconciled_originals[lname] = original_bytes
                 reconciled_files.append({
                     "file": lname,
@@ -1787,7 +1787,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 _local_hook_file(vault, apath)
                 if apath.read_bytes() != original_bytes:
                     raise RuntimeError("Adapter changed after backup; preserved")
-                apath.write_bytes(expected_bytes)
+                _files().write_file(apath, expected_bytes)
                 reconciled_originals[aname] = original_bytes
                 reconciled_files.append({
                     "file": aname,
@@ -1853,7 +1853,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 kept = []
                 for name, data in reconciled_originals.items():
                     try:
-                        (vault / name).write_bytes(data)
+                        _files().write_file(vault / name, data)
                     except OSError:
                         kept.append(name)
                 raise RuntimeError("v3-install.json could not be updated (" + str(exc) + "); " +
