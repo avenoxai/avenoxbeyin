@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import os
 import re
 import sqlite3
 import stat
@@ -43,6 +44,17 @@ def _plain_file(path):
                 and meta.st_nlink == 1 and path.resolve(strict=True) == path)
     except OSError:
         return False
+
+
+def _stopped(folder):
+    """Fail-closed DUR kill-switch check: dangling symlinks/reparse points and OSErrors stop."""
+    try:
+        os.lstat(Path(folder) / "DUR")
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _load(path, *, digest=None):
@@ -262,7 +274,7 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         if (meta.get("continuous") is True and meta.get("interval_hours") == 48
                 and end - start == 604800 and allowed("continuous")):
             end = math.inf
-        active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
+        active = meta["mode"] == "live" and not _stopped(trial) and now.timestamp() < end
         period = meta.get("interval_hours", 12) * 3600
         next_time = start + max(0, math.floor((now.timestamp() - start) / period) + 1) * period
         upcoming = stamp(next_time) if active and next_time < end else "Plan yok"
@@ -543,7 +555,7 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
-        due = "Durduruldu" if (private / "DUR").exists() else _next(now, mode, first or {})
+        due = "Durduruldu" if _stopped(private) else _next(now, mode, first or {})
         clock_rows.append(f"| {name} | {last} | {due} |")
 
     def group(title, key, empty="Kayıt yok."):
