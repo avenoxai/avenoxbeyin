@@ -376,6 +376,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     """
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _path_redirected, _status_word
     from beyin_v3_index import dir_key
+    from beyin_v3_lint import is_moc
     from beyin_v3_sync import parse
     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
     vault = Path(vault).resolve()
@@ -454,6 +455,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     front, body = _front_values(text, ('status', 'durum'), fold_values=False), text
                 if not isinstance(front, dict):
                     front = {}
+                if front.get('kind') != 'task' and is_moc(f, body):
+                    continue
                 record = dict(front, kind='task')
                 status = _status_word(record) or 'open'
                 closed = status in not_open

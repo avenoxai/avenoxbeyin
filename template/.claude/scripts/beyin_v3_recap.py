@@ -386,6 +386,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
         from beyin_v3_index import turkish_order
+        from beyin_v3_lint import is_moc
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
         return [], [], True
@@ -436,6 +437,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
 
         status = _status_word(record) or 'active'
         body_text = str(record.get('text') or '')
+        if record.get('kind') != 'task' and is_moc(source, body_text):
+            continue
         if status not in closed_statuses and body_text:
             for line in _unfenced_thread_lines(body_text.splitlines()):
                 if re.match(r'^(?: {4}| {0,3}\t)', line):
