@@ -1495,9 +1495,13 @@ class SecretFilterTest(unittest.TestCase):
         save(self.vault, {'secret_filter': True})
         words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
         rows = [{'no': no + 1, 'kelime': words[no]} for half in range(6) for no in (half, half + 6)]
-        self.engine.note_create('notes/kart.md', 'Gövde.', metadata={'puanlar': list(range(1, 13)), 'kart': rows})
-        content = (self.vault / 'notes/kart.md').read_text(encoding='utf-8')
-        self.assertEqual([word for word in words if f'"{word}"' in content], [])
+        for name, header in (('kart', {'puanlar': list(range(1, 13)), 'kart': rows}),
+                             ('dolgu', {'kart': [{**row, 'no': f'{row["no"]:04d}'} for row in rows]}),
+                             ('anahtar', {'kart': {f'kart2_{row["no"]}': {'kelime': row['kelime']} for row in rows}})):
+            with self.subTest(name):
+                self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata=header)
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if f'"{word}"' in content], [])
 
     def test_a_receipt_an_earlier_release_stored_can_be_sent_again(self):
         self.engine.note_create('notes/el.md', 'Gövde.')
