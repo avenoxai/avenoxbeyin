@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'template/.claude/scripts'))
@@ -1485,6 +1486,56 @@ class SecretFilterTest(unittest.TestCase):
         content = (self.vault / 'tasks/sahip.md').read_text(encoding='utf-8')
         self.assertNotIn(token, content)
         self.assertIn('atlas', content)
+
+    def test_a_word_list_in_a_note_header_is_not_a_recovery_phrase(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'music art garden history school travel science sport kitchen coffee family winter river city'.split()
+        keys = 'müzik sanat bahçe tarih okul gezi bilim spor mutfak kahve aile kış nehir şehir'.split()
+        for name, metadata in (('harita', {'kelimeler': dict(zip(keys, words))}),
+                               ('satirlar', {'kelimeler': [{key: word} for key, word in zip(keys, words)]}),
+                               ('seviye', {'words': [{'word': word, 'level': n % 3 + 1} for n, word in enumerate(words)]}),
+                               ('puan', {'tags': words[:7], 'yil': 2024, 'puan': 4, 'konular': words[7:]}),
+                               ('etiketler', {'tags': words[:7], 'yil': 2024, 'aliases': words[7:]})):
+            with self.subTest(name=name):
+                result = self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata=metadata)
+                self.assertEqual(result['secrets_redacted'], 0)
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if word not in content], [])
+
+    def test_a_numbered_phrase_in_a_note_header_is_masked_in_any_order(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        rows = [{'no': no + 1, 'kelime': words[no]} for half in range(6) for no in (half, half + 6)]
+        for name, header in (('kart', {'puanlar': list(range(1, 13)), 'kart': rows}),
+                             ('dolgu', {'kart': [{**row, 'no': f'{row["no"]:04d}'} for row in rows]}),
+                             ('anahtar', {'kart': {f'kart2_{row["no"]}': {'kelime': row['kelime']} for row in rows}})):
+            with self.subTest(name):
+                self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata=header)
+                content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
+                self.assertEqual([word for word in words if f'"{word}"' in content], [])
+
+    def test_a_receipt_an_earlier_release_stored_can_be_sent_again(self):
+        self.engine.note_create('notes/el.md', 'Gövde.')
+        summary = 'npm ayarı //registry.npmjs.org/:_authToken=Zq7Xw9Kt2Lm4Pq8R yapıldı'
+        links = ['https://ornek.example/x?_csrfToken=Zq7Xw9Kt2Lm4Pq8R']
+        send = lambda text, links, id='eski': self.engine.receipt(id, text, ['notes/el.md'], 'claude', links=links)
+        # Neither rule existed there: the text and the address were stored as given.
+        with patch.object(SyncEngine, '_links', lambda self, links, stored=False: links):
+            send(summary, links)
+        save(self.vault, {'secret_filter': True})
+        stored = {path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}
+        self.assertEqual(send(summary, links)['secrets_redacted'], 0)
+        self.assertEqual({path: path.read_bytes() for path in (self.vault / 'receipts').glob('*.md')}, stored)
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            send(summary + ' başka', links)
+        with self.assertRaisesRegex(ValueError, 'link contains a secret'):
+            send('temiz', links, 'yeni')
+        # The person deleted the file: nothing brings the secret back.
+        for path in stored:
+            path.unlink()
+        with self.assertRaises(ValueError):
+            send(summary, links)
+        self.assertEqual(list((self.vault / 'receipts').glob('*.md')), [])
 
     def test_field_name_that_completes_a_secret_and_note_source_are_redacted(self):
         save(self.vault, {'secret_filter': True})

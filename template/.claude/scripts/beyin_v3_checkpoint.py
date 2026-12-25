@@ -213,11 +213,12 @@ def _line_headings(content, level):
 
 def _left_open(text):
     """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
-    opened, in_item = None, item_line_fence()
-    for line in text.splitlines():
+    opened, lines = None, text.splitlines()
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
         mark = FENCE.match(line)
         if not opened:
-            opened = None if in_item(line) else mark
+            opened = None if in_item(index) else mark
         elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
             opened = None
     return opened[0] if opened else ""
@@ -272,7 +273,15 @@ def _prepare_card(content, card, session, now):
     if span := _card_span(content, owner):
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
-        return content[:span[0]] + card_text + content[span[1]:], owner, marker, end, "replace"
+        # The marker names the text this session wrote. Anything else in the card came from somebody
+        # else (a line the person added): that card stays below the new one, without the markers.
+        first, _, rest = content[span[0]:span[1]].partition("\n")
+        written, kept = first.rpartition(" <!-- ")[0], ""
+        live = rest[:rest.rindex(end)].replace("\r\n", "\n").strip("\n")
+        heading = re.fullmatch(rf"## \d{{4}}-\d\d-\d\d \d\d:\d\d · (.+) · {re.escape(short)}", written)
+        if not heading or span[2] != _step_key(session, "card", heading[1], live):
+            kept = newline + written + newline + _closed_fence(live).replace("\n", newline) + newline
+        return content[:span[0]] + card_text + kept + content[span[1]:], owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     starts = _line_headings(content, 2)
     start = starts[0] if starts else len(content)

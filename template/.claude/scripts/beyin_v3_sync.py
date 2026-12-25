@@ -86,12 +86,12 @@ def _shown_parts(given, masked):
     return parts
 
 
-def _recovery_phrase_spans(value):
+def _recovery_phrase_spans(value, prose=False):
     if _MODULE_DIR not in sys.path:
         sys.path.insert(0, _MODULE_DIR)
     from beyin_v3_secrets import recovery_phrase_spans
     # Only the containers the facts walk rebuilds, so every path can be masked in place.
-    return recovery_phrase_spans(value, sequences=list)
+    return recovery_phrase_spans(value, sequences=list, prose=prose)
 
 
 def _hash(data):
@@ -1024,10 +1024,10 @@ class SyncEngine:
             raise OutsideSecretRefused(refusal('the text being written'))
         return original, 0
 
-    def _protect(self, text):
+    def _protect(self, text, late=True):
         if not self._screens():
             return text, 0
-        return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True))
+        return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True, late=late))
 
     def _protect_metadata(self, metadata):
         if not self._screens() or not metadata:
@@ -1120,7 +1120,7 @@ class SyncEngine:
                         continue
                     readings.append(reading)
                     shows = {}  # many phrases can stand in one string: read what its mask shows once
-                    for run in _recovery_phrase_spans(reading):
+                    for run in _recovery_phrase_spans(reading, prose='facts' not in group):
                         fresh = False
                         for path, start, end in run:
                             if path not in shows:
@@ -2920,8 +2920,9 @@ class SyncEngine:
             refs = [self.store._source(ref) for ref in refs]
         if harness not in HARNESSES + ('manual',):
             raise ValueError('harness and refs required')
-        summary, redacted = self._protect(_receipt_lf(summary))
-        links = self._links(links)
+        given, given_links = _receipt_lf(summary), links
+        summary, redacted = self._protect(given)
+        links = self._links(links, stored=True)
         # Local wall time with its own offset (#1546): still one exact instant, and daily/v3 keeps showing
         # the hour it was where the work happened, whichever zone the vault is opened in later.
         created = datetime.now(timezone.utc).astimezone()
@@ -2947,10 +2948,20 @@ class SyncEngine:
                 row = (_json(old),)
             if row:
                 old = json.loads(row[0])
-                if not _receipt_same_summary(old['summary'], summary) or old['refs'] != refs or old.get('links', []) != links:
+                same = _receipt_same_summary(old['summary'], summary)
+                if self._path(source).exists():
+                    # An earlier release masked less: a retry of what it stored is still the same receipt.
+                    if not same:
+                        earlier, redacted = self._protect(given, late=False)
+                        same = _receipt_same_summary(old['summary'], earlier)
+                else:
+                    self._links(given_links)  # this writes the file anew, so today's rules count
+                if not same or old['refs'] != refs or old.get('links', []) != links:
                     raise ReceiptConflict('event id collision')
                 event = old
                 summary = old['summary']  # Preserve legacy source bytes and first-writer attribution.
+            else:
+                self._links(given_links)
             content = render_receipt(event)
             path = self._path(source)
             if path.exists():

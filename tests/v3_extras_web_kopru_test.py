@@ -146,13 +146,14 @@ class WebKopruPackTest(unittest.TestCase):
         out = self.base / "BEYIN-OZET.md"
         threads = {
             **{h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nESKI\n" for h in (
-                "## Closed", "## Closed Threads", "## Kapanan", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
+                "## Closed", "## Closed Threads", "## Kapanan", "## Kapanma", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
             "closed first": "# Threads\n\n## Closed Threads\nESKI\n\n## Active Threads\nAKTIF\n",
             # A fence that never closes, or opened on a list line, must not hide the heading and let closed topics out.
             "unclosed fence": "# Threads\n\n## Active Threads\nAKTIF\n```bash\nls\n\n## Closed Threads\nESKI\n",
             "list fence": "# Threads\n\n## Active Threads\nAKTIF\n- ```bash\n  ls\n  ```\n\n## Closed Threads\nESKI\n",
             "two spaces": "# Threads\n\n## Active Threads\nAKTIF\n\n##  Closed Threads\nESKI\n",
             "tab": "# Threads\n\n## Active Threads\nAKTIF\n\n##\tKapanan konular\nESKI\n",
+            "to be closed": "# Threads\n\n## Kapanması gereken işler\nAKTIF\n\n## Kapanan\nESKI\n",
             "no active heading": "# Threads\n\nAKTIF\n\n## Kapananlar\nESKI\n",
         }
         for name, text in threads.items():
@@ -540,6 +541,8 @@ class WebKopruPackTest(unittest.TestCase):
         )
         dup_res = self.run_cli("ayristir", "--file", str(gelen / "c-dup.md"), "--vault", str(self.vault), "--json")
         self.assertEqual(json.loads(dup_res.stdout)["count"], 0)
+        # ... and named, so the note is not lost unnoticed.
+        self.assertEqual(json.loads(dup_res.stdout)["skipped_blocks"], [{"file": "c-dup.md", "reason": "duplicate_field"}])
 
         # Multiline escaped Google Docs block must preserve colons in values and continuations
         (gelen / "d-gdocs-multiline.md").write_text(

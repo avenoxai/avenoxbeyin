@@ -53,7 +53,7 @@ IO_REPARSE_TAG_SYMLINK = 0xA000000C
 
 # Çekirdeğin kapanış sözcükleri. Kod bloğuna bakılmaz: kapanmamış ya da listede açılmış bir çit başlığı gizler
 # ve kapanan konular dışarı çıkardı. Bloktaki örnek başlıkta erken kesmek zararsız yöndür.
-CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan|Kapalı)")
+CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan(?!ma\w|aca)|Kapalı)")
 PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Previous|Önceki|Onceki)")
 
 
@@ -999,6 +999,7 @@ def parse_beyin_notu_blocks(
     source_name: str,
     secrets_mod: ModuleType | None = None,
     state_dir: Path | None = None,
+    skipped: list[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, object]], int]:
     norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
@@ -1027,6 +1028,9 @@ def parse_beyin_notu_blocks(
                     parsed, c = again, own_c
         redacted_total += c
         if parsed is None:
+            if skipped is not None:  # a note that is left out is named, never dropped in silence
+                twice = _parse_multiline_block(block)[1] == "duplicate_field"
+                skipped.append({"file": source_name, "reason": "duplicate_field" if twice else "unreadable_block"})
             continue
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
@@ -1038,6 +1042,7 @@ def parse_beyin_notu_blocks(
 def cmd_ayristir(args: argparse.Namespace) -> int:
     targets: list[Path] = []
     skipped_files: list[dict[str, str]] = []
+    skipped_blocks: list[dict[str, str]] = []
 
     if args.file:
         p = Path(args.file)
@@ -1094,7 +1099,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             total_bytes += len(raw_bytes)
             text = raw_bytes.decode("utf-8-sig", errors="replace")
             parsed, red_c = parse_beyin_notu_blocks(
-                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir
+                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir, skipped=skipped_blocks
             )
             redacted_total += red_c
             all_notes.extend(parsed)
@@ -1109,10 +1114,13 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
         "secrets_redacted": redacted_total,
         "notes": all_notes,
         "skipped_files": skipped_files,
+        "skipped_blocks": skipped_blocks,
     }
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
+        for item in skipped_blocks:
+            print(f"Atlanan not: {item['file']} ({item['reason']})")
         print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme)")
     return 0
 

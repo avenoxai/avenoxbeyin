@@ -464,8 +464,8 @@ class IngestHandler(BaseHTTPRequestHandler):
         if not isinstance(data, (dict, str)):
             self._send_json(400, {"error": "invalid_payload"})
             return
-        if isinstance(data, dict) and not data.keys() & {"text", "title", "url"}:
-            # An object without a field that is saved would become an empty note reported as accepted.
+        if isinstance(data, dict) and not any(str(data.get(key) or "").strip() for key in ("text", "title", "url")):
+            # An object without a filled field that is saved would become an empty note reported as accepted.
             if media_type == "application/json":
                 self._send_json(400, {"error": "missing_fields", "message": "JSON needs text, title or url"})
                 return
