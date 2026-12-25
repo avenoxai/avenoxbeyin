@@ -34,6 +34,9 @@ LOCATIVES = (
     ('rapor', 'rapordaki'), ('klinik', 'klinikteki'), ('sayfa', 'sayfasındaki'), ('site', 'sitedekiler'),
     ('telefon', 'telefonda'), ('telefon', 'telefondaki'), ('simülasyon', 'simülasyondan'),
     ('video', 'videosunda'), ('hafıza', 'hafızanda'),
+    # The genitive ends in the same n, and a few roots do end in o.
+    ('telefon', 'telefonun'), ('televizyon', 'televizyonun'), ('balkon', 'balkonunda'),
+    ('video', 'videonun'), ('video', 'videonda'), ('radyo', 'radyonun'), ('kargo', 'kargonun'), ('tablo', 'tablonda'),
 )
 
 # Pairs that must stay apart: a stemmer that merges these turns recall into noise.

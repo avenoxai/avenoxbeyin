@@ -1185,7 +1185,8 @@ _VOICELESS = frozenset("cfhkpst")
 # "kutuphanesi" needs one more pass than "kutuphane" to reach the same stem.
 # The n-buffered forms carry a stem floor of 5 because their n only ever follows a
 # possessive vowel, so "cobanin" reads as coban+in while "arabanin" reads as araba+n+in.
-# That vowel is never o: telefonda and simulasyondan are telefon+da and simulasyon+dan.
+# After o the n is mostly the root's own: telefonda, telefonun and simulasyondan are telefon+da, telefon+un and
+# simulasyon+dan. The words that do end in o are listed in _O_ROOTS: radyonun, videonda.
 _SUFFIXES = (
     # -ki follows a locative (telefondaki, klinikteki); the locative itself peels in the next pass.
     ("ki", 4, "locative"),
@@ -1210,7 +1211,7 @@ _SUFFIXES = (
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
     ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
-    ("nin", 5, "vowel"), ("nun", 5, "vowel"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
+    ("nin", 5, "vowel"), ("nun", 5, "buffer"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
     ("miz", 4, "vowel"), ("muz", 4, "vowel"), ("niz", 4, "vowel"), ("nuz", 4, "vowel"),
     ("yla", 4, "vowel"), ("yle", 4, "vowel"),
     ("ler", 3, "any"), ("lar", 3, "any"),
@@ -1260,6 +1261,8 @@ _VOWEL_LOSS_AFTER = {
 }
 
 
+_O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
+                      "gazino disko bistro tempo dinamo avokado kakao stereo makro").split())
 # içindeki, üzerindeki, şu andaki only point at another word. Peeled, they would meet the "için", "üzerinde"
 # and "işte" of any note, so these keep their own stem, as before the -ki rule.
 _POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
@@ -1281,7 +1284,7 @@ def _attaches(stem, gate):
     if gate == "locative":
         return stem[-2:] in ("da", "de", "ta", "te") and stem not in _POINTING_KI
     if gate == "buffer":
-        return previous in _VOWELS and previous != "o"
+        return previous in _VOWELS and (previous != "o" or stem in _O_ROOTS)
     if gate == "passive":
         return previous in "ln" and stem[-2] in "iu"
     if gate == "verb":
