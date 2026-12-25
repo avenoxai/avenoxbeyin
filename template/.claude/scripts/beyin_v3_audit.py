@@ -40,6 +40,7 @@ from beyin_v3 import (
     sensitive_excluded,
     sensitive_fold as fold,
 )
+from beyin_v3_source_paths import stored_spelling
 from beyin_v3_sync import _hash, parse as _parse_note
 from beyin_v3_triage import _heading_title
 
@@ -655,7 +656,8 @@ def audit_memory(
             raise FileNotFoundError(f"Target file not found: {target_file}")
 
         try:
-            target_rel = target_path.relative_to(vault).as_posix()
+            # As the scan lists it: under another spelling the note would be compared with itself.
+            target_rel = stored_spelling(vault, target_path).relative_to(vault).as_posix()
         except ValueError:
             raise ValueError("audit target must be a note inside the vault") from None
 

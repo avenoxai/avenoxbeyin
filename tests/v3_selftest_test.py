@@ -65,6 +65,14 @@ class V3SelftestTest(unittest.TestCase):
         self.assertEqual(res["passed"], 1)
         self.assertEqual(res["missed"], [])
 
+    def test_question_source_keeps_the_spelling_the_index_uses(self):
+        # macOS and Windows open projects/alpha.md under this name too; the index knows only the stored one.
+        if not (self.vault / "Projects/ALPHA.md").is_file():
+            self.skipTest("this volume tells letter case apart")
+        added = selftest.add_question(self.vault, None, "Project Alpha OMEGA-99", "Projects/ALPHA.md")
+        self.assertEqual(added["added"]["source"], "projects/alpha.md")
+        self.assertEqual(selftest.run_selftest(self.vault, self.state)["missed"], [])
+
     def test_selftest_without_sentence(self):
         selftest.add_question(
             self.vault,

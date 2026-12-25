@@ -17,6 +17,7 @@ try:
     from beyin_v3_preferences import read_context_share
 except ImportError:
     read_context_share = None
+from beyin_v3_source_paths import stored_spelling
 from beyin_v3_sync import atomic
 
 
@@ -51,7 +52,7 @@ def add_question(vault, questions_path, query, source, sentence=None):
     resolved = _safe_vault_path(vault, questions_path or "knowledge/v3/selftest.json", False)
     # Validate source safely
     src_resolved = _safe_vault_path(vault, source, must_exist=True)
-    rel_source = src_resolved.relative_to(vault).as_posix()
+    rel_source = stored_spelling(vault, src_resolved).relative_to(vault).as_posix()  # what a search returns
 
     with vault_locked(vault):
         data = {"questions": [], "controls": []}

@@ -1,7 +1,9 @@
 """Shared source inventory rules for sync, migration and cooperative note writes."""
 
 from datetime import date
+import os
 import re
+import unicodedata
 
 
 # Files a supported client loads by name as trusted project instructions (casefolded basenames):
@@ -27,6 +29,30 @@ def scan_skips_file(name):
     """True when the sync scan never reads a file of this name."""
     folded = name.casefold()
     return name.startswith('.') or not folded.endswith('.md') or folded in EXCLUDED_FILES or folded.startswith('setup-')
+
+
+def stored_spelling(root, path):
+    """`path`, an existing file under `root`, with every name as its folder lists it.
+
+    macOS and Windows open `Plan.md` as `plan.md` too, macOS also in the other Unicode form, while
+    the index knows a note only by its listed name. A name the folder holds is kept as given, so
+    two files that differ only in case stay two files, and another hard link is never chosen.
+    """
+    def key(name):
+        return unicodedata.normalize('NFC', unicodedata.normalize('NFC', name).casefold())
+
+    cursor = root
+    for part in path.relative_to(root).parts:
+        try:
+            names = os.listdir(cursor)
+        except OSError:  # a folder that opens but does not list: nothing to compare with
+            names = [part]
+        if part not in names:
+            opened = os.lstat(cursor / part)
+            part = next((name for name in names
+                         if key(name) == key(part) and os.path.samestat(opened, os.lstat(cursor / name))), part)
+        cursor = cursor / part
+    return cursor
 
 
 # File-sync services keep both sides of a clash as two files (#205). Some name the copy with

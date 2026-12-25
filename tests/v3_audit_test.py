@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -366,6 +367,41 @@ class MemoryAuditorTest(unittest.TestCase):
         report = audit_module.audit_memory(self.vault, state=self.state, threshold=0.50, min_shared=3)
         self.assertEqual(report['notes_scanned'], 2)
         self.assertEqual(len(report['findings']), 0)
+
+    def test_target_typed_in_another_spelling_is_not_a_duplicate_of_itself(self):
+        """macOS and Windows open a note by another letter case, macOS also by another Unicode form."""
+        text = 'Bahçe sulama sistemi haftada iki kez çalışacak, damla hortumu garajda, süzgeç aylık temizlenir.\n'
+        stored = {'knowledge/Sulama Plani.md': 'knowledge/sulama plani.md',
+                  unicodedata.normalize('NFD', 'knowledge/Bahçe düzeni.md'): 'knowledge/Bahçe düzeni.md'}
+        checked = 0
+        for name, typed in stored.items():
+            note = self.vault / name
+            note.write_text(f'# {typed}\n\n{text}', encoding='utf-8')
+            try:
+                if (self.vault / typed).is_file():
+                    with self.subTest(typed=typed):
+                        report = audit_module.audit_memory(self.vault, state=self.state, target_file=typed)
+                        self.assertEqual(report['findings'], [])
+                        self.assertEqual((report['target'], report['pairs_compared']), (name, 0))
+                        checked += 1
+            finally:
+                note.unlink()
+        if not checked:
+            self.skipTest('this volume keeps every spelling apart')
+
+    def test_target_with_a_hard_link_is_the_named_file(self):
+        note = self.knowledge / 'Plan.md'
+        note.write_text('# Plan\n\nBahçe sulama sistemi haftada iki kez çalışacak, damla hortumu garajda.\n', encoding='utf-8')
+        try:
+            os.link(note, self.knowledge / 'baska.md')
+        except OSError as exc:
+            self.skipTest(f'hard links unavailable: {exc}')
+        for typed in ('Plan.md', 'baska.md', 'plan.md'):
+            if (self.knowledge / typed).is_file():
+                with self.subTest(typed=typed):
+                    report = audit_module.audit_memory(self.vault, state=self.state, target_file='knowledge/' + typed)
+                    self.assertEqual(report['target'], 'knowledge/' + ('Plan.md' if typed == 'plan.md' else typed))
+                    self.assertEqual(len(report['findings']), 1, 'the other name is another note')
 
     def test_target_file_specific_audit(self):
         """When target_file is supplied, only findings involving target are returned."""
