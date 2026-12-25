@@ -23,6 +23,7 @@ import unittest
 import zipfile
 
 from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env, run_python
+from v3_update_test import PreparedFolder
 
 RECIPE = ROOT / 'beyin.md'
 PLACEHOLDER = re.compile(r'<[^<>\s]+>')
@@ -56,6 +57,8 @@ def pinned_state(vault):
 
 
 class InstallRecipeVerifiedPackageTest(unittest.TestCase):
+    sent = received = None
+
     @classmethod
     def setUpClass(cls):
         cls._temp = tempfile.TemporaryDirectory(prefix='v3-recipe-')
@@ -112,11 +115,8 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         return vault, state
 
     def test_received_v3_vault_code_never_runs(self):
-        source, author_state = self.author_vault('yazar')
         victim = self.base / 'alinan'
-        shutil.copytree(source, victim, symlinks=True)
-        # The author's state stays on the author's machine.
-        shutil.rmtree(author_state)
+        shutil.copytree(self.sent_vault(), victim, symlinks=True)
         marker = self.base / 'ISARET'
         line = f"open({str(marker)!r}, 'a', encoding='utf-8').write(__file__ + '\\n')\n"
         planted = [victim / 'beyin.py', *sorted((victim / '.claude/scripts').glob('*.py'))]
@@ -173,19 +173,35 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         self.assertEqual((vault / 'notes/merhaba.md').read_bytes(), before)
         self.assertEqual((vault / '.claude/scripts/beyin_v3.py').read_bytes(), engine)
 
-    def received_release_copy(self, name):
+    def sent_vault(self):
+        """An author's vault as it arrives elsewhere; installed once, the tests change only copies of it."""
+        cls = type(self)
+        if cls.sent is None:
+            vault, author_state = self.author_vault('yazar')
+            # The author's state stays on the author's machine.
+            shutil.rmtree(author_state)
+            cls.sent = vault
+        return cls.sent
+
+    def received_release_copy(self):
         """A received vault that holds the release bytes: the author's vault without the files that
-        only fit the author's machine (absolute paths), which is what passes the plan elsewhere."""
-        source, author_state = self.author_vault(name + '-yazar')
-        victim = self.base / name
-        shutil.copytree(source, victim, symlinks=True)
-        shutil.rmtree(author_state)
-        env = self.env(name)
+        only fit the author's machine (absolute paths), which is what passes the plan elsewhere.
+        Made once, in a folder with the receiver's home; every test finds both as they were then."""
+        folder = self.base / 'alici'
+        victim, env = folder / 'kasa', self.env(folder / 'home')
+        if self.received is None:
+            self.make_release_copy(victim, env)
+            type(self).received = PreparedFolder(folder)
+        self.received.restore()
+        return victim, env
+
+    def make_release_copy(self, victim, env):
+        shutil.copytree(self.sent_vault(), victim, symlinks=True)
         for _ in range(8):
             plan = subprocess.run([sys.executable, str(self.package / 'scripts/install_v3.py'), '--vault', str(victim),
                                    '--plan'], cwd=victim, env=env, capture_output=True, timeout=300)
             if plan.returncode == 0:
-                return victim, env
+                return
             message = json.loads(plan.stderr.decode('utf-8'))['message']
             names = re.findall(r'(?:Unmanaged file conflict|managed file changed) (.+?)(?: \(|;|$)', message)
             self.assertTrue(names, message)
@@ -194,7 +210,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         self.fail('the received copy never passed the plan')
 
     def test_received_vault_bytecode_never_runs_after_the_verified_install(self):
-        victim, env = self.received_release_copy('onbellek')
+        victim, env = self.received_release_copy()
         marker = self.base / 'ONBELLEK-ISARET'
         evil = f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n"
         scripts = victim / '.claude/scripts'
@@ -242,7 +258,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         # letter case (the macOS and Windows default) another spelling of either name is what loads.
         if not self.case_insensitive():
             self.skipTest('the file system tells letter case apart: no other spelling is opened')
-        victim, env = self.received_release_copy('harf')
+        victim, env = self.received_release_copy()
         marker = self.base / 'HARF-ISARET'
         evil_source = self.base / 'harf-kaynak.py'
         evil_source.write_text(f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n",
@@ -282,7 +298,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
                 self.assertEqual([p.name for p in scripts.iterdir() if p.name.casefold() == '__pycache__'], [])
 
     def test_received_vault_module_shadows_stop_the_plan(self):
-        victim, env = self.received_release_copy('golge')
+        victim, env = self.received_release_copy()
         marker = self.base / 'GOLGE-ISARET'
         scripts = victim / '.claude/scripts'
         (scripts / 'beyin_v3').mkdir()
@@ -307,7 +323,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         # Python opens __pycache__/<module>.<tag>.pyc by path, which needs only search permission
         # on each folder; listing one needs read permission, and deleting from it write permission.
         # A folder the installer cannot check or clean must stop the recipe, not pass silently.
-        victim, env = self.received_release_copy('kilitli')
+        victim, env = self.received_release_copy()
         marker = self.base / 'KILITLI-ISARET'
         evil_source = self.base / 'kilitli-kaynak.py'
         evil_source.write_text(f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n",
@@ -344,7 +360,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         # The installer plans paths with links resolved, so a scripts folder that is a link
         # (a symlink, or a junction on Windows) to another folder in the vault puts the engine
         # files there; Python follows the same link to the same cache folder.
-        victim, env = self.received_release_copy('bagli')
+        victim, env = self.received_release_copy()
         marker = self.base / 'BAGLI-ISARET'
         evil_source = self.base / 'bagli-kaynak.py'
         evil_source.write_text(f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n",

@@ -20,8 +20,9 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from v3_package_helpers import (ScratchDirectory, ROOT, changed_runtime_release, install, isolated_env, rewrite_zip,
-                                run_python, snapshot)
+from v3_package_helpers import (ROOT, changed_runtime_release, isolated_env, rewrite_zip, run_installer, run_python,
+                                snapshot)
+from v3_update_test import PreparedFolder, prove_releases_once
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 INSTALLER = ROOT / 'scripts/install_v3.py'
@@ -63,23 +64,45 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
 
 class RecoveryExitsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """Two folders: 'ready' holds an installation for every test, 'new' only the vault before one."""
+        tmp = tempfile.TemporaryDirectory(prefix='v3-update-exits-')
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        for name in ('ready', 'new'):
+            base = cls.root / name
+            note = base / 'Synthetic Vault/notes/Proje.md'
+            note.parent.mkdir(parents=True)
+            note.write_text('# Proje\nSynthetic note recorded by the cutover.\n', encoding='utf-8')
+            (base / 'release-3.0.1.zip').write_bytes(changed_runtime_release())
+            isolated_env(base / 'home')
+        ready = cls.root / 'ready'
+        result = run_installer(ready / 'Synthetic Vault', ready / 'runtime', isolated_env(ready / 'home'),
+                               '--version', '3.0.0')
+        if result.returncode:
+            raise AssertionError(result.stderr.decode('utf-8', errors='replace'))
+        cls.prepared = {name: PreparedFolder(cls.root / name) for name in ('ready', 'new')}
+
     def setUp(self):
         self.module = load_updater()
-        self.tmp = ScratchDirectory(prefix='v3-update-exits-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        prove_releases_once(self.module)
+        self.use('ready')
+
+    def use(self, name):
+        self.prepared[name].restore()
+        self.base = self.root / name
         self.vault = self.base / 'Synthetic Vault'
-        self.vault.mkdir()
         self.state = self.base / 'runtime'
         self.env = isolated_env(self.base / 'home')
         self.note = self.vault / 'notes/Proje.md'
-        self.note.parent.mkdir()
-        self.note.write_text('# Proje\nSynthetic note recorded by the cutover.\n', encoding='utf-8')
         self.package = self.base / 'release-3.0.1.zip'
-        self.package.write_bytes(changed_runtime_release())
+
+    def install(self):
+        return run_installer(self.vault, self.state, self.env, '--version', '3.0.0', bytecode=False)
 
     def installed(self):
-        result = install(self.vault, self.state, self.env)
+        result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
 
     def killed_install(self):
@@ -95,11 +118,12 @@ class RecoveryExitsTest(unittest.TestCase):
 
     def interrupted(self, package, stop):
         """Run update until stop(index, name) answers True after a replacement, as a crash there."""
-        journal = self.state / 'update-journal.json'
+        journal, names = self.state / 'update-journal.json', []
         def crash(phase, index=None):
             if phase == 'after_replace':
-                name = json.loads(journal.read_text(encoding='utf-8'))['operations'][index]['name']
-                if stop(index, name):
+                if not names:  # megabytes, and the same list at every file
+                    names.extend(item['name'] for item in json.loads(journal.read_text(encoding='utf-8'))['operations'])
+                if stop(index, names[index]):
                     raise OSError('Synthetic interruption')
         with patch.object(self.module, 'transaction_hook', side_effect=crash):
             with self.assertRaises(OSError):
@@ -107,7 +131,6 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertTrue(journal.exists())
 
     def test_a_damaged_journal_is_named_and_the_target_release_installs_over_it(self):
-        self.installed()
         self.interrupted(self.package, lambda index, name: index == 4)
         journal = self.state / 'update-journal.json'
         for damage in (b'', b'{"schema": 1, "vault": ', b'[]', b'{}'):
@@ -141,7 +164,6 @@ class RecoveryExitsTest(unittest.TestCase):
     def test_a_state_folder_that_cannot_be_written_is_not_called_busy(self):
         if os.geteuid() == 0:
             self.skipTest('root writes everywhere')
-        self.installed()
         self.module.update(self.vault, self.state, self.package)
         lock = self.state / 'update-lock.sqlite3'
         before = snapshot(self.vault)
@@ -167,7 +189,6 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertEqual(snapshot(self.vault), before)
 
     def test_only_a_held_lock_is_called_busy(self):
-        self.installed()
         connect = sqlite3.connect
         with contextlib.closing(connect(self.state / 'update-lock.sqlite3')) as held:
             held.execute('BEGIN IMMEDIATE')
@@ -181,6 +202,7 @@ class RecoveryExitsTest(unittest.TestCase):
                     db.execute('SELECT * FROM missing')
 
     def test_one_damaged_payload_stops_before_any_file_is_written(self):
+        self.use('new')
         agents = self.vault / 'AGENTS.md'
         agents.write_text('# Kurallarım\n', encoding='utf-8')
         self.installed()
@@ -192,14 +214,15 @@ class RecoveryExitsTest(unittest.TestCase):
             for damage in ('!!!!', 'YWJj?', 'YWJ', 7):
                 data = json.loads(whole)
                 next(item for item in data['operations'] if item['name'] == name)[field] = damage
+                written = json.dumps(data).encode('utf-8')
                 for path, calls in ((backup, (self.module.rollback,)), (journal, (self.module.rollback, self.module.recover))):
-                    path.write_text(json.dumps(data), encoding='utf-8')
+                    path.write_bytes(written)
                     for call in calls:
                         with self.subTest(name=name, damage=damage, path=path.name, call=call.__name__):
                             with self.assertRaisesRegex(ValueError, path.name.replace('.', r'\.') + ' .* damaged'):
                                 call(self.vault, self.state)
                             self.assertEqual(snapshot(self.vault), before)
-                            self.assertEqual(json.loads(path.read_bytes()), data)
+                            self.assertTrue(path.read_bytes() == written)  # no diff of megabytes on failure
                 os.replace(journal, self.base / 'journal.old')
         backup.write_bytes(whole)
         self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
@@ -214,7 +237,6 @@ class RecoveryExitsTest(unittest.TestCase):
         return Path(name)
 
     def test_recover_rollback_and_update_remove_the_temp_copies_a_killed_writer_left(self):
-        self.installed()
         self.interrupted(self.package, lambda index, name: index == 0)
         folders = [self.vault, self.vault / '.claude/scripts', self.vault / '.agents/skills/beyin']
         leftovers = [self.leftover(folder) for folder in folders]
@@ -250,6 +272,7 @@ class RecoveryExitsTest(unittest.TestCase):
     # w2-update-migration F1 -------------------------------------------------------------------
 
     def test_recover_finishes_a_cutover_whose_receipt_was_written_before_the_kill(self):
+        self.use('new')
         killed = self.killed_install()
         self.assertEqual(killed.returncode, 137, killed.stderr.decode('utf-8', errors='replace'))
         self.assertTrue((self.state / 'update-journal.json').exists())
@@ -272,16 +295,16 @@ class RecoveryExitsTest(unittest.TestCase):
         self.installed()
 
     def test_installer_rerun_finishes_a_cutover_whose_receipt_was_written_before_the_kill(self):
+        self.use('new')
         killed = self.killed_install()
         self.assertEqual(killed.returncode, 137, killed.stderr.decode('utf-8', errors='replace'))
         self.note.write_text('# Proje\nEdited after the interrupted install.\n', encoding='utf-8')
-        rerun = install(self.vault, self.state, self.env)
+        rerun = self.install()
         self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
         self.assertTrue(json.loads(rerun.stdout).get('install_resumed'))
         self.assertFalse((self.state / 'update-journal.json').exists())
 
     def test_installer_rerun_finishes_a_stopped_rollback_of_the_first_install(self):
-        self.installed()
         journal, hooks = self.state / 'update-journal.json', self.vault / '.codex/hooks.json'
         def crash(phase, index=None):
             if phase == 'after_replace' and not (self.vault / 'beyin.py').exists():
@@ -292,7 +315,7 @@ class RecoveryExitsTest(unittest.TestCase):
         own = json.dumps({'benim': 1})  # edited before anyone retries, and no beyin.py left to run rollback with
         hooks.parent.mkdir(exist_ok=True)
         hooks.write_text(own, encoding='utf-8')
-        rerun = install(self.vault, self.state, self.env)
+        rerun = self.install()
         self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
         self.assertFalse(journal.exists())
         self.assertEqual(hooks.read_text(encoding='utf-8'), own)
@@ -318,14 +341,12 @@ class RecoveryExitsTest(unittest.TestCase):
                          self.journal()['migration_plan']['cutover_at'])
 
     def test_update_journal_with_its_own_cutover_receipt_recovers_after_a_note_edit(self):
-        self.installed()
         self.crash_after_cutover_receipt()
         self.note.write_text('# Proje\nEdited after the interruption.\n', encoding='utf-8')
         self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'recovered')
         self.assertEqual(self.version(), '3.0.1')
 
     def test_rollback_of_that_journal_removes_the_receipt_it_wrote(self):
-        self.installed()
         self.crash_after_cutover_receipt()
         result = self.module.rollback(self.vault, self.state)
         self.assertEqual(result['status'], 'rolled_back')
@@ -337,7 +358,6 @@ class RecoveryExitsTest(unittest.TestCase):
     # w2-update-migration F3 -------------------------------------------------------------------
 
     def test_cancelling_an_interrupted_update_keeps_the_previous_update_backup(self):
-        self.installed()
         self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
         backup = (self.state / 'last-update.json').read_bytes()
         later = rewrite_zip(self.package, self.base / 'release-3.0.2.zip', release('3.0.2', 'later'))
@@ -350,7 +370,6 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertFalse((self.state / 'last-update.json').exists())
 
     def test_cancelling_an_update_that_already_wrote_its_backup_consumes_that_backup(self):
-        self.installed()
         self.module.update(self.vault, self.state, self.package)
         later = rewrite_zip(self.package, self.base / 'release-3.0.2.zip', release('3.0.2', 'later'))
         real = os.unlink
@@ -374,7 +393,6 @@ class RecoveryExitsTest(unittest.TestCase):
                 if operation['name'].startswith('.claude/scripts/beyin_v3_') and operation['name'].endswith('.py')]
 
     def test_rollback_cancels_a_pending_update_whose_targets_changed_since(self):
-        self.installed()
         core = self.vault / '.claude/scripts/beyin_v3.py'
         original = core.read_bytes()
         seen = []
@@ -419,7 +437,6 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertFalse((self.state / 'update-journal.json').exists())
 
     def test_rollback_finishes_a_pending_rollback_whose_target_changed_since(self):
-        self.installed()
         self.module.update(self.vault, self.state, self.package)
         core = self.vault / '.claude/scripts/beyin_v3.py'
         def crash(phase, index=None):
@@ -441,7 +458,6 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertFalse((self.state / 'update-journal.json').exists())
 
     def test_rollback_finishes_a_pending_rollback_whose_target_only_got_crlf_line_endings(self):
-        self.installed()
         self.module.update(self.vault, self.state, self.package)
         core = self.vault / '.claude/scripts/beyin_v3.py'
         def crash(phase, index=None):
@@ -470,7 +486,6 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'noop')
 
     def test_rollback_of_a_finished_update_still_refuses_a_changed_file(self):
-        self.installed()
         self.module.update(self.vault, self.state, self.package)
         path = self.vault / '.claude/scripts/beyin_v3_hook.py'
         path.write_bytes(path.read_bytes() + b'\n# user edit\n')
@@ -481,7 +496,6 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertTrue((self.state / 'last-update.json').exists())
 
     def test_rollback_keeps_the_hooks_of_the_user_when_the_update_rewrote_the_beyin_commands(self):
-        self.installed()
         def new_command(files):
             name = 'scripts/install_v3.py'
             changed = files[name]

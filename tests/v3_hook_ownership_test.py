@@ -12,6 +12,7 @@ from unittest import mock
 
 from v3_package_helpers import (INSTALLER, ScratchDirectory, build_package, changed_runtime_release, inherited_env,
                                 isolated_env, run_installer, run_python)
+from v3_in_process import beyin_here, install_here
 from v3_parts_file_test import all_files
 
 CLAUDE = '.claude/settings.local.json'
@@ -62,11 +63,16 @@ class OwnershipTest(unittest.TestCase):
         self.env = inherited_env(**isolated_env(self.base / 'home'))
         self.parts = self.vault / '.beyin-parts.json'
 
-    def cli(self, *args, installed=False):
+    def cli(self, *args, installed=False, process=False, repeated=True):
+        """One command as the user runs it, in this process unless `process` asks for a real one.
+        repeated=False: the only first installation over these files, so there is nothing to copy."""
         if installed:
-            done = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
-        else:
+            done = (run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env) if process else
+                    beyin_here(self.vault, self.env, '--json', *args))
+        elif process:
             done = run_installer(self.vault, self.state, self.env, *args, cwd=self.vault)
+        else:
+            done = install_here(self.vault, self.state, self.env, *args, cwd=self.vault, repeated=repeated)
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
         return json.loads(done.stdout)
 
@@ -101,7 +107,7 @@ class OwnershipTest(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertFalse(set(files).intersection(plan['write']))
         self.assertEqual(plan['hook_ownership']['hooks/claude']['state'], claude)
-        self.cli()
+        self.cli(repeated=False)
         self.check_files(files)
         self.assertIn('Beyin kancasını varsayma', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
         status = self.cli('parts', installed=True)
@@ -131,7 +137,7 @@ class OwnershipTest(unittest.TestCase):
     def test_block_names_inactive_hooks_with_companion_off(self):
         # The companion-off paragraph has no hook sentence of its own; the note must still land.
         self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': 'replaced', 'seed/companion': 'off'}}).encode())
-        self.cli()
+        self.cli(repeated=False)
         block = (self.vault / 'AGENTS.md').read_text(encoding='utf-8')
         self.assertIn('claude için Beyin kancasını varsayma veya kurma. Oturum kimliği verilmediyse uydurma.', block)
         self.assertNotIn('kart başlığında', block)
@@ -143,19 +149,18 @@ class OwnershipTest(unittest.TestCase):
             with self.subTest(companion=companion):
                 self.parts.write_bytes(json.dumps({'parts': {
                     'hooks/claude': 'replaced', 'jobs/receipt-gate': 'off', 'seed/companion': companion}}).encode())
-                self.cli()
+                self.cli(repeated=False)  # every run writes the whole block again
                 block = (self.vault / 'AGENTS.md').read_text(encoding='utf-8')
                 self.assertNotIn('receipt gönder', block)
                 self.assertNotIn('receipt en son', block)
                 self.assertIn("skill'lerdeki Beyin receipt adımlarını atla", block)
-                self.cli('--uninstall')
         self.parts.unlink()
         self.cli()
         self.assertIn('receipt gönder', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
 
     def test_held_and_independent(self):
         self.switches('future', 'on')
-        self.cli()
+        self.cli(repeated=False)
         self.assertFalse((self.vault / CLAUDE).exists())
         self.assertTrue((self.vault / CODEX).exists())
         self.parts.write_bytes(b'{')
@@ -166,18 +171,19 @@ class OwnershipTest(unittest.TestCase):
         self.check_files(files)
 
     def test_transition_from_managed(self):
+        # Real processes from the first command to the last: what a user's terminal starts.
         files = self.seed(31)
-        self.cli()
+        self.cli(process=True)
         self.switches('off', 'replaced')
         for name in (CODEX, CONFIG):
             (self.vault / name).write_bytes(files[name])
         package = build_package(self.base / 'next.zip', '9.9.9', self.env)
-        self.cli('update', '--package', package, installed=True)
+        self.cli('update', '--package', package, installed=True, process=True)
         self.check_files(files)
         files = self.seed(81)
-        self.cli('rollback', installed=True)
+        self.cli('rollback', installed=True, process=True)
         self.check_files(files)
-        self.cli('--uninstall')
+        self.cli('--uninstall', process=True)
         self.check_files(files)
 
     def test_active_order_and_timeout(self):
@@ -199,12 +205,12 @@ class OwnershipTest(unittest.TestCase):
 
     def test_default_and_explicit_on_are_byte_identical(self):
         self.seed(12)
-        self.cli()
+        self.cli(repeated=False)
         names = (CLAUDE, SHARED, CODEX, CONFIG, 'AGENTS.md', 'CLAUDE.md')
         expected = {name: (self.vault / name).read_bytes() for name in names}
         self.cli('--uninstall')
         self.switches('on', 'on')
-        self.cli()
+        self.cli(repeated=False)
         for name, raw in expected.items():
             self.assertEqual((self.vault / name).read_bytes(), raw)
 
@@ -222,7 +228,7 @@ class OwnershipTest(unittest.TestCase):
 
     def test_off_after_timeout_edit_retires_only_recorded_handlers(self):
         files = self.seed(31)
-        self.cli()
+        self.cli(repeated=False)
         self.switches('off', 'off')
         for name in (CLAUDE, CODEX):
             path = self.vault / name
@@ -267,31 +273,32 @@ class OwnershipTest(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual(handlers(self.vault / name), [dispatcher])
 
-    def synced_registration(self, other, state):
+    def synced_registration(self, origins):
         """A hook file synced from a machine whose install registered Beyin there; no record here."""
-        command = shlex.join([sys.executable, str(other / RUNNER), '--vault', str(other),
-                              '--state', str(state), '--harness', 'claude'])
         mine = {'type': 'command', 'command': 'mine'}
-        raw = json.dumps({'hooks': {'Stop': [{'hooks': [mine, {'type': 'command', 'command': command}]}]}},
-                         indent=4).encode()
+        commands = [shlex.join([sys.executable, str(other / RUNNER), '--vault', str(other),
+                                '--state', str(state), '--harness', 'claude']) for _, other, state in origins]
+        raw = json.dumps({'hooks': {'Stop': [{'hooks': [mine, *({'type': 'command', 'command': command}
+                                                               for command in commands)]}]}}, indent=4).encode()
         for name in (CLAUDE, CODEX):
             (self.vault / name).parent.mkdir(exist_ok=True)
             (self.vault / name).write_bytes(raw)
-        return mine, command
+        return mine, commands
 
     def test_off_does_not_bring_back_a_registration_install_retired(self):
         # Finding 4: install recorded the synced file as the original. `off` must not restore
         # those bytes, or the other machine's (or a lost install's) runner is registered again.
-        origins = (('other machine', self.base / 'other' / 'vault', self.base / 'other-state'),
-                   ('lost state', self.vault, self.base / 'lost-state'),
-                   ('same command', self.vault, self.state))
+        # The two foreign origins share one file; the command this install writes itself has its own.
+        rounds = ((('other machine', self.base / 'other' / 'vault', self.base / 'other-state'),
+                   ('lost state', self.vault, self.base / 'lost-state')),
+                  (('same command', self.vault, self.state),))
         added = {'type': 'command', 'command': 'added-later'}
-        for (label, other, state), edited in itertools.product(origins, (False, True)):
-            with self.subTest(origin=label, edited=edited):
+        for origins, edited in itertools.product(rounds, (False, True)):
+            with self.subTest(origins=[label for label, _, _ in origins], edited=edited):
                 if self.parts.exists():
                     self.parts.unlink()
-                mine, command = self.synced_registration(other, state)
-                self.cli()
+                mine, commands = self.synced_registration(origins)
+                self.cli(repeated=False)
                 if edited:
                     # A user edit after install: uninstall's three-way merge with the original
                     # refuses this file, so `off` must not depend on that merge.
@@ -301,11 +308,15 @@ class OwnershipTest(unittest.TestCase):
                         (self.vault / name).write_bytes(json.dumps(data).encode())
                 self.switches('off', 'off')
                 self.cli()
-                for name in (CLAUDE, CODEX):
-                    self.assertEqual(product(self.vault / name), [], name)
-                    self.assertIn(mine, handlers(self.vault / name), name)
-                    if edited:
-                        self.assertIn(added, handlers(self.vault / name), name)
+                for (label, _, _), command in zip(origins, commands, strict=True):
+                    for name in (CLAUDE, CODEX):
+                        with self.subTest(origin=label, file=name):
+                            left = handlers(self.vault / name)
+                            self.assertNotIn(command, [h['command'] for h in left])
+                            self.assertEqual(product(self.vault / name), [])
+                            self.assertIn(mine, left)
+                            if edited:
+                                self.assertIn(added, left)
                 self.cli('--uninstall')
 
     def test_replaced_keeps_the_evidence_a_later_off_needs(self):
@@ -321,7 +332,7 @@ class OwnershipTest(unittest.TestCase):
         self.assertEqual(sorted(left[CODEX]), sorted(EVENTS))
         self.cli()
         self.assertEqual(product(self.vault / CODEX), installed)
-        doctor = self.cli('doctor', installed=True)
+        doctor = self.cli('doctor', installed=True, process=True)
         self.assertNotEqual(doctor['status'], 'needs_attention')
         self.assertEqual([row['file'] for row in doctor['hook_registrations_left']], [CODEX])
         self.switches('on', 'off')
@@ -405,10 +416,8 @@ class InterruptedOwnershipTest(unittest.TestCase):
             (self.vault / name).write_bytes(self.original)
 
     def cli(self, *args, installed=False):
-        if installed:
-            done = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
-        else:
-            done = run_installer(self.vault, self.state, self.env, *args, cwd=self.vault)
+        done = (beyin_here(self.vault, self.env, '--json', *args) if installed else
+                install_here(self.vault, self.state, self.env, *args, cwd=self.vault, repeated=False))
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
         return json.loads(done.stdout)
 
