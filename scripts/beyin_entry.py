@@ -2719,7 +2719,7 @@ def _refuse_other_vaults_state(cli, vault, state):
     rollback must still run. An empty or new folder is free."""
     def recorded(name):
         try:
-            owner = json.loads((state / name).read_text(encoding='utf-8')).get('vault')
+            owner = json.loads((state / name).read_text(encoding='utf-8-sig')).get('vault')
         except (OSError, ValueError, AttributeError):
             return None
         if not isinstance(owner, str):
