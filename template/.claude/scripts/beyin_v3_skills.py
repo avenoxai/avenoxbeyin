@@ -64,8 +64,19 @@ def _entries(path):
             for entry in listing:
                 child = Path(entry.path)
                 yield child
-                if entry.is_dir(follow_symlinks=False):
+                if entry.is_dir(follow_symlinks=False) and not getattr(entry.stat(follow_symlinks=False), 'st_reparse_tag', 0):
                     pending.append(child)
+
+
+def _is_link_info(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+
+
+def _is_link_path(path):
+    try:
+        return _is_link_info(path.lstat())
+    except OSError:
+        return False
 
 
 def _files(path, vault):
@@ -79,8 +90,8 @@ def _files(path, vault):
         if count > MAX_SKILL_FILES:
             raise SkillTooLarge('skill has too many files to mirror')
         info = p.lstat()
-        if stat.S_ISLNK(info.st_mode):
-            raise ValueError('nested skill symlink requires manual review')
+        if _is_link_info(info):
+            raise ValueError('nested skill symlink or junction requires manual review')
         if stat.S_ISREG(info.st_mode):
             total += info.st_size
             if total > MAX_SKILL_BYTES:
@@ -279,11 +290,14 @@ def _relocate_parked(skills_root, vault):
     try: entries = [p for p in skills_root.iterdir() if p.name.startswith(PARKED)]
     except OSError: return moved, refused
     for entry in entries:
-        if entry.is_symlink() or not entry.is_dir():
+        try:
+            if not _plain_dir(entry):
+                continue
+        except OSError:
             continue
         try:
             destination = _backup_root(skills_root, vault) / entry.name
-            if destination.exists() or destination.is_symlink():
+            if destination.exists() or os.path.lexists(destination):
                 continue
             entry.rename(destination)
             moved.append(entry.name)
@@ -305,7 +319,7 @@ def _copy(source, target, expected, vault, source_root=None, cache=None):
         if _tree(stage, vault) != _tree(source, source_root or vault, None if source_root else cache, True):
             raise ValueError('source changed during copy')
         if target.exists():
-            if target.is_symlink() or _tree(target, vault, cache, True) != expected:
+            if _is_link_path(target) or _tree(target, vault, cache, True) != expected:
                 raise ValueError('skill changed concurrently')
             backup = backup_root / ('.v3-backup-' + target.name + '-' + uuid.uuid4().hex)
             target.rename(backup)  # Preserved reversible original, never discarded.
@@ -345,7 +359,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     mode=mode or ('copy' if os.name=='nt' else 'symlink')
     if mode not in ('copy','symlink'):raise ValueError('invalid skill mode')
     db_path=state/'skills.sqlite3'
-    if db_path.is_symlink():raise ValueError('skill state database must not be a symlink')
+    if _is_link_path(db_path):raise ValueError('skill state database must not be a symlink')
     state.mkdir(parents=True,exist_ok=True)
     roots=(vault/'.agents/skills',vault/'.claude/skills',vault/'.kiro/skills')
     for p in roots:
