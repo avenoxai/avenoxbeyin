@@ -130,6 +130,20 @@ class HookBytecodeCacheTest(unittest.TestCase):
             self.assertEqual((done.returncode, json.loads(done.stdout)), (0, answer), done.stderr)
             (self.state / 'update-journal.json').unlink()
 
+    def test_a_missing_hook_program_is_named_to_everyone_else(self):
+        (self.scripts / 'beyin_v3_hook_main.py').unlink()
+        # The modules that borrow from the hook go on without it when it cannot be imported.
+        code = ("import sys; sys.path.insert(0, sys.argv[1])\ntry:\n    import beyin_v3_hook\n"
+                "except ImportError as exc:\n    print(exc)")
+        done = subprocess.run([sys.executable, '-c', code, str(self.scripts)], capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertIn('beyin_v3_hook_main.py', done.stdout, done.stderr)
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'hook-reconcile'], capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('beyin_v3_hook_main.py', done.stdout + done.stderr)
+
     def test_only_beyin_modules_are_kept(self):
         self.hook('one')
         names = {path.name.split('.')[0] for path in self.cache.rglob('*.bin')}

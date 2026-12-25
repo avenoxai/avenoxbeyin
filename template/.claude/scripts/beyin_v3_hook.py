@@ -52,12 +52,14 @@ def _main_code():
 
 try:
     _code = _main_code()
-except FileNotFoundError:
+except FileNotFoundError as _missing:
     # An update or rollback replaces the runtime one file at a time. Until it is finished this gives the
     # answer that changes nothing, as run_installed does for any other missing part; without a pending
     # journal the missing file is an error.
+    if __name__ != "__main__":  # callers go on without the hook on an ImportError
+        raise ImportError(f"Beyin file missing: {_missing.filename}", name=__name__) from _missing
     _named = dict(zip(sys.argv[1:], sys.argv[2:]))
-    if __name__ != "__main__" or not __import__("os").path.lexists(_named.get("--state", "") + "/update-journal.json"):
+    if not __import__("os").path.lexists(_named.get("--state", "") + "/update-journal.json"):
         raise
     print('{"decision":"stop"}' if (_named.get("--harness"), _named.get("--event")) == ("antigravity", "Stop") else "{}")
     sys.exit(0)
