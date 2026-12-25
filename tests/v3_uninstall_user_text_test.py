@@ -237,6 +237,24 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                     self.uninstall()
                     self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'model': 'm1', 'hooks': {'Stop': [mine]}})
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
+    def test_restored_files_keep_their_permissions(self):
+        files = {'.claude/settings.json': 0o644, 'AGENTS.md': 0o644, '.codex/config.toml': 0o600}
+        for name, mode in files.items():
+            path = self.vault / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text({'.json': '{"model": "m1"}', '.md': RULES, '.toml': 'model = "m1"\n'}[path.suffix], encoding='utf-8')
+            path.chmod(mode)
+        runner = self.vault / '.claude/hooks/session-start.sh'
+        runner.parent.mkdir()
+        runner.write_bytes((ROOT / 'template/.claude/hooks/session-start.sh').read_bytes())
+        runner.chmod(0o755)
+        self.install()
+        self.assertIn(b'LEGACY_RETIRED', runner.read_bytes())
+        self.uninstall()
+        self.assertEqual({name: (self.vault / name).stat().st_mode & 0o777 for name in files}, files)
+        self.assertEqual(runner.stat().st_mode & 0o777, 0o755)
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()

@@ -1179,6 +1179,13 @@ def switched_off_content(name, item, current, previous, kept, vault=None):
         raise ValueError("Hook file changed; preserve and reconcile " + name + " (content differs)") from None
 
 
+def restored_mode(path):
+    """Mode of a file uninstall writes back: the one it has now. A V2 shell runner
+    lost its execute bit to the retired stub and gets it back."""
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+    return mode | (mode & 0o444) >> 2 if path.suffix == ".sh" else mode
+
+
 def recorded_vault(state):
     """The vault root this state's index is bound to (#593); None without an index or binding.
 
@@ -1522,7 +1529,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 result["hook_registrations_left"] = left
             # A journal like install's: a file that cannot be replaced or deleted stops the uninstall,
             # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
-            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
+            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content),
+                           "new_mode": restored_mode(vault / name)}
                           for name, content in restore.items()]
             operations.append({"scope": "state", "name": "v3-install.json",
                                "old": encode(manifest_path.read_bytes()), "new": None})
