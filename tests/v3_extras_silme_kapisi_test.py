@@ -259,6 +259,14 @@ class SilmeKapisiTest(unittest.TestCase):
             with self.subTest(komut):
                 self.assertIn('DURDU', kapi.karar(komut, str(self.dokum), CWD))
 
+    def test_worktree_and_schema_stop_only_where_something_is_lost(self):
+        self.hepsi(['git worktree remove --force /tmp/wt', 'git worktree remove -f -- /tmp/a/b', 'D=$(mktemp -d); git worktree remove --force $D',
+                    'grep -rn "DROP SCHEMA" .', 'ag "DROP SCHEMA public" src', "awk '/DROP SCHEMA/' a.sql", 'echo "DROP SCHEMA x" > a.sql'], False)
+        self.hepsi(['git worktree remove --force', 'git worktree remove --force /tmp', 'git worktree remove --force /tmp/wt ~/wt',
+                    'cd /tmp/a && git worktree remove --force wt', 'git worktree remove --force /tmp/../home/x', 'git worktree remove --force "$D"',
+                    'echo "DROP SCHEMA public" | psql', "psql <<'E'\nDROP SCHEMA public;\nE", 'ssh ev \'psql -c "DROP SCHEMA public"\'',
+                    'docker exec db psql -c "DROP SCHEMA public CASCADE"'], True)
+
     def test_harmless_commands_pass(self):
         self.hepsi(['ls -la', 'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f',
                     'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git worktree remove ../x', 'git stash pop', 'git push origin main', 'rmdir bos',

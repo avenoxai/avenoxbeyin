@@ -12,6 +12,7 @@ Güvenlik sınırı değildir; dikkatsizliği yakalar. Dosya yazmaz, ağ ve mode
     python3 kapi.py                     (PreToolUse JSON'u stdin'den)
     python3 kapi.py --dene "<komut>"    (komutu çalıştırmadan kararı yazar)
 """
+import base64
 import itertools
 import json
 import os
@@ -30,7 +31,8 @@ MKTEMP = '/tmp/mktemp.XXXXXXXXXX'  # $(mktemp) yerine geçen yol; uzak makinede 
 EV = os.path.expanduser('~').replace('\\', '/')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
-SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
+SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
+SEMA = re.compile(r'\bDROP\s+SCHEMA\b', re.IGNORECASE)  # yalnız veritabanı istemcisinde aranır
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
@@ -595,7 +597,10 @@ def git(args, d, giris):
     elif alt == 'branch' and ('D' in kisa or zorla and ('d' in kisa or '--delete' in uzun)):
         islem = 'git branch -D'
     elif alt == 'worktree' and adlar[:1] == ['remove'] and zorla:
-        islem = 'git worktree remove --force'
+        # Göreli adı git başka yerdeki bir çalışma ağacıyla da eşleştirebilir; yalnız tam yol geçici sayılır
+        agaclar = adlar[1:] + [s.yazi for s in sonrasi]
+        if not agaclar or not all(a.startswith('/') and silinebilir(a, d) for a in agaclar):
+            islem = 'git worktree remove --force'
     elif alt == 'checkout':
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
@@ -619,7 +624,8 @@ def git(args, d, giris):
 
 def sql_argumani(yazilar):
     """Argümanlarda silen SQL var mı; seçeneğe bitişik yazılan ifade (psql -c"...") seçeneksiz okunur."""
-    return SQL.search(' '.join(BITISIK_SQL.sub('', y) for y in yazilar))
+    metin = ' '.join(BITISIK_SQL.sub('', y) for y in yazilar)
+    return SQL.search(metin) or SEMA.search(metin)
 
 
 def veritabani(args, d, giris):
@@ -651,7 +657,7 @@ def sqlite(args, d, giris):
 
 
 def sunucu_veritabani(args, d, giris):
-    if sql_argumani(s.yazi for s in args):
+    if sql_argumani([s.yazi for s in args] + giris.yazilar + giris.govdeler):
         raise Durdu('veritabanı silme')
     argumanlari_denetle(args, d)
     giris.calissin(d)
@@ -742,26 +748,28 @@ def _ps_metni_denetle(metin, d):
 
 
 def powershell(args, d, giris):
-    import base64
-    i = 0
-    while i < len(args):
-        bayrak = args[i].yazi
-        if _PS_ENC_FLAG.match(bayrak) and i + 1 < len(args):
-            kodlu = args[i + 1].yazi
+    """-Command ve -EncodedCommand metni; kod verilmediyse ya da '-' ise boru, <<< ve heredoc çalışır."""
+    girdiden = True
+    for i, soz in enumerate(args):
+        deger = args[i + 1].yazi if i + 1 < len(args) else ''
+        if _PS_ENC_FLAG.match(soz.yazi):
+            girdiden = False
             try:
-                ham = base64.b64decode(kodlu, validate=True)
-                cozulmus = ham.decode('utf-16le')
-            except (ValueError, UnicodeDecodeError):
-                cozulmus = ''
-            if cozulmus:
-                _ps_metni_denetle(cozulmus, d)
-            i += 2
-            continue
-        if _PS_CMD_FLAG.match(bayrak) and i + 1 < len(args):
+                _ps_metni_denetle(base64.b64decode(deger, validate=True).decode('utf-16le'), d)
+            except ValueError:  # base64 ya da UTF-16 değil; PowerShell de çalıştırmaz
+                pass
+        elif _PS_CMD_FLAG.match(soz.yazi):
+            girdiden = deger == '-'
             _ps_metni_denetle(' '.join(s.yazi for s in args[i + 1:]), d)
-            return
-        i += 1
+            break
+        elif re.search(r'^-f(?:ile)?$|\.ps1$', soz.yazi, re.IGNORECASE):
+            girdiden = deger == '-'
+            break
+    if girdiden:
+        for yazi in giris.yazilar + giris.govdeler:
+            _ps_metni_denetle(yazi, d)
     argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
 
 
 KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
