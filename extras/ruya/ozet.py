@@ -136,6 +136,9 @@ def sohbet_kaydi(row, previous):
         return None, None
     if row["type"] != "user":
         return row, None
+    origin = row.get("origin")
+    if yazilmadi(row) or isinstance(origin, dict) and origin.get("kind") in AJAN_KOKENI:
+        row = {**row, "kuyruk": True}  # kullanıcı yazmadı: önceki [kaydetme] işaretini kaldırmaz
     signature = (queued, row.get("sessionId"), govde(row), row.get("timestamp"))
     if previous and previous[0] != queued and previous[1:3] == signature[1:3] and _ayni_an(previous[3], signature[3]):
         return None, None
