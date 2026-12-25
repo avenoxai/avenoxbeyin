@@ -17,6 +17,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,24 @@ NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
 NEW_MODULES = {'.claude/scripts/beyin_v3_rehber.py'}
 GONE_MODULES = {'.claude/scripts/beyin_v3_codex_sources.py'}  # #1255
 RUNNER = '.claude/scripts/beyin_v3_hook.py'
+
+
+KIRO, ROUTER = '.kiro/hooks/beyin-v3.json', 'AGENTS.md'
+GUARD = re.compile(r"^if \(-not \(Test-Path -LiteralPath '.*?' -PathType Leaf\)\) \{ exit 0 \}; ")
+
+
+def without_later_changes(name, raw):
+    """A file of this release without what changed on purpose since: the Claude and Kiro commands do
+    nothing when their script is gone (a moved vault), and the AGENTS.md block has new sentences."""
+    if name in (CLAUDE, KIRO):
+        def encoded(match):
+            script = GUARD.sub('', base64.b64decode(match[2]).decode('utf-16le'), count=1)
+            return match[1] + base64.b64encode(script.encode('utf-16le'))
+        raw = re.sub(rb'"test -f [^"]*? && exec ([^"]*) ; exit 0"', rb'"\1"', raw)
+        return re.sub(rb'( -EncodedCommand )([\w+/=]+)', encoded, raw)
+    if name == ROUTER:
+        return re.sub(rb'(?ms)^<!-- [^\n]*?start[^\n]*?-->.*?^<!-- [^\n]*?end[^\n]*?-->', b'BLOCK', raw, flags=re.I)
+    return raw
 
 
 def previous_release(target):
@@ -123,7 +142,8 @@ class PreviousReleaseTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 self.assertEqual(sorted(new[stage]), sorted(old[stage]))
                 for name in old[stage]:
-                    self.assertEqual(new[stage][name], old[stage][name], name)
+                    self.assertEqual(without_later_changes(name, new[stage][name]),
+                                     without_later_changes(name, old[stage][name]), name)
         self.assertEqual(new['reinstall'][0], old['reinstall'][0])
         # GitHub's Windows runners are elevated, a developer's shell usually is not (#1367).
         self.assertEqual(set(new['plan']) - set(old['plan']) - {'elevated_shell_warning'}, NEW_PLAN_FIELDS)
