@@ -475,6 +475,19 @@ class UpdateMessageTest(unittest.TestCase):
         self.assertIn('Kayitlar bu klasore baglandi: /a/Eski -> /a/Yeni', text)
         self.assertNotIn('3.34.0 -> 3.34.0', text)
 
+    def test_the_launcher_note_of_a_rebind_is_shown(self):
+        text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0', 'launcher': {
+            'status': 'needs_attention', 'message': 'beyin komutu yenilenemedi'}}, 'update')
+        self.assertIn('beyin komutu yenilenemedi', text)
+
+    def test_a_preview_names_what_the_two_repair_options_will_do(self):
+        text = entry.human_result({'status': 'plan', 'current_version': '3.34.0', 'version': '3.34.0', 'files': {},
+                                   'rebind': {'from': '/a/Eski', 'to': '/a/Yeni'}, 'restore_changed': ['AGENTS.md'],
+                                   'restored_deleted': ['beyin.py']}, 'update')
+        for part in ('Kayıtlar bu klasöre bağlanacak: /a/Eski -> /a/Yeni', 'Kurulumdaki haline dönecek: AGENTS.md. Sizin',
+                     'Silinmiş, geri konacak: beyin.py'):
+            self.assertIn(part, text)
+
     def test_restored_files_name_where_the_users_version_is(self):
         text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0', 'restored_changed': {
             'folder': '/s/changed-files/1', 'files': ['AGENTS.md'], 'put_back': ['beyin.py']}}, 'update')

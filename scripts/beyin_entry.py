@@ -2451,6 +2451,14 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(update_lines(result) + ['Yalniz surum bilgisi kontrol edildi; paket kurulumu denenmedi.'])
     if command == 'update' and status == 'plan':
         lines = [f"Güncelleme önizlemesi {result['current_version']} -> {result['version']}"]
+        rebind = result.get('rebind')
+        if isinstance(rebind, dict):  # update --plan --rebind-state
+            lines.append('Kayıtlar bu klasöre bağlanacak: ' + plain_text(rebind.get('from')) + ' -> ' + plain_text(rebind.get('to')))
+        if result.get('restore_changed'):  # update --plan --restore-changed
+            lines.append('Kurulumdaki haline dönecek: ' + ', '.join(plain_text(name) for name in result['restore_changed']) +
+                         '. Sizin değiştirdiğiniz hali önce kayıt klasörüne kopyalanır.')
+        if result.get('restored_deleted'):
+            lines.append('Silinmiş, geri konacak: ' + ', '.join(plain_text(name) for name in result['restored_deleted']))
         labels = {'added': 'Eklenecek', 'updated': 'Değişecek', 'removed': 'Kaldırılacak'}
         for name, action in result['files'].items():
             if action in labels:
@@ -2475,6 +2483,9 @@ def human_result(result, command, installed_version=None):
         if isinstance(rebound, dict):  # update --rebind-state
             message += ('\nKayitlar bu klasore baglandi: ' + plain_text(rebound.get('from')) + ' -> ' + plain_text(rebound.get('to')) +
                         ('\nEski dizinin yedegi: ' + plain_text(rebound['backup']) if rebound.get('backup') else ''))
+        launcher = result.get('launcher')
+        if isinstance(launcher, dict) and launcher.get('message'):  # the `beyin` command of a moved vault
+            message += '\n' + plain_text(launcher['message'])
         restored = result.get('restored_changed')
         if isinstance(restored, dict):  # update --restore-changed
             if restored.get('files'):
