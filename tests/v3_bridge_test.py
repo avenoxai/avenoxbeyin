@@ -1,4 +1,5 @@
 """Global boundary adapters exercised in isolated homes, never user hook settings."""
+import base64
 import contextlib
 import io
 import hashlib
@@ -988,6 +989,12 @@ class BridgeTest(unittest.TestCase):
                                   text=True, encoding='utf-8', env=self.env, cwd=self.project,
                                   timeout=HANG_GUARD)
 
+        def bridge_mentions():
+            text = settings.read_text(encoding='utf-8')  # on Windows the script name is inside -EncodedCommand
+            payloads = re.findall(r'-EncodedCommand ([A-Za-z0-9+/=]+)', text)
+            return sum(part.count('beyin_v3_bridge.py')
+                       for part in (text, *(base64.b64decode(item).decode('utf-16le') for item in payloads)))
+
         foreign_pins = ['/home/foreign/.local/state/beyin-v3/0123456789abcdef']
         if os.name != 'nt':
             foreign_pins.append(r'E:\Beyin-State')
@@ -995,7 +1002,7 @@ class BridgeTest(unittest.TestCase):
             pin.write_text(json.dumps({'state': foreign, 'schema': 1}), encoding='utf-8')
             installed = run(self.vault / 'beyin.py', 'bridge', *common, *project, '--install')
             self.assertEqual(installed.returncode, 0, installed.stderr)
-            self.assertIn('beyin_v3_bridge.py', settings.read_text(encoding='utf-8'))
+            self.assertGreater(bridge_mentions(), 0)
             with self.subTest(pin=foreign, action='print-config'):
                 printed = run(direct, '--vault', str(self.vault), *common, *project, '--print-config')
                 self.assertEqual(printed.returncode, 0, printed.stderr)
@@ -1004,12 +1011,10 @@ class BridgeTest(unittest.TestCase):
             with self.subTest(pin=foreign, action='uninstall'):
                 removed = run(direct, '--vault', str(self.vault), *common, '--uninstall')
                 self.assertEqual(removed.returncode, 0, removed.stderr)
-                remaining = settings.read_text(encoding='utf-8')
-                bridge_mentions = remaining.count('beyin_v3_bridge.py')
                 self.assertGreater(json.loads(removed.stdout)['removed_count'], 0,
-                                   f'{removed.stdout}Bridge script mentions left: {bridge_mentions}')
-                self.assertEqual(bridge_mentions, 0)
-                self.assertEqual(json.loads(remaining), user_settings)
+                                   f'{removed.stdout}Bridge script mentions left: {bridge_mentions()}')
+                self.assertEqual(bridge_mentions(), 0)
+                self.assertEqual(json.loads(settings.read_text(encoding='utf-8')), user_settings)
 
     def test_uninstall_with_a_home_relative_vault_removes_its_own_bridge(self):
         vault = self.home / 'Tilde Brain'; vault.mkdir()
