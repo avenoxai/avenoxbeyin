@@ -1,12 +1,15 @@
 """A CRLF rewrite of a managed file must not block install, uninstall or rollback."""
 import base64
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
+import json.encoder
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 REWRITTEN = b'kullanici bu dosyayi bastan yazdi\n'
@@ -21,6 +24,12 @@ def module(path, name):
 
 class LineEndingGateTest(unittest.TestCase):
     def setUp(self):
+        # Some 1,400 gate runs read and write the same contents of the managed files again and again.
+        # These two pure conversions were half of the time; each value is still converted once.
+        for owner, name in ((base64, 'b64encode'), (base64, 'b64decode'), (json.encoder, 'encode_basestring')):
+            convert = patch.object(owner, name, lru_cache(maxsize=4096)(getattr(owner, name)))
+            convert.start()
+            self.addCleanup(convert.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix='beyin-line-endings-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
