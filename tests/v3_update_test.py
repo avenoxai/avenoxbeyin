@@ -84,6 +84,35 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(core.read_bytes(), original)
         self.assertTrue(self.note.exists())
 
+    def test_deleted_files_put_back_by_the_installer_keep_the_way_back(self):
+        """A missing stamp was read as version 0.0.0 and replaced the backup of the previous release, a file
+        recorded as absent was taken away again by rollback, and one written from nothing stopped it."""
+        package = self.base / 'extracted'
+        with zipfile.ZipFile(self.package) as archive:
+            archive.extractall(package)
+        config = self.vault / '.codex/config.toml'
+        config.write_bytes(b'model = "m"\n' + config.read_bytes())
+        before = snapshot(self.vault)
+        for case, updated, lost in (('stamp and a shared file after the update', True, ('.beyin-version', '.codex/config.toml')),
+                                    ('stamp before it', False, ('.beyin-version',)),
+                                    ('runtime folder and stamp before it', False, ('.beyin-version', '.claude'))):
+            with self.subTest(case=case):
+                if updated:
+                    self.module.update(self.vault, self.state, self.package)
+                for name in lost:
+                    path = self.vault / name
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+                result = run_python(package / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
+                                    package, self.env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('.beyin-version', json.loads(result.stdout)['restored_deleted'])
+                self.assertEqual(self.version(), '3.0.1')
+                backup = json.loads((self.state / 'last-update.json').read_bytes())
+                self.assertEqual((backup['from_version'], backup['to_version']), ('3.0.0', '3.0.1'))
+                self.assertEqual(self.module.rollback(self.vault, self.state),
+                                 {'status': 'rolled_back', 'version': '3.0.0'})
+                self.assertEqual(snapshot(self.vault), before)
+
     def test_retry_interrupted_rollback_finishes_original_rollback(self):
         core = self.vault / '.claude/scripts/beyin_v3.py'
         original = core.read_bytes()
