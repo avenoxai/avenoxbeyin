@@ -831,6 +831,15 @@ def _front_matter_fault(path):
     return repeated[0] + '; keep the right one' if repeated else 'it cannot be read; `beyin.py doctor --human` says why'
 
 
+def _can_be_read(path):
+    try:
+        with Path(path).open('rb') as handle:
+            handle.read(1)
+    except OSError:
+        return False
+    return True
+
+
 def _withheld_sources(vault, state, sources):
     """Vault-relative companion files the opening must not name (F3, the #964 rule).
 
@@ -2703,7 +2712,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             # The line above already names the file. Its content stays out until the user repairs it.
             path = target / name if target is not None else None
             fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
-            if fault:
+            if fault and not _can_be_read(path):
+                # A lock or a cloud file that is not downloaded says nothing about the front matter.
+                notice += (f'{name} exists, but the file could not be read just now (another program, such as a '
+                           'sync service, may be holding it). Do not edit it; read it again shortly.\n')
+            elif fault:
                 notice += f'{name} exists, but its front matter is broken: {fault}. Tell the user; then run `beyin.py sync`.\n'
     if snapshot['stale_excluded']:
         notice += 'Changed companion sources excluded; read current files.\n'
