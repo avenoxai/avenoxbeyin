@@ -201,7 +201,7 @@ class CheckpointTest(unittest.TestCase):
 
     def test_a_topic_hidden_below_a_block_on_the_line_of_a_list_item_is_named_not_doubled(self):
         path = self.comp / "Threads.md"
-        text = "# Threads\n\n### Kurulum\n- ```sh\n  npm test\n  ```\n\n### Fatura\n- KDV\n"
+        text = "---\nvisibility: private\n---\n# Threads\n\n### Kurulum\n- ```sh GEHEIM\n  npm test\n  ```\n\n### Fatura\n- KDV\n"
 
         def step(heading, *edits):
             return run_checkpoint(self.sync, self.vault, self.state, {
@@ -212,10 +212,11 @@ class CheckpointTest(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
                 result = step(heading)
                 self.assertEqual(result["status"], "needs_attention")
-                self.assertIn("'- ```sh'", result["message"])
+                self.assertIn("(near line 7)", result["message"])
+                self.assertNotIn("GEHEIM", result["message"])
                 self.assertNotIn("never closed", result["message"])
                 self.assertEqual(path.read_text(encoding="utf-8"), text)
-                self.assertEqual(step(heading, {"old": "- ```sh", "new": "- Komut:\n  ```sh"}), "written")
+                self.assertEqual(step(heading, {"old": "- ```sh GEHEIM", "new": "- Komut:\n  ```sh"}), "written")
                 saved = path.read_text(encoding="utf-8")
                 self.assertEqual(saved.count(f"### {heading}\n"), 1)
                 self.assertIn(f"- {heading} adımı\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])

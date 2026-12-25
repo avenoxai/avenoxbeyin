@@ -369,11 +369,12 @@ def _without_item_fences(text):
     return "".join(kept)
 
 
-def _refuse_open_fence(above, heading, known=False):
+def _refuse_open_fence(above, heading, line, known=False):
     """A step below a fence that never closes is code: its topic is not found again and each step adds one.
 
     A closed block of _ITEM_FENCE is no reason to refuse, unless it hides a topic: a hidden one would be added
-    again, and its text would take the step of a known topic, with which above then begins."""
+    again, and its text would take the step of a known topic, with which above then begins. The message names
+    the place, line being that of above, and never the text: Threads can be private, the message reaches an agent."""
     above = above.removeprefix("\ufeff")
     plain = _without_item_fences(above)
     if fence := _left_open(plain):
@@ -384,10 +385,11 @@ def _refuse_open_fence(above, heading, known=False):
         return
     titles = [plain[start:].splitlines()[0].rstrip() for level in (1, 2, 3) for start in _line_headings(plain, level)]
     if len(titles) > 1 if known else (_left_open(above) or f"### {heading}" in titles):
-        line = next(line.strip() for line in above.splitlines() if _ITEM_FENCE.match(line))
-        raise HiddenThread(f"Threads has a code block that opens on the line of a list item ({line[:60]!r}) and "
+        number, mark = next((number, match[2]) for number, text in enumerate(above.splitlines(), line)
+                            if (match := _ITEM_FENCE.match(text)))
+        raise HiddenThread(f"Threads has a code block that opens on the line of a list item (near line {number}) and "
                            f"hides the topics below it, so a step for {heading!r} would land in the wrong place; "
-                           f"move the {_ITEM_FENCE.match(line)[2]} to its own line below the item and send the "
+                           f"move the {mark} to its own line below the item and send the "
                            "step again. No Threads step of this request was written")
 
 
@@ -452,7 +454,8 @@ def _prepare_threads(content, threads, session):
                 if line in body.splitlines():
                     continue
                 step_end = _step_end(content, matches[0].start(), end)
-                _refuse_open_fence(content[matches[0].start():step_end], heading, known=True)
+                _refuse_open_fence(content[matches[0].start():step_end], heading,
+                                   content.count("\n", 0, matches[0].start()) + 1, known=True)
                 last = content.find(placed[heading], start, end) if heading in placed else -1
                 if step_end < end and last >= 0:
                     step_end = last + len(placed[heading])
@@ -476,7 +479,7 @@ def _prepare_threads(content, threads, session):
                 # The section the opening shows (thread_section), so the new thread is seen.
                 opening, closed = thread_section(body)
                 active, rest = (body, "") if closed is None else (body[:closed], body[closed:])
-                _refuse_open_fence(active, heading)
+                _refuse_open_fence(active, heading, content.count("\n", 0, body_start) + 1)
                 if opening is not None:
                     # The starter sentence goes only as the section's whole body, never
                     # as a line of the user's own text or of a fenced example.
