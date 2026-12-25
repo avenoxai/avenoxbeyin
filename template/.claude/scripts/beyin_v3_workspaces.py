@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import unicodedata
 import uuid
@@ -112,10 +113,25 @@ def _required_id(workspace_id):
     return workspace_id.strip()
 
 
+def _is_link_or_reparse(path):
+    """True for symlinks, Windows directory junctions, or any other reparse point."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, "st_reparse_tag", 0))
+        or bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    )
+
+
 def _read_registry(vault_root):
-    """(registry, present). Fails closed on a symlink, invalid JSON or wrong field types."""
+    """(registry, present). Fails closed on a symlink/junction, invalid JSON or wrong field types."""
     path = Path(vault_root) / WORKSPACES_FILE
-    if path.is_symlink():
+    if _is_link_or_reparse(path):
         raise ValueError("workspace registry must be a regular vault-local file")
     if not path.exists():
         return {"schema_version": REGISTRY_SCHEMA_VERSION, "workspaces": {}}, False
@@ -155,7 +171,7 @@ def _writable_registry(vault_root):
 
 def _save_registry(vault_root, registry):
     path = Path(vault_root) / WORKSPACES_FILE
-    if path.is_symlink():
+    if _is_link_or_reparse(path):
         raise ValueError("workspace registry must be a regular vault-local file")
     content = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     fd, temporary = tempfile.mkstemp(prefix=".beyin-workspaces-", dir=path.parent)
@@ -549,7 +565,7 @@ def _workspace_path(vault_root, relative, planned):
         name = matches[0] if matches else planned.get(prefix, requested)
         planned[prefix] = name
         current = current / name
-        if current.is_symlink():
+        if _is_link_or_reparse(current):
             raise ValueError("workspace paths must remain inside the vault without symbolic links")
         parts.append(name)
     return "/".join(parts)
@@ -706,7 +722,7 @@ def _compensate(root, workspace_id, token, resumed, created_dirs, created_files,
     for item in reversed(created_files):
         path = item["path"]
         try:
-            if path.is_symlink() or not path.is_file():
+            if _is_link_or_reparse(path) or not path.is_file():
                 continue
             current = path.read_bytes()
             # Only the bytes this attempt wrote (or a prefix left by a failed write) are ours.
@@ -718,7 +734,7 @@ def _compensate(root, workspace_id, token, resumed, created_dirs, created_files,
         except OSError as exc:
             report["errors"].append(f"{relative(path)}: {type(exc).__name__}")
     for path in reversed(created_dirs):
-        if not path.is_dir() or path.is_symlink():
+        if not path.is_dir() or _is_link_or_reparse(path):
             continue
         try:
             path.rmdir()
