@@ -891,10 +891,10 @@ class SyncEngine:
             raise OutsideSecretRefused(refusal('the text being written'))
         return original, 0
 
-    def _protect(self, text):
+    def _protect(self, text, late=True):
         if not self._screens():
             return text, 0
-        return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True))
+        return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True, late=late))
 
     def _protect_metadata(self, metadata):
         if not self._screens() or not metadata:
@@ -2777,8 +2777,9 @@ class SyncEngine:
             refs = [self.store._source(ref) for ref in refs]
         if harness not in HARNESSES + ('manual',):
             raise ValueError('harness and refs required')
-        summary, redacted = self._protect(_receipt_lf(summary))
-        links = self._links(links)
+        given, given_links = _receipt_lf(summary), links
+        summary, redacted = self._protect(given)
+        links = self._links(links, stored=True)
         # Local wall time with its own offset (#1546): still one exact instant, and daily/v3 keeps showing
         # the hour it was where the work happened, whichever zone the vault is opened in later.
         created = datetime.now(timezone.utc).astimezone()
@@ -2804,10 +2805,14 @@ class SyncEngine:
                 row = (_json(old),)
             if row:
                 old = json.loads(row[0])
-                if not _receipt_same_summary(old['summary'], summary) or old['refs'] != refs or old.get('links', []) != links:
+                # An earlier release masked less: a retry of what it stored is still the same receipt.
+                if not (_receipt_same_summary(old['summary'], summary)
+                        or _receipt_same_summary(old['summary'], self._protect(given, late=False)[0])) or old['refs'] != refs or old.get('links', []) != links:
                     raise ReceiptConflict('event id collision')
                 event = old
                 summary = old['summary']  # Preserve legacy source bytes and first-writer attribution.
+            else:
+                self._links(given_links)
             content = render_receipt(event)
             path = self._path(source)
             if path.exists():
