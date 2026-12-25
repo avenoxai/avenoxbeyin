@@ -913,5 +913,178 @@ class AloneTest(Folder):
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), before)
 
 
+SHARED = 'beyin_v3_files'
+# Files, or single functions, that may rename or replace in their own way, and why.
+OWN_WAY = {
+    'template/.claude/scripts/compile.py': 'the V2 engine, frozen: the installer knows its published hashes',
+    'template/.claude/scripts/flush.py': 'the V2 engine',
+    'template/.claude/scripts/antigravity_hooks.py': 'the V2 engine',
+    'template/.claude/scripts/render_codex_hooks.py': 'the V2 engine',
+    'template/.claude/scripts/render_antigravity_hooks.py': 'the V2 engine',
+    'template/.claude/scripts/beyin_v3_import_guard.py': 'runs before any import and may use only sys and os; a cache',
+    'template/.claude/scripts/beyin_v3_hatirla.py:_durable_replace': 'the write-through replacement of Windows, inside _patiently',
+    'template/.claude/scripts/beyin_v3_sync.py:_retry_sharing': 'only compares with os.rename, for an older neighbour',
+    'extras/hivemind/hivemind.py:yerine_koy': 'its own sabirla() waits around it',
+    'extras/ruya/upgrade.py': 'swaps whole folders and finishes an interrupted swap on the next run',
+    'extras/ruya/e5.py': 'moves a new download into place; the setup can be run again',
+    'scripts/triage_round.py': 'a maintainer tool',
+    'scripts/evaluate_v3_answers.py': 'a maintainer tool',
+}
+# A file written in place is lost when the disk is full. These functions write only a new file.
+NEW_FILE_ONLY = {
+    'beyin_v3_hatirla.py:_change_log': 'the temporary file of a replacement',
+    'beyin_v3_migrate.py:finalize_migration': 'a copy in the state folder; removed when the migration fails',
+    'beyin_v3_update.py:_download': 'a temporary folder',
+    'beyin_v3_update.py:_preflight': 'a temporary folder',
+    'beyin_v3_update.py:_recover_locked': 'a temporary folder',
+    'beyin_v3_yakala.py:youtube_tracks': 'a temporary folder',
+    'beyin_v3_yakala.py:clipboard_image': 'a temporary folder',
+    'beyin_v3_yakala.py:window_image': 'a temporary folder',
+    'beyin_v3_yakala.py:_agent_music_sample': 'a new sample in the folder of the job',
+    'beyin_v3_yakala.py:_agent_run_job': 'the streams of one run',
+    'graf_kontrol.py:_selftest': 'a temporary folder',
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _tree(source):
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            child.parent = node
+    return tree
+
+
+def _up(node):
+    while hasattr(node, 'parent'):
+        node = node.parent
+        yield node
+
+
+def _guarded(node):
+    """True inside `except ImportError:`, or in a `try:` that has one."""
+    return any(isinstance(up, ast.Try) and any(getattr(name, 'id', '') == 'ImportError' for handler in up.handlers
+                                               if handler.type is not None for name in ast.walk(handler.type))
+               for up in _up(node))
+
+
+def _function(node):
+    return next((up.name for up in _up(node) if isinstance(up, ast.FunctionDef)), '')
+
+
+def other_ways(source):
+    """(line, function, what) for each rename or replacement that does not go through the shared way."""
+    for node in ast.walk(_tree(source)):
+        if isinstance(node, ast.ImportFrom) and node.module in ('os', 'shutil') and not _guarded(node):
+            if {alias.name for alias in node.names} & {'replace', 'rename', 'renames', 'move'}:
+                yield node.lineno, _function(node), 'import'
+        if not isinstance(node, ast.Attribute):
+            continue
+        owner = node.value.id if isinstance(node.value, ast.Name) else ''
+        call = node.parent if isinstance(node.parent, ast.Call) else None
+        if owner == 'os' and node.attr in ('replace', 'rename', 'renames') or owner == 'shutil' and node.attr == 'move':
+            if not (call and call.func is not node and getattr(call.func, 'id', '') == '_patiently'):
+                yield node.lineno, _function(node), owner + '.' + node.attr
+        elif call and call.func is node and len(call.args) == 1 and not call.keywords and \
+                node.attr in ('replace', 'rename') and owner != 'dataclasses':
+            yield node.lineno, _function(node), 'Path.' + node.attr
+
+
+def in_place(source):
+    """(line, function, what) for each write that empties an existing file before it writes."""
+    for node in ast.walk(_tree(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
+        if name in ('write_text', 'write_bytes', 'copy', 'copy2', 'copyfile') and (
+                name.startswith('write_') or getattr(getattr(node.func, 'value', None), 'id', '') == 'shutil'):
+            yield node.lineno, _function(node), name
+        elif name == 'open':
+            modes = [value.value for value in [*node.args, *(word.value for word in node.keywords if word.arg == 'mode')]
+                     if isinstance(value, ast.Constant) and isinstance(value.value, str)]
+            if any(re.fullmatch(r'w[bt+]*', mode) for mode in modes):
+                yield node.lineno, _function(node), 'open for writing'
+            if any(isinstance(part, ast.Attribute) and part.attr == 'O_TRUNC' for part in ast.walk(node)):
+                yield node.lineno, _function(node), 'O_TRUNC'
+
+
+class OneWayTest(unittest.TestCase):
+    """New code writes, renames and replaces files through beyin_v3_files.py."""
+
+    @staticmethod
+    def sources():
+        for folder in ('template/.claude/scripts', 'scripts', 'extras'):
+            for path in sorted((ROOT / folder).rglob('*.py')):
+                if not path.name.startswith('test_') and 'tests' not in path.parts:
+                    yield path.relative_to(ROOT).as_posix(), path.read_text(encoding='utf-8')
+
+    def test_nothing_replaces_or_renames_a_file_another_way(self):
+        found, used = [], set()
+        for name, source in self.sources():
+            for line, function, what in other_ways(source):
+                own = name if name in OWN_WAY else name + ':' + function
+                used.add(own)
+                if own not in OWN_WAY:
+                    found.append(f'{name}:{line} {function}: {what}')
+        self.assertEqual(found, [], 'Use write_file, replace_file or rename_file of beyin_v3_files.py '
+                                    '(in a file that runs alone: a copy of its _patiently).')
+        self.assertEqual(sorted(set(OWN_WAY) - used), [], 'no longer needed here')
+
+    def test_nothing_in_the_installed_runtime_empties_a_file_before_it_writes(self):
+        found, used = [], set()
+        for name, source in self.sources():
+            if 'V2 engine' in OWN_WAY.get(name, '') or 'import_guard' in name or not name.startswith(('template/', 'scripts/beyin_v3.py', 'scripts/install_v3.py')):
+                continue
+            for line, function, what in in_place(source):
+                key = name.rpartition('/')[2] + ':' + function
+                used.add(key)
+                if key not in NEW_FILE_ONLY:
+                    found.append(f'{name}:{line} {function}: {what}')
+        self.assertEqual(found, [], 'Use write_file of beyin_v3_files.py; a full disk keeps the old file then.')
+        self.assertEqual(sorted(set(NEW_FILE_ONLY) - used), [], 'no longer needed here')
+
+    def test_the_check_sees_the_usual_ways(self):
+        for code in ('os.replace(a, b)', 'os.rename(a, b)', 'shutil.move(a, b)', 'Path(a).replace(b)', 'a.rename(b)',
+                     'move = os.replace', 'from os import replace'):
+            with self.subTest(code):
+                self.assertEqual(len(list(other_ways(code))), 1)
+        for code in ('text.replace("a", "b")', 'when.replace(hour=1)', '_patiently(os.replace, a, b)',
+                     'try:\n import x\nexcept ImportError:\n from os import replace'):
+            with self.subTest(code):
+                self.assertEqual(list(other_ways(code)), [])
+        for code in ('a.write_text("x")', 'a.write_bytes(b"x")', 'open(a, "w")', 'a.open("wb")', 'open(a, mode="w")',
+                     'shutil.copy2(a, b)', 'os.open(a, os.O_WRONLY | os.O_TRUNC)'):
+            with self.subTest(code):
+                self.assertEqual(len(list(in_place(code))), 1)
+        for code in ('open(a)', 'open(a, "xb")', 'open(a, "a")', 'open(a, "rb")'):
+            with self.subTest(code):
+                self.assertEqual(list(in_place(code)), [])
+
+    def test_a_copy_for_a_file_that_runs_alone_is_the_same_code(self):
+        def parts(source):
+            tree = _tree(source)
+            found = {node.name: ast.dump(node) for node in tree.body if isinstance(node, ast.FunctionDef)}
+            found.update((target.id, ast.dump(node.value)) for node in tree.body if isinstance(node, ast.Assign)
+                         for target in node.targets if isinstance(target, ast.Name))
+            return found
+        shared, copies = parts((SCRIPTS / (SHARED + '.py')).read_text(encoding='utf-8')), []
+        for name, source in self.sources():
+            own = parts(source)
+            if '_patiently' in own and not name.endswith('/' + SHARED + '.py'):
+                copies.append(name)
+                for part in set(own) & set(shared):
+                    with self.subTest(name, part=part):
+                        self.assertEqual(own[part], shared[part])
+        self.assertGreaterEqual(len(copies), 7)
+
+    def test_every_import_of_the_shared_module_survives_its_absence(self):
+        for name, source in self.sources():
+            for node in ast.walk(_tree(source)):
+                if isinstance(node, ast.ImportFrom) and node.module == SHARED or \
+                        isinstance(node, ast.Import) and any(alias.name == SHARED for alias in node.names):
+                    with self.subTest(name, line=node.lineno):
+                        self.assertTrue(_guarded(node))
+
+
 if __name__ == '__main__':
     unittest.main()
