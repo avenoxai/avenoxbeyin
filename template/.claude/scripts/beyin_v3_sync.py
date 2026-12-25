@@ -24,7 +24,7 @@ if _MODULE_DIR not in sys.path:
 
 from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
-                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
+                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, effective_visibility, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
@@ -775,6 +775,9 @@ class SyncEngine:
     # them; None until a scan has run on this engine.
     unreadable_sources = None
     unreadable_dirs = ()
+    # [{id, count, sources}] for each id that scan found in several files; without `sources` when
+    # one of them is private. Only the `sync` command prints it, where the user settles it.
+    duplicate_sources = ()
     # None: the secret_filter preference decides at each write (base). A CLI write run outside
     # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
     # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
@@ -1278,7 +1281,8 @@ class SyncEngine:
         """Read every source. With sync's signature cache, an unchanged indexed source is not read
         and its value in the returned records is None: sync keeps that record as indexed."""
         records, warnings, conflicts = {}, [], []
-        duplicate = set()
+        duplicate = {}  # id: every record read with it, None for one the cache answered
+        self.duplicate_sources = []
         source_ids = {}
         # Stored by project_receipts with this sync's record deletions, like excluded_dir_keys.
         unreadable = self.unreadable_sources = set()
@@ -1378,7 +1382,7 @@ class SyncEngine:
                         if id is not None:
                             # Not decoded: sync leaves an unchanged indexed record as it is.
                             if id in records:
-                                duplicate.add(id)
+                                duplicate.setdefault(id, [records[id]]).append(None)
                             source_ids[relative] = id
                             records[id] = None
                             continue
@@ -1406,7 +1410,7 @@ class SyncEngine:
                     for reason in privacy_warnings:
                         warnings.append({'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason})
                     if record['id'] in records:
-                        duplicate.add(record['id'])
+                        duplicate.setdefault(record['id'], [records[record['id']]]).append(record)
                     source_ids[relative] = record['id']
                     records[record['id']] = record
                     if cache is not None and not privacy_warnings:
@@ -1422,11 +1426,18 @@ class SyncEngine:
         for id in sorted(duplicate):
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
+            copies = [json.loads(cache.payloads[id]) if record is None else record for record in duplicate[id]]
+            self.duplicate_sources.append({'id': id, 'count': len(copies)})
+            if all(effective_visibility(record) != 'private' for record in copies):
+                self.duplicate_sources[-1]['sources'] = sorted(record['source'] for record in copies)[:20]
         if duplicate:
             # Every copy leaves the index, so none has a known visibility any more: like an
             # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
             # that copies a private note's id would open that note's receipts.
             unreadable.update(source for source, id in source_ids.items() if id in duplicate)
+        for candidate in self.copy_candidates:
+            if not unreadable.isdisjoint((candidate['source'], candidate['original'])):
+                candidate['indexed'] = False
         return records, warnings, conflicts
 
     def _copy_candidate(self, directory, name, original):

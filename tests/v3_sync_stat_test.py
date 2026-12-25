@@ -353,6 +353,18 @@ class StatSignatureTest(unittest.TestCase):
         self.assertEqual(self.sync_both()['status'], 'succeeded')
         self.assertIsNotNone(self.record('note'))
 
+    def test_a_private_note_that_was_not_read_keeps_the_names_of_its_copies_back(self):
+        for id, visibility in (('one', 'private'), ('two', 'internal')):
+            with self.subTest(visibility=visibility):
+                self.write(f'notes/{id}.md', id=id, visibility=visibility)
+                self.settle()
+                copy = self.write(f'notes/{id} copy.md', id=id)
+                self.sync_both()
+                self.assertNotIn(f'{id}.md', self.last_reads)
+                named = {} if visibility == 'private' else {'sources': ['notes/two copy.md', 'notes/two.md']}
+                self.assertEqual(self.engine.duplicate_sources, [dict({'id': id, 'count': 2}, **named)])
+                copy.unlink()
+
     def test_conflict_markers_stay_visible(self):
         path = self.write()
         self.settle()

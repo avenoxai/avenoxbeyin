@@ -385,7 +385,7 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(report['status'], 'conflict')
         self.assertEqual(report['conflicts'], [{'id': 'nebula-task', 'reason': 'duplicate source id; all copies quarantined'}])
         self.assertEqual(report['sync_copy_candidates'],
-                         [{'source': 'notes/task 2.md', 'original': 'notes/task.md', 'same_content': True}])
+                         [{'source': 'notes/task 2.md', 'original': 'notes/task.md', 'same_content': True, 'indexed': False}])
 
     @unittest.skipIf(os.name == 'nt', 'symlink privilege is not guaranteed')
     def test_numbered_copy_comparison_never_reads_outside_vault(self):
@@ -474,6 +474,21 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.records(), [])
         self.assertTrue((self.vault / 'notes/task.md').exists())
         self.assertTrue((self.vault / 'notes/conflicting.md').exists())
+
+    def test_files_that_carry_one_id_are_known_by_name_unless_one_is_private(self):
+        self.write()
+        self.engine.sync()
+        self.assertEqual(self.engine.duplicate_sources, [])
+        # Obsidian "Make a copy", Finder, and an old task used as a template: none is a numbered sync copy.
+        for name in ('notes/task 1.md', 'notes/task copy.md', 'plan.md'):
+            self.write(name)
+        self.engine.sync()
+        self.assertEqual(self.engine.duplicate_sources, [
+            {'id': 'nebula-task', 'count': 4, 'sources': ['notes/task 1.md', 'notes/task copy.md', 'notes/task.md', 'plan.md']}])
+        self.write('plan.md', visibility='private')
+        report = self.engine.sync()
+        self.assertEqual(self.engine.duplicate_sources, [{'id': 'nebula-task', 'count': 4}])
+        self.assertNotIn('duplicate_sources', report, 'what other commands and hooks carry stays as it was')
 
     def test_source_rename_updates_citation_without_duplicate(self):
         path = self.write()

@@ -333,10 +333,33 @@ def sync_copy_lines(result):
         same = candidate.get('same_content')
         lines.append('Olasi senkron kopyasi: ' + plain_text(candidate.get('source')) + ' / ' + plain_text(candidate.get('original')) +
                      {True: ' (icerik ayni)', False: ' (icerik farkli)'}.get(same, '') +
-                     '. Ikisi de indekste; gercek bir notsa adini degistir, kopyaysa birini sil.')
+                     ('. Gercek' if candidate.get('indexed') is False else '. Ikisi de indekste; gercek') +
+                     ' bir notsa adini degistir, kopyaysa birini sil.')
     extra = (result.get('sync_copy_candidate_count') or 0) - len(result.get('sync_copy_candidates') or [])
     if extra > 0:
         lines.append('+' + str(extra) + ' olasi kopya daha; ayrinti icin --json.')
+    return lines
+
+
+def source_conflict_lines(result, py_cmd):
+    """Sync lines for a conflict: the files that share an id, and how many other conflicts --json shows."""
+    lines = []
+    shared = (result.get('duplicate_sources') or [])[:5]
+    for entry in shared:
+        line = 'Aynı id (' + plain_text(entry.get('id')) + ') ' + str(entry.get('count')) + ' dosyada var, hiçbiri indekste değil'
+        sources = entry.get('sources') or []
+        if sources:
+            more = entry['count'] - len(sources[:5])
+            line += ': ' + ', '.join(plain_text(source) for source in sources[:5]) + (f' ve {more} dosya daha' if more > 0 else '')
+        else:
+            line += '. Biri gizli olduğu için adları yazılmadı; kasada bu id değerini arayın'
+        lines.append(line + '. Kopyaya kendi id değerini verin ya da kopyayı silin, sonra yeniden çalıştırın: ' + py_cmd + ' beyin.py sync')
+    extra = (result.get('duplicate_source_count') or 0) - len(shared)
+    if extra > 0:
+        lines.append('+' + str(extra) + ' ortak id daha; ayrıntı için --json.')
+    others = len(result.get('conflicts') or []) - (result.get('duplicate_source_count') or 0)
+    if others > 0:
+        lines.append(str(others) + ' çakışma ' + ('daha ' if shared else '') + 'var; ayrıntı için --json.')
     return lines
 
 
@@ -2392,6 +2415,7 @@ def human_result(result, command, installed_version=None):
                 for item in result['recovered_views']:
                     recovered_lines.append('  - ' + plain_text(item['source']) + ' -> ' + plain_text(item['archive']))
                 message = '\n'.join([message] + recovered_lines)
+            message = '\n'.join([message] + source_conflict_lines(result, py_cmd))
             left_out = left_out_warnings(result.get('warnings'))
             if left_out:
                 message += ('\n' + str(len(left_out)) + ' kaynak okunamadı veya indekslenmedi. '

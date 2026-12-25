@@ -296,7 +296,11 @@ göre sıralar, en yenisini korur.
     `sync_copy_candidates` alanında iki dosya ve içeriklerinin aynı olup olmadığı (`same_content`)
     görünür, ikisi de indekste kalır ve sync durumu değişmez. Böyle adlandırılmış gerçek bir not
     (`Sezon 2.md`) düşmez; listeden çıkarmak için adını değiştir. Kopya notun `id`'sini de taşıyorsa
-    iki dosya ayrıca `duplicate source id` çakışmasıyla bağlamdan çıkar.
+    iki dosya ayrıca `duplicate source id` çakışmasıyla bağlamdan çıkar (`indexed: false`).
+  - Kopyanın adı ne olursa olsun (Obsidian'ın "Make a copy" kopyası `Not 1.md` de), iki dosya aynı `id`'yi
+    taşıdığı sürece `context`, `recap`, `history` ve `journey` durur. `sync` bu dosyaları adıyla söyler
+    (`duplicate_sources`); biri gizliyse yalnız sayılarını verir. Kopyaya kendi `id`'sini ver ya da kopyayı
+    sil, sonra `sync`'i yeniden çalıştır.
   - `receipts/` altında `<özet>.md` adına eklenmiş her şey (`<özet> 2.md`, `<özet> (conflicted copy).md`)
     receipt kopyasıdır: indekslenmez, `file sync copy of a receipt` uyarısıyla görünür. Receipt'ler
     yalnız eklenir; kopyayı asılla karşılaştırıp sil.

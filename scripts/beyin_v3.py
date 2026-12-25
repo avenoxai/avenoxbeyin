@@ -3982,6 +3982,9 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command in ("sync", "recover-views"):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
+            duplicates = getattr(sync, "duplicate_sources", None)  # an interrupted update can leave an older engine
+            if duplicates:
+                result.update(duplicate_sources=duplicates[:20], duplicate_source_count=len(duplicates))
             if getattr(args, "passages", False):
                 # Only on request: on a large vault this reads every source again and may
                 # rewrite a cache of up to 128 MiB. Plain sync stays as fast as before.

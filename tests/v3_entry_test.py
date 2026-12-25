@@ -130,6 +130,56 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertNotIn('Codex', older)
         self.assertNotIn('Hook tanimi', entry.human_result(dict(updated, trust_review_required=False), 'update'))
 
+    def test_human_sync_names_the_files_that_share_an_id(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-duplicate-id-') as t:
+            root = Path(t); vault = root / 'vault'; (vault / 'tasks').mkdir(parents=True)
+            state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+
+            def run(*args, code=0):
+                result = run_python(vault / 'beyin.py', args, vault, env)
+                self.assertEqual(result.returncode, code, result.stderr.decode('utf-8', errors='replace'))
+                return (result.stderr if code else result.stdout).decode('utf-8')
+
+            task = '---\nid: kira\nkind: task\nstatus: active\nowner: Synthetic\n---\nKirayı öde.\n'
+            for name in ('kira.md', 'kira 1.md'):  # Obsidian "Make a copy"
+                (vault / 'tasks' / name).write_text(task, encoding='utf-8')
+            self.assertIn('Run sync', run('context', 'kira', '--human', code=1))
+            python = 'py -3' if sys.platform == 'win32' else 'python3'
+            self.assertEqual(run('sync', '--human').splitlines(), [
+                'Islem sonucu: conflict',
+                'Aynı id (kira) 2 dosyada var, hiçbiri indekste değil: tasks/kira 1.md, tasks/kira.md. Kopyaya kendi id '
+                'değerini verin ya da kopyayı silin, sonra yeniden çalıştırın: ' + python + ' beyin.py sync'])
+            self.assertEqual(json.loads(run('sync'))['duplicate_sources'],
+                             [{'id': 'kira', 'count': 2, 'sources': ['tasks/kira 1.md', 'tasks/kira.md']}])
+            (vault / 'tasks/kira 1.md').write_text(task.replace('id: kira', 'id: kira\nvisibility: private'), encoding='utf-8')
+            text = run('sync', '--human')
+            self.assertIn('Aynı id (kira) 2 dosyada var, hiçbiri indekste değil. Biri gizli olduğu için adları yazılmadı; '
+                          'kasada bu id değerini arayın. ', text)
+            self.assertNotIn('tasks/', text)
+            (vault / 'tasks/kira 1.md').write_text(task.replace('id: kira', 'id: su'), encoding='utf-8')
+            self.assertEqual(run('sync', '--human').splitlines(), ['Islem sonucu: succeeded'])
+            self.assertIn('tasks/kira.md', run('context', 'kira', '--human'))
+
+    def test_human_sync_keeps_shared_ids_short_and_counts_other_conflicts(self):
+        spec = importlib.util.spec_from_file_location('v3_entry_duplicate_ids', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        shared = [{'id': f'id-{n}', 'count': 30, 'sources': [f'n/{k}\x1b.md' for k in range(20)]} for n in range(20)]
+        other = {'source': 'receipts/a.md', 'kind': 'receipt_divergence', 'reason': 'changed'}
+        copy = {'source': 'n/a 2.md', 'original': 'n/a.md', 'same_content': True, 'indexed': False}
+        report = {'status': 'conflict', 'duplicate_sources': shared, 'duplicate_source_count': 40, 'conflicts':
+                  [{'id': f'id-{n}', 'reason': 'duplicate source id; all copies quarantined'} for n in range(40)] + [other],
+                  'sync_copy_candidates': [copy], 'sync_copy_candidate_count': 1}
+        lines = entry.human_result(report, 'sync').splitlines()
+        self.assertIn(': n/0?.md, n/1?.md, n/2?.md, n/3?.md, n/4?.md ve 25 dosya daha. ', lines[1])
+        self.assertEqual(lines[6:], [
+            '+35 ortak id daha; ayrıntı için --json.', '1 çakışma daha var; ayrıntı için --json.',
+            'Olasi senkron kopyasi: n/a 2.md / n/a.md (icerik ayni). Gercek bir notsa adini degistir, kopyaysa birini sil.'])
+        self.assertEqual(entry.human_result({'status': 'conflict', 'conflicts': [other]}, 'sync').splitlines(),
+                         ['Islem sonucu: conflict', '1 çakışma var; ayrıntı için --json.'])
+
     def test_human_output_of_a_read_command_is_its_answer(self):
         with tempfile.TemporaryDirectory(prefix='v3-entry-answers-') as t:
             root = Path(t); vault = root / 'vault'; (vault / 'Projeler/Tez').mkdir(parents=True)
