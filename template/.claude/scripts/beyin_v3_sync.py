@@ -297,9 +297,12 @@ def _parse_yaml_value(value):
 # about the note, so a nested mapping reads exactly as in 3.18.0.
 GATE_KEYS = ('visibility', 'trust', 'trusted', 'remote_allowed')
 COMMA_LIST_KEYS = ('tags', 'aliases')
+# A property name starts with a letter. `\w` does not match the combining marks of a decomposed
+# (NFD) `görev`, as text pasted from a macOS file name or a PDF holds it.
+_KEY = r'[^\W\d][\w\u0300-\u036f-]*'
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
-_SPACED_PROPERTY = re.compile(r'([^\W\d][\w-]*(?: +[\w-]+)+):(?=[ \t]|$)[ \t]*(.*)')
+_SPACED_PROPERTY = re.compile(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
 _GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
 _GATE_VALUES = ('private', 'gizli', 'untrusted')
 
@@ -442,7 +445,7 @@ def _parse_frontmatter(text):
             continue
         # Python's Unicode-aware word class lets localized Obsidian property
         # names start with a letter while still rejecting digits/punctuation.
-        match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line) or _spaced_property(line)
+        match = re.fullmatch(r'(%s):[ \t]*(.*)' % _KEY, line) or _spaced_property(line)
         if not match:
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
         if match[1] in metadata:
@@ -459,7 +462,7 @@ def _parse_frontmatter(text):
                     raise ValueError('unsupported YAML metadata; use JSON frontmatter')
                 if mode is None:
                     list_match = re.fullmatch(r'( +)-[ ]+(.+)', cur)
-                    map_match = re.fullmatch(r'( +)([^\W\d][\w-]*):[ \t]*(.*)', cur)
+                    map_match = re.fullmatch(r'( +)(%s):[ \t]*(.*)' % _KEY, cur)
                     if list_match:
                         mode = 'list'
                         indent = list_match[1]
@@ -479,7 +482,7 @@ def _parse_frontmatter(text):
                     if not cur.startswith(indent) or cur.startswith(indent + ' ') or cur.startswith(indent + '\t'):
                         # Mismatched, deeper or tabbed indentation is rejected.
                         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-                    map_match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', cur[len(indent):])
+                    map_match = re.fullmatch(r'(%s):[ \t]*(.*)' % _KEY, cur[len(indent):])
                     if not map_match or map_match[1] in mapping:
                         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
                     mapping[map_match[1]] = _mapping_value(*map_match.groups())
@@ -500,8 +503,10 @@ def _parse_frontmatter(text):
             if len(items) > 1:
                 parsed = items
         metadata[key] = parsed
-    # A name with a space was refused before it was read at all: what says "private" must not open now.
-    if any(' ' in key and _says_private(key, value) for key, value in metadata.items()):
+    # A name with a space or a decomposed letter was refused before it was read at all: what says
+    # "private" must not open now.
+    if any((' ' in key or key != unicodedata.normalize('NFC', key)) and _says_private(key, value)
+           for key, value in metadata.items()):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     normalized, warnings, conflict = _normalized_privacy(metadata)
     return normalized, body, warnings, conflict

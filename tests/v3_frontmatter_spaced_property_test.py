@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -72,6 +73,18 @@ class SpacedPropertyTest(unittest.TestCase):
                        'hediye türü: kişiye özel kupa'):
             with self.subTest(header=header):
                 self.assertEqual(len(parse(f'---\n{header}\n---\nGövde.\n')[0]), 1)
+
+    def test_decomposed_names_read_like_the_composed_ones(self):
+        nfd = lambda text: unicodedata.normalize('NFD', text)
+        header = 'görev: rapor\nbütçe: 4.5\nson görüşme: 2027-01-15\nkişiler:\n  - Ayşe\nölçü:\n  ağırlık: 3'
+        expected = {'görev': 'rapor', 'bütçe': 4.5, 'son görüşme': '2027-01-15', 'kişiler': ['Ayşe'], 'ölçü': {'ağırlık': 3}}
+        metadata, body = parse(nfd(f'---\n{header}\n---\nGövde.\n'))
+        self.assertEqual((metadata, body), ({nfd(key): [nfd('Ayşe')] if key == 'kişiler' else {nfd('ağırlık'): 3}
+                                             if key == 'ölçü' else value for key, value in expected.items()}, nfd('Gövde.\n')))
+        # Refused until now, so what says "private" stays refused.
+        for header in ('özel not: evet', 'özel: evet', 'görünürlük: gizli', 'GİZLİ: true', 'erişim: private'):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, 'unsupported YAML metadata'):
+                parse(nfd(f'---\n{header}\n---\nGövde.\n'))
 
     def test_a_note_refused_before_is_read_after_the_update_without_an_edit(self):
         import beyin_v3_sync as sync
