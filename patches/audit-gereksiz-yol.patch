@@ -1,0 +1,37 @@
+Sorun: audit, birbirine benzeyen her not çifti için supersedes boş olsa da bir Path kuruyor; bin boş formda 7,3 saniye.
+Çözüm: dosya adı yalnızca supersedes doluysa hesaplanır; bir satır azalır, aynı ölçüm 4,8 saniye, rapor aynı.
+Denenmeyen: Windows, macOS ve patch sonrası tam test takımı; yalnızca audit testleri koştu.
+
+diff --git a/template/.claude/scripts/beyin_v3_audit.py b/template/.claude/scripts/beyin_v3_audit.py
+index 55632be..6de77c8 100644
+--- a/template/.claude/scripts/beyin_v3_audit.py
++++ b/template/.claude/scripts/beyin_v3_audit.py
+@@ -569,8 +569,7 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict
+             older, newer = b, a
+ 
+     # If newer note explicitly supersedes older note, it is already resolved
+-    older_stem = Path(older['path']).stem
+-    if any(ref in (older['path'], older_stem) for ref in newer.get('supersedes', [])):
++    if any(ref in (older['path'], Path(older['path']).stem) for ref in newer.get('supersedes', [])):
+         return None
+ 
+     # A path tie-break keeps output stable but cannot establish a change over time.
+diff --git a/tests/v3_audit_test.py b/tests/v3_audit_test.py
+index ee91aa9..bd638b9 100644
+--- a/tests/v3_audit_test.py
++++ b/tests/v3_audit_test.py
+@@ -1498,6 +1498,14 @@ class SharedWordCountTest(unittest.TestCase):
+                                   for f in report['findings']}, expected)
+                 self.assertEqual(len(report['findings']), len(expected))
+ 
++    def test_a_pair_without_supersedes_builds_no_path(self):
++        older, newer = (audit_module._candidate(Path(name), name, {'title': 'Fırın', 'created': day}, 'kil sır fırın ısı raf sepet')
++                        for name, day in (('a.md', '2026-01-01'), ('b.md', '2026-01-02')))
++        with mock.patch.object(audit_module, 'Path', side_effect=AssertionError('a path for nothing')):
++            self.assertEqual(audit_module._evaluate_pair(older, newer, .6, 5)['type'], 'near_duplicate')
++        newer['supersedes'] = ['a']
++        self.assertIsNone(audit_module._evaluate_pair(older, newer, .6, 5))
++
+     def test_pairs_that_only_share_common_words_take_no_memory(self):
+         common = ' '.join(f'ortak{k}q' for k in range(6))
+         notes = [audit_module._candidate(Path(f'n{i}.md'), f'n{i}.md', {'title': f'Not {i}'},
