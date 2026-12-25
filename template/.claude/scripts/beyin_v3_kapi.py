@@ -710,6 +710,10 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         if _same_place(other['root'], root):
             continue
         if _covers(other['root'], root):
+            if match(root, links)[1] == 'nested_git':
+                raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') '
+                                'içinde ama ayrı bir git deposu; o projeye sayılmaz, Beyin\'den bir şey almaz. '
+                                'Bağlar iç içe olmaz: bunu bağlamak için önce üst klasörü ayır.')
             raise KapiError('nested', 'Bu klasör zaten bağlı "' + other['project'] + '" projesinin içinde (' +
                             other['root'] + '); alt klasörleri de o projeye sayılır.')
         if _covers(root, other['root']):

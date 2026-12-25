@@ -501,6 +501,16 @@ class LinkTest(Base):
         self.assertEqual(last['project'], 'izmir 2')
         self.assertEqual(len({link['id'] for link in kapi.read_links(self.state)}), 5)
 
+    def test_refusing_a_repository_inside_a_linked_folder_does_not_claim_it_is_served(self):
+        parent = self.root / 'müşteri'
+        repo = git_init(parent / 'site')
+        kapi.link(self.vault, self.state, parent, confirm=self.answer('yes'))
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(self.vault, self.state, repo, confirm=no_window)
+        self.assertEqual(caught.exception.code, 'nested')
+        self.assertIn('ayrı bir git deposu', str(caught.exception))
+        self.assertNotIn('o projeye sayılır', str(caught.exception))
+
     def test_links_never_nest_so_ayir_ends_what_it_names(self):
         # KR1 #2: with a linked parent and child, ayir on the child left it served by the parent.
         parent = self.root / 'işler'
