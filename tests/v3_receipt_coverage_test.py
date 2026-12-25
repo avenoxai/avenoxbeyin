@@ -750,9 +750,9 @@ class ReceiptCoverageTest(unittest.TestCase):
         note = self.vault / 'knowledge/concepts/kilit.md'
         note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text('# Kilit\n', encoding='utf-8')
-        marker = self.state / 'receipt-reminders' / (hashlib.sha256(b'lesson').hexdigest() + '.edited')
         with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'lesson'}, clear=False):
             mark_session_edit(self.state, self.vault)
+            marker, = (self.state / 'receipt-reminders').glob('*.edited')
             os.utime(marker, (1700000000, 1700000000))
             mark_session_edit(self.state, self.vault, 'knowledge/concepts/kilit.md')
         self.assertIs(json.loads(marker.read_text(encoding='utf-8')).get('knowledge'), True)
