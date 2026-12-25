@@ -502,6 +502,25 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(drained['processed'], 1)
         self.assertEqual(drained['pending'], 0)
 
+    def test_explicit_cli_sync_takes_the_queued_events_doctor_sends_there(self):
+        self.seed()
+
+        def cli(command):
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                   '--state', str(self.state), command], capture_output=True, text=True,
+                                  encoding='utf-8', cwd=self.vault, env=self.env, timeout=HANG_GUARD)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+
+        cli('sync')
+        self.assertFalse((self.state / 'hook-health.json').exists())  # nothing queued: a plain sync as before
+        self.invoke(dict(self.payload, hook_event_name='Stop'), 'claude')
+        self.assertEqual(cli('doctor')['pending_events'], 1)
+        self.assertEqual(cli('sync')['status'], 'succeeded')
+        report = cli('doctor')
+        self.assertEqual(report['pending_events'], 0)
+        self.assertEqual(report['acknowledged_events'], 1)
+
     def test_opt_in_stop_notice_only_accompanies_a_missing_receipt(self):
         from beyin_v3_preferences import receipt_notice
         self.seed()
