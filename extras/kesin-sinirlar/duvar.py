@@ -366,7 +366,7 @@ def karar(olay, acik, kasa, serbest=(), powershell=False):
     else:
         return None
     for yol in yollar:
-        if yol and kasada_kod(os.path.realpath(os.path.join(cwd, yol)), kasa, serbest):
+        if yol and kasada_kod(os.path.realpath(os.path.join(cwd, os.path.expanduser(yol))), kasa, serbest):
             return 'no-code-in-vault', yol
     return None
 
