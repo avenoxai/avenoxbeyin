@@ -351,12 +351,59 @@ def workspace_registry(state, vault, busy):
 
 
 @place()
+def release_state(state, vault, busy):
+    import beyin_v3_releases as module
+    module.atomic_json(state / 'release-cache.json', {'a': 1})
+    busy()
+    module.atomic_json(state / 'release-cache.json', {'a': 2})
+    return state / 'release-cache.json'
+
+
+@place()
+def scheduled_record(state, vault, busy):
+    import beyin_v3_scheduled as module
+    module._write(state / module.RECORD_FILE, {'a': 1})
+    busy()
+    module._write(state / module.RECORD_FILE, {'a': 2})
+    return state / module.RECORD_FILE
+
+
+@place()
+def kapi_record(state, vault, busy):
+    import beyin_v3_kapi as module
+    module._atomic_write(state / 'kapi.json', {'a': 1})
+    busy()
+    module._atomic_write(state / 'kapi.json', {'a': 2})
+    return state / 'kapi.json'
+
+
+@place()
 def index_exclusions(state, vault, busy):
     import beyin_v3_index as module
     module._write_json(state, 'index.json', {'a': 1})
     busy()
     module._write_json(state, 'index.json', {'a': 2})
     return state / 'index.json'
+
+
+@place()
+def web_running(state, vault, busy):
+    import beyin_v3_web as module
+    server = SimpleNamespace(port=1, token='sentetik', read_only=True)
+    module.write_running(state, server)
+    busy()
+    server.port = 2
+    module.write_running(state, server)
+    return module._running_path(state)
+
+
+@place()
+def devices_settings(state, vault, busy):
+    import beyin_v3_devices as module
+    module._atomic(state / module.SETTINGS_FILE, 'a')
+    busy()
+    module._atomic(state / module.SETTINGS_FILE, 'b')
+    return state / module.SETTINGS_FILE
 
 
 @place()

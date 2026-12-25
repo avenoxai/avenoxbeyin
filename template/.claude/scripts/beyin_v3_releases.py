@@ -36,13 +36,18 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 sys.dont_write_bytecode = True
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 OFFICIAL = 'https://api.github.com/repos/avenoxai/avenoxbeyin/releases/latest'
 WEB = 'https://github.com/avenoxai/avenoxbeyin/releases/'
@@ -208,14 +213,7 @@ def atomic_json(path, value):
     path = Path(path)
     if path.is_symlink(): raise ReleaseError('unsafe_state_file')
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.release-')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            json.dump(value, out, ensure_ascii=True)
-            out.flush(); os.fsync(out.fileno())
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name): os.unlink(name)
+    write_file(path, json.dumps(value, ensure_ascii=True).encode('utf-8'))
 
 
 def preferences(state, enabled=None):

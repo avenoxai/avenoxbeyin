@@ -25,6 +25,15 @@ import re
 import secrets
 import stat
 import unicodedata
+try:
+    from beyin_v3_files import remove_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 REGISTRY = 'kapi.json'
 LOCK = 'kapi.lock'
@@ -294,26 +303,9 @@ def _atomic_write(path, value):
 
 
 def _write_bytes(path, data):
-    path = os.fspath(path)
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', dir=directory)
-    try:
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        for attempt in range(50):
-            try:
-                os.replace(temporary, path)
-                break
-            except PermissionError:  # Windows: a reader holds the target open for a moment
-                if attempt == 49:
-                    raise
-                time.sleep(0.02)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_file(path, data)
 
 
 class _Lock:
@@ -1136,7 +1128,7 @@ def uninstall(state, vault=None):
                 if _sha(path.read_bytes()) != digest:
                     results['kept'].append({'skill': key, 'reason': 'edited'})
                     continue
-                path.unlink()
+                remove_file(path)
                 try:
                     path.parent.rmdir()  # only when nothing else is in the skill folder
                 except OSError:
@@ -1151,13 +1143,13 @@ def uninstall(state, vault=None):
                 if harness in profiles:
                     pending_profiles[harness] = profiles[harness]
         registry = Path(state) / REGISTRY
-        registry.unlink(missing_ok=True)
+        remove_file(registry)
         retry_needed = bool(pending_profiles or pending_hooks or pending_skills)
         if retry_needed:
             _write_record(state, {'vault': record.get('vault'), 'hooks': pending_hooks,
                                   'profiles': pending_profiles, 'skills': pending_skills})
-        elif (Path(state) / RECORD).is_file():
-            (Path(state) / RECORD).unlink()
+        else:
+            remove_file(Path(state) / RECORD)
         results['links'] = len(links)
     return dict(results, status='partial' if retry_needed else 'uninstalled')
 

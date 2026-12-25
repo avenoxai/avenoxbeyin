@@ -30,10 +30,15 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import stat
 import subprocess
 import sys
+try:
+    from beyin_v3_files import write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 SETTINGS_FILE = 'devices.json'
 LAST_SYNC_FILE = 'devices-sync-last.json'
@@ -76,17 +81,7 @@ class _BusyLockError(OSError):
 def _atomic(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name('.' + path.name + '.' + secrets.token_hex(4) + '.tmp')
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
+    write_file(path, text.encode('utf-8'))
 
 
 @contextmanager
