@@ -345,6 +345,23 @@ class ShortClipTest(WebSourceCase):
                 self.assertIn(self.TWEET, path.read_text(encoding='utf-8'))
                 self.assertEqual(yakala.process(self.vault, retry=True, state=self.state)['kartlar'], [])  # nothing left to try
 
+    def test_the_users_own_warning_stays_and_a_longer_text_ends_the_retries(self):
+        def warning(name):
+            return yakala.find_card(self.vault, name, self.state)['meta'].get('uyari')
+        for name in ('sayfa', 'uzun'):
+            path = self.clip(name, SITE + '/' + name, self.TWEET)
+            path.write_text(path.read_text(encoding='utf-8').replace('---\n', '---\nuyari: Kaynağı Ayşe’ye sor.\n', 1), encoding='utf-8')
+            for _ in range(2):  # a second failure does not repeat the text
+                self.process(name)
+                self.assertRegex(warning(name), r'^Kaynağı Ayşe’ye sor\. Sayfa alinamadi; [^;]*$')
+        self.page('/sayfa', '<html>' + BODY + '</html>')
+        path.write_text(path.read_text(encoding='utf-8').replace(self.TWEET, self.TWEET + ' Devamı.' * 30), encoding='utf-8')
+        entries = yakala.process(self.vault, retry=True, state=self.state)['kartlar']
+        self.assertEqual({entry['id']: entry.get('yontem') for entry in entries}, {'sayfa': 'http', 'uzun': 'web-clipper'})
+        for name in ('sayfa', 'uzun'):
+            self.assertEqual(warning(name), 'Kaynağı Ayşe’ye sor.')
+        self.assertEqual(yakala.process(self.vault, retry=True, state=self.state)['kartlar'], [])
+
     def test_the_clip_survives_a_login_page_and_an_offline_retry(self):
         path = self.clip('uye', SITE + '/uye', self.TWEET)
         self.process('uye')

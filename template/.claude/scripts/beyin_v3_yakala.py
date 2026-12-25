@@ -2858,11 +2858,17 @@ def _fit_text(text, budget):
 
 # Goes into the card's `uyari`, which is how a later run knows the card.
 _PAGE_MISSING = 'Sayfa alinamadi; karttaki kisa Web Clipper metni kullanildi.'
+_PAGE_RETRY = ' Sayfayi yeniden denemek icin: yakala isle --tekrar'
 
 
 def _page_missing(meta):
     """The card's text is a short Web Clipper text, taken because the page could not be fetched."""
     return meta.get('yontem') == 'web-clipper' and _PAGE_MISSING in str(meta.get('uyari') or '')
+
+
+def _other_warning(meta):
+    """The card's `uyari` without the text above: what the user or another tool wrote there stays."""
+    return str(meta.get('uyari') or '').replace(_PAGE_MISSING + _PAGE_RETRY, '').replace(_PAGE_MISSING, '').strip() or None
 
 
 def _with_clip(clipped, text):
@@ -2894,6 +2900,8 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             return None, 'web-clipper-mevcut', legacy
         clipped, legacy = '', None  # a YouTube card is transcribed, as before #926; the marker has no length
     if clipped and len(clipped) > 200 and kind != 'youtube':
+        if info is not None and _page_missing(meta):
+            info['uyari'] = _other_warning(meta)  # the user has put the longer text in the card since
         return clipped, 'web-clipper', legacy
     if kind == 'youtube' and url:
         _safe_network_url(url)
@@ -2994,14 +3002,14 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         info = {} if info is None else info
         clip = None
         if clipped and (not meta.get('ham') or meta.get('yontem') == 'web-clipper'):
-            warning = _PAGE_MISSING + ' Sayfayi yeniden denemek icin: yakala isle --tekrar'
+            warning = _PAGE_MISSING + _PAGE_RETRY
             clip = clipped, 'web-clipper', ' '.join(filter(None, (legacy, warning)))
         try:
             _safe_network_url(url)  # before npx/yt-dlp can make the first request
         except ValueError as exc:
             if clip is None or isinstance(exc.__cause__, OSError) and not _page_missing(meta):
                 raise  # no DNS answer: this computer may be offline, a later run can still get the page
-            info['uyari'] = warning
+            info['uyari'] = ' '.join(filter(None, (_other_warning(meta), warning)))
             return clip
         text = via_defuddle(url, found, info, state=state)
         if text:
@@ -3016,18 +3024,18 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 check = {}
             info.update(check)
             if _page_missing(meta):
-                info.setdefault('uyari', None)  # the page is here now
+                info.setdefault('uyari', _other_warning(meta))  # the page is here now
             text, note = _with_clip(clipped, text)
             return text, 'defuddle', ' '.join(filter(None, (check.get('uyari'), note))) or None
         text = via_stdlib(url, info)
         if text:
             if _page_missing(meta):
-                info.setdefault('uyari', None)
+                info.setdefault('uyari', _other_warning(meta))
             text, note = _with_clip(clipped, text)
             return text, 'http', note
         if clip:
             info.clear()  # nothing of the failed attempts describes the clip
-            info['uyari'] = warning
+            info['uyari'] = ' '.join(filter(None, (_other_warning(meta), warning)))
             return clip
         if info.get('ag_engeli'):
             return None, None, 'Sayfa yerel veya ozel bir ag adresine yonlendirdi; Yakala o adrese baglanmadi.'
