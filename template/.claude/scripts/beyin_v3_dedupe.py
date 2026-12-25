@@ -185,20 +185,7 @@ def _read_ledger(path, now=None):
         return {}, None, None, False
 
 
-def filter_novel(state, harness, session, records, now=None):
-    """Separate records into (novel, duplicates).
-
-    A record is a duplicate only if both its id and its source_sha256 were already recorded
-    in this session's delivery ledger. Fail open: on any error, all records are novel.
-    """
-    if not records:
-        return [], []
-    if not is_enabled(state):
-        return list(records), []
-    path = _session_file(state, harness, session)
-    if path is None:
-        return list(records), []
-    delivered = _read_ledger(path, now=now)[0]
+def _partition_novel(records, delivered):
     if not delivered:
         return list(records), []
     novel, duplicates = [], []
@@ -216,6 +203,26 @@ def filter_novel(state, harness, session, records, now=None):
     return novel, duplicates
 
 
+def _load_delivered(state, harness, session, now=None):
+    if not is_enabled(state):
+        return {}
+    path = _session_file(state, harness, session)
+    if path is None:
+        return {}
+    return _read_ledger(path, now=now)[0]
+
+
+def filter_novel(state, harness, session, records, now=None):
+    """Separate records into (novel, duplicates).
+
+    A record is a duplicate only if both its id and its source_sha256 were already recorded
+    in this session's delivery ledger. Fail open: on any error, all records are novel.
+    """
+    if not records:
+        return [], []
+    return _partition_novel(records, _load_delivered(state, harness, session, now=now))
+
+
 def drop_delivered(state, harness, session, context, now=None):
     """Return (context without held-back records, duplicates).
 
@@ -227,13 +234,20 @@ def drop_delivered(state, harness, session, context, now=None):
     A record that joins two passages opens with the earlier one in the note, so a session that
     was given only that one would lose the other without a word. The one it lacks goes alone.
     """
-    duplicates = filter_novel(state, harness, session, list(context.get('records') or []), now=now)[1]
+    records = list(context.get('records') or [])
+    if not records:
+        return context, []
+    delivered = _load_delivered(state, harness, session, now=now)
+    duplicates = _partition_novel(records, delivered)[1]
     passages = passages_of(context) if duplicates else {}
     if passages:
-        delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
         unseen = {}
         for r in duplicates:
-            windows = delivered[r['id']]['windows']
+            entry = delivered.get(r['id'])
+            if entry is None:
+                unseen[r['id']] = r
+                continue
+            windows = entry['windows']
             missing = [p for p in passages.get(r['id'], ()) if _window(p) not in windows]
             if missing and WHOLE not in windows and (_exact(r) not in windows or not _holds(r, missing[0])):
                 unseen[r['id']] = missing[0]
