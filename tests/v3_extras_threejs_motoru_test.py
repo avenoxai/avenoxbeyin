@@ -184,6 +184,22 @@ class ToolTest(unittest.TestCase):
             self.assertIn("node", report["ozet"]["eksik"])
             self.assertNotIn("three", report["ozet"]["eksik"])
 
+    def test_kontrol_reads_bom_prefixed_package_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, version in (("three", "0.187.0"), ("playwright-core", "1.65.2")):
+                folder = Path(tmp) / "node_modules" / name; folder.mkdir(parents=True)
+                (folder / "package.json").write_bytes(
+                    b"\xef\xbb\xbf" + json.dumps({"name": name, "version": version}).encode("utf-8"))
+            result = run_kontrol("--proje", tmp, "--json")
+            self.assertNotIn("Traceback", result.stderr)
+            report = json.loads(result.stdout)
+            checks = {item["ad"]: item for item in report["kontroller"]}
+            self.assertEqual(checks["three"]["durum"], "tamam")
+            self.assertIn("0.187.0", checks["three"]["ayrinti"])
+            self.assertEqual(checks["playwright-core"]["durum"], "tamam")
+            self.assertNotIn("three", report["ozet"]["eksik"])
+            self.assertNotIn("playwright-core", report["ozet"]["eksik"])
+
     def test_sunucu_serves_with_no_store_on_loopback(self):
         sunucu_mod = load_tool("sunucu")
         with tempfile.TemporaryDirectory() as tmp:
