@@ -560,6 +560,46 @@ class WebKopruPackTest(unittest.TestCase):
                          ("Vana", ["Yeni Başlık: seçildi", "Sonraki adım: ölçüm", "**Proje:** Sera"]))
         self.assertNotIn("sonraki_adim", found[0])
 
+    def test_a_line_that_starts_with_a_turkish_label_stays_text_in_a_template_spelled_block(self):
+        head = "tarih: 2026-12-24\nproje: Sera\nbaslik: Haftalık toplantı\nozet:\n"
+        items = ["Vana için iki teklif geldi", "Sonraki adım: Ali ölçüm alacak", "Depo kirası uzatıldı",
+                 "Sonraki adım: sözleşme imzalanacak"]
+        tail = "kararlar:\n- Pirinç vana alınacak\n"
+
+        def bulleted(text, mark="- "):
+            return "".join(line if line.startswith("- ") else mark + line for line in text.splitlines(True))
+
+        lines = "".join(item + "\n" for item in items)
+        for name, block, ozet in (
+                ("plain", head + lines + tail, [" ".join(items)]),
+                ("bullets", bulleted(head + lines + tail), items),
+                ("one label", bulleted(head + "".join(item + "\n" for item in items[:3]) + tail), items[:3]),
+                ("tür", bulleted(head + "Bir\nTür: pirinç\nİki\n" + tail), ["Bir", "Tür: pirinç", "İki"]),
+                ("bold", bulleted(head + "Bir\n**Tür:** pirinç\nİki\n" + tail), ["Bir", "**Tür:** pirinç", "İki"]),
+                ("stars", bulleted(head, "* ") + "- Tür: a\n- Tür: b\n- Tür: c\n- Tür: d\n- Tür: e\n" + bulleted(tail, "* "),
+                 [f"Tür: {letter}" for letter in "abcde"])):
+            with self.subTest(block=name):
+                found = self._notes_in(block)
+                self.assertEqual([{k: v for k, v in note.items() if k not in ("kaynak", "trust")} for note in found],
+                                 [{"tarih": "2026-12-24", "proje": "Sera", "baslik": "Haftalık toplantı", "ozet": ozet,
+                                   "kararlar": ["Pirinç vana alınacak"]}])
+        # The same words inside one line.
+        found = self._notes_in("tarih: 2026-12-24\nozet: Vana seçildi, sonraki adım: ölçüm, tür: pirinç\n")
+        self.assertEqual([(n["tarih"], n["ozet"]) for n in found],
+                         [("2026-12-24", ["Vana seçildi, sonraki adım: ölçüm, tür: pirinç"])])
+
+    def test_a_block_that_cannot_be_read_is_reported(self):
+        source = self.base / "iki.md"
+        good = "[BEYIN-NOTU]\ntarih: 2026-12-24\nproje: Sera\n[/BEYIN-NOTU]\n"
+        source.write_text(good + "[BEYIN-NOTU]\n**proje:** A\n**proje:** B\n[/BEYIN-NOTU]\n[BEYIN-NOTU]\nDüz metin\n[/BEYIN-NOTU]\n",
+                          encoding="utf-8")
+        args = ("ayristir", "--file", str(source), "--vault", str(self.vault))
+        info = json.loads(self.run_cli(*args, "--json").stdout)
+        self.assertEqual((info["count"], info["skipped_files"]), (1, [{"file": "iki.md", "reason": "unreadable_block:2"}]))
+        self.assertIn("ATLANDI: iki.md (unreadable_block:2)", self.run_cli(*args).stdout)
+        source.write_text(good, encoding="utf-8")
+        self.assertEqual(json.loads(self.run_cli(*args, "--json").stdout)["skipped_files"], [])
+
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"
         state.mkdir()

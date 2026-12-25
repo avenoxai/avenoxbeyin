@@ -48,6 +48,9 @@ FIELD_NAMES = "|".join(NOTE_FIELDS).translate(
 )
 FIELD_LABEL = rf"(?P<kalin>\*\*)?(?P<alan>{FIELD_NAMES})\s*(?(kalin)(?::\s*\*\*|\*\*\s*:)|:)"
 
+# Fields whose Turkish spelling differs: their plain form shows that a block is written as in the template.
+TEMPLATE_SPELLED = {"tur", "baslik", "ozet", "sonraki_adim", "ilgili_not"}
+
 MAX_NOTE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
@@ -791,11 +794,18 @@ def _field_key(label: re.Match[str]) -> tuple[str, bool]:
     return key, key == written and not label["kalin"]
 
 
+def _own_labels(found: list[re.Match[str]], given: set[str]) -> list[re.Match[str]]:
+    """The labels in the block's own spelling: with a template-spelled field in it, only that spelling counts."""
+    given = given | {key for key, exact in map(_field_key, found) if exact}
+    return [m for m in found if _field_key(m)[1] or not (given & TEMPLATE_SPELLED or _field_key(m)[0] in given)]
+
+
 def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     marker_re = re.compile(r"([-*][ \t]+)?" + FIELD_LABEL, re.IGNORECASE)
     # A Markdown export may write bullets as `*`. They mark fields only in a block that opens with one and has
     # more of them than `-` fields; elsewhere `* Proje: ...` is a list item.
-    markers = [(m[1] or "")[:1] for m in map(marker_re.match, block.splitlines()) if m]
+    labels = [m for m in map(marker_re.match, block.splitlines()) if m]
+    markers = [(m[1] or "")[:1] for m in _own_labels(labels, set())]
     bullet = "*" if markers[:1] == ["*"] and markers.count("*") > markers.count("-") else "-"
     line_field_re = re.compile(
         rf"^(?P<madde>{re.escape(bullet)}[ \t]+)?{FIELD_LABEL}[ \t]*(?P<deger>.*)$", re.IGNORECASE
@@ -808,20 +818,27 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
-    # A bold or Turkish label is a field where the block has its fields, unless the template's spelling gives that
-    # field too: `- Sonraki adım: ...` under bullet-free fields, or a wrapped `Başlık: ...`, stays text.
-    bare = any(m and not m["madde"] for _, m in lines)
+    # The template's own spelling is always a field label. A bold or Turkish one can also be the user's text
+    # ("Sonraki adım: Ali ölçüm alacak"), so below it counts only where the block itself is written that way.
+    bare = next((not m["madde"] for _, m in lines if m), False)
     given = {key for key, exact in (_field_key(m) for _, m in lines if m and not (bare and m["madde"])) if exact}
+    plain_keys = {key for key, exact, madde in ((*_field_key(m), m["madde"]) for _, m in lines if m)
+                  if not madde and (exact or (bare and key not in given))}
+    own_spelling = False  # the last label that shows the block's spelling was bold or Turkish
 
-    def is_text(m: re.Match[str]) -> bool:
-        key, exact = _field_key(m)
-        return not exact and (key in given or bool(bare and m["madde"]))
-
-    lines = [(line, None if m and is_text(m) else m) for line, m in lines]
-    plain_keys = {_field_key(m)[0] for _, m in lines if m and not m["madde"]}
+    def is_text(key: str) -> bool:
+        """A bold or Turkish label that is not a field here; in a template-spelled block one may still stand in the
+        header, in the template's order, but not once a list has begun."""
+        if key in given or (bare and m["madde"]):
+            return True
+        if own_spelling or current_key is None:
+            return False
+        return bool(seen_keys & {"ozet", "kararlar"}) or NOTE_FIELDS.index(key) < NOTE_FIELDS.index(current_key)
 
     for raw_line, m in lines:
-        key = _field_key(m)[0] if m else ""
+        key, exact = _field_key(m) if m else ("", True)
+        if not exact and is_text(key):
+            m = None
         # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
         # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
         # Where every field carries a bullet, only a field before the lists that was already given is an item.
@@ -834,8 +851,10 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
                 return None, "duplicate_field"
             seen_keys.add(key)
             current_key = key
+            if not exact or key in TEMPLATE_SPELLED:
+                own_spelling = not exact
             val = m["deger"].strip()
-            if len(inline_field_re.findall(val)) >= 2:
+            if len(_own_labels(list(inline_field_re.finditer(val)), given)) >= 2:
                 collapsed_line = True
             if key in ("ozet", "kararlar"):
                 parsed[key] = [re.sub(r"^[\-\*][ \t]+", "", val)] if val else []
@@ -873,11 +892,8 @@ def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
     field_re = re.compile(r"(?:^|\s)" + FIELD_LABEL, re.IGNORECASE)
     matches: list[tuple[str, int, int]] = []
     seen: set[str] = set()
-    given = {_field_key(m)[0] for m in field_re.finditer(block) if _field_key(m)[1]}
-    for m in field_re.finditer(block):
-        key, exact = _field_key(m)
-        if not exact and key in given:
-            continue  # şablondaki adıyla zaten verilen alan; bu yazım metnin parçası
+    for m in _own_labels(list(field_re.finditer(block)), set()):
+        key = _field_key(m)[0]
         if key in seen:
             return None  # yinelenen alan reddedilir
         seen.add(key)
@@ -905,11 +921,12 @@ def parse_beyin_notu_blocks(
     source_name: str,
     secrets_mod: ModuleType | None = None,
     state_dir: Path | None = None,
-) -> tuple[list[dict[str, object]], int]:
+) -> tuple[list[dict[str, object]], int, int]:
+    """Notes, masked secrets, and the number of blocks that could not be read."""
     norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
     notes: list[dict[str, object]] = []
-    redacted_total = 0
+    redacted_total = unread = 0
 
     for match in block_re.finditer(norm):
         raw_block = match.group(1).strip()
@@ -920,17 +937,16 @@ def parse_beyin_notu_blocks(
             redacted_total += c
 
         parsed, status = _parse_multiline_block(block)
-        if status == "duplicate_field":
-            continue
-        if parsed is None:
+        if parsed is None and status != "duplicate_field":
             parsed = _parse_singleline_docs_block(block)
         if parsed is None:
+            unread += 1
             continue
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
         notes.append(parsed)
 
-    return notes, redacted_total
+    return notes, redacted_total, unread
 
 
 def cmd_ayristir(args: argparse.Namespace) -> int:
@@ -991,11 +1007,13 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
                 continue
             total_bytes += len(raw_bytes)
             text = raw_bytes.decode("utf-8-sig", errors="replace")
-            parsed, red_c = parse_beyin_notu_blocks(
+            parsed, red_c, unread = parse_beyin_notu_blocks(
                 text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir
             )
             redacted_total += red_c
             all_notes.extend(parsed)
+            if unread:
+                skipped_files.append({"file": p.name, "reason": f"unreadable_block:{unread}"})
     except (ValueError, OSError) as exc:
         print(json.dumps({"status": "error", "error": f"secret_filter_error: {type(exc).__name__}"}, ensure_ascii=False))
         return 1
@@ -1012,6 +1030,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme)")
+        for item in skipped_files:
+            print(f"ATLANDI: {item['file']} ({item['reason']})")
     return 0
 
 
