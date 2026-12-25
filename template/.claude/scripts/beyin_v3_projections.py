@@ -1952,7 +1952,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
             if recover_views:
                 try:
                     archive_path = _archive_receipt_view(engine, path, old, _hash)
-                    atomic(path, content)
+                    atomic(path, content, before_replace=lambda: _still(path, old, _hash))  # the archive holds only `old`
                 except (OSError, ValueError):
                     conflicts.append({'source': relative, 'reason': 'receipt view recovery failed; preserved'})
                     continue

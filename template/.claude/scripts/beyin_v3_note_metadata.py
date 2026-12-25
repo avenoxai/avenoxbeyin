@@ -394,7 +394,7 @@ def staged_note(path, data, *, expected_exists=None):
                     _prepare_posix(source, fd, info, api)
                 os.fsync(fd)
 
-            def look():
+            def look(waiting=False):
                 try:
                     if _stamp(_snapshot(path)) != _stamp(info):
                         raise OSError('note or permissions changed before replacement')
@@ -409,12 +409,14 @@ def staged_note(path, data, *, expected_exists=None):
                         finally:
                             os.close(staged)
                 except OSError as exc:
+                    if waiting and isinstance(exc, PermissionError):
+                        raise  # still held: replace_file goes on waiting
                     raise NoteReplacementRefused(str(exc)) from exc
 
             def publish():
                 look()
                 if info is not None:
-                    replace_file(name, path, recheck=look)
+                    replace_file(name, path, recheck=lambda: look(waiting=True))
                     return
                 try:
                     publish_new(name, path)

@@ -566,11 +566,17 @@ def _write_gemini_md(path, text):
                 raise
         return
 
+    original = None if current is None else target.read_bytes()
+
     def prepare_replace(staged):
         if current is not None:
             _copy_global_json_metadata(target, staged, current)
 
-    atomic(target, text, prepare_replace=prepare_replace)
+    def unchanged():
+        if (target.read_bytes() if target.exists() else None) != original:
+            raise OSError('GEMINI.md changed before write')
+
+    atomic(target, text, prepare_replace=prepare_replace, before_replace=unchanged)
 
 
 def _gemini_eol(text):
@@ -2104,7 +2110,7 @@ def _main(argv=None):
             if pending.is_file() and not is_synthetic_prompt(payload):
                 try:
                     reason = pending.read_text(encoding='utf-8').strip()
-                    remove_file(pending)
+                    remove_file(pending, waits=())
                 except (OSError, UnicodeError):
                     reason = ''
                 if reason:
@@ -2124,7 +2130,7 @@ def _main(argv=None):
                 event in ('SessionEnd', 'PreCompact') or (event == 'SessionStart' and payload.get('source') == 'compact')):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
-            remove_file(_prompt_marker(state, payload, '.pending-context-fill'))  # the count is stale now
+            remove_file(_prompt_marker(state, payload, '.pending-context-fill'), waits=())  # the count is stale now
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
@@ -2136,7 +2142,8 @@ def _main(argv=None):
                         and _prompt_marker(state, payload, '.prompt').is_file()):
                     # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
                     try:
-                        write_file(_prompt_marker(state, payload, '.pending-context-fill'), reminder['reason'].encode('utf-8'), durable=False)
+                        write_file(_prompt_marker(state, payload, '.pending-context-fill'), reminder['reason'].encode('utf-8'),
+                                   durable=False, waits=())
                         reminder = None
                     except (OSError, KeyError, TypeError):
                         pass

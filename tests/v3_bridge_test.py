@@ -460,6 +460,29 @@ class BridgeTest(unittest.TestCase):
                 self.invoke(dict(self.payload, session_id=name, **session), harness='claude')
                 self.assertEqual(self.invoke(dict(own, prompt='After compaction'), harness='claude'), {})
 
+    def test_a_held_reminder_marker_never_delays_a_short_hook(self):
+        import beyin_v3_files as files
+        (self.state / 'context-fill').mkdir(parents=True, exist_ok=True)
+        patiently = files._patiently
+
+        def watched(operation, *paths, waits=files.WAITS, recheck=None):
+            if str(paths[-1]).endswith('.pending-context-fill'):
+                seen.append(tuple(waits))
+            return patiently(operation, *paths, waits=waits, recheck=recheck)
+        for event in ('UserPromptSubmit', 'SessionEnd'):
+            seen = []
+            payload = dict(self.payload, hook_event_name=event, prompt='Next task')
+            marker = self.state / 'one.pending-context-fill'
+            marker.write_text('reminder', encoding='utf-8')
+            with self.subTest(event), patch.dict(os.environ, self.env, BEYIN_V3_RECEIPT_REMINDER='context'), \
+                    patch.object(files, '_patiently', watched), \
+                    patch.object(bridge, '_prompt_marker', lambda state, payload, suffix: self.state / ('one' + suffix)), \
+                    patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                bridge.main(['--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
+                             '--project-root', str(self.root / 'Projects')])
+                self.assertEqual(seen, [()])
+
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),

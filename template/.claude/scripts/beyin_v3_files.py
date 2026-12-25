@@ -69,8 +69,11 @@ def rename_file(source, destination):
 
 
 def remove_file(path, waits=WAITS, recheck=None):
+    def look():
+        if os.path.lexists(path):  # gone meanwhile: what the caller wanted
+            recheck()
     try:
-        _patiently(os.unlink, path, waits=waits, recheck=recheck)
+        _patiently(os.unlink, path, waits=waits, recheck=recheck and look)
     except FileNotFoundError:
         pass
 

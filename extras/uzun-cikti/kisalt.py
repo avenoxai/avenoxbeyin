@@ -202,9 +202,12 @@ def ayarla(kur):
     gecici = f'{yol}.{os.getpid()}.tmp'
 
     def degismedi():  # istemci ayarı beklerken kaydettiyse onunki kalır
-        with open(yol, 'rb') as dosya:
-            if dosya.read() != onceki:
-                raise OSError('settings.json bu sırada değişti; yeniden deneyin')
+        simdiki = None
+        if os.path.exists(yol):
+            with open(yol, 'rb') as dosya:
+                simdiki = dosya.read()
+        if simdiki != onceki:
+            raise OSError('settings.json bu sırada değişti; yeniden deneyin')
     tanitici = os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with open(tanitici, 'w', encoding='utf-8') as dosya:

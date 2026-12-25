@@ -10,6 +10,7 @@ import functools
 import hashlib
 import importlib.util
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import shutil
@@ -237,6 +238,28 @@ class RenameAndRemoveTest(Folder):
         with held(1) as (_, waits):
             files.write_file(path, b'new', before_replace=look)
         self.assertEqual((path.read_bytes(), len(looks), len(waits)), (b'new', 3, 2))
+
+    def test_a_file_that_goes_away_during_the_wait_is_removed(self):
+        path = self.folder / 'a.md'
+        path.write_bytes(b'old')
+        with held(1, 'unlink'), patch.object(files.time, 'sleep', lambda _: os.replace(path, self.folder / 'b')):
+            files.remove_file(path, recheck=lambda: self.fail('nothing is left to look at'))
+        self.assertFalse(path.exists())
+
+    def test_a_note_that_cannot_be_inspected_yet_is_part_of_the_wait(self):
+        import beyin_v3_note_metadata as module
+        path, looks, real = self.folder / 'a.md', [], module._snapshot
+        path.write_bytes(b'old')
+
+        def snapshot(target):
+            if calls:
+                looks.append(1)
+                if len(looks) == 1:
+                    raise PermissionError(errno.EACCES, 'synthetic')
+            return real(target)
+        with held(1) as (calls, waits), patch.object(module, '_snapshot', snapshot):
+            module.atomic_note(path, 'new')
+        self.assertEqual((path.read_bytes(), len(waits)), (b'new', 2))
 
     def test_repairing_the_hooks_keeps_the_mode_without_the_new_module(self):
         path = self.folder / 'beyin.sh'
@@ -867,6 +890,33 @@ def _openbot_workspace(state, vault, busy):
     module.install_openbot_bridge(vault, state, [workspace], home=vault.parent)
 
 
+def _gemini_text(state, vault, busy):
+    import beyin_v3_bridge as module
+    (vault / 'GEMINI.md').write_bytes(b'eski')
+    busy()
+    module._write_gemini_md(vault / 'GEMINI.md', 'yeni')
+
+
+def _compacted_note(state, vault, busy):
+    import beyin_v3_compact as module
+    folder = vault / 'companion'
+    folder.mkdir()
+    (folder / 'Last-Session.md').write_text('## Previous\n2023-10-01 12:00: Test entry\n', encoding='utf-8')
+    write = module._write
+
+    def last(path, text):
+        if path.name == 'Last-Session.md':
+            busy()
+        write(path, text)
+    with patch.object(module, '_write', last):
+        try:
+            result = module._compact_files(vault, folder, {'Last-Session.md': 10, 'Threads.md': 1000}, dry_run=False,
+                                           now=datetime(2023, 10, 1, tzinfo=timezone.utc))
+        except OSError as exc:
+            raise AssertionError('the compaction stopped with its archive half done') from exc
+    assert result['files']['Last-Session.md']['status'] == 'conflict', result
+
+
 def _updated_file(state, vault, busy):
     import beyin_v3_update as module
     (vault / '.claude/scripts').mkdir(parents=True)
@@ -887,7 +937,8 @@ class EditDuringWaitTest(PlacesTest):
         places = {name: PLACES[name] for name in ('note_rewrite', 'lint_moc', 'undone_workspace', 'undone_compaction',
                                                   'archived_note')}
         places.update(retired_view=(_retired_view, True, 'unlink'), openbot=(_openbot_workspace, True, 'replace'),
-                      updated_file=(_updated_file, True, 'replace'))
+                      updated_file=(_updated_file, True, 'replace'), gemini=(_gemini_text, True, 'replace'),
+                      compacted=(_compacted_note, True, 'replace'))
         for name, (function, _, operation) in places.items():
             with self.subTest(name):
                 state, vault = self.folder / name / 'state', self.folder / name / 'vault'
@@ -1004,6 +1055,12 @@ class AloneTest(Folder):
             '''), str(ROOT / 'extras/ruya/research/embedding.py'), str(cache)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue(cache.read_bytes().endswith(b'sentetik'))
+
+    def test_the_client_settings_can_be_new_while_a_scanner_holds_the_file(self):
+        with loaded('extras/uzun-cikti/kisalt.py') as module, held(1, module=module), \
+                patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.folder)):
+            module.ayarla(True)
+        self.assertIn('kisalt.py', (self.folder / 'settings.json').read_text(encoding='utf-8'))
 
     def test_the_client_settings_keep_their_permissions(self):
         path = self.folder / 'settings.json'

@@ -394,7 +394,7 @@ def replace_invalid(vault, changes, profile):
         for extra in kept:
             remove_file(extra)  # the damaged file is still in place; drop the extra name
         raise
-    return result, kept[0].name
+    return result, ', '.join(extra.name for extra in kept)
 
 
 def _settings_bytes(result):
