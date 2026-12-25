@@ -431,6 +431,18 @@ class ChangedTextTest(Case):
         self.assertEqual(self.router.read_text(encoding='utf-8').strip(), 'Benim kural\u0131m.')
         self.assertFalse(self.skill.exists())
 
+    def test_uninstall_does_not_offer_a_flag_that_cannot_help(self):
+        self.ok(INSTALLER, '--vault', self.old, '--state', self.state, '--restore-changed')
+        settings = self.old / '.claude/settings.local.json'
+        clean = settings.read_bytes()
+        settings.write_text('{"env": {"A": "1",}}', encoding='utf-8')
+        for extra in ([], ['--restore-changed']):
+            message = self.refused(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall', *extra)
+            self.assertNotIn('--restore-changed', message)
+            self.assertIn('kaldırmayı yeniden çalıştır', message)
+        settings.write_bytes(clean)
+        self.ok(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall')
+
     def test_update_does_it_at_the_same_version_and_doctor_names_the_lines(self):
         rows = {row['path']: row for row in
                 self.ok(self.old / 'beyin.py', '--json', 'doctor', cwd=self.old)['katman']['degisen_yonetilen']}

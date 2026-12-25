@@ -1042,8 +1042,10 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
         return updater._merge_json(jbytes(before), jbytes(rest), original)
     except (ValueError, UnicodeError, TypeError, AttributeError):
-        raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
-                         " (content differs)") from None
+        conflict = ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
+                              " (content differs)")
+        conflict.inseparable = name.endswith(".json")  # --restore-changed stops here too
+        raise conflict from None
 
 
 def switched_off_content(name, item, current, previous, kept, vault=None):
@@ -1585,6 +1587,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                         if name in ("AGENTS.md", "CLAUDE.md"):
                             unpaired_block_refusal(name, current.decode("utf-8", errors="replace"))
                         if not restore_changed:
+                            if name.endswith(".json") and name not in inactive:
+                                uninstalled_content(name, item, current, previous, user_owned, vault)
                             raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
                                              " (" + conflict_case(current) + ")")
                         changed_copies[name] = current
@@ -3019,7 +3023,11 @@ def main():
             print(json.dumps(result))
     except Exception as exc:
         message = str(exc)
-        if "managed file changed" in message and not args.restore_changed:
+        if getattr(exc, "inseparable", False):
+            message += ("\nBu dosyada Beyin'in satırları seninkilerden ayrılamadı, hiçbir şey değiştirilmedi. Dosya bozuk "
+                        "JSON ise düzelt, değilse kurulumdan sonraki değişikliğini geri al; kaldırmayı yeniden çalıştır, "
+                        "sonra değişikliğini yeniden ekle.")
+        elif "managed file changed" in message and not args.restore_changed:
             message += ("\nKurulu metne dönmek için aynı komutu --restore-changed ekleyerek çalıştır. Değiştirdiğin hal "
                         "önce state klasörüne kopyalanır, komut kopyanın yerini yazar.")
         if at_terminal(sys.stderr):
