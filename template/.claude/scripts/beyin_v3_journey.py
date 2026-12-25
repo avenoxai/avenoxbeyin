@@ -522,6 +522,8 @@ def collect_journey(
                 continue
             if not isinstance(record, dict):
                 continue
+            if record.get('id') in superseded:
+                continue
             if not _trusted_record(record) or _rejected_inference(record):
                 continue
             if effective_visibility(record) not in ('public', 'internal'):
@@ -548,8 +550,6 @@ def collect_journey(
                 bool(parts) and ('task' in fold(parts[0]) or 'gorev' in fold(parts[0]))
             )
             if is_task:
-                if record.get('id') in superseded:
-                    continue
                 status = _status_word(record)
                 if status not in COMPLETED_TASK_STATUSES:
                     continue
