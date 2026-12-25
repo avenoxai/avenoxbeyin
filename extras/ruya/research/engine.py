@@ -227,6 +227,45 @@ def cycle():
             log(c,run,'finished',result=summary)
         save(folder/'summary.json',summary)
         return summary
+_CENTER_ENV_KEYS = (
+    'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC',
+    'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+    'PROGRAMDATA', 'HOMEDRIVE', 'HOMEPATH', 'LANG', 'LC_ALL', 'TZ',
+    'PYTHONUTF8', 'PYTHONIOENCODING', 'RUYA_CONFIG',
+)
+
+def _center_env():
+    import os
+    return {k: v for k in _CENTER_ENV_KEYS if (v := os.environ.get(k)) is not None}
+
+def _verify_center_runner(auto_dir):
+    import stat
+    from pathlib import Path
+    folder = Path(auto_dir)
+    if not folder.is_absolute() or '..' in folder.parts:
+        raise ValueError('unsafe auto_dir')
+    for part in (*reversed(folder.parents), folder):
+        meta = part.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or stat.S_ISLNK(meta.st_mode)
+                or getattr(meta, 'st_reparse_tag', 0)):
+            raise ValueError('unsafe auto_dir')
+    refresh = folder / 'runner.py'
+    info = refresh.lstat()
+    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+            or getattr(info, 'st_reparse_tag', 0) or info.st_nlink != 1
+            or refresh.resolve(strict=True) != refresh):
+        raise ValueError('unsafe runner.py')
+    return refresh
+
+def _run_center_view(auto_dir):
+    import subprocess
+    refresh = _verify_center_runner(auto_dir)
+    return subprocess.run(
+        [sys.executable, '-I', '-B', '-X', 'utf8', str(refresh), 'view'],
+        env=_center_env(), cwd=str(refresh.parent),
+        timeout=240, check=True, creationflags=modelio.FLAGS,
+    )
+
 if __name__=='__main__':
     if sys.argv[1:]!=['cycle']:raise SystemExit(2)
     if not settings.allowed("research") or not settings.allowed("astra"): raise SystemExit(2)
@@ -234,10 +273,8 @@ if __name__=='__main__':
     if out["status"] != "not_due" and settings.allowed("center"):
         import subprocess
         try:
-            refresh = settings.path("auto_dir") / "runner.py"
-            subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(refresh), "view"],
-                           timeout=240, check=True, creationflags=modelio.FLAGS)
-        except (OSError, subprocess.SubprocessError) as exc:
+            _run_center_view(settings.path("auto_dir"))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             save(HOME/"center-error.json", dict(at=time.time(),error=type(exc).__name__))
     if sys.stdout:print(dumps(out))
     if out['status'] not in ('ok','not_due'):raise SystemExit(1)
