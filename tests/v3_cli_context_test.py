@@ -357,8 +357,26 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertIn('healthy.md',{record['source'].split('/')[-1] for record in output['records']})
         self.assertNotIn('Initial',result.stdout)
 
-    def test_context_refuses_conflict_without_stale_result(self):
+    def own_another_id(self):
+        """A true source conflict: the id of a new note belongs to a record another writer stored."""
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'template/.claude/scripts'))
+        from beyin_v3_sync import SyncEngine
+        engine = SyncEngine(self.vault, self.state)
+        engine.store.ingest({'id': 'taken', 'text': 'Another writer.', 'source': 'notes/decision.md'})
+        (self.vault/'notes/taken.md').write_text('---\nid: taken\n---\nSynthetic calibration note.\n', encoding='utf-8')
+
+    def test_a_copied_note_leaves_context_without_stale_result(self):
+        self.source.with_name('other.md').write_text('Synthetic calibration of another note.\n', encoding='utf-8')
         (self.vault/'notes/duplicate.md').write_bytes(self.source.read_bytes())
+        result = self.run_cli('context', 'synthetic calibration')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual([row['source'] for row in report['records']], ['notes/other.md'])
+        self.assertEqual(report['source_sync']['status'], 'degraded')
+
+    def test_context_refuses_conflict_without_stale_result(self):
+        self.own_another_id()
         result=self.run_cli('context','synthetic calibration')
         self.assertNotEqual(result.returncode,0)
         self.assertEqual(result.stdout,'')
@@ -630,7 +648,7 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertEqual(json.loads(hidden.stdout), [])
 
     def test_history_refuses_conflict_without_stale_result(self):
-        (self.vault / 'notes/duplicate.md').write_bytes(self.source.read_bytes())
+        self.own_another_id()
         result = self.run_cli('history', 'calibration')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')

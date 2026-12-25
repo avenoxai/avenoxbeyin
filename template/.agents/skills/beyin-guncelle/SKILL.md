@@ -20,6 +20,6 @@ Updater paket kaynağını, bütünlüğünü ve değiştirebileceği sistem dos
 
 Güncelleme sonucundaki `after_update_steps` listesini incele. Yetkilendirilmiş yerel adımları uygula, kullanıcıya ait adımları ve sonucunu doğrulayamadığın işlemleri açıkça belirt.
 
-Sonuç mesajında önceki→yeni sürümü, doğrulama sonucunu ve varsa açık kalan adımı belirt. Token, yerel kullanıcı yolu, kişisel ayar dökümü veya ham log paylaşma.
+Sonuç mesajında önceki→yeni sürümü, doğrulama sonucunu ve varsa açık kalan adımı belirt. Kullanıcı için neyin değiştiğini kurulan sürümün notundan (`https://github.com/avenoxai/avenoxbeyin/releases/tag/vX.Y.Z`) en çok üç cümleyle özetle; notu açamadıysan bunu söyle, tahmin etme. Token, yerel kullanıcı yolu, kişisel ayar dökümü veya ham log paylaşma.
 
 Sürüm bildirimi varsayılan açık, günlük GitHub metadata kontrolüdür; not göndermez. Kapat/aç talebini `preferences --update-notifications off/on` ile uygula. Tek sürümü susturmak için `update --dismiss X.Y.Z` kullan. Metadata-only sonucu paketin kurulabilirlik kanıtı değildir.

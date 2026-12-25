@@ -94,6 +94,26 @@ def _sync_attention_notice(sync):
             "`beyin.py doctor --human` names them); consult current sources and doctor.\n")
 
 
+def _other_vault_notice(vault, payload, harness):
+    """One line when the session's folder is a vault of its own but this hook serves another one.
+
+    A Finder copy of a vault keeps the hook commands of the original, so the answers come from the
+    original while the person looks at the copy."""
+    cwd = None if harness == 'antigravity' else payload.get('cwd')
+    if isinstance(cwd, str) and os.path.isabs(cwd):
+        folder = Path(cwd)  # the ordinary turn: no import, and no file access in the vault's own folder
+    else:
+        from beyin_v3_bridge import working_directory
+        folder = working_directory(payload, harness)
+    for path in (folder, *folder.parents) if folder is not None else ():
+        if path == vault or os.path.samefile(path, vault):
+            return ''
+        if (path / '.beyin-runtime.json').is_file():
+            return (f"This session's folder ({path}) is another vault or a copy of one; "
+                    f'the notes below come from {vault}.\n')
+    return ''
+
+
 def abstain_coverage():
     """Opt-in per-turn abstention (#909): the share of prompt terms the matched records must
     contain, from BEYIN_V3_ABSTAIN_COVERAGE in (0, 1]; anything else (unset, 0, junk) is off.
@@ -2641,6 +2661,10 @@ def main(*, grant_origin=None, gate=None):
                            'Read current sources or use beyin.py context for fresh information.' + skip_hint + '\n')
             else:
                 warning = ''
+            try:
+                warning = _other_vault_notice(vault, payload, args.harness) + warning
+            except Exception:
+                pass  # a hint about the folder can never cost the turn
             coverage_notice = ''
             health_present, sync = _read_hook_health(state / "hook-health.json")
             if health_present and sync is None:

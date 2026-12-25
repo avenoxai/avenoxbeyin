@@ -47,12 +47,13 @@ ARCHIVE_HINT_DIRS = frozenset({
 # Matched against whole folded words, so "Vaultwarden Notes" or "Keyboard" are not named. Only a
 # review list: the user decides, and a release that adds a word here leaves the index as it was.
 # Left out on purpose because ordinary notes folders carry them: key (Key Ideas), bank (Memory
-# Bank), personal, health, accounts, tokens, anahtar (Anahtar Kelimeler). A pattern string, not a
+# Bank), personal, accounts, tokens, anahtar (Anahtar Kelimeler). A pattern string, not a
 # compiled one: sync imports this module on the hook path and never needs it.
 REVIEW_WORDS = (
     r'(?:vault|wallet|finance|passport|invoice|keychain)s?|financial|banking|tax(?:es)?|salary|salaries|payroll'
     r'|passwd|keys|confidential|sensitive'
-    r'|(?:cuzdan|banka|pasaport|hassas|mahrem)(?:lar|ler)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
+    r'|(?:patient|client|clinic|therapist)s?|clinical|therap(?:y|ies)|health(?:care)?'
+    r'|(?:cuzdan|banka|pasaport|hassas|mahrem|danisan|hasta|terapi|terapist|seans|klini[kg]|sagli[kg])(?:lar|ler)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|anahtarlar(?:i|im|in|imiz|iniz|m|n|miz|niz)?')
 REVIEW_LIMIT = 20
 

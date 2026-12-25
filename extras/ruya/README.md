@@ -51,9 +51,11 @@ Yalnız seçili dönemleri sınayın. check yerel E5 ile 768 boyutlu deneme yapa
 py -3 -I -B -X utf8 kur.py start --apply
 py -3 -E -s -B -X utf8 research/trial.py status
 py -3 -I -B -X utf8 auto/runner.py view
-.\schedule.ps1
-.\schedule.ps1 -Apply
+powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule.ps1 -Apply
 ~~~
+
+Windows varsayılan olarak betik dosyalarını çalıştırmaz. `-ExecutionPolicy Bypass` izni yalnız o çağrı için verir, sistem ayarını değiştirmez. Kullanıcı adınızda Türkçe harf varsa ve Python yolu bulunamazsa komuta `-Python "PYTHON.EXE YOLU"` ekleyin.
 
 **start yalnız yeni araştırmada, bir kez** çalıştırılır. İlk ücretli döngüyü hemen başlatır. Başarısızsa veritabanını sıfırlamayın. status ile sonuca bakın. Merkez için view, sürekli kullanım için zamanlama adımını uygulayın. İlk yedi gün rapor aralığıdır. Sürekli modda sonraki aralıklar 48 saatte bir devam eder. Görevler oturum açıkken çalışır. Haftalık pazar 12.00, aylık kontrol her gün 12.30. Aylık rapor ilk günden itibaren başarılı olduğu ayda tekrarlanmaz. Başarısız deneme bir kez yinelenebilir. `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Get-ScheduledTaskInfo` ile doğrulayın.
 
@@ -63,7 +65,7 @@ py -3 -I -B -X utf8 auto/runner.py view
 
 Sürekli araştırmayı açmadan da haftalık veya aylık görev kurabilirsiniz. Kurulum denetimi sırasında kapattığınız izinler plandan düşer. Yeni açtığınız izinler için planı yeniden çalıştırın.
 
-Görevleri durdurmak için `.\schedule.ps1 -Disable -Apply` kullanın. Bu işlem ayarlar veya Python kaldırılmış olsa da çalışır. Yeniden açmak için `.\schedule.ps1 -Enable` ile planı görün, ardından `.\schedule.ps1 -Enable -Apply` çalıştırın. Yalnız izinli, bu kuruluma ve aynı Python yoluna ait devre dışı görevler mevcut saatlerinde yeniden açılır. Araştırma için trial, dönemler için reviews altına DUR adlı boş dosya koyun. chat iznini kapatın ve yalnız eklediğiniz kancayı kaldırın. Devam eden çağrı tamamlanabilir. [Otomasyon, denetim ve geri dönüş](OTOMASYON.md) · [Değişiklikler](CHANGELOG.md)
+Görevleri durdurmak için aynı biçimde `powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule.ps1 -Disable -Apply` kullanın. Bu işlem ayarlar veya Python kaldırılmış olsa da çalışır. Yeniden açmak için `-Disable -Apply` yerine önce `-Enable` ile planı görün, ardından `-Enable -Apply` verin. Yalnız izinli, bu kuruluma ve aynı Python yoluna ait devre dışı görevler mevcut saatlerinde yeniden açılır. Araştırma için trial, dönemler için reviews altına DUR adlı boş dosya koyun. chat iznini kapatın ve yalnız eklediğiniz kancayı kaldırın. Devam eden çağrı tamamlanabilir. [Otomasyon, denetim ve geri dönüş](OTOMASYON.md) · [Değişiklikler](CHANGELOG.md)
 
 ## Elle kullanım
 

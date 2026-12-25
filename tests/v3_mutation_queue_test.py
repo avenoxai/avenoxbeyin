@@ -1367,9 +1367,14 @@ class MutationQueueTest(unittest.TestCase):
             for copy in ('a', 'b'):
                 (self.vault / f'notes/duplicate-{index}-{copy}.md').write_text(
                     render({'id': f'duplicate-{index}'}, 'Synthetic duplicate\n'), encoding='utf-8')
+        for index in range(25):  # an id another writer owns is a conflict; a copied id is not
+            (self.vault / f'notes/taken-{index}.md').write_text(
+                render({'id': f'taken-{index}'}, 'Synthetic taken id\n'), encoding='utf-8')
+            self.sync.store.ingest({'id': f'taken-{index}', 'text': 'Another writer.', 'source': 'notes/duplicate-0-a.md'})
         result = mutation.replay_mutations(self.vault, self.state, self.sync)
         details = result['source_sync']
         self.assertEqual(details['status'], 'conflict')
+        self.assertEqual(details['warning_count'], 50)
         self.assertEqual(details['conflict_count'], 25)
         self.assertEqual(len(details['conflicts']), 20)
         self.assertTrue(details['truncated'])

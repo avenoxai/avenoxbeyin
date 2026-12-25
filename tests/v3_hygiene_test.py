@@ -700,9 +700,9 @@ class InboxReportTest(unittest.TestCase):
     def test_documented_inbox_reset_survives_windows_powershell(self):
         # Windows PowerShell 5.1 drops an empty "" argument, so argparse saw a flag without a value.
         lines = [line for line in (ROOT / 'docs/v3/PREFERENCES.md').read_text(encoding='utf-8').splitlines()
-                 if 'preferences --inbox-folder' in line and 'listeyi boşalt' in line]
+                 if line.startswith('python3 beyin.py preferences --inbox-folder=')]
         self.assertEqual(len(lines), 1)
-        command = lines[0].split('#')[0].split()[3:]
+        command = lines[0].split()[3:]
         self.assertEqual(command, ['--inbox-folder='])
         self.cli('preferences', '--inbox-folder', 'Yakalama')
         reset = json.loads(self.cli('preferences', *command).stdout)

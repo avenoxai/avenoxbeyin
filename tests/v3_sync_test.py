@@ -382,32 +382,13 @@ class SourceSyncTest(unittest.TestCase):
         self.write(name='notes/task.md')
         self.write(name='notes/task 2.md')
         report = self.engine.sync()
-        self.assertEqual(report['status'], 'conflict')
-        self.assertEqual(report['conflicts'], [{'id': 'nebula-task', 'reason': 'duplicate source id; all copies quarantined',
-                                                'sources': ['notes/task 2.md', 'notes/task.md']}])
+        # A copied note costs its own copies, not the rest of the vault: a warning, no conflict.
+        self.assertEqual((report['status'], report['conflicts']), ('degraded', []))
+        both = ['notes/task 2.md', 'notes/task.md']
+        self.assertEqual([(w['source'], w['id'], w['sources']) for w in report['warnings'] if w.get('kind') == 'duplicate_id'],
+                         [(source, 'nebula-task', both) for source in both])
         self.assertEqual(report['sync_copy_candidates'],
                          [{'source': 'notes/task 2.md', 'original': 'notes/task.md', 'same_content': True}])
-
-    def test_shared_ids_name_only_notes_the_report_may_show(self):
-        def put(name, id, extra=''):
-            self.note(name, f'---\nid: {id}\n{extra}---\nNebula.\n')
-        for index in range(12):
-            put(f'notes/cok-{index:02}.md', 'cok')
-        put('notes/acik.md', 'gizli')
-        put('notes/gizli-konu.md', 'gizli', 'visibility: private\n')
-        put('notes/gizli-etiket.md', 'gizli', 'tags: [private]\n')
-        put('notes/gizli-istek.md', 'gizli', 'is_private: true\n')  # hides nothing, but the user asked for it
-        for index in range(25):
-            put(f'a/{index:02}.md', f'z-{index:02}')
-            put(f'b/{index:02}.md', f'z-{index:02}')
-        conflicts = {c['id']: c for c in self.engine.sync()['conflicts']}
-        self.assertEqual(len(conflicts), 27)
-        self.assertEqual(conflicts['cok']['sources'], [f'notes/cok-{index:02}.md' for index in range(10)])
-        self.assertEqual(conflicts['cok']['unnamed_source_count'], 2)
-        self.assertEqual((conflicts['gizli']['sources'], conflicts['gizli']['unnamed_source_count']), (['notes/acik.md'], 3))
-        self.assertEqual(conflicts['z-00']['sources'], ['a/00.md', 'b/00.md'])
-        # Naming reads the files again, so it stops after twenty ids; the rest stay reported.
-        self.assertEqual(sum('sources' in c for c in conflicts.values()), 20)
 
     @unittest.skipIf(os.name == 'nt', 'symlink privilege is not guaranteed')
     def test_numbered_copy_comparison_never_reads_outside_vault(self):
@@ -492,7 +473,8 @@ class SourceSyncTest(unittest.TestCase):
         self.engine.sync()
         self.write('notes/conflicting.md', body='Nebula calibration has different owner.\n')
         report = self.engine.sync()
-        self.assertTrue(report['conflicts'])
+        self.assertEqual([w['source'] for w in report['warnings'] if w.get('kind') == 'duplicate_id'],
+                         ['notes/conflicting.md', 'notes/task.md'])
         self.assertEqual(self.records(), [])
         self.assertTrue((self.vault / 'notes/task.md').exists())
         self.assertTrue((self.vault / 'notes/conflicting.md').exists())
@@ -598,7 +580,7 @@ class SourceSyncTest(unittest.TestCase):
         self.engine.sync()
         before = self.records()[0]['revision']
         duplicate = self.write('notes/duplicate.md')
-        self.assertTrue(self.engine.sync()['conflicts'])
+        self.assertEqual({w.get('kind') for w in self.engine.sync()['warnings']}, {'duplicate_id'})
         with self.engine.store._connect() as db:
             db.execute('DELETE FROM events')
         duplicate.unlink()
@@ -838,7 +820,7 @@ class SourceSyncTest(unittest.TestCase):
             'field:\n  - [nested]', 'field:\n  - {nested: value}',
             'field:\n  - - nested', 'field:\n  - nested: value',
             'field:\n  - a\n    - b', 'field:\n    - a\n  - b',
-            'field: |\n  multiline', 'field: >\n  folded', 'field: [a,\n  b]',
+            'field: |2\n  multiline', 'field: > folded', 'field: [a,\n  b]',
             'field:\n  - |\n    multiline', 'field:\n  - >\n    folded',
             'field: &anchor value', 'field: *alias', 'field: !tag value',
             'field: [a, &anchor b]', 'field: [*alias]', 'field: [!tag value]',
@@ -847,7 +829,7 @@ class SourceSyncTest(unittest.TestCase):
             'field: [# comment]', 'field: [a\t# comment]',
             'field: [a]\nfield: [b]', 'field:\nfield: value',
             'field:\n\t- a', 'field:\n \t- a', 'field:\n  - a\n\t- b',
-            '  field: value', '\tfield: value', 'field:\n- a',
+            '  field: value', '\tfield: value', 'field:\n- a\n  - b',
             'field:\n  - ', 'field:\n  - a\n  continuation',
             'field: [a,,b]', 'field: [a,]', 'field: [a', 'field: [a] trailing',
             'field: ["a" trailing]', "field: ['unclosed]", 'field: ["unclosed]',

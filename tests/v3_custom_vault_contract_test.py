@@ -223,9 +223,11 @@ class CustomVaultContractTest(unittest.TestCase):
                     if os.name == 'nt':
                         script = base64.b64decode(command.split(' -EncodedCommand ')[1]).decode('utf-16le')
                         quoted = ' '.join("'" + arg.replace("'", "''") + "'" for arg in [sys.executable, *argv])
-                        self.assertEqual(script, '& ' + quoted + '; exit $LASTEXITCODE')
+                        guard = "if (-not (Test-Path -LiteralPath '" + argv[0].replace("'", "''") + "' -PathType Leaf)) { exit 0 }; "
+                        self.assertEqual(script, guard + '& ' + quoted + '; exit $LASTEXITCODE')
                     else:
-                        self.assertEqual(shlex.split(command), [sys.executable, *argv])
+                        self.assertEqual(shlex.split(command), ['test', '-f', argv[0], '&&', 'exec', sys.executable, *argv,
+                                                                ';', 'exit', '0'])
                 yield client, event, extra.get('stop_hook_active', False), argv, payload
 
     def product_hook(self, client, event):

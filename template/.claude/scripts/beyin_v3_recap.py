@@ -373,7 +373,7 @@ def _parse_iso_day(raw) -> date | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
+        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility, unread_due_date
         from beyin_v3_hygiene import fold
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
@@ -462,6 +462,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
                 'due_date': due_date.isoformat() if due_date is not None else None,
                 'due_today': due_date == local_today,
                 'status': status,
+                **({'due_unread': True} if due_date is None and unread_due_date(record) else {}),
             })
 
     overdue_tasks.sort(key=lambda item: (item['due_date'], _turkish_key(item['title'])))
@@ -469,13 +470,33 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     return open_tasks, overdue_tasks, incomplete
 
 
+def _waiting_cards(vault: Path, state: Path | None) -> set[Path]:
+    """Captured Yakala cards that nobody has processed yet. Yakala marks its cards private, so the
+    summary gives their number only, as SessionStart and triage do."""
+    try:
+        from beyin_v3_yakala_notice import _card_head, _card_head_status, find_inbox
+        waiting = set()
+        for path in (vault / find_inbox(vault, state)).glob('*.md'):
+            try:
+                if _safe_regular_file(path, vault) and _card_head_status(_card_head(path)) == 'bekliyor':
+                    waiting.add(path)
+            except OSError:
+                continue
+        return waiting
+    except Exception:
+        return set()
+
+
 def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> dict:
     """Collect unprocessed inbox note counts fail-open."""
+    cards = _waiting_cards(vault, state)
+    waiting = {'waiting_cards': len(cards)} if cards else {}
     try:
         from beyin_v3_triage import scan_inbox
-        report = scan_inbox(vault, now_ts, state=state, include_note=lambda path: allowed(path.relative_to(vault).as_posix()))
+        report = scan_inbox(vault, now_ts, state=state, include_note=lambda path: path not in cards
+                            and allowed(path.relative_to(vault).as_posix()))
     except Exception:
-        return {'count': 0, 'folders': [], 'scan_error': True}
+        return {'count': 0, 'folders': [], 'scan_error': True, **waiting}
 
     folders = []
     scan_error = report.get('status') in ('unavailable', 'partial')
@@ -490,7 +511,7 @@ def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> d
                 'oldest_days': row.get('oldest_days'),
             })
     total = sum(f['notes'] for f in folders)
-    return {'count': total, 'folders': folders, 'scan_error': scan_error}
+    return {'count': total, 'folders': folders, 'scan_error': scan_error, **waiting}
 
 
 def _classify_warning_kind(warning: dict) -> str | None:
@@ -498,8 +519,8 @@ def _classify_warning_kind(warning: dict) -> str | None:
     if is_informational_sync_warning(warning):
         return None
     kind = warning.get('kind')
-    if kind == 'receipt_view':
-        return 'receipt_view'
+    if kind in ('receipt_view', 'duplicate_id'):
+        return kind
     reason = str(warning.get('reason') or '').lower()
     if 'conflict markers' in reason:
         return 'conflict_markers'
@@ -718,6 +739,9 @@ def _format_unreadable_line(item: dict) -> str:
         return f'- "{source}" notunun üst bilgi bölümü okunamadı; dosyayı açıp başındaki "---" alanını düzeltin.'
     if kind == 'sync_copy':
         return f'- "{source}" dosyası eşitleme kopyası gibi görünüyor; asıl notla karşılaştırıp fazlalık olanı silin.'
+    if kind == 'duplicate_id':
+        return (f'- "{source}" notunun kimliği (id) başka bir notta da var; ikisi de aramaya girmiyor. '
+                'Fazla kopyayı silin ya da kopyanın kimliğini değiştirin.')
     if kind == 'receipt_view':
         return f'- "{source}" özet görünümünde elle yapılmış değişiklikler korundu; dosyayı kontrol edip gerekirse yenileyin.'
     return f'- "{source}" notu okunamadı; dosyayı açıp biçimini ve içeriğini kontrol edin.'
@@ -802,6 +826,8 @@ def format_human(result: dict) -> str:
             due_part = ' (son tarih: bugün)'
         elif task.get('due_date'):
             due_part = f" (son tarih: {plain_text(task['due_date'])})"
+        elif task.get('due_unread'):
+            due_part = ' (son tarihi okunamadı; 2026-12-31 ya da 31.12.2026 gibi yazın)'
         else:
             due_part = ''
         pending_lines.append(f'- Açık görev: "{title}"{st_part}{due_part}.')
@@ -824,6 +850,9 @@ def format_human(result: dict) -> str:
             pending_lines.append(f'- Gelen kutusunda toplam {inbox_count} işlenmemiş not bekliyor ({parts}).')
         else:
             pending_lines.append(f'- Gelen kutusunda işlenmeyi bekleyen {inbox_count} not var.')
+    if inbox.get('waiting_cards'):
+        pending_lines.append(f"- Yakaladığınız {int(inbox['waiting_cards'])} kaynak işlenmeyi bekliyor; "
+                             'ajanınıza "yakalananları işle" deyin.')
 
     overdue_tasks = summary.get('overdue_tasks') or []
     if summary.get('threads_unavailable'):

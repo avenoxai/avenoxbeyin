@@ -7,9 +7,11 @@ Standard library only.
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import re
 import stat
 from pathlib import Path
+import unicodedata
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, item_line_fence, thread_section
@@ -603,6 +605,71 @@ def _learning_source(sync, source):
     return relative
 
 
+def _cited_sources(request):
+    """The vault paths the request names: the receipt's refs and the source of each learning."""
+    receipt, learn = request.get("receipt"), request.get("learn")
+    refs = receipt.get("refs") if isinstance(receipt, dict) else None
+    named = [*(refs if isinstance(refs, list) else ()),
+             *(item.get("source") for item in (learn if isinstance(learn, list) else ()) if isinstance(item, dict))]
+    return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
+
+
+def _ref_paths(vault, ref):
+    """The files a reference can mean. Its receipt step takes the exact path only, but the card is plain
+    text, so `[[notes/x]]`, `notes/x.md#heading` and another Unicode form of the name count here too."""
+    link = re.fullmatch(r"!?\[\[([^\]|#]+)[^\]]*\]\]", ref)
+    plain = link[1].strip() if link else ref
+    names = [plain, plain.partition("#")[0].strip()]
+    names += [name + ".md" for name in names if name and not name.casefold().endswith(".md")]
+    names = [unicodedata.normalize(form, name) for name in names if name for form in ("NFC", "NFD")]
+    found = [vault / name for name in dict.fromkeys(names) if (vault / name).is_file()]
+    if not found and link and "/" not in plain:  # Obsidian's short link: the name alone, in any folder
+        wanted = {unicodedata.normalize("NFC", name).casefold() for name in names}
+        for folder, folders, files in os.walk(vault):
+            folders[:] = [name for name in folders if not name.startswith(".")]
+            found += [Path(folder) / name for name in files if unicodedata.normalize("NFC", name).casefold() in wanted]
+    return [vault / ref, *found]
+
+
+def _withheld_refs(vault, state, refs):
+    """The sources whose receipt stays withheld for privacy: a note the header keeps private or may
+    want to, and anything in a sensitive folder or one the user keeps out of the index."""
+    if not refs:
+        return []
+    from beyin_v3_hygiene import sensitive_source
+    from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
+    from beyin_v3_source_paths import EXCLUDED_DIRS
+    from beyin_v3_sync import header_hides
+    names, report = exclusions(state, vault)
+    names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+    withheld = []
+    for ref in refs:
+        try:
+            paths = _ref_paths(vault, ref)
+        except (OSError, ValueError):
+            continue
+        for path in paths:
+            try:
+                path = path.resolve()
+                source = path.relative_to(vault).as_posix()
+                hidden = sensitive_source(source) or path_excluded(source, names, root_names)
+                if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
+                    hidden = header_hides(path.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):  # missing, or outside the vault: its own step says so
+                continue
+            if hidden:
+                withheld.append(ref)
+                break
+    return withheld
+
+
+def _private_text(kind, refs, seen="opens in every session"):
+    return {"status": "needs_attention", "refs": refs, "message": (
+        f"The {kind} was not written: this request cites a private or excluded note, and the {kind} is "
+        f"plain text that {seen}. Take what that note says out of the {kind}, then send the {kind} "
+        "again in a request that does not cite it.")}
+
+
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
     """Execute a unified session checkpoint handoff.
 
@@ -638,6 +705,11 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     steps = {}
     evidence = None
 
+    # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
+    # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
+    private_refs = (_withheld_refs(vault, state, _cited_sources(request))
+                    if request.get("card") or request.get("threads") or request.get("chat_trace") else [])
+
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
     preview_overrides = {}
@@ -664,7 +736,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
         lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
         card_data = dict(card_data, body='\n'.join(lines) + '\n' + (card_data.get('body') or ''))
-    if card_data:
+    if card_data and private_refs:
+        steps["card"] = _private_text("card", private_refs)
+    elif card_data:
         if dry_run:
             steps["card"] = "planned"
             if companion_dir is not None:
@@ -696,7 +770,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # 2. Threads update
     threads_data = request.get("threads")
-    if threads_data:
+    if threads_data and private_refs:
+        steps["threads"] = _private_text("next step", private_refs)
+    elif threads_data:
         if dry_run:
             steps["threads"] = "planned"
             if companion_dir is not None:
@@ -821,7 +897,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # 6. Chat trace
     chat_trace_data = request.get("chat_trace")
-    if chat_trace_data:
+    if chat_trace_data and private_refs:
+        steps["chat_trace"] = _private_text("chat trace", private_refs, "every search can find")
+    elif chat_trace_data:
         if dry_run:
             steps["chat_trace"] = "planned"
         else:

@@ -1,6 +1,6 @@
 # Yerel Windows portu — ne değişti, neden
 
-Bu belge `SETUP-WINDOWS.md` yolunun neden var olduğunu ve upstream'den nerede
+Bu belge `SETUP-WINDOWS-V2.md` yolunun neden var olduğunu ve upstream'den nerede
 ayrıldığını anlatır. Her madde ölçülmüş bir gözleme dayanır; ölçülmemiş olanlar
 en sonda ayrıca listelenir.
 
@@ -15,7 +15,7 @@ Giriş kapısı artık hedef vault'a yazmadan önce üç lane seçer:
 | Ortam | Seçilen yol | Sınır |
 | --- | --- | --- |
 | macOS / Linux | Mevcut `SETUP.md` | macOS akışı değiştirilmedi |
-| Yerel Windows | Fresh temp clone -> `SETUP-WINDOWS.md` -> `install.ps1` | Yalnız temiz kurulum |
+| Yerel Windows | Fresh temp clone -> `SETUP-WINDOWS-V2.md` -> `install.ps1` | Yalnız temiz kurulum |
 | WSL | `SETUP.md`, tamamen aynı WSL dağıtımı içinde | Vault Linux filesystem'de; karma Windows Obsidian runtime'ı doğrulanmış değil |
 
 Bu ayrım `tests/entrypoint_test.py` ile repo seviyesinde kilitlenir. Yerel Windows kurucusunun
