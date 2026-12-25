@@ -2891,6 +2891,9 @@ def human_result(result, command, installed_version=None):
         message += '\n' + label + plain_text(str(evidence_status))
     if command == 'receipt' and (result.get('learning') or {}).get('hint'):
         message += '\n' + plain_text(result['learning']['hint'])
+    if command == 'receipt' and result.get('open_tasks'):
+        message += ('\nAçık duran görev: ' + ', '.join(plain_text(task['source']) for task in result['open_tasks'])
+                    + '. İş bittiyse ajanına görevi kapatmasını söyle.')
     if result.get('trust_review_required'):
         message += '\n' + trust_review_line(result.get('trust_review_files'))
     if result.get('view_conflicts'):

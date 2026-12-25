@@ -25,7 +25,7 @@ if _MODULE_DIR not in sys.path:
 
 from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, RECENCY_ALIASES, _check_record_depth,  # the bounds MemoryStore._validate applies
                       _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
-                      _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
+                      _near_visibility, _status_word, _untrusted, _is_open_task, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -3428,6 +3428,16 @@ class SyncEngine:
         db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
                    (_hash(event['event_id']), _json(origins)))
 
+    def _open_tasks(self, refs):
+        """The tasks among these refs that are still open, with the revision task-update asks for.
+
+        Only a fact for the agent that just finished some work: nothing here guesses whether a task is done."""
+        with self.store._connect() as db:
+            rows = [db.execute('SELECT payload FROM records WHERE id=?', (self.source_ids.get(ref),)).fetchone()
+                    for ref in dict.fromkeys(refs)]
+        return [{key: record[key] for key in ('id', 'revision', 'source')} for record in (json.loads(row[0]) for row in rows if row)
+                if record.get('kind') == 'task' and _is_open_task(record) and effective_visibility(record) != 'private']
+
     def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
             raise ValueError('event id and summary required')
@@ -3555,4 +3565,9 @@ class SyncEngine:
             record_cited(self.state, event_id, refs, self)
         except Exception:
             pass  # The durable receipt does not depend on machine-local counters.
+        try:
+            if tasks := self._open_tasks(refs):
+                receipt_res['open_tasks'] = tasks
+        except (sqlite3.Error, ValueError, KeyError):
+            pass  # a hint, never the price of the receipt
         return receipt_res

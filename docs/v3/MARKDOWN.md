@@ -263,6 +263,7 @@ JSON
   kullan.
 - `task-update` elle yazdığın başlıkta yalnız değişen satırları yazar; `#` açıklamaları kalır. Değişiklik bir açıklamayı
   silecekse komut durur; açıklamayı başlığın altındaki metne taşı.
+- Açık bir göreve bağlanan `receipt`, görevi `open_tasks` altında kimliği ve sürümüyle hatırlatır. Görevi kendisi kapatmaz.
 - `done` yapılan görevin bitiş günü `completed_at` alanına yazılır, `task-update` ile yeniden açınca silinir. Elle açtığın
   görevden o satırı kendin sil. Görevde `updated_at` varsa o da güncellenir.
 - Elle yazdığın son tarih `2026-12-31`, `2026/12/31`, `31.12.2026`, `31/12/2026` ya da `31-12-2026` olabilir. Okunamayan

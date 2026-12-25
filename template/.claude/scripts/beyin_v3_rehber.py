@@ -30,6 +30,8 @@ summary içinde kalıcı öğrenimi ayrı bir satırda `Öğrenilen: <tek cümle
 
 Hook bağlamında `Receipt session=...` verilmişse `--session` ile (JSON modunda `session` alanına) bu değeri aynen ekle; değer yoksa session uydurma. Bu, sonucun doğru istemci oturumuna bağlanmasını sağlar.
 
+İş bir görev içindiyse görev dosyasını da `--ref` ile ver. Çıktıdaki `open_tasks` açık duran görevi `id` ve `revision` değeriyle gösterir. İş gerçekten bittiyse görevi bu değerlerle `task-update` kullanarak kapat (`rehber gorev`). Bitmediyse açık bırak.
+
 refs mevcut vault-relative dosyalardır. Aynı gönderimi yeniden denerken aynı event_id ve gövdeyi kullan; farklı sonuç için yeni ID seç. Geçici JSON'u kullanıcı içerik klasörüne dağıtma. Günlük/knowledge otomatik görünümlerini CLI/worker üretir; kaynağını düzenle. Son kaydı ve gerektiğinde `doctor` çıktısını kontrol et; failed/pending/conflict durumunu başarı diye sunma.
 """),
     'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
