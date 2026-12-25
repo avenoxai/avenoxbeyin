@@ -160,7 +160,8 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(retention.compact(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
         self.assertEqual(self.sequences('hot'), kept)
         # The window still ends: a full one after the wrong day, the old snapshots go.
-        self.assertGreater(retention.maintain(self.store, now=T0 + 33 * DAY)['events_removed'], 0)
+        self.assertEqual(retention.maintain(self.store, now=T0 + 33 * DAY)['events_removed'], 0)
+        self.assertGreater(retention.maintain(self.store, now=T0 + 34 * DAY)['events_removed'], 0)
         self.assertEqual(len(self.sequences('hot')), 1)
 
     def test_a_day_with_a_future_date_deletes_nothing(self):
@@ -176,6 +177,49 @@ class StateRetentionTest(unittest.TestCase):
         retention.maintain(self.store, now=ahead)
         self.assertGreater(retention.maintain(self.store, now=ahead + DAY)['events_removed'], 0)
         self.assertEqual(len(self.sequences('hot')), 1)
+
+    def test_a_month_ahead_for_a_day_deletes_nothing(self):
+        self.note('hot', revisions=6)
+        for day in (0, 1):
+            retention.maintain(self.store, now=T0 + day * DAY)
+        kept = self.sequences('hot')
+        ahead = T0 + 32 * DAY
+        self.assertEqual(retention.compact(self.store, dry_run=True, now=ahead)['events_prunable'], 0)
+        self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
+        for day in range(2, 30):
+            self.assertEqual(retention.maintain(self.store, now=T0 + day * DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # The marks from before the wrong day still count: nothing starts over.
+        self.assertGreater(retention.maintain(self.store, now=T0 + 30 * DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
+    def test_a_vault_opened_once_a_month_still_ages_out(self):
+        for month in range(6):
+            if month:
+                self.store.update_task('hot', month, {'status': 'ay-' + str(month)})
+            else:
+                self.note('hot')
+            retention.maintain(self.store, now=T0 + month * 31 * DAY)
+        self.assertLessEqual(len(self.sequences('hot')), 3)
+
+    def test_a_clock_corrected_to_just_before_the_last_mark_deletes_nothing(self):
+        self.note('hot')
+        for revision, now in enumerate((T0, T0 - 60 * DAY, T0 - 1, T0 + DAY, T0 + 2 * DAY), 1):
+            self.assertEqual(retention.maintain(self.store, now=now)['events_removed'], 0)
+            self.store.update_task('hot', revision, {'status': 'adım-' + str(revision)})
+        self.assertEqual(len(self.sequences('hot')), 6)
+
+    def test_a_clock_that_jumps_about_leaves_a_bounded_number_of_marks(self):
+        self.note('hot')
+        for name, dates in {
+            'back and forth': [T0 - 2 * DAY * (step % 2) for step in range(200)],
+            'always further back': [T0 - 2 * DAY * step for step in range(200)],
+            'ahead, further each time': [T0 + DAY * (step if step % 2 else 1000 + step) for step in range(200)],
+        }.items():
+            with self.subTest(name):
+                for now in dates:
+                    retention.maintain(self.store, now=now)
+                    self.assertLessEqual(len(json.loads(self.metadata(retention.MARKS_KEY))), 100)
 
     def test_busy_index_skips_without_error(self):
         self.note('hot', revisions=15)

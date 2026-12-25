@@ -72,7 +72,9 @@ PRUNE_BATCH = 500
 COMPACT_BATCH = 5000
 CHECK_INTERVAL_SECONDS = 86400
 MARK_INTERVAL_SECONDS = 86400
-CLOCK_JUMP_SECONDS = 180 * 86400
+WINDOW_SECONDS = EVENT_RETENTION_DAYS * 86400
+CLOCK_JUMP_SECONDS = 2 * 86400
+MARKS_KEPT = 2 * EVENT_RETENTION_DAYS
 TEMP_MAX_AGE_SECONDS = 86400
 JEV_CACHE_MAX_AGE_SECONDS = 86400  # the cache_ttl cap in beyin_v3_jev_client._validated
 SESSION_MARKER_MAX_AGE_SECONDS = 24 * 3600  # as beyin_v3_dedupe/parallel/context_fill session files
@@ -160,42 +162,58 @@ def _marks(db):
         if (isinstance(item, list) and len(item) == 2 and
                 all(type(part) is int and part >= 0 for part in item)):
             marks.append((item[0], item[1]))
-    return marks  # in the order they were saved
+    # Each part is in time order. A mark older than the one before it starts the second part: the clock went back.
+    turn = next((index for index in range(1, len(marks)) if marks[index][0] < marks[index - 1][0]), len(marks))
+    return marks[:turn], marks[turn:]
 
 
 def _cutoff(marks, now):
     """Largest sequence that existed at least EVENT_RETENTION_DAYS ago, or 0."""
-    threshold = now - EVENT_RETENTION_DAYS * 86400
-    return max((sequence for at, sequence in _dated(marks, now) if at <= threshold), default=0)
+    return max((sequence for at, sequence in marks if at <= now - WINDOW_SECONDS), default=0)
 
 
-def _dated(marks, now):
-    """Marks with the earliest time each can really have.
+def _record_mark(db, now, due):
+    """Save today's MAX(sequence); keep only the marks that can still decide an age at `due`.
 
-    None is older than a mark saved before it. A date that goes back (an empty clock battery, a
-    wrong year) would otherwise make yesterday's events look years old once the clock is right again."""
-    newest, dated = 0, []
-    for at, sequence in marks:
-        if at <= now:
-            newest = at = max(newest, at)
-        dated.append((at, sequence))
-    return dated
-
-
-def _record_mark(db, now):
-    """Save today's MAX(sequence); keep only the marks that can still decide an age."""
+    While the clock stands before a date it has already shown, one of the two is wrong. The new marks then
+    wait apart and age nothing. They are dropped when the clock passes that date again (it was right), and
+    replace it when they have covered a whole window themselves (a clock that ran ahead for a day)."""
     top = db.execute('SELECT COALESCE(MAX(sequence), 0) FROM events').fetchone()[0]
-    # A mark dated after `now` ages nothing. It stays while it can be real: this clock may be the wrong one.
-    marks = [mark for mark in _dated(_marks(db), now) if mark[0] <= now or mark[1] <= top]
-    if not marks or not 0 <= now - marks[-1][0] < MARK_INTERVAL_SECONDS:
-        marks.append((int(now), int(top)))
-    cutoff = _cutoff(marks, now)
-    threshold = now - EVENT_RETENTION_DAYS * 86400
-    old = [mark for mark in marks if mark[0] <= threshold and mark[1] == cutoff][-1:]
-    kept = old + [mark for mark in marks if mark[0] > threshold]
+    marks, apart = ([mark for mark in part if mark[1] <= top] for part in _marks(db))
+    if not marks or now >= marks[-1][0]:
+        apart, current = [], marks
+    else:
+        gap = now - apart[-1][0] if apart else 0
+        # A longer gap may be the correction itself, so no more than CLOCK_JUMP_SECONDS of it count as age.
+        late = max(0, int(gap - CLOCK_JUMP_SECONDS))
+        current = apart = [(at + late, sequence) for at, sequence in apart] if gap >= 0 else []
+    if not current or now - current[-1][0] >= MARK_INTERVAL_SECONDS:
+        current.append((int(now), int(top)))
+    if apart and now - apart[0][0] >= WINDOW_SECONDS:
+        marks, apart = [mark for mark in marks if mark[0] <= apart[0][0]] + apart, []
+    threshold = due - WINDOW_SECONDS
+    old = [mark for mark in marks if mark[0] <= threshold][-1:]
+    # Daily marks of one window are far fewer; a clock that jumps about can save more.
+    kept = (old + [mark for mark in marks if mark[0] > threshold])[-MARKS_KEPT:] + apart
     db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                (MARKS_KEY, json.dumps([list(mark) for mark in kept], separators=(',', ':'))))
-    return cutoff
+    return _cutoff(marks, due)
+
+
+def _due(db, now):
+    """(time of the last check or None, time up to which an age may count now).
+
+    After a gap since the last check the clock may have jumped ahead, which would age the whole window at once.
+    Only what was old at that check goes now; the next check counts the gap, unless the date has been corrected
+    by then. A clock that went back says nothing about any age yet: that check removes nothing for its age."""
+    row = db.execute('SELECT value FROM metadata WHERE key=?', (CHECK_KEY,)).fetchone()
+    try:
+        last = float(row[0]) if row else None
+    except (TypeError, ValueError):
+        last = None
+    if last is None or 0 <= now - last <= CLOCK_JUMP_SECONDS:
+        return last, now
+    return last, last if last < now else min([now, *(mark[0] for mark in _marks(db)[0][:1])])
 
 
 def _parameters(cutoff, limit=None):
@@ -205,9 +223,9 @@ def _parameters(cutoff, limit=None):
     return values
 
 
-def prune_events(db, now, limit, record_mark=True):
-    """Delete at most `limit` prunable events; the caller holds a write transaction."""
-    cutoff = _record_mark(db, now) if record_mark else _cutoff(_marks(db), now)
+def prune_events(db, now, limit, due=None):
+    """Delete at most `limit` events prunable at `due`; the caller holds a write transaction."""
+    cutoff = _record_mark(db, now, now if due is None else due)
     removed = db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
                          ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
     return removed
@@ -257,7 +275,7 @@ def prunable_write_log(db, now):
 def prunable_events(db, now):
     """(count, payload bytes) of the events retention would remove now; reads only."""
     count, size = db.execute('SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(e.record AS BLOB))), 0) ' + _PRUNABLE,
-                             _parameters(_cutoff(_marks(db), now))).fetchone()
+                             _parameters(_cutoff(_marks(db)[0], now))).fetchone()
     return count, size
 
 
@@ -618,20 +636,12 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
     try:
         with store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT value FROM metadata WHERE key=?', (CHECK_KEY,)).fetchone()
-            try:
-                last = float(row[0]) if row else None
-            except (TypeError, ValueError):
-                last = None
+            last, due = _due(db, now)
             if last is not None and 0 <= now - last < CHECK_INTERVAL_SECONDS:
                 return dict(result, status='throttled')
-            if last is not None and now - last > CLOCK_JUMP_SECONDS:
-                # A long break, or a clock a year ahead, which would age the whole window at once.
-                # Note the time; the next check deletes, unless the date has been corrected by then.
-                _record_mark(db, now)
-                db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
-                return dict(result, status='waiting')
-            result['events_removed'] = prune_events(db, now, batch)
+            if due == last:
+                result['status'] = 'waiting'
+            result['events_removed'] = prune_events(db, now, batch, due)
             if result['events_removed'] < batch:
                 # Backlog gone: wait a day. A full batch lets the next drain continue.
                 db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
@@ -641,10 +651,10 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
             raise
         return dict(result, status='busy')
     # Every append also prunes a batch, so a log backlog does not hold back the daily throttle.
-    result['write_log_removed'] = _write_log_retention(store, now, batch)
-    result['temp_files_removed'] = sweep_temp_files(store.state_dir, now)
-    result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, now)
-    result['session_markers_removed'] = sweep_session_markers(store.state_dir, now)
+    result['write_log_removed'] = _write_log_retention(store, due, batch)
+    result['temp_files_removed'] = sweep_temp_files(store.state_dir, due)
+    result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, due)
+    result['session_markers_removed'] = sweep_session_markers(store.state_dir, due)
     return result
 
 
@@ -665,8 +675,9 @@ def compact(store, dry_run=False, now=None):
     before = _sizes(store.database)
     if dry_run:
         with store._connect() as db:
-            count, size = prunable_events(db, now)
-        write_log_prunable = _write_log_retention(store, now, dry_run=True)
+            due = _due(db, now)[1]
+            count, size = prunable_events(db, due)
+        write_log_prunable = _write_log_retention(store, due, dry_run=True)
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
                     write_log_prunable=write_log_prunable,
                     stale_temp_files=len(stale_temp_files(store.state_dir, now)),
@@ -675,19 +686,21 @@ def compact(store, dry_run=False, now=None):
                     stale_session_markers=len(stale_session_markers(store.state_dir, now)))
     result = {'status': 'compacted', 'events_removed': 0, 'write_log_removed': 0,
               'database_bytes_before': before['database_bytes']}
+    due = None
     try:
         while True:
             # One transaction per batch keeps hooks and the sync worker waiting briefly at most.
             with store._connect() as db:
                 db.execute('BEGIN IMMEDIATE')
-                batch = prune_events(db, now, COMPACT_BATCH)
+                due = _due(db, now)[1] if due is None else due
+                batch = prune_events(db, now, COMPACT_BATCH, due)
                 if batch < COMPACT_BATCH:
                     db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
             result['events_removed'] += batch
             if batch < COMPACT_BATCH:
                 break
         while True:
-            rows = _write_log_retention(store, now, COMPACT_BATCH)
+            rows = _write_log_retention(store, due, COMPACT_BATCH)
             result['write_log_removed'] += rows
             if rows < COMPACT_BATCH:
                 break

@@ -33,7 +33,8 @@ import unicodedata
 from urllib.parse import unquote
 
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
-                                 directory, headings, parked_sections, read_limits, thread_section, without_parked)
+                                 directory, headings, item_line_fence, parked_sections, read_limits, thread_section,
+                                 without_parked)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -100,6 +101,8 @@ OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WO
 CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
 RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
 HTML_COMMENT = re.compile(r'[ \t]*<!--.*?-->')
+# A line _carry_open_items wrote itself.
+CARRIED = re.compile(r'(?m)^- Açık: .*; arşiv: `[^`\n]*`\)$')
 # Only cards dated within this many days of the run carry their open work: a first compaction of
 # a long history must not fill the opening's topics with stale items. Older cards stay verbatim
 # in the archive.
@@ -607,11 +610,14 @@ def _checkpoint_ranges(lines, start):
     """Pair exact, unfenced writer delimiters, without crossing the next checkpoint."""
     ranges = {}
     pending = fence = None
+    in_item = item_line_fence()
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
                 fence = None
+            continue
+        if in_item(bare):
             continue
         fence = _open_fence(bare)
         if fence or 'beyin-checkpoint:' not in bare:
@@ -635,15 +641,16 @@ def _topic_fields(lines, start):
     The opening shows that field as the topic's current card, so it is not part of the dated update
     above it. Several fields of one kind belong to their updates; then none is singled out.
     """
-    found, topic, fence, boundary = {}, None, None, True
+    found, topic, fence, boundary, in_item = {}, None, None, True, item_line_fence()
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
                 fence = None
             continue
-        fence = _open_fence(bare)
-        if fence:
+        inside = in_item(bare)
+        fence = None if inside else _open_fence(bare)
+        if inside or fence:
             boundary = False
             continue
         heading = HEADING.match(bare)
@@ -665,6 +672,7 @@ def blocks(lines, name):
     fence = None
     in_history = in_parked = False
     boundary = True
+    in_item = item_line_fence()
 
     def begin(kind, index, key=None, level=None):
         if found:
@@ -686,8 +694,9 @@ def blocks(lines, name):
             if _close_fence(bare, fence):
                 fence = None
             continue
-        fence = _open_fence(bare)
-        if fence:
+        inside = in_item(bare)
+        fence = None if inside else _open_fence(bare)
+        if inside or fence:
             boundary = False
             continue
         # A dated heading opens a card (#118): up to the next heading of its own or a higher
@@ -804,7 +813,8 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             order[p] = (parsed[p]['key'], -rank if newest_first else rank, p)
             if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys):
                 protected.add(p)
-        protected.add(max(positions, key=order.get))
+        # A topic's field stays anyway, so it takes the place of the newest update only when it is of a later day.
+        protected.add(max(positions, key=lambda p: (parsed[p]['key'][0], not parsed[p].get('field'), order[p])))
         protected.update(p for p in positions if parsed[p].get('field'))
     histories = [p for p, block in enumerate(parsed) if block['kind'] == 'history']
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
@@ -877,7 +887,7 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
     level-2+ heading. With checkpoint_cards, a checkpoint card also keeps
     its heading through a level-2 heading in its body, as blocks() moves it whole.
     """
-    heading, fence, card_level = None, None, None
+    heading, fence, card_level, in_item = None, None, None, item_line_fence()
     body = set()
     if checkpoint_cards:
         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
@@ -887,6 +897,8 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
         if fence:  # same fence rule as blocks()
             if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', bare):
                 fence = None
+            continue
+        if in_item(bare):
             continue
         opened = FENCE.match(bare)
         if opened and not (opened[1][0] == '`' and '`' in bare[opened.end():]):
@@ -915,22 +927,28 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
 def _following_open_list(lines, start, moved):
     """Sibling list items below an empty open-work label, blank lines between skipped, each whole.
 
-    A deeper-indented line belongs to the item above it: a wrapped line joins that item's text,
-    a nested item stays with its parent in the archive, and the next sibling is still read, so
-    no item is carried cut short and none after it is silently left behind."""
-    items, indent, nested = [], None, False
+    A deeper-indented line belongs to the item above it, and so does one that _wraps it: a wrapped
+    line joins that item's text, a nested item or code block stays with its parent in the archive, and
+    the next sibling is still read, so no item is carried cut short and none after it is silently left behind."""
+    items, indent, nested, fence, in_item = [], None, False, None, item_line_fence()
     for index in range(start, len(lines)):
         if index not in moved:
             break
         line = lines[index].rstrip('\r\n')
-        if not line.strip():
-            continue
         body = line.lstrip(' ')
+        if fence:
+            if _close_fence(body, fence):
+                fence = None
+            continue
+        if not body.strip():
+            continue
+        if in_item(line):
+            nested = True
+            continue
         column = len(line) - len(body)
-        if indent is not None and column > indent:
-            if _open_fence(body):
-                break
-            if ITEM.match(body):
+        if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
+            fence = _open_fence(body)
+            if fence or ITEM.match(body):
                 nested = True
             elif not nested and not OPEN_ITEM.match(body):  # an open-work line carries itself
                 items[-1] += ' ' + body.strip()
@@ -946,22 +964,53 @@ def _following_open_list(lines, start, moved):
     return items
 
 
+def _wraps(above, line):
+    """Whether `line` continues the open-work value, decision or list item that the line `above` it holds.
+
+    An indented line does. A line at the margin does only after a comma: otherwise it may be
+    the card's next sentence, which is not open work."""
+    body = line.strip()
+    return not (not above.strip() or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
+                or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
+                or not (line[0] in ' \t' or above.rstrip().endswith(',')))
+
+
 def _open_text(lines, index, item, moved):
     """An open-work value or a decision line with the lines it wraps onto, so neither is copied cut short.
 
-    An indented line continues it. A line at the margin does only after a comma: otherwise it may be
-    the card's next sentence, which is not open work. A placeholder such as `yok` takes nothing."""
+    A placeholder such as `yok` takes nothing."""
     if _placeholder(item):
         return item
     for following in range(index + 1, len(lines)):
         line = lines[following].rstrip('\r\n')
-        body = line.strip()
-        if (following not in moved or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
-                or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
-                or not (line[0] in ' \t' or item.rstrip().endswith(','))):
+        if following not in moved or not _wraps(item, line):
             break
-        item = item.rstrip() + ' ' + body
+        item = item.rstrip() + ' ' + line.strip()
     return item
+
+
+def _held_text(section):
+    """The text of a Threads.md section that can hold an open item, read as open_items() reads a card.
+
+    Every line outside code, then each wrapped one whole: as _open_text joins it, and as _following_open_list does."""
+    lines = LINE.findall(section)
+    single, values, items, indent, last = [], [], [], 0, None
+    for index, _, line in _moved_card_lines(lines, range(len(lines)), False):
+        line, body = line.rstrip(), line.strip()
+        column = len(line) - len(line.lstrip(' '))
+        follows = last == index - 1  # no heading or code between them
+        if follows and _wraps(single[-1], line):
+            values[-1].append(body)
+        else:
+            values.append([line])
+        if body and follows and column > indent and not ITEM.match(body):
+            items[-1].append(body)
+        elif body or not follows:
+            items.append([line])
+            indent = column
+        single.append(line)
+        last = index
+    return '\n'.join(single + [' '.join(parts) for parts in values + items if len(parts) > 1])
 
 
 def open_items(text, moved_lines, now):
@@ -1048,6 +1097,8 @@ def _carry_policy_allowed(vault, target, source_text, threads_text):
 def _known_open_item(known, item):
     """The whole item at a line, list item, label or sentence start, up to the line end or a
     carried line's `(kart:` suffix; a word inside another sentence is not the same item."""
+    if item not in known:
+        return False
     return re.search(r'(?m)(?:^[ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?(?:\*\*[^*\n]{1,48}\*\*:?[ \t]*)?|[.!?:][ \t]+)'
                      + re.escape(item) + r'(?=[ \t]*(?:\(kart:|$))', known) is not None
 
@@ -1060,9 +1111,8 @@ def _new_open_items(existing, found):
     parked, known = [known[a:b] for a, b in parked_sections(known)], without_parked(known)
     active, closed = thread_section(known)
     known = '\n'.join([known[active or 0:closed], *parked])
-    # An item that Threads.md holds wrapped, as _open_text reads it, is not a second one.
-    known = '\n'.join(line.rstrip() for line in known.split('\n'))
-    known += '\n' + re.sub(r'(?<=,)\n[ \t]*(?=\S)|\n[ \t]+(?=\S)', ' ', known)
+    # An example in a code block is not open work. A line carried here before counts also below a block that never closes.
+    known = '\n'.join([*CARRIED.findall(known), _held_text(known)])
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):
