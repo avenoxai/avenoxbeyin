@@ -2923,13 +2923,17 @@ def run_installed():
         if sys.argv[-1:] == ['--hermes-receipt-gate'] and _option(sys.argv, '--harness') == 'hermes':
             import contextlib
             import io
-            from beyin_v3_preferences import receipt_gate_enabled
+            from beyin_v3_preferences import read, receipt_gate_enabled
             sys.argv.pop()
-            gate = receipt_gate_enabled(_option(sys.argv, '--vault'))
+            vault = _option(sys.argv, '--vault')
+            gate = receipt_gate_enabled(vault)
             with contextlib.redirect_stdout(io.StringIO()) as captured:
                 main(gate=gate)
             output = json.loads(captured.getvalue() or '{}')
-            output['receipt_gate'] = gate
+            try:
+                output['receipt_gate'] = gate and read(vault)['auto_sync']
+            except (ValueError, OSError):
+                output['receipt_gate'] = False  # main() has already named the unreadable file
             print(json.dumps(output))
         else:
             main()

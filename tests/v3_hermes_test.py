@@ -622,6 +622,60 @@ class HermesHarnessTest(unittest.TestCase):
                                            platform=self.CHAT)
         self.assertIsNone(result, 'No adapter context and no reminder due means no injection')
 
+    def chat_reminders(self, texts, session):
+        """The turns of one attended chat that got the reminder; the hook itself is stubbed."""
+        hooks = self.module.make_hooks(self.vault, self.state)
+        hits = []
+        with patch.object(self.module, 'run_hook', return_value='ctx'):
+            for turn, text in enumerate(texts, 1):
+                result = hooks['pre_llm_call'](session_id=session, user_message=text, is_first_turn=turn == 1,
+                                               platform=self.CHAT)
+                hits += [turn] if '[Hafıza]' in result['context'] else []
+        return hits
+
+    def test_opt_out_tag_ends_the_receipt_reminder_for_the_session(self):
+        every = self.module.REMINDER_EVERY
+        plain = ['devam'] * (every * 2)
+        self.assertEqual(self.chat_reminders(plain, 'duz'), [every, every * 2])
+        for name, at, tag in (('ilk', 1, '[kaydetme]'), ('orta', 5, '[KAYDETME]'), ('tam', every, '[kaydetme]'),
+                              ('alias', 1, '[nosave]')):
+            with self.subTest(at=at, tag=tag):
+                texts = list(plain)
+                texts[at - 1] = tag + ' özel bir konu'
+                self.assertEqual(self.chat_reminders(texts, name), [])
+        stored = json.loads((self.state / self.module.TURNS_FILE).read_text(encoding='utf-8'))['sessions']
+        self.assertEqual([key for key, row in stored.items() if 'opt_out' in row],
+                         [hashlib.sha256(name.encode()).hexdigest() for name in ('ilk', 'orta', 'tam', 'alias')])
+        self.assertNotIn('özel', json.dumps(stored, ensure_ascii=False))
+        hook = load(SCRIPTS / 'beyin_v3_hook.py', 'test_hermes_opt_out_hook')
+        self.assertEqual(self.module.OPT_OUT_TAGS, hook.OPT_OUT_TAGS)
+
+    def test_opt_out_survives_restarts_and_the_pruned_marker(self):
+        # The hook writes the marker, also for a local turn this plugin never counts. Retention
+        # removes it after a week, so a chat that goes on keeps the choice with its turn count.
+        payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'uzun', 'prompt': '[kaydetme] özel',
+                   'cwd': str(self.vault)}
+        self.module.run_hook(self.vault, self.state, payload)
+        marker = self.state / 'correction-cues' / f"hermes-{hashlib.sha256(b'uzun').hexdigest()[:24]}.optout"
+        self.assertTrue(marker.is_file())
+        self.assertEqual(self.chat_reminders(['devam'], 'uzun'), [])
+        marker.unlink()
+        self.assertEqual(self.chat_reminders(['devam'] * (self.module.REMINDER_EVERY * 2), 'uzun'), [])
+
+    def test_switches_that_silence_the_reminder_elsewhere_silence_it_here(self):
+        every = self.module.REMINDER_EVERY
+        for name in ('BEYIN_V3_NO_RECEIPT_REMINDER', 'BEYIN_V3_SKIP', 'BEYIN_V3_INTERNAL'):
+            with self.subTest(name=name), patch.dict(os.environ, {name: '1'}):
+                self.assertEqual(self.chat_reminders(['devam'] * every, name), [])
+        hooks = self.hooks()
+        due = {'turns': every, 'platform': self.CHAT}
+        for profile, expected in (('normal', True), ('manual', False)):
+            self.assertEqual(self.cli('preferences', '--profile', profile).returncode, 0)
+            with self.subTest(profile=profile), patch.object(self.module, '_update_turns', return_value=due):
+                result = hooks['pre_llm_call'](session_id=profile, user_message='klima', is_first_turn=False,
+                                               platform=self.CHAT)
+                self.assertEqual('[Hafıza]' in (result or {}).get('context', ''), expected)
+
     def test_reminder_cadence_survives_gateway_restart(self):
         # A gateway restart rebuilds the hooks; the session's turn count must carry over, or a
         # chat that spans restarts never reaches the reminder turn.

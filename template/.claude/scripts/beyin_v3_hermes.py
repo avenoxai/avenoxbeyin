@@ -64,8 +64,11 @@ SETTINGS_FILE = "hermes-platforms.json"
 # Same cadence as the V2 nudge: remind a long interactive session to write a receipt.
 REMINDER_EVERY = 15
 REMINDER = "[Hafıza] {n}. mesaj. Anlamlı iş bittiyse `beyin.py receipt --harness hermes` ile kaynak bağlantılı makbuz yaz."
-# Per-session turn count and first-turn platform, kept in state so a gateway restart neither
-# resets the reminder cadence nor forgets that a running chat session is unattended.
+# The opt-out tag and its alias, as beyin_v3_hook.OPT_OUT_TAGS; this plugin loads without that module.
+OPT_OUT_TAGS = ("[kaydetme]", "[nosave]")
+# Per-session turn count, first-turn platform and opt-out, kept in state so a gateway restart
+# neither resets the reminder cadence nor forgets that a running chat session is unattended or
+# that the user asked not to have it saved.
 TURNS_FILE = "hermes-turns.json"
 TURNS_LOCK = "hermes-turns.lock"
 TURNS_LOCK_TIMEOUT = 1.0
@@ -186,6 +189,23 @@ def _session_key(session_id):
     return hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
+def _opted_out(state, session_id, message):
+    """[kaydetme] in this message, or the marker the hook keeps for an earlier one of this session.
+
+    The marker also covers a local CLI/TUI turn, which is not counted here. Retention removes it
+    after a week, so the turn record keeps the answer.
+    """
+    text = message.casefold() if isinstance(message, str) else ""
+    return (any(tag in text for tag in OPT_OUT_TAGS) or
+            os.path.lexists(Path(state) / "correction-cues" / f"hermes-{_session_key(session_id)[:24]}.optout"))
+
+
+def _reminder_switched_off():
+    """The process switches under which beyin_v3_hook.py reminds no other client either."""
+    return (os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1" or os.environ.get("BEYIN_V3_SKIP") == "1"
+            or bool(os.environ.get("BEYIN_V3_INTERNAL")))
+
+
 def _touch_turn(sessions, key, info):
     # Dict order (also preserved by JSON) breaks equal wall-clock ties by last touch.
     sessions.pop(key, None)
@@ -276,6 +296,8 @@ def load_turns(state):
         elif len(session_id) != 64 or any(c not in "0123456789abcdef" for c in session_id):
             continue
         clean[session_id] = {"platform": platform if isinstance(platform, str) else None, "turns": turns, "at": at}
+        if info.get("opt_out") is True:
+            clean[session_id]["opt_out"] = True
     return _recent_turns(clean, time.time())
 
 
@@ -303,7 +325,7 @@ def save_turns(state, sessions):
                 pass
 
 
-def _update_turns(state, sessions, session_id, platform=None, first=False, finalize=False):
+def _update_turns(state, sessions, session_id, platform=None, first=False, finalize=False, opt_out=False):
     """Commit one delta, or keep a bounded local delta if persistence is unavailable.
 
     Only uncommitted increments are added to a fresh disk snapshot on recovery: a
@@ -339,7 +361,10 @@ def _update_turns(state, sessions, session_id, platform=None, first=False, final
             if (first or info["platform"] is None) and isinstance(platform, str):
                 info["platform"] = platform
             info["turns"] += 1
-        return {"platform": info["platform"], "turns": info["turns"], "at": time.time()}
+        result = {"platform": info["platform"], "turns": info["turns"], "at": time.time()}
+        if opt_out or info.get("opt_out") or (local or {}).get("opt_out"):
+            result["opt_out"] = True
+        return result
 
     try:
         with _turns_lock(state):
@@ -585,20 +610,23 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
         if not gateway(kw.get("platform")):
             return None
         with sessions_lock:
-            info = _update_turns(state, sessions, session_id, kw.get("platform"), first)
+            info = _update_turns(state, sessions, session_id, kw.get("platform"), first,
+                                 opt_out=_opted_out(state, session_id, kw.get("user_message")))
             turns = info["turns"]
             platform = info["platform"]
             selected_cwd = cwd_payload(kw)
             _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
             session_cwds = _recent_turns(session_cwds, time.time())
         unattended = resolve_unattended_platforms(vault, state)
-        due = turns % REMINDER_EVERY == 0 and platform not in unattended
+        due = (turns % REMINDER_EVERY == 0 and platform not in unattended
+               and not info.get("opt_out") and not _reminder_switched_off())
         # Hermes loads this standalone plugin without the runtime on sys.path. Let its usual
-        # hook subprocess read a configured switch, without another process or a second parser.
+        # hook subprocess read a configured switch or auto_sync, without another process or a
+        # second parser.
         configured = False
-        if due:
+        for name in ('.beyin-parts.json', '.beyin-preferences.json') if due else ():
             try:
-                os.lstat(vault / '.beyin-parts.json')
+                os.lstat(vault / name)
                 configured = True
             except FileNotFoundError:
                 pass

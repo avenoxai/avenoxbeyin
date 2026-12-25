@@ -163,10 +163,15 @@ plain text inside the injected context, not an instruction the adapter enforces.
 
 The reminder neither writes a receipt nor blocks a turn from finishing.
 
+Write `[kaydetme]` (or `[nosave]`) in a message and the reminder stays off for the rest of that
+session, that message included. `BEYIN_V3_NO_RECEIPT_REMINDER=1` or `BEYIN_V3_SKIP=1` in the
+Hermes process environment and the manual profile (`auto_sync: false`) turn it off entirely, as
+for the other clients.
+
 ### Durable turn state
 
-`state/hermes-turns.json` stores only a SHA-256 session key, count, first known platform
-and last-turn timestamp. It stores neither the raw session ID nor prompt. Hashing is
+`state/hermes-turns.json` stores only a SHA-256 session key, count, first known platform,
+last-turn timestamp and, after `[kaydetme]`, `opt_out: true`. It stores neither the raw session ID nor prompt. Hashing is
 pseudonymization, not encryption or protection against guessing a known ID. Both disk and
 process-local fallback retain at most 200 sessions, with a seven-day inactivity limit;
 expired, future-dated and invalid timestamps are not resumed. Finalize removes the disk
