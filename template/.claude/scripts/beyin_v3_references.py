@@ -34,8 +34,21 @@ def _is_type(path, kind):
         return False
 
 
+def _is_link_or_reparse(path):
+    """True for symlinks, Windows directory junctions, or any other reparse point."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, 'st_reparse_tag', 0))
+        or bool(getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+    )
+
+
 def _walk(root, *, skip_hidden=False):
-    """Like walk without suppressed scan/type errors; never descend directory symlinks."""
+    """Like walk without suppressed scan/type errors; never descend directory symlinks or junctions."""
     pending = [root]
     while pending:
         with os.scandir(pending.pop()) as entries:
@@ -45,7 +58,7 @@ def _walk(root, *, skip_hidden=False):
                     continue
                 path = Path(entry.path)
                 yield path
-                if directory and not entry.is_symlink():
+                if directory and not entry.is_symlink() and not _is_link_or_reparse(path):
                     pending.append(path)
 
 
