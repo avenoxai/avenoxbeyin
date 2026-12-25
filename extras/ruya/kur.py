@@ -19,7 +19,7 @@ FLAGS = ("astra", "research", "continuous", "weekly", "monthly", "center",
 
 
 def install(vault, apply):
-    vault = vault.resolve(strict=True)
+    vault = vault.expanduser().resolve(strict=True)
     targets = [vault/root/"skills/ruya" for root in (".agents", ".claude", ".kiro")]
     target = targets[0]
     if sys.version_info < (3,11):

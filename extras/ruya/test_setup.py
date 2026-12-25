@@ -28,6 +28,13 @@ class Setup(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][-1],"--plan")
             self.assertFalse((self.vault/".agents").exists())
 
+    def test_install_expands_tilde_vault_path(self):
+        with patch.dict("os.environ", {"HOME": str(self.base), "USERPROFILE": str(self.base)}), \
+             patch.object(kur.subprocess, "run") as run:
+            kur.install(Path("~/testing vault"), False)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(Path(run.call_args.kwargs["cwd"]), self.vault)
+
     def test_install_finishes_an_interrupted_upgrade_and_accepts_a_missing_mirror(self):
         import shutil
         import upgrade
