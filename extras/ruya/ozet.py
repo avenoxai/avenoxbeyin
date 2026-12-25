@@ -32,6 +32,7 @@ Kullanım:
 from contextlib import contextmanager
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -141,6 +142,47 @@ def sohbet_kaydi(row, previous):
     return row, signature
 
 
+_REPARSE_ATTR = 0x400  # Windows FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _reparse_mi(bilgi):
+    return (stat.S_ISLNK(bilgi.st_mode)
+            or bool(getattr(bilgi, "st_reparse_tag", 0))
+            or bool(getattr(bilgi, "st_file_attributes", 0) & _REPARSE_ATTR))
+
+
+def _zincirde_bag_var_mi(kok, hedef):
+    """kok ile hedef arasındaki (kok hariç, hedef dahil) herhangi bir parça symlink/junction mı."""
+    try:
+        goreli = hedef.relative_to(kok)
+    except ValueError:
+        return True
+    gecerli = kok
+    for parca in goreli.parts:
+        gecerli = gecerli / parca
+        try:
+            if _reparse_mi(gecerli.lstat()):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _guvenli_betik(yol):
+    try:
+        bilgi = yol.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(bilgi.st_mode) and not _reparse_mi(bilgi) and bilgi.st_nlink == 1
+
+
+def _ayni_modul_dosyasi(modul, beklenen):
+    dosya = getattr(modul, "__file__", None)
+    if not dosya:
+        return False
+    return os.path.normcase(os.path.realpath(dosya)) == os.path.normcase(os.path.realpath(beklenen))
+
+
 def _motor_yeri():
     """(çekirdek betik klasörü, kasa) ya da (None, None).
 
@@ -151,11 +193,14 @@ def _motor_yeri():
     for yol in dict.fromkeys((burada, burada.resolve())):
         if yol.parent.name == "skills" and yol.parent.parent.name in (".agents", ".claude", ".kiro"):
             kasa = yol.parents[2]
-            if _duz_dosya(kasa / ".claude" / "scripts" / "beyin_v3_secrets.py"):
+            hedef = kasa / ".claude" / "scripts" / "beyin_v3_secrets.py"
+            if not _zincirde_bag_var_mi(kasa, hedef) and _guvenli_betik(hedef):
                 return kasa / ".claude" / "scripts", kasa
         if yol.parent.name == "extras":
-            kaynak = yol.parents[1] / "template" / ".claude" / "scripts"
-            if _duz_dosya(kaynak / "beyin_v3_secrets.py"):
+            kok = yol.parents[1]
+            kaynak = kok / "template" / ".claude" / "scripts"
+            hedef = kaynak / "beyin_v3_secrets.py"
+            if not _zincirde_bag_var_mi(kok, hedef) and _guvenli_betik(hedef):
                 return kaynak, None
     return None, None
 
@@ -220,27 +265,53 @@ def motor():
         deger = None
         klasor, kasa = _motor_yeri()
         if klasor:
+            prev_bytecode = sys.dont_write_bytecode
             sys.dont_write_bytecode = True  # kasanın betik klasörüne __pycache__ yazılmaz
             # Klasör kasada durur, başka araçlar oraya yazabilir: standart kütüphaneden sonra gelir ve
             # çekirdeğin giriş noktaları gibi yalnız Beyin modüllerini verir; oradaki json.py, difflib.py
             # gibi bir dosya hiç çalışmaz.
-            if str(klasor) not in sys.path:
-                sys.path.append(str(klasor))
+            klasor_str = str(klasor)
+            beklenen = klasor / "beyin_v3_secrets.py"
+            mevcut_gizli = sys.modules.get("beyin_v3_secrets")
+            korumali = False
+            eklendi = False
             try:
-                import beyin_v3_import_guard
-                beyin_v3_import_guard.protect(str(klasor))
-            except ImportError:  # korumasız eski motor: klasör yine de standart kütüphaneden sonra
-                pass
-            try:
-                import beyin_v3_secrets
-                deger = {"klasor": klasor, "gizli": beyin_v3_secrets, "kasa": kasa, "durum": None}
+                if mevcut_gizli is not None and not _ayni_modul_dosyasi(mevcut_gizli, beklenen):
+                    deger = None
+                else:
+                    koruma_yolu = klasor / "beyin_v3_import_guard.py"
+                    if os.path.lexists(koruma_yolu):
+                        if not _guvenli_betik(koruma_yolu):
+                            raise ValueError("Unsafe import guard path")
+                        spec = importlib.util.spec_from_file_location("beyin_v3_import_guard", koruma_yolu)
+                        if spec is not None and spec.loader is not None:
+                            guard_mod = importlib.util.module_from_spec(spec)
+                            spec.loader.exec_module(guard_mod)
+                            protect = getattr(guard_mod, "protect", None)
+                            if callable(protect):
+                                protect(klasor_str)
+                                korumali = True
+                    if klasor_str not in sys.path:
+                        sys.path.append(klasor_str)
+                        eklendi = True
+                    import beyin_v3_secrets
+                    if not _ayni_modul_dosyasi(beyin_v3_secrets, beklenen):
+                        deger = None
+                    else:
+                        deger = {"klasor": klasor, "gizli": beyin_v3_secrets, "kasa": kasa, "durum": None}
             except Exception:  # eski ya da bozuk motor: özet yerel maskeyle sürer, gönderim reddedilir
                 deger = None
+                if eklendi and klasor_str in sys.path:
+                    sys.path.remove(klasor_str)
+            else:
+                if eklendi and (deger is None or not korumali) and klasor_str in sys.path:
+                    sys.path.remove(klasor_str)
             if deger and kasa:
                 try:
                     deger["durum"] = _kasa_durumu(kasa)
                 except Exception:  # state çözülemezse gönderim reddedilir (acil kapatma okunamaz)
                     pass
+            sys.dont_write_bytecode = prev_bytecode
         _MOTOR["deger"] = deger
     return _MOTOR["deger"]
 
