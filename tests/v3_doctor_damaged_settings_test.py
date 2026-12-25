@@ -13,10 +13,10 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, changed_runtime_release, install, isolated_env, patient_hook, run_python, snapshot
+from v3_package_helpers import (ROOT, ScratchDirectory, changed_runtime_release, install, isolated_env,
+                                    patient_hook, run_python, snapshot)
 
 MARKER = 'KAHVE-MARKER-S63'
 # Runs beyin.py with os.replace wrapped: records what .beyin-preferences.json holds at the moment it is
@@ -46,7 +46,7 @@ CONFLICT = b'<<<<<<< HEAD\n{"schema_version": 1, "workspaces": {}}\n=======\n{}\
 
 class DamagedSettingsDiagnosticsTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-damaged-settings-')
+        tmp = ScratchDirectory(prefix='v3-damaged-settings-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault = self.root / 'vault'

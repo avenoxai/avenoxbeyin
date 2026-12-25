@@ -1,15 +1,21 @@
 """Offline product fixture helpers. Never downloads a release or reads user state."""
-import compileall
 from functools import cache
 import hashlib
+import importlib.util
+import io
+from itertools import chain
 import json
 import os
 from pathlib import Path
 import py_compile
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
+import weakref
 import zipfile
 from unittest.mock import patch
 
@@ -136,10 +142,10 @@ def isolate_user_state(module):
 HANG_GUARD = 300
 
 
-def run_python(script, args, cwd, env, payload=None):
+def run_python(script, args, cwd, env, payload=None, timeout=HANG_GUARD):
     return subprocess.run([sys.executable, str(script), *map(str, args)], cwd=cwd, env=env,
                           input=json.dumps(payload).encode('utf-8') if payload is not None else None,
-                          capture_output=True, timeout=HANG_GUARD)
+                          capture_output=True, timeout=timeout)
 
 
 # Runs a script while sys.executable names another file, as when a Python that is removed later runs it.
@@ -191,26 +197,189 @@ def unhurried_advisor(test, advisor):
         test.addCleanup(patcher.stop)
 
 
+# Read before any test points tempfile.tempdir at its own folder.
+_TEMP = tempfile.gettempdir()
+
+
+class ScratchDirectory(tempfile.TemporaryDirectory):
+    """TemporaryDirectory whose path comes back for the next test of this process.
+
+    An installation names its vault and state by absolute path in hooks, launchers, manifests and
+    checksums, so a copy of one is valid only where it was made. A test class that asks for the same
+    path in every setUp lets run_installer() copy the first installation instead of repeating it.
+    The folder itself is new and empty each time. A path still in use (two folders at once, or
+    Windows has not finished deleting it) is passed over, for another known one or a new one.
+    """
+    _names = {}
+
+    def __init__(self, suffix=None, prefix=None, dir=None, **options):
+        super().__init__(suffix, prefix, dir, **options)
+        known = self._names.setdefault((suffix, prefix, str(dir or tempfile.gettempdir())), [])
+        for name in known:
+            try:
+                os.mkdir(name, 0o700)
+            except OSError:
+                continue
+            os.rmdir(self.name)
+            self.name = name
+            self._finalizer.detach()  # it holds the first name
+            self._finalizer = weakref.finalize(self, shutil.rmtree, name, ignore_errors=True)
+            return
+        known.append(self.name)
+
+
+_INSTALLED = {}
+_STASH = None
+
+
+def _tree(root):
+    """Every path below root: its kind, its time and its mode, then a link's target or a file's size."""
+    found = {}
+    for folder, names, files in os.walk(root):
+        for name in names + files:
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+            kind = 'link' if stat.S_ISLNK(info.st_mode) else 'folder' if stat.S_ISDIR(info.st_mode) else 'file'
+            found[path] = (kind, info.st_mtime_ns, info.st_mode,
+                           os.readlink(path) if kind == 'link' else info.st_size if kind == 'file' else None)
+    return found
+
+
+def run_installer(vault, state, env, *options, cwd=ROOT, bytecode=True, timeout=HANG_GUARD, text=False,
+                  errors='strict'):
+    """Run the source installer; repeat an identical first installation as a copy of its result.
+
+    A copy stands in only where the installer would do the very same work: the same command,
+    environment, paths and day, below the same ScratchDirectory, over files of the same names, modes
+    and bytes, and only after a real run in this process that succeeded, left all those files alone
+    and wrote nowhere but in vault and state. Everything else runs the installer. A copy adds only
+    what that run added; its files have an identity of their own and the times of the first
+    installation. warm_installed_runtime() follows only under an environment that forbids writing
+    bytecode, where no test can see an entry point write it; bytecode=False leaves it out for a test
+    about the exact files of an installation.
+    """
+    env = dict(os.environ if env is None else env)
+    args = ['--vault', str(vault), '--state', str(state), *map(str, options)]
+    bytecode = bytecode and bool(env.get('PYTHONDONTWRITEBYTECODE')) and not {'--plan', '--uninstall'}.intersection(args)
+    result = _run_installer(vault, state, args, env, cwd, bytecode, timeout)
+    if text:
+        result.stdout, result.stderr = (io.TextIOWrapper(io.BytesIO(data), 'utf-8', errors).read()
+                                        for data in (result.stdout, result.stderr))
+    return result
+
+
+def _run_installer(vault, state, args, env, cwd, bytecode, timeout):
+    global _STASH
+    # macOS and Windows name the temporary folder through a link or a short name.
+    vault, state = os.path.realpath(vault), os.path.realpath(state)
+    root = next((name for name in map(os.path.realpath, chain.from_iterable(ScratchDirectory._names.values()))
+                 if all(path.startswith(name + os.sep) for path in (vault, state))), None)
+    before = _tree(root) if root else {}
+    inside = {path: entry for path, entry in before.items() if (path + os.sep).startswith((vault + os.sep, state + os.sep))}
+    key = None
+    if root is not None and os.path.join(state, 'v3-install.json') not in before:
+        now = time.time_ns()
+        # An installer asks how old a leftover lock is: what the test just made is new, any other
+        # time counts exactly.
+        key = (tuple(args), str(cwd), bytecode, tuple(sorted(env.items())), time.strftime('%Y-%m-%d'),
+               tuple(sorted((path, *entry[:1], *entry[2:], 0 <= now - entry[1] < 10 ** 10 or entry[1],
+                             hashlib.sha256(Path(path).read_bytes()).hexdigest() if entry[0] == 'file' else '')
+                            for path, entry in inside.items())))
+    if key in _INSTALLED:
+        saved, added, result = _INSTALLED[key]
+        _copy_paths(added, saved, root)
+    else:
+        result = run_python(INSTALLER, args, cwd, env, timeout=timeout)
+        if result.returncode:
+            return result
+        after = _tree(root) if key else {}
+        if bytecode:
+            warm_installed_runtime(vault, compile_missing=False)
+        added = sorted(os.path.relpath(path, root) for path in _tree(root).keys() - before.keys()) if key else []
+        if key and all(after.get(path) == entry or entry[0] == 'folder' and after.get(path, ' ')[0] == 'folder'
+                       for path, entry in before.items()) and all(
+                os.path.join(root, name, '').startswith((vault + os.sep, state + os.sep)) for name in added):
+            if _STASH is None:
+                _STASH = tempfile.TemporaryDirectory(prefix='v3-stash-', dir=_TEMP)
+            saved = os.path.join(_STASH.name, str(len(_INSTALLED)))
+            _copy_paths(added, root, saved)
+            _INSTALLED[key] = saved, added, result
+    return subprocess.CompletedProcess(result.args, result.returncode, result.stdout, result.stderr)
+
+
+def _copy_paths(names, source, target):
+    """Copy these relative paths, folders before their content, with modes and times."""
+    folders = []
+    for name in names:
+        old, new = os.path.join(source, name), os.path.join(target, name)
+        if os.path.isdir(old) and not os.path.islink(old):
+            os.makedirs(new, exist_ok=True)
+            folders.append((old, new))
+        else:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            shutil.copy2(old, new, follow_symlinks=False)
+    for old, new in reversed(folders):
+        shutil.copystat(old, new)
+
+
 def install(vault, state, env):
     # Update scenarios deliberately begin from a fixed synthetic release. Source installs
     # without this helper still use VERSION, which is covered by the installer tests.
-    return run_python(INSTALLER, ['--vault', vault, '--state', state, '--version', '3.0.0'], ROOT, env)
+    return run_installer(vault, state, env, '--version', '3.0.0')
 
 
-def warm_installed_runtime(vault):
-    """Compile once for a matrix of subprocess calls against this disposable installation."""
-    if not compileall.compile_dir(Path(vault) / '.claude/scripts', maxlevels=0, quiet=1,
-                                  invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
-        raise AssertionError('Could not compile the installed test runtime')
+@cache
+def _checkout_bytecode():
+    """The checkout's compiled modules (run_v3_tests.py writes them) by the hash of their source."""
+    found = {}
+    for folder in (ROOT / 'template/.claude/scripts', ROOT / 'scripts'):
+        for path in (folder / '__pycache__').glob(f'*.{sys.implementation.cache_tag}.pyc'):
+            data = path.read_bytes()
+            # Flags 0b11: valid only while the source file still has the hash in bytes 8 to 16.
+            if data[:4] == importlib.util.MAGIC_NUMBER and data[4:8] == b'\x03\0\0\0':
+                found[data[8:16]] = data
+    return found
+
+
+def warm_installed_runtime(vault, compile_missing=True):
+    """Compiled modules for a disposable installation, so that its calls do not compile them again.
+
+    Beyin itself never writes bytecode into a vault. Python checks each of these files against the
+    hash of its source, so an edited, updated or damaged module is still compiled from its source.
+    """
+    for source in (Path(vault) / '.claude/scripts').glob('*.py'):
+        data = _checkout_bytecode().get(importlib.util.source_hash(source.read_bytes()))
+        target = Path(importlib.util.cache_from_source(str(source)))
+        if data is not None:
+            try:
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(data)
+            except OSError:
+                pass  # a too long Windows path: only slower
+        elif compile_missing:
+            py_compile.compile(str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+
+
+_PACKAGES = {}
 
 
 def build_package(path, version, env):
+    """A release of this checkout; the builder runs once per version, later calls write its bytes."""
+    path = Path(path)
+    if version in _PACKAGES:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = _PACKAGES[version]
+        path.write_bytes(data)
+        path.with_name(path.name + '.sha256').write_text(f'{hashlib.sha256(data).hexdigest()}  {path.name}\n',
+                                                         encoding='utf-8')
+        return path
     if not BUILDER.is_file():
         raise AssertionError('Versioned release builder not implemented')
     result = run_python(BUILDER, ['--output', path, '--version', version], ROOT, env)
     if result.returncode:
         raise AssertionError('Offline package build failed: ' + result.stderr.decode('utf-8', errors='replace'))
-    return Path(path)
+    _PACKAGES[version] = path.read_bytes()
+    return path
 
 
 def snapshot(root):

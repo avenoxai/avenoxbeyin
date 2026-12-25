@@ -8,11 +8,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, isolated_env
+from v3_package_helpers import ScratchDirectory, inherited_env, isolated_env, run_installer
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
@@ -27,7 +26,7 @@ CONFLICT = 'Uninstall conflict: managed file changed; preserve and reconcile '
 
 class UninstallKeepsUserTextTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-uninstall-user-text-')
+        self.tmp = ScratchDirectory(prefix='beyin-uninstall-user-text-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
@@ -51,7 +50,9 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
 
     def install(self, *extra):
         # These upgrade fixtures intentionally start from the synthetic 3.0.0 release.
-        return self.ok(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--version', '3.0.0', *extra)
+        result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', *extra, cwd=self.vault, timeout=120, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def uninstall(self):
         return self.install('--uninstall')

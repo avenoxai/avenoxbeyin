@@ -8,18 +8,17 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class EntryPresentationTest(unittest.TestCase):
     def test_human_doctor_and_machine_doctor_report_unverified_install(self):
-        with tempfile.TemporaryDirectory(prefix='v3-entry-test-') as t:
+        with ScratchDirectory(prefix='v3-entry-') as t:
             root = Path(t);vault=root/'vault';vault.mkdir();state=root/'state';env=isolated_env(root/'home')
             installed=install(vault,state,env)
             self.assertEqual(installed.returncode,0,installed.stderr)
@@ -35,7 +34,7 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertNotIn(str(state),text)
 
     def test_version_flag_prints_the_installed_version_without_opening_state(self):
-        with tempfile.TemporaryDirectory(prefix='v3-entry-version-') as t:
+        with ScratchDirectory(prefix='v3-entry-') as t:
             root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
             installed = install(vault, state, env)
             self.assertEqual(installed.returncode, 0, installed.stderr)
@@ -54,7 +53,7 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertIn('bilinmiyor', missing.stderr.decode('utf-8'))
 
     def test_version_flag_reports_a_damaged_stamp_as_unknown(self):
-        with tempfile.TemporaryDirectory(prefix='v3-entry-version-bad-') as t:
+        with ScratchDirectory(prefix='v3-entry-') as t:
             root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
             installed = install(vault, state, env)
             self.assertEqual(installed.returncode, 0, installed.stderr)
@@ -75,7 +74,7 @@ class EntryPresentationTest(unittest.TestCase):
                             self.assertEqual(json.loads(done.stderr)['error'], 'VersionUnknown')
 
     def test_entry_in_memory_invocation_avoids_io_redirect(self):
-        with tempfile.TemporaryDirectory(prefix='v3-entry-mem-') as t:
+        with ScratchDirectory(prefix='v3-entry-') as t:
             root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
             installed = install(vault, state, env)
             self.assertEqual(installed.returncode, 0, installed.stderr)
@@ -85,7 +84,7 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertIn('Eşitleme bitti: ', human.stdout.decode('utf-8'))
 
     def test_human_mode_prints_unshaped_results_and_shows_usage_errors(self):
-        with tempfile.TemporaryDirectory(prefix='v3-entry-shape-') as t:
+        with ScratchDirectory(prefix='v3-entry-') as t:
             root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
             (vault / 'Synthetic.md').write_text('# Synthetic\n\nQuartz shape canary.\n', encoding='utf-8')
             installed = install(vault, state, env)
@@ -141,7 +140,7 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertNotIn('Hook tanimi', entry.human_result(dict(updated, trust_review_required=False), 'update'))
 
     def test_human_moc_and_lint_say_what_happened(self):
-        with tempfile.TemporaryDirectory(prefix='v3-entry-moc-lint-') as t:
+        with ScratchDirectory(prefix='v3-entry-') as t:
             root = Path(t); vault = root / 'vault'; (vault / 'knowledge').mkdir(parents=True)
             state = root / 'state'; env = isolated_env(root / 'home')
             installed = install(vault, state, env)
@@ -219,7 +218,7 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 1 şey var.')
 
         # End-to-end CLI check: doctor --human on an installed vault with an over-limit project handoff file.
-        with tempfile.TemporaryDirectory(prefix='v3-entry-proj-hygiene-') as t:
+        with ScratchDirectory(prefix='v3-entry-') as t:
             root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
             installed = install(vault, state, env)
             self.assertEqual(installed.returncode, 0, installed.stderr)
@@ -337,7 +336,7 @@ class CrossPlatformPinTest(unittest.TestCase):
     """A runtime pin from another OS (#249): beyin.py uses this machine's default state, a reinstall repins."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-cross-pin-')
+        tmp = ScratchDirectory(prefix='v3-entry-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -571,7 +570,7 @@ class DoctorEnvOverridesTest(unittest.TestCase):
     """Issue #961: doctor reports allowlisted BEYIN_V3_* env toggles safely and concisely."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-env-overrides-')
+        tmp = ScratchDirectory(prefix='v3-entry-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -701,7 +700,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-entry-leading-opts-')
+        tmp = ScratchDirectory(prefix='v3-entry-')
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name).resolve()
         cls.vault = cls.root / 'vault'

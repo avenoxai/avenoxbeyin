@@ -11,12 +11,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -37,7 +36,7 @@ def entry_module():
 
 class HookTimesTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-times-')
+        self.tmp = ScratchDirectory(prefix='v3-hook-times-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'vault'

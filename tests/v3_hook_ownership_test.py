@@ -6,13 +6,12 @@ import json
 import os
 import shlex
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from v3_package_helpers import (INSTALLER, build_package, changed_runtime_release, inherited_env, isolated_env,
-                                run_python)
+from v3_package_helpers import (INSTALLER, ScratchDirectory, build_package, changed_runtime_release, inherited_env,
+                                isolated_env, run_installer, run_python)
 from v3_parts_file_test import all_files
 
 CLAUDE = '.claude/settings.local.json'
@@ -55,7 +54,7 @@ def product(path):
 
 class OwnershipTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = ScratchDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault, self.state = self.base / 'vault', self.base / 'state'
@@ -64,9 +63,10 @@ class OwnershipTest(unittest.TestCase):
         self.parts = self.vault / '.beyin-parts.json'
 
     def cli(self, *args, installed=False):
-        script = self.vault / 'beyin.py' if installed else INSTALLER
-        flags = ['--json'] if installed else ['--vault', self.vault, '--state', self.state]
-        done = run_python(script, [*flags, *args], self.vault, self.env)
+        if installed:
+            done = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
+        else:
+            done = run_installer(self.vault, self.state, self.env, *args, cwd=self.vault)
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
         return json.loads(done.stdout)
 
@@ -388,7 +388,7 @@ class InterruptedOwnershipTest(unittest.TestCase):
     the vault now keeps for itself, even though their bytes are still the ones it planned from."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-hook-ownership-resume-')
+        tmp = ScratchDirectory(prefix='v3-hook-ownership-resume-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault, self.state = self.base / 'vault', self.base / 'state'
@@ -405,9 +405,10 @@ class InterruptedOwnershipTest(unittest.TestCase):
             (self.vault / name).write_bytes(self.original)
 
     def cli(self, *args, installed=False):
-        script = self.vault / 'beyin.py' if installed else INSTALLER
-        flags = ['--json'] if installed else ['--vault', self.vault, '--state', self.state]
-        done = run_python(script, [*flags, *args], self.vault, self.env)
+        if installed:
+            done = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
+        else:
+            done = run_installer(self.vault, self.state, self.env, *args, cwd=self.vault)
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
         return json.loads(done.stdout)
 

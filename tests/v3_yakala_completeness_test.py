@@ -10,7 +10,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from email.message import Message
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -18,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_yakala as y
 from v3_yakala_defuddle_consent_test import approved_test_state
-from v3_package_helpers import inherited_env, isolated_path, isolate_user_state
+from v3_package_helpers import ScratchDirectory, inherited_env, isolate_user_state, isolated_path, run_installer
 isolate_user_state(y)  # card locks stay out of the real user state root
 
 HEADINGS = [f'How does synthetic topic {number} work?' for number in range(10)]
@@ -54,7 +53,7 @@ class Response(io.BytesIO):
 
 class CompletenessTest(unittest.TestCase):
     def setUp(self):
-        work = tempfile.TemporaryDirectory(prefix='yakala-completeness-')
+        work = ScratchDirectory(prefix='yakala-completeness-')
         self.addCleanup(work.cleanup)
         self.vault = Path(work.name)
         self.saved = y.capture(self.vault, url='https://example.com/article')
@@ -426,9 +425,7 @@ class CompletenessTest(unittest.TestCase):
         for key in list(env):
             if key.lower().endswith('_proxy'):
                 env.pop(key)
-        installed = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'),
-                                    '--vault', str(vault), '--state', str(state)], cwd=ROOT, env=env,
-                                   capture_output=True, text=True, encoding='utf-8', timeout=120)
+        installed = run_installer(vault, state, env, timeout=120, text=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         (bin_dir / 'answer.json').write_text(json.dumps({'content': extracted(HEADINGS[:6])}))
         helper = bin_dir / 'helper.py'

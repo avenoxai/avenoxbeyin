@@ -3,11 +3,11 @@
 import json
 from pathlib import Path
 import sys
-import tempfile
 import time
 import unittest
 
-from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot, warm_installed_runtime
+from v3_package_helpers import (ScratchDirectory, install, isolated_env, patient_hook, run_python, snapshot,
+                                 warm_installed_runtime)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -18,7 +18,7 @@ DAY = 86400
 
 class ContextTimeoutsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-context-timeouts-')
+        self.tmp = ScratchDirectory(prefix='v3-context-timeouts-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'

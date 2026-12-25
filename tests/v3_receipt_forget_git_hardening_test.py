@@ -5,13 +5,12 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python
 
 SCRIPTS = ROOT / 'template' / '.claude' / 'scripts'
 HOOKS = ('post-index-change', 'reference-transaction', 'post-checkout', 'pre-commit', 'post-commit',
@@ -21,7 +20,7 @@ HOOKS = ('post-index-change', 'reference-transaction', 'post-checkout', 'pre-com
 @unittest.skipIf(os.name == 'nt', 'the planted git and hook fixtures are POSIX shell scripts')
 class ReceiptForgetGitLauncherTest(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
+        scratch = ScratchDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
         self.env = isolated_env(self.root / 'home')
@@ -110,7 +109,7 @@ class ReceiptForgetGitInvocationTest(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(SCRIPTS))
         import beyin_v3_receipt_forget
         self.module = beyin_v3_receipt_forget
-        scratch = tempfile.TemporaryDirectory()
+        scratch = ScratchDirectory()
         self.addCleanup(scratch.cleanup)
         self.vault = Path(scratch.name).resolve()
 

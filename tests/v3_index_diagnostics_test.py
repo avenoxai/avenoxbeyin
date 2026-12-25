@@ -3,15 +3,14 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 
 class IndexDiagnosticsTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-index-diagnostics-')
+        tmp = ScratchDirectory(prefix='v3-index-diagnostics-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'

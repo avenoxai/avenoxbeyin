@@ -8,14 +8,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
-from v3_package_helpers import HANG_GUARD, install, isolated_env  # noqa: E402
+from v3_package_helpers import HANG_GUARD, ScratchDirectory, install, isolated_env  # noqa: E402
 
 # Loaded only by a child that names this folder in PYTHONPATH: it slows the reads of one note,
 # as a slow or remote disk would, without touching the installed runtime.
@@ -33,7 +32,7 @@ pathlib.Path.read_bytes = read_bytes
 
 class InstalledWriteLogTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.vault, self.state = self.install('vault')

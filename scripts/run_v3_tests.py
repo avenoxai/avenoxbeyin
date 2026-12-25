@@ -18,6 +18,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PATTERN = 'v3_*test.py'
+# Measured seconds per module, written by --record: Windows has its own, some modules take ten times
+# longer there. They decide only the order and the split: a module missing here still runs (as one of
+# UNRECORDED seconds), and a wrong number costs time, never a test.
+SECONDS = Path(__file__).resolve().with_name('v3_test_seconds.json')
+SYSTEM = 'windows' if os.name == 'nt' else 'posix'
+UNRECORDED = 5
 
 
 def profile_module(filename, report):
@@ -60,6 +66,25 @@ def run_tests(filename, report):
     return result, time.perf_counter() - started
 
 
+def recorded_seconds():
+    try:
+        recorded = json.loads(SECONDS.read_text(encoding='utf-8'))
+        return {system: {name: float(value) for name, value in part.items() if math.isfinite(value) and value > 0}
+                for system, part in recorded.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def split(names, seconds, count):
+    """COUNT parts of about equal time: the longest module left goes to the part with the least."""
+    parts = [(0, index, []) for index in range(count)]
+    for name in sorted(names, key=lambda name: (-seconds.get(name, UNRECORDED), name)):
+        total, index, members = min(parts, key=lambda part: (part[0], len(part[2]), part[1]))
+        members.append(name)
+        parts[index] = total + seconds.get(name, UNRECORDED), index, members
+    return [members for _total, _index, members in parts]
+
+
 def stdout_text(text):
     encoding = sys.stdout.encoding
     if encoding:
@@ -75,6 +100,8 @@ def main():
                         help='run part INDEX of COUNT (one-based)')
     parser.add_argument('--timings', action='store_true',
                         help='report the ten slowest test cases and modules')
+    parser.add_argument('--record', action='store_true',
+                        help=f'store the measured seconds per module in scripts/{SECONDS.name}')
     parser.add_argument('--profile-module', nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.profile_module:
@@ -91,23 +118,22 @@ def main():
             return 1
 
     # One discovery per distinct basename also picks up names repeated in
-    # unittest-discoverable subpackages. Start larger modules early.
+    # unittest-discoverable subpackages.
     sizes = {}
     for path in (ROOT / 'tests').rglob(PATTERN):
         sizes[path.name] = sizes.get(path.name, 0) + path.stat().st_size
     if not sizes:
         parser.error(f'no tests matched {PATTERN}')
 
-    # These modules exercise a large install/rollback matrix even though
-    # their test files are short. Starting them late leaves other cores idle.
-    install_matrices = {'v3_line_endings_test.py', 'v3_update_test.py', 'v3_homepage_policy_test.py'}
-    order = sorted(sizes, key=lambda name: (name in install_matrices, sizes[name]), reverse=True)
+    # Longest first, so that no long module starts when the other workers are done.
+    recorded = recorded_seconds()
+    seconds = recorded.get(SYSTEM, {})
     index, count = args.shard or (1, 1)
-    if not 1 <= index <= count <= len(order):
+    if not 1 <= index <= count <= len(sizes):
         parser.error('--shard requires 1 <= INDEX <= COUNT <= number of modules')
-    # Membership depends only on basenames, irrespective of checkout line endings.
-    members = set(sorted(sizes)[index - 1::count])
-    order = [name for name in order if name in members]
+    # Membership depends only on basenames and the record, irrespective of checkout line endings.
+    order = sorted(split(sizes, seconds, count)[index - 1],
+                   key=lambda name: (seconds.get(name, UNRECORDED), sizes[name]), reverse=True)
     jobs = min(args.jobs, os.cpu_count() or 1, len(order))
     started = time.monotonic()
     failed = []
@@ -129,11 +155,11 @@ def main():
                 name = pending[future]
                 result, elapsed = future.result()
                 failed_module = result.returncode != 0
+                module_times.append((elapsed, name))
                 print(f'\n[{stdout_text(name)}]', flush=True)
                 sys.stdout.buffer.write(result.stdout)
                 sys.stdout.buffer.flush()
                 if args.timings:
-                    module_times.append((elapsed, name))
                     report = reports[name]
                     try:
                         timings = json.loads(report.read_text(encoding='utf-8'))
@@ -159,6 +185,12 @@ def main():
             for seconds, name in sorted(timings, reverse=True)[:10]:
                 print(f'{label} {seconds:7.2f}s {stdout_text(name)}')
         print(f'Tests over 10s: {sum(seconds > 10 for seconds, _ in test_times)}')
+    if args.record:
+        # Seconds of modules that no longer exist go; those of the other shards stay.
+        measured = {name: value for name, value in recorded.get(SYSTEM, {}).items() if name in sizes}
+        measured.update((name, round(elapsed, 1)) for elapsed, name in module_times)
+        SECONDS.write_text(json.dumps({**recorded, SYSTEM: measured}, ensure_ascii=False, indent=0, sort_keys=True)
+                           + '\n', encoding='utf-8', newline='\n')
     print(f'\n{len(order)} test modules, {len(failed)} failed in {time.monotonic() - started:.1f}s')
     if failed:
         print('Failed: ' + stdout_text(', '.join(sorted(failed))))

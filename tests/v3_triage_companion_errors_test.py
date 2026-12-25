@@ -3,11 +3,10 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.v3_package_helpers import inherited_env, install, isolated_env, run_python, snapshot
+from tests.v3_package_helpers import ScratchDirectory, inherited_env, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -17,7 +16,7 @@ from beyin_v3_hygiene import DEFAULT_COMPANION
 
 class CompanionScanErrorsTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='triage-companion-errors-')
+        temporary = ScratchDirectory(prefix='triage-companion-errors-')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'

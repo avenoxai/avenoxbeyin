@@ -8,17 +8,16 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 RECOVER = 'beyin.py recover'
 
 
 class PendingJournalEntryTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='v3-pending-journal-')
+        temporary = ScratchDirectory(prefix='v3-pending-journal-')
         self.addCleanup(temporary.cleanup)
         base = Path(temporary.name).resolve()
         self.vault = base / 'Kasa Ölçüm'

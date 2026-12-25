@@ -7,13 +7,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -45,7 +44,7 @@ class CliTest(unittest.TestCase):
     """The real CLI against a synthetic vault: exit codes, the record, the lock, doctor."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-scheduled-')
+        tmp = ScratchDirectory(prefix='v3-scheduled-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.vault, self.state = root / 'vault', root / 'state'
@@ -158,7 +157,7 @@ class RunCase(unittest.TestCase):
     """run() with a stand-in CLI and the notifier replaced."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-scheduled-notify-')
+        tmp = ScratchDirectory(prefix='v3-scheduled-notify-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.vault, self.state, self.cli = root / 'vault', root / 'state', root / 'fake/cli.py'
@@ -330,7 +329,7 @@ class IssuesTest(unittest.TestCase):
                          'Beyin: sync uyarisi (2) - ayrinti: beyin.py doctor')
 
     def test_a_degraded_sync_alone_makes_a_run_need_attention(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-scheduled-issues-')
+        tmp = ScratchDirectory(prefix='v3-scheduled-issues-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         cli = root / 'fake/cli.py'
@@ -420,16 +419,14 @@ class InstalledTest(unittest.TestCase):
     """Through a real install: the entry point's human mode and the session-start line."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-scheduled-installed-')
+        tmp = ScratchDirectory(prefix='v3-scheduled-installed-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.vault, self.state = root / 'Örnek Beyin', root / 'state'
         self.vault.mkdir()
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
         self.env.pop('BEYIN_V3_FILTER_HARNESS_TURNS', None)
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, timeout=120)
+        result = run_installer(self.vault, self.state, self.env, timeout=120, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def session_start(self):

@@ -6,11 +6,10 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -21,7 +20,7 @@ from beyin_v3_sync import SyncEngine
 
 class LearningStreamTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = ScratchDirectory()
         self.addCleanup(tmp.cleanup)
         self.enterContext(clean_environ())
         self.root = Path(tmp.name).resolve()

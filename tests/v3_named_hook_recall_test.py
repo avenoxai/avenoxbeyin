@@ -5,10 +5,9 @@ measure recall without freezing current misses.
 """
 import json
 from pathlib import Path
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, patient_hook, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, patient_hook, run_python
 
 
 NOTES = {
@@ -29,7 +28,7 @@ CASES = [
 
 
 def _measure(notes, cases, folders=None):
-    with tempfile.TemporaryDirectory(prefix='named-hook-') as tmp:
+    with ScratchDirectory(prefix='named-hook-') as tmp:
         root = Path(tmp)
         vault, state = root / 'vault', root / 'state'
         env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1')

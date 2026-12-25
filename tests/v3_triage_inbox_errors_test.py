@@ -4,11 +4,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.v3_package_helpers import install, isolated_env, snapshot
+from tests.v3_package_helpers import ScratchDirectory, install, isolated_env, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -17,7 +16,7 @@ import beyin_v3_triage as triage
 
 class InboxDiagnosticTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='triage-inbox-errors-')
+        self.tmp = ScratchDirectory(prefix='triage-inbox-errors-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'

@@ -18,13 +18,12 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-from v3_package_helpers import inherited_env, isolate_user_state
+from v3_package_helpers import ScratchDirectory, inherited_env, isolate_user_state, run_installer
 from v3_yakala_defuddle_consent_test import TerminalInput, approved_test_state
 from v3_package_helpers import clean_environ, isolated_path
 
@@ -252,7 +251,7 @@ def desktop_exec_argv(text):
 
 class YakalaUnitTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-unit-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-unit-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = Path(self.tmp.name) / 'Örnek Beyin'
         self.vault.mkdir()
@@ -1775,7 +1774,7 @@ class YakalaInboxTest(unittest.TestCase):
     """Which folder holds the cards: the saved choice, the one inbox already in use, the starter, one inbox by word."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-inbox-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-inbox-')
         self.addCleanup(self.tmp.cleanup)
         self.vault, self.state = Path(self.tmp.name) / 'Örnek Beyin', Path(self.tmp.name) / 'state'
         self.vault.mkdir()
@@ -1963,7 +1962,7 @@ class YakalaVideoLanguageTest(unittest.TestCase):
 
     def setUp(self):
         public_dns_fixture(self)
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-dil-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-dil-')
         self.addCleanup(self.tmp.cleanup)
         self.vault, self.bin = Path(self.tmp.name) / 'Örnek Beyin', Path(self.tmp.name) / 'bin'
         self.vault.mkdir()
@@ -2229,7 +2228,7 @@ class YakalaVideoLanguageTest(unittest.TestCase):
 
     def test_spoken_language_and_track_order_from_metadata(self):
         def tracks(data):
-            with tempfile.TemporaryDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
+            with ScratchDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
                 return yakala.youtube_tracks(VIDEO, {'yt_dlp': 'yt-dlp'}, work)
         self.assertEqual(tracks(dubbed()), {'dil': 'en-US', 'dublaj': True, 'adaylar': [('en-orig', True)]})
         # Region codes: the exact track, then the bare language, then another region; a manual one first.
@@ -2311,7 +2310,7 @@ class YakalaVideoLanguageTest(unittest.TestCase):
 
     def test_video_length_reaches_the_subtitle_check(self):
         def tracks(data):
-            with tempfile.TemporaryDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
+            with ScratchDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
                 return yakala.youtube_tracks(VIDEO, {'yt_dlp': 'yt-dlp'}, work)
         self.assertEqual(tracks(dict(video('en', recognised=['en-orig']), duration=754.5))['sure'], 754.5)
         for unusable in (None, 0, -3, 'long', True):
@@ -2390,7 +2389,7 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
 
 class YakalaInstalledTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-')
         self.addCleanup(_cleanup_windows_fixture, self.tmp)
         root = Path(self.tmp.name)
         self.vault, self.state = root / 'Örnek Beyin', root / 'state'
@@ -2398,9 +2397,7 @@ class YakalaInstalledTest(unittest.TestCase):
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                                  HOME=str(root / 'home'), APPDATA=str(root / 'appdata'))
         self.env.pop('BEYIN_V3_FILTER_HARNESS_TURNS', None)
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, timeout=120)
+        result = run_installer(self.vault, self.state, self.env, timeout=120, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def entry(self, *args):
@@ -2647,7 +2644,7 @@ class YakalaWindowsCommandUnitTest(unittest.TestCase):
         self.assertEqual(yakala._windows_safe_command(command), command)
 
     def test_npm_shim_is_rewritten_to_direct_node_call(self):
-        with tempfile.TemporaryDirectory(prefix='v3-winshim-') as tmp:
+        with ScratchDirectory(prefix='v3-winshim-') as tmp:
             node = Path(tmp) / 'node.exe'
             script = Path(tmp) / 'node_modules' / 'npm' / 'bin' / 'npx-cli.js'
             npx = Path(tmp) / 'npx.cmd'
@@ -2663,7 +2660,7 @@ class YakalaWindowsCommandUnitTest(unittest.TestCase):
         self.assertTrue(rewritten[0].lower().endswith('node.exe'))
 
     def test_npm_shim_without_node_layout_is_declined(self):
-        with tempfile.TemporaryDirectory(prefix='v3-winshim-') as tmp:
+        with ScratchDirectory(prefix='v3-winshim-') as tmp:
             npx = Path(tmp) / 'npx.cmd'
             npx.write_text('', encoding='utf-8')
             with self.assertRaises(yakala._UnsafeBatchArgument):
@@ -2715,8 +2712,8 @@ class WindowsFixtureCleanupTest(unittest.TestCase):
         return error
 
     def test_transient_sharing_lock_eventually_removes_directory(self):
-        with tempfile.TemporaryDirectory() as root:
-            directory = tempfile.TemporaryDirectory(dir=root)
+        with ScratchDirectory() as root:
+            directory = ScratchDirectory(dir=root)
             path = Path(directory.name)
             (path / 'node.exe').write_bytes(b'fixture')
             cleanup = directory.cleanup
@@ -2767,8 +2764,8 @@ class WindowsFixtureCleanupTest(unittest.TestCase):
         kernel32.CreateFileW.restype = wintypes.HANDLE
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
-        with tempfile.TemporaryDirectory() as root:
-            directory = tempfile.TemporaryDirectory(dir=root)
+        with ScratchDirectory() as root:
+            directory = ScratchDirectory(dir=root)
             path = Path(directory.name)
             executable = path / 'node.exe'
             executable.write_bytes(b'fixture')
@@ -2803,7 +2800,7 @@ class YakalaWindowsRunTest(unittest.TestCase):
 
     def setUp(self):
         public_dns_fixture(self)
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-winrun-')
+        self.tmp = ScratchDirectory(prefix='v3-winrun-')
         self.addCleanup(_cleanup_windows_fixture, self.tmp)
         self.work = Path(self.tmp.name)
         self.marker = self.work / MARKER

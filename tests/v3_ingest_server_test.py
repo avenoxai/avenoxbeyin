@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unicodedata
@@ -20,12 +19,12 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_ingest_server as ingest_server
-from v3_package_helpers import inherited_env, install, run_python
+from v3_package_helpers import ScratchDirectory, inherited_env, install, run_python
 
 
 class IngestServerTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-ingest-')
+        self.tmp = ScratchDirectory(prefix='v3-ingest-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = (Path(self.tmp.name) / 'vault').resolve()
         self.vault.mkdir()

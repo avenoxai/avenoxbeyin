@@ -4,10 +4,9 @@ from pathlib import Path
 import re
 import shutil
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -21,7 +20,7 @@ ERROR = '--shared-unscoped is only supported with project-scope add'
 
 class ProjectScopeFixture:
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-project-scope-options-')
+        tmp = ScratchDirectory(prefix='v3-project-scope-options-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault = self.root / 'vault'

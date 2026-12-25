@@ -12,14 +12,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'tests') not in sys.path:
     sys.path.insert(0, str(ROOT / 'tests'))
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 
 FORBIDDEN_JARGON = (
@@ -74,7 +73,7 @@ def _section_text(output: str, heading: str, next_heading: str | None = None) ->
 
 class RecapHumanDailySummaryTest(unittest.TestCase):
     def _make_vault(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-recap-human-')
+        tmp = ScratchDirectory(prefix='v3-recap-human-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         vault, state = root / 'vault', root / 'state'

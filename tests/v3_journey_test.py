@@ -12,7 +12,6 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +21,7 @@ if str(ROOT / 'template/.claude/scripts') not in sys.path:
     sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
 import beyin_v3_journey as journey
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
 
 def _write_receipt(vault: Path, event_id: str, summary: str, refs: list[str],
@@ -46,7 +45,7 @@ def _write_receipt(vault: Path, event_id: str, summary: str, refs: list[str],
 
 class JourneyMonthlyCountsTest(unittest.TestCase):
     def _make_vault(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-journey-')
+        tmp = ScratchDirectory(prefix='v3-journey-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         vault, state = root / 'vault', root / 'state'

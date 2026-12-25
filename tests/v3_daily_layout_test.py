@@ -8,11 +8,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -26,7 +25,7 @@ class DailyLayoutTest(unittest.TestCase):
     stamp = '2026-09-28T12:00:00+00:00'
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-daily-layout-')
+        self.tmp = ScratchDirectory(prefix='v3-daily-layout-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'vault'
@@ -712,9 +711,7 @@ class DailyLayoutTest(unittest.TestCase):
 
     def test_installed_entry_projects_flat_with_shipped_modules(self):
         preferences.save_daily_layout(self.vault, 'flat')
-        installed = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'),
-                                    '--vault', str(self.vault), '--state', str(self.engine.state)],
-                                   capture_output=True, env=inherited_env(), timeout=60)
+        installed = run_installer(self.vault, self.engine.state, inherited_env(), timeout=60)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.receipt()  # a new receipt, after the installer's historical migration snapshot
         synced = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'sync', '--json'],

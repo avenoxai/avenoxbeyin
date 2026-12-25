@@ -6,7 +6,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
@@ -21,7 +20,7 @@ if _SCRIPTS not in sys.path:
 import beyin_v3_triage as triage_module
 import beyin_v3_hygiene as hygiene_module
 from beyin_entry import human_result
-from tests.v3_package_helpers import inherited_env, isolated_env
+from tests.v3_package_helpers import ScratchDirectory, inherited_env, isolated_env, run_installer
 
 
 class TriageTest(unittest.TestCase):
@@ -64,7 +63,7 @@ class TriageTest(unittest.TestCase):
                     self.assertLessEqual(sum(reads), limit + 1)
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-triage-')
+        self.tmp = ScratchDirectory(prefix='v3-triage-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = (Path(self.tmp.name) / 'vault').resolve()
         self.vault.mkdir()
@@ -428,8 +427,7 @@ class TriageTest(unittest.TestCase):
         source.write_text('# Threads\n## Active Threads\n### Stale 2000-01-01\n### Undated\n', encoding='utf-8')
         env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
                             LOCALAPPDATA=str(home / 'local'), PYTHONDONTWRITEBYTECODE='1')
-        installed = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(vault),
-                                    '--state', str(state)], env=env, capture_output=True, text=True, timeout=60)
+        installed = run_installer(vault, state, env, timeout=60, text=True, errors='replace')
         self.assertEqual(installed.returncode, 0, installed.stderr)
         before = {p.relative_to(vault): p.read_bytes() for p in vault.rglob('*') if p.is_file()}
         command = [sys.executable, str(vault / 'beyin.py'), 'triage', '--stale-days', '7']

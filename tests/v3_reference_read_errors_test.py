@@ -4,11 +4,10 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 if str(SCRIPTS) not in sys.path:
@@ -18,7 +17,7 @@ import beyin_v3_references as references
 
 class ReferenceReadErrorsTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-reference-read-')
+        tmp = ScratchDirectory(prefix='v3-reference-read-')
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name) / 'vault'
         self.vault.mkdir()
@@ -73,7 +72,7 @@ class ReferenceReadErrorsTest(unittest.TestCase):
 
 class InstalledReferenceReadErrorsTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-reference-read-installed-')
+        tmp = ScratchDirectory(prefix='v3-reference-read-installed-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'

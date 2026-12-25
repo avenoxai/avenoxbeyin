@@ -6,11 +6,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from v3_package_helpers import ROOT, build_package, install, isolated_env, patient_hook, patient_install, warm_installed_runtime, without_hook_client, without_hook_clock
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, install, isolated_env, patient_hook,
+                                    patient_install, warm_installed_runtime, without_hook_client,
+                                    without_hook_clock)
 
 BUN = shutil.which('bun')
 
@@ -81,7 +82,7 @@ console.log(JSON.stringify({ conflicts, keys: loaded.map((handlers) => Object.ke
 
 class PiHarnessTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-pi-')
+        self.tmp = ScratchDirectory(prefix='beyin-pi-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.vault = self.base / 'Beyin Ölçüm & Vault'

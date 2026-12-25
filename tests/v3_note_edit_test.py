@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
 from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, Utf8InputError, _source_name, locked
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 SPEC = importlib.util.spec_from_file_location('note_cli', ROOT / 'scripts/beyin_v3.py')
 cli = importlib.util.module_from_spec(SPEC)
@@ -28,7 +28,7 @@ SPEC.loader.exec_module(cli)
 
 class NoteEditTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
         self.vault = Path(self.temp.name) / 'vault'
         self.vault.mkdir()
@@ -1251,10 +1251,8 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(json.loads(error.stdout)['status'], 'error')
 
     def test_installed_entry_ships_helper_and_keeps_json_in_human_mode(self):
-        installed = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-             '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-            env=dict(os.environ, BEYIN_V3_NO_SPAWN='1'), timeout=40)
+        installed = run_installer(self.vault, self.state, dict(os.environ, BEYIN_V3_NO_SPAWN='1'),
+                                  timeout=40, text=True)
         self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
         self.assertTrue((self.vault / '.claude/scripts/beyin_v3_notes.py').is_file())
         source = 'proje/Journal.md'

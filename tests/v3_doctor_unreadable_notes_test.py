@@ -6,11 +6,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ROOT, install, isolated_env, patient_hook, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, patient_hook, run_python, snapshot
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 ENTRY_PATH = ROOT / 'scripts/beyin_entry.py'
@@ -39,7 +38,7 @@ def load_entry():
 
 class DoctorUnreadableAndCompanionTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-doctor-unreadable-')
+        tmp = ScratchDirectory(prefix='v3-doctor-unreadable-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault = self.root / 'vault'
@@ -564,7 +563,7 @@ class SyncWarningsRowTest(unittest.TestCase):
             sys.path.insert(0, str(SCRIPTS))
         import beyin_v3_sync
         import sqlite3
-        tmp = tempfile.TemporaryDirectory(prefix='v3-sync-warning-row-')
+        tmp = ScratchDirectory(prefix='v3-sync-warning-row-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         vault, state = root / 'vault', root / 'state'
@@ -596,7 +595,7 @@ class SyncWarningsRowTest(unittest.TestCase):
 
 class CompanionEdgeCasesTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-companion-edges-')
+        tmp = ScratchDirectory(prefix='v3-companion-edges-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault = self.root / 'vault'

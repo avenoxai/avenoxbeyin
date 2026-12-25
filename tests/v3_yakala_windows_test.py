@@ -24,7 +24,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from v3_package_helpers import inherited_env, install, snapshot
+from v3_package_helpers import ScratchDirectory, inherited_env, install, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -51,7 +51,7 @@ class ConsoleOutputTest(unittest.TestCase):
     stream (macOS, Linux, PYTHONUTF8) keeps the characters as 3.9.0 printed them."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-out-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-out-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault, self.state = root / 'Örnek Beyin', root / 'state'
@@ -569,7 +569,7 @@ class WindowsCaptureModelTest(unittest.TestCase):
 class WindowsJobTest(unittest.TestCase):
     def test_timeout_terminates_helper_and_grandchild(self):
         # The killed processes release their working folder a moment after they report exit.
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        with ScratchDirectory(ignore_cleanup_errors=True) as directory:
             pid_file = Path(directory) / 'child.pid'
             script = ('import subprocess, sys, time; from pathlib import Path; '
                       'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], '
@@ -730,7 +730,7 @@ class FakeSession:
 
 class ListenerFlowTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-flow-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-flow-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault, self.other, self.state = root / 'Örnek Beyin', root / 'Başka Beyin', root / 'state'
@@ -959,7 +959,7 @@ class InstallFlowTest(unittest.TestCase):
     is the model above and a shortcut is a small JSON file instead of a .lnk."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-install-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-install-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.session = FakeSession()
@@ -1093,7 +1093,7 @@ class ShortcutWriterTest(unittest.TestCase):
     """The shortcut is written through the shell's link object; these parts run on every system."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-lnk-')
+        self.tmp = ScratchDirectory(prefix='v3-yakala-lnk-')
         self.addCleanup(self.tmp.cleanup)
         self.link = Path(self.tmp.name) / 'kısayollar' / 'Beyne At.lnk'
 
@@ -1252,7 +1252,7 @@ def try_hotkey(spec):
 @unittest.skipUnless(WINDOWS, 'real Win32: RegisterHotKey, named mutex and event, shell link shortcuts')
 class WindowsListenerTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-win-', ignore_cleanup_errors=True)
+        self.tmp = ScratchDirectory(prefix='v3-yakala-win-', ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         # Spaces, both apostrophes, an ampersand, Turkish letters and an emoji in the vault path.
@@ -1374,7 +1374,7 @@ class WindowsListenerTest(unittest.TestCase):
 @unittest.skipUnless(WINDOWS, 'real Win32: `kur`, `durum` and `kaldir` with the listener')
 class WindowsInstalledTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-wininst-', ignore_cleanup_errors=True)
+        self.tmp = ScratchDirectory(prefix='v3-yakala-wininst-', ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault, self.state, self.appdata = self.root / 'Örnek Beyin', self.root / 'state', self.root / 'appdata'

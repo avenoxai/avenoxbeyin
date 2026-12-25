@@ -12,13 +12,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, patient_hook, without_hook_client, without_hook_clock
+from v3_package_helpers import (HANG_GUARD, ScratchDirectory, clean_environ, inherited_env, isolated_path,
+                                    patient_hook, run_installer, without_hook_client, without_hook_clock)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -84,7 +84,7 @@ class HookInstallerTest(unittest.TestCase):
         self.assertIn('--event PostToolUse', decoded_command(group['hooks'][0]['command']).replace("'", '').replace('"', ''))
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-test-')
+        self.tmp = ScratchDirectory(prefix='v3-hook-test-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'Synthetic Beyin Ölçüm Space'
@@ -164,9 +164,8 @@ class HookInstallerTest(unittest.TestCase):
 
     def install(self, uninstall=False):
         self.assertTrue(INSTALLER.is_file(), 'Installer not implemented')
-        result = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state)] +
-                                (['--uninstall'] if uninstall else []), capture_output=True, text=True,
-                                encoding='utf-8', cwd=self.vault, env=self.env, timeout=HANG_GUARD)
+        result = run_installer(self.vault, self.state, self.env, *(['--uninstall'] if uninstall else []),
+                               cwd=self.vault, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
@@ -3499,7 +3498,7 @@ class HookFailOpenTest(unittest.TestCase):
     """#417: the foreground hook answers the client even when its own diagnostics cannot be written."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-fail-open-test-')
+        self.tmp = ScratchDirectory(prefix='v3-fail-open-test-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'vault'
@@ -3620,7 +3619,7 @@ class HookReadOnlyStateTest(unittest.TestCase):
     """
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-read-only-state-test-')
+        self.tmp = ScratchDirectory(prefix='v3-read-only-state-test-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'vault'

@@ -12,11 +12,10 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
-from v3_package_helpers import clean_environ, inherited_env, install
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -35,7 +34,7 @@ def recommended_gitignore():
 class BackupPrivateModesTest(unittest.TestCase):
     def setUp(self):
         kwargs = {'ignore_cleanup_errors': True} if sys.version_info >= (3, 10) else {}
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-backup-modes-', **kwargs)
+        self.tmp = ScratchDirectory(prefix='v3-backup-modes-', **kwargs)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault, self.state, self.home = self.root / 'vault', self.root / 'state', self.root / 'home'
@@ -102,7 +101,7 @@ class BackupPrivateModesTest(unittest.TestCase):
         names = list(names) + ['.claude/settings.local.json.bak.1', '.codex/hooks.json.bak.2']
         for label, rules in (('template', (ROOT / 'template/.gitignore').read_text(encoding='utf-8')),
                              ('MULTI-MACHINE.md', recommended_gitignore())):
-            with tempfile.TemporaryDirectory(prefix='v3-backup-ignore-') as repo:
+            with ScratchDirectory(prefix='v3-backup-ignore-') as repo:
                 (Path(repo) / '.gitignore').write_text(rules, encoding='utf-8')
                 subprocess.run(['git', 'init', '-q', repo], env=self.env, check=True, timeout=30)
                 check = subprocess.run(['git', '-C', repo, 'check-ignore', '--no-index', '--stdin', '-z'],

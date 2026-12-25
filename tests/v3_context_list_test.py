@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import unittest
 
@@ -13,7 +12,7 @@ if str(ROOT / 'tests') not in sys.path:
 if str(ROOT / 'template/.claude/scripts') not in sys.path:
     sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
-from v3_package_helpers import inherited_env, install, isolated_env, run_python, snapshot  # noqa: E402
+from v3_package_helpers import (ScratchDirectory, inherited_env, install, isolated_env, run_python, snapshot)  # noqa: E402
 
 
 def _orchard_note(index, *, heading=True, frontmatter=True, extra_meta=None):
@@ -50,7 +49,7 @@ def _orchard_note(index, *, heading=True, frontmatter=True, extra_meta=None):
 
 class ContextListModeTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-context-list-')
+        self.tmp = ScratchDirectory(prefix='v3-context-list-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'vault'

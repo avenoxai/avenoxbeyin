@@ -8,11 +8,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import textwrap
 import unittest
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
@@ -61,7 +60,7 @@ def hard_wrapped_lines(text):
 
 class InstructionBlockTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-instruction-block-')
+        self.tmp = ScratchDirectory(prefix='beyin-instruction-block-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Örnek Beyin'
@@ -77,12 +76,12 @@ class InstructionBlockTest(unittest.TestCase):
 
     def install(self, *extra):
         # These upgrade fixtures intentionally start from the synthetic 3.0.0 release.
-        return self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--version', '3.0.0', *extra)
+        result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', *extra, cwd=self.vault, timeout=120, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def install_conflict(self):
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.vault, timeout=120)
+        result = run_installer(self.vault, self.state, self.env, cwd=self.vault, timeout=120, text=True)
         self.assertEqual(result.returncode, 1, result.stdout)
         return json.loads(result.stderr)['message']
 

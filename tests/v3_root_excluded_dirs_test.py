@@ -16,12 +16,12 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import build_package, changed_runtime_release, inherited_env, install, isolated_env
+from v3_package_helpers import (ScratchDirectory, build_package, changed_runtime_release, inherited_env,
+                                 install, isolated_env)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -49,7 +49,7 @@ WITHHELD_SUMMARY = projections.WITHHELD_SUMMARY
 
 class RootExclusionTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-exclude-')
+        self.tmp = ScratchDirectory(prefix='beyin-root-exclude-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'vault'
@@ -315,7 +315,7 @@ class ResilienceAndFallbackTest(unittest.TestCase):
     """Invalid root config never drops excluded_dirs, and the last applied root names preserve root scope."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-resilience-')
+        self.tmp = ScratchDirectory(prefix='beyin-root-resilience-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'vault'
@@ -501,7 +501,7 @@ class DoctorRootExclusionTest(unittest.TestCase):
     """Pins doctor status=='active', active_sources root filtering, and sensitive_review."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-doctor-')
+        self.tmp = ScratchDirectory(prefix='beyin-root-doctor-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'vault'
@@ -591,7 +591,7 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
     """Verifies _fast_unchanged_scan parity and bail-out on root exclusion transitions."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-warm-')
+        self.tmp = ScratchDirectory(prefix='beyin-root-warm-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'vault'
@@ -704,7 +704,7 @@ class RootExcludedReceiptProjectionTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-receipts-')
+        cls.tmp = ScratchDirectory(prefix='beyin-root-receipts-')
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
         cls.vault.mkdir()
@@ -869,7 +869,7 @@ class RollbackCompatibilityTest(unittest.TestCase):
     """Review #4: update 3.0.0 -> 3.0.1, set root exclusion, rollback to 3.0.0 cleanly."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-rollback-')
+        self.tmp = ScratchDirectory(prefix='beyin-root-rollback-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.vault = self.base / 'vault'
@@ -961,7 +961,7 @@ class InstalledCliAndCallersTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-cli-')
+        cls.tmp = ScratchDirectory(prefix='beyin-root-cli-')
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
         cls.vault.mkdir()
@@ -1082,7 +1082,7 @@ class RootExclusionReadersTest(unittest.TestCase):
     """Every scanner that honours excluded_dirs also honours the root list, and only at the root."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-readers-')
+        self.tmp = ScratchDirectory(prefix='beyin-root-readers-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -1199,7 +1199,7 @@ class RootExcludedReceiptSubmissionTest(unittest.TestCase):
     """What a root exclusion that no sync has applied yet, or no longer applies, means for receipts."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-submit-')
+        self.tmp = ScratchDirectory(prefix='beyin-root-submit-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'

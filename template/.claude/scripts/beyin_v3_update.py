@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
+import py_compile
 import re
 import shlex
 import sqlite3
@@ -1038,11 +1039,19 @@ PREFLIGHT_TIMEOUT = 120
 
 def _preflight(stage, files):
     for name, data in files.items():
-        if name.endswith('.py'):
-            compile(data, name, 'exec')
         destination = stage / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
+        if name.endswith('.py'):
+            # The syntax check of every module, kept in this temporary stage: the probes below would
+            # otherwise compile the runtime again, once per command. Never in a vault.
+            try:
+                py_compile.compile(str(destination), dfile=name, doraise=True,
+                                   invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+            except py_compile.PyCompileError as exc:
+                raise exc.exc_value from None
+            except OSError:
+                pass  # checked, but not saved (a full disk, a too long Windows path): only slower
     test_vault, test_state = stage.parent / 'probe-vault', stage.parent / 'probe-state'
     test_vault.mkdir()
     (test_vault / 'proof.md').write_text('---\n{"id":"release-probe","kind":"fact","status":"active"}\n---\nsynthetic checksum verification\n', encoding='utf-8')

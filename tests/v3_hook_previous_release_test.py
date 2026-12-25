@@ -25,10 +25,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, inherited_env, isolated_env
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env
 
 PREVIOUS = 'v3.26.0'
 CLAUDE, CODEX, SHARED, CONFIG = ('.claude/settings.local.json', '.codex/hooks.json', '.claude/settings.json',
@@ -79,7 +78,7 @@ def previous_release(target):
 class PreviousReleaseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-previous-release-')
+        cls.tmp = ScratchDirectory(prefix='v3-hook-previous-release-')
         cls.old = previous_release(Path(cls.tmp.name) / 'previous')
 
     @classmethod
@@ -87,7 +86,7 @@ class PreviousReleaseTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-hook-previous-')
+        tmp = ScratchDirectory(prefix='v3-hook-previous-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault, self.state = self.base / 'vault', self.base / 'state'

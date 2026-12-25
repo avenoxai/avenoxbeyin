@@ -3,15 +3,14 @@ import base64
 import hashlib
 import json
 from pathlib import Path
-import tempfile
 import unittest
 
-from v3_package_helpers import build_package, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 
 
 class CustomizationTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = ScratchDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state = root / 'vault', root / 'state'
@@ -215,7 +214,7 @@ class CustomizationTest(unittest.TestCase):
         ]
         for label, initial_bytes, expected_installed, removed_bytes in cases:
             with self.subTest(case=label):
-                tmp = tempfile.TemporaryDirectory()
+                tmp = ScratchDirectory()
                 self.addCleanup(tmp.cleanup)
                 root = Path(tmp.name).resolve()
                 vault, state = root / 'vault', root / 'state'
