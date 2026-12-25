@@ -70,7 +70,7 @@ def kaydet(klasor, veri):
         raise OSError('klasör bir bağlantı')
     gercek = os.path.realpath(klasor)
     while True:
-        if os.path.exists(os.path.join(gercek, '.beyin-runtime.json')):
+        if os.path.lexists(os.path.join(gercek, '.beyin-runtime.json')):
             raise OSError('klasör bir kasanın içinde')
         ust = os.path.dirname(gercek)
         if ust == gercek:
