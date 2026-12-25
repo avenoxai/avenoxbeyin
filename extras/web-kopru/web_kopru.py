@@ -200,7 +200,7 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
         added = True
     try:
         mods: dict[str, ModuleType] = {}
-        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion"):
+        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion", "beyin_v3_index"):
             mod_path = scripts_dir / f"{name}.py"
             if _is_link_or_junction(mod_path):
                 return None, f"core_symlink:{name}"
@@ -489,6 +489,23 @@ def _receipt_sources_allowed(
     return True
 
 
+def _load_excluded_dirs(vault: Path, state_dir: Path, core: dict[str, ModuleType]) -> tuple[frozenset[str], str | None]:
+    try:
+        excluded_dirs, excluded_report = core["beyin_v3_index"].exclusions(state_dir, vault)
+    except (OSError, ValueError, RecursionError) as exc:
+        return frozenset(), f"index_exclusions_invalid: {exc}"
+    if excluded_report and excluded_report.get("error"):
+        return frozenset(), f"index_exclusions_invalid: {excluded_report['error']}"
+    return excluded_dirs, None
+
+
+def _is_excluded_dir(rel_posix: str, excluded_dirs: frozenset[str], index_mod: ModuleType) -> bool:
+    if not excluded_dirs:
+        return False
+    parts = [p for p in rel_posix.replace("\\", "/").split("/") if p]
+    return any(index_mod.dir_key(part) in excluded_dirs for part in parts[:-1])
+
+
 def _read_vault_note(
     vault: Path,
     target: Path,
@@ -513,6 +530,13 @@ def _read_vault_note(
         return None, None
     if any(core["beyin_v3"].sensitive_source(r) for r in rels_to_check):
         skipped.append({"source": rel, "reason": "sensitive_source"})
+        return None, None
+    excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+    if excluded_err:
+        skipped.append({"source": rel, "reason": "index_exclusions_invalid"})
+        return None, None
+    if any(_is_excluded_dir(r, excluded_dirs, core["beyin_v3_index"]) for r in rels_to_check):
+        skipped.append({"source": rel, "reason": "excluded_dir"})
         return None, None
     if any(_is_local_only(r, policy, core["beyin_v3_jev"]) for r in rels_to_check):
         skipped.append({"source": rel, "reason": "remote_policy"})
@@ -680,6 +704,11 @@ def cmd_ozet(args: argparse.Namespace) -> int:
         policy = core["beyin_v3_jev"].read_remote_policy(vault)
     except ValueError as exc:
         print(json.dumps({"status": "error", "error": f"remote_policy_invalid: {exc}"}, ensure_ascii=False))
+        return 1
+
+    _, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+    if excluded_err:
+        print(json.dumps({"status": "error", "error": excluded_err}, ensure_ascii=False))
         return 1
 
     config_path = Path(args.config) if args.config else None
