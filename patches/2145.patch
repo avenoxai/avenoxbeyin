@@ -1,0 +1,30 @@
+Problem: the plain HTTP reader loses the Turkish letters of a page whose server names cp857 or macturkish; 3.35.0 read it (#2145).
+Fix: both Turkish encodings are on the list of page encodings. Yakala with an agent, which lost them before too, reads them as well.
+Untested: a real site; Windows and macOS. On Linux 3.13 the test fails before the fix and passes after it.
+
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -13650,7 +13650,8 @@
+ _WEB_CHARSETS = frozenset((
+     'utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'utf-32', 'utf-32-le', 'utf-32-be', 'ascii', 'cp866',
+     'cp874', 'koi8-r', 'koi8-u', 'mac-roman', 'mac-cyrillic', 'tis-620', 'gbk', 'gb2312', 'gb18030',
+-    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp'))
++    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp',
++    'cp857', 'mac-turkish'))  # not in the standard: old Turkish pages
+ 
+ 
+ def _web_charset(name):
+diff --git a/tests/v3_yakala_agent_fetch_test.py b/tests/v3_yakala_agent_fetch_test.py
+--- a/tests/v3_yakala_agent_fetch_test.py
++++ b/tests/v3_yakala_agent_fetch_test.py
+@@ -451,7 +451,8 @@
+     def test_an_unknown_header_charset_does_not_lose_the_page_in_the_plain_http_fallback(self):
+         line = 'Uzun makale metni: çay, ışık. ' * 15
+         for charset, encoding in (('utf8mb4', 'utf-8'), ('utf8_general_ci', 'utf-8'), ('none', 'utf-8'),
+-                                  ('windows-1254', 'cp1254'), ('UTF-8', 'utf-8')):
++                                  ('windows-1254', 'cp1254'), ('UTF-8', 'utf-8'), ('cp857', 'cp857'),
++                                  ('macturkish', 'mac_turkish')):
+             headers = Message()
+             headers['Content-Type'] = 'text/html; charset=' + charset
+             response = io.BytesIO(('<title>T</title><p>' + line + '</p>').encode(encoding))

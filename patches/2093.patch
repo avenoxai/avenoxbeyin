@@ -1,0 +1,30 @@
+Problem: after a union merge and a compaction, half of an interleaved card can lose its end marker; that session then fails every later checkpoint with "checkpoint card end marker missing" (3.35.0 too).
+Fix: such a rest is left as it is and the new card goes on top, as for an interleaved card that is still whole (#2093).
+Untested: Windows and macOS. On Linux 3.13 the test fails before the fix and passes after it.
+
+diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/scripts/beyin_v3_checkpoint.py
+--- a/template/.claude/scripts/beyin_v3_checkpoint.py
++++ b/template/.claude/scripts/beyin_v3_checkpoint.py
+@@ -246,7 +246,7 @@
+         return None
+     ending = re.search(rf"^{re.escape(f'<!-- /beyin-checkpoint:{owner} -->')}\r?\n?", content[opening.end():], re.MULTILINE)
+     if not ending:
+-        raise ValueError("checkpoint card end marker missing")
++        return None  # compaction archived the other half of an interleaved card (below)
+     # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
+     # the other card's text, so it is left as it is and the new card goes on top.
+     inside = content[opening.end():opening.end() + ending.start()]
+diff --git a/tests/v3_checkpoint_test.py b/tests/v3_checkpoint_test.py
+--- a/tests/v3_checkpoint_test.py
++++ b/tests/v3_checkpoint_test.py
+@@ -212,6 +212,10 @@
+                 text = checkpoint(session, "Yayınlandı.", "2026-12-25T15:00:00")
+                 self.assertNotIn("Bitti.", text)
+                 self.assertIn(merged.removeprefix("# Last-Session\n\n"), text)
++                # Compaction can archive the half that holds the end marker; the session still saves its card.
++                rest = "".join((a if session == "is-pc" else b)[:3])
++                path.write_text("# Last-Session\n\n" + rest, encoding="utf-8")
++                self.assertIn(rest, checkpoint(session, "Sonraki iş.", "2026-12-25T16:00:00"))
+ 
+     def test_only_a_card_that_changed_since_its_save_is_kept_beside_the_new_one(self):
+         path = self.comp / "Last-Session.md"

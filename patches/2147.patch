@@ -1,0 +1,31 @@
+Problem: an ASP.NET page with a small member login box beside the article is no longer read by the plain HTTP reader; 3.35.0 read it (#2147).
+Fix: when the page has a password box, only what stands outside the forms is read, as in 3.35.0. A page that is wholly a login form still gives nothing.
+Untested: a real site; Windows and macOS. On Linux 3.13 the test fails before the fix and passes after it.
+
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -2683,7 +2683,8 @@
+                                                 if low.count('<' + tag) == low.count('</' + tag)}
+     parser.feed(html)
+     if web_forms and parser.password:
+-        return None  # a login page is no article; the user is told to open it in the browser
++        parser = Text()  # a login box is no article: read only what stands outside the forms
++        parser.feed(html)
+     # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
+     # of its own (code, paragraphs) keeps them apart as elsewhere.
+     def gap(row):
+diff --git a/tests/v3_yakala_agent_fetch_test.py b/tests/v3_yakala_agent_fetch_test.py
+--- a/tests/v3_yakala_agent_fetch_test.py
++++ b/tests/v3_yakala_agent_fetch_test.py
+@@ -367,6 +367,10 @@
+         login = '<label>Parola</label><input id="p" type="password" />'
+         with patch.object(yakala, '_fetch_html', return_value=page % (state, login + body)):
+             self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # a login page is no article
++        with patch.object(yakala, '_fetch_html', return_value=page % (state, login) + body):
++            text = yakala.via_stdlib('https://kaynak.example/sayfa')  # a login box beside the article
++        self.assertIn('Duyuru metni.', text or '')
++        self.assertNotIn('Parola', text)
+         for unseen in ('<!-- ' + login + ' -->', '<script>var box = \'<input type="password">\';</script>'):
+             with patch.object(yakala, '_fetch_html', return_value=page % (state, unseen + body)):
+                 self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')

@@ -1,0 +1,111 @@
+Problem: doctor says "Her şey yolunda" while the hooks of the vault are gone, when the global bridge for other projects is installed; and it calls a hook file that was moved to another settings file deleted and advises a reinstall, which would start Beyin twice.
+Fix: the bridge, which never serves the vault itself, no longer counts as its registration; a deleted hook file is not reported when another settings file still starts Beyin for the vault (#2119).
+Untested: a real Claude Code, Codex or Antigravity session; Windows and macOS. On Linux 3.13 the test fails before the fix and passes after it.
+
+diff --git a/template/.claude/scripts/beyin_v3_managed.py b/template/.claude/scripts/beyin_v3_managed.py
+--- a/template/.claude/scripts/beyin_v3_managed.py
++++ b/template/.claude/scripts/beyin_v3_managed.py
+@@ -538,8 +538,8 @@
+ 
+ 
+ def _globally_registered(client, vault):
+-    """True when the client's own settings in the home folder start Beyin for this vault (the bridge,
+-    or a hook the user moved there), and when they cannot be read: then nothing is claimed."""
++    """True when the client's own settings in the home folder start Beyin for this vault (a hook the user
++    moved there), and when they cannot be read: then nothing is claimed. The bridge never serves the vault."""
+     from beyin_v3_bridge import global_hook_path, hook_arguments
+     try:
+         path = global_hook_path(client)
+@@ -549,12 +549,31 @@
+         for _key, _event, handler in _hook_entries(".agents/hooks.json" if client == "antigravity" else "", data):
+             for text in _handler_texts(handler):
+                 words = hook_arguments(text)
+-                if any("beyin_v3_" in word for word in words) and any(
++                if any("beyin_v3_" in word and "beyin_v3_bridge" not in word for word in words) and any(
+                         flag == "--vault" and Path(value).resolve() == vault for flag, value in zip(words, words[1:])):
+                     return True
+     except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
+         return True
+     return False
++
++
++def registered_elsewhere(vault, record):
++    """Deleted hook files whose client another settings file still starts Beyin for: nothing is missing."""
++    vault, found = Path(vault).resolve(), set()
++    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
++    for client, names, _part in _CLIENT_HOOKS:
++        if os.path.lexists(vault / names[0]):
++            continue
++        try:
++            here = any(_beyin_handler(handler, commands, ())
++                       for name in names[1:] if os.path.lexists(vault / name)
++                       for _key, _event, handler in _hook_entries(
++                           name, json.loads((vault / name).read_text(encoding="utf-8-sig"))))
++        except (OSError, ValueError, AttributeError, TypeError):
++            here = False
++        if here or _globally_registered(client, vault):
++            found.add(names[0])
++    return found
+ 
+ 
+ def missing_registrations(vault, record, lifecycle, excluded):
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -3519,9 +3519,10 @@
+                                                         set(configured_excluded) | set(result['excluded_components']))
+                 if missing:
+                     result['hook_registrations_missing'] = missing
+-                    named = {row['file'] for row in missing}  # one deleted hook file is one problem, not two
+-                    result['katman']['degisen_yonetilen'] = [
+-                        row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
++                # One deleted hook file is one problem, not two; one that was moved is none.
++                named = {row['file'] for row in missing} | managed.registered_elsewhere(vault, manifest_data)
++                result['katman']['degisen_yonetilen'] = [
++                    row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
+             except Exception:  # a half-applied update must never hide the rest of doctor
+                 pass
+             if result.get('hook_ownership'):
+diff --git a/tests/v3_doctor_hook_registration_test.py b/tests/v3_doctor_hook_registration_test.py
+--- a/tests/v3_doctor_hook_registration_test.py
++++ b/tests/v3_doctor_hook_registration_test.py
+@@ -2,6 +2,7 @@
+ import hashlib
+ import json
+ from pathlib import Path
++import re
+ import tempfile
+ import unittest
+ 
+@@ -44,6 +45,11 @@
+     def missing(self):
+         return [(row['client'], row['reason']) for row in self.doctor().get(KEY, [])]
+ 
++    def assert_moved_away_is_healthy(self, name):
++        kept = (self.vault / name).rename(self.vault / (name + '.tasindi'))
++        self.assertEqual([row['path'] for row in self.doctor()['katman']['degisen_yonetilen']], [])
++        kept.rename(self.vault / name)
++
+     def test_a_deleted_registration_is_reported_and_the_advice_restores_it(self):
+         for name in (CLAUDE, CODEX, AGENTS):
+             (self.vault / name).write_text('{}', encoding='utf-8')
+@@ -82,6 +88,7 @@
+         before = shared.read_bytes() if shared.exists() else None
+         shared.write_text(original, encoding='utf-8')
+         self.assertEqual(self.missing(), [])
++        self.assert_moved_away_is_healthy(CLAUDE)
+         shared.unlink() if before is None else shared.write_bytes(before)
+         # The home folder, for this vault only.
+         for client, name, target in (('claude', CLAUDE, '.claude/settings.json'),
+@@ -96,6 +103,11 @@
+                 path.parent.mkdir(parents=True, exist_ok=True)
+                 path.write_text(original, encoding='utf-8')
+                 self.assertNotIn((client, 'removed'), self.missing())
++                self.assert_moved_away_is_healthy(name)
++                # The bridge serves other projects, never the vault: it does not replace the vault's own hook.
++                bridge = re.sub(r',\s*"commandWindows": "[^"]*"', '', original).replace('beyin_v3_hook.py', 'beyin_v3_bridge.py')
++                path.write_text(bridge, encoding='utf-8')
++                self.assertIn((client, 'removed'), self.missing())
+                 path.write_text('{}', encoding='utf-8')
+                 self.assertIn((client, 'removed'), self.missing())
+         # The user's own decisions.
