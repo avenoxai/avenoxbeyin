@@ -266,7 +266,7 @@ def check_project_scopes(vault_root):
 def _save_project_scopes(vault_root, data):
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    write_file(path, content)
+    write_file(path, content, keep_edits=True)
 
 
 def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):

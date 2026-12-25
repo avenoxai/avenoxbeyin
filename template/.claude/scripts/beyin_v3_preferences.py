@@ -415,7 +415,7 @@ def save(vault, changes, profile=None):
     # profiles must not silently enable or disable it.
     base = dict(PROFILES[profile], secret_filter=current['secret_filter']) if profile else current
     result = validate(dict(base, **changes))
-    write_file(preferences_path(vault), _settings_bytes(result))
+    write_file(preferences_path(vault), _settings_bytes(result), keep_edits=True)
     return result
 
 

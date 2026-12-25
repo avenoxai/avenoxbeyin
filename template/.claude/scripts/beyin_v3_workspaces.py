@@ -170,7 +170,7 @@ def _save_registry(vault_root, registry):
     if path.is_symlink():
         raise ValueError("workspace registry must be a regular vault-local file")
     content = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    write_file(path, content)
+    write_file(path, content, keep_edits=True)
 
 
 def _read_scopes(vault_root):

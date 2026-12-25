@@ -89,7 +89,7 @@ def remove_file(path, waits=WAITS, recheck=None):
         pass
 
 
-def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_replace=None):
+def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_replace=None, keep_edits=False):
     """Give `path` exactly the bytes `data`: a reader, a full disk or a kill sees the old file or the new one.
 
     The bytes go to a temporary file in the same folder, which then takes the name. The file keeps its
@@ -97,8 +97,21 @@ def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_repla
     followed: resolve the path first to keep it. durable=False skips the disk flush, for a cache or
     marker that can be made again; waits=() gives up at once, where a prompt is waiting.
     before_replace(temporary) is the caller's last look, repeated after each wait; it may raise.
+    keep_edits=True is that look for a settings file: what somebody saves during the wait stays.
     """
     path = os.fspath(path)
+    if keep_edits:
+        def content():
+            try:
+                with open(path, 'rb') as stream:
+                    return stream.read()
+            except FileNotFoundError:
+                return None
+        before = content()
+
+        def before_replace(_):
+            if content() != before:
+                raise OSError(errno.EBUSY, 'Dosya bu sırada değişti ve olduğu gibi bırakıldı; yeniden deneyin', path)
     folder = os.path.dirname(path) or os.curdir
     # The retention sweep removes this exact name when a killed process left it behind.
     temporary = os.path.join(folder, '.beyin-' + os.urandom(4).hex())

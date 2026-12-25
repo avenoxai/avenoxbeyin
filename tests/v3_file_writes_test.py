@@ -935,7 +935,8 @@ class EditDuringWaitTest(PlacesTest):
     def test_an_edit_saved_while_a_write_waits_is_kept(self):
         import beyin_v3_update as update
         places = {name: PLACES[name] for name in ('note_rewrite', 'lint_moc', 'undone_workspace', 'undone_compaction',
-                                                  'archived_note')}
+                                                  'archived_note', 'preferences', 'project_scopes', 'workspace_registry',
+                                                  'exclusions')}
         places.update(retired_view=(_retired_view, True, 'unlink'), openbot=(_openbot_workspace, True, 'replace'),
                       updated_file=(_updated_file, True, 'replace'), gemini=(_gemini_text, True, 'replace'),
                       compacted=(_compacted_note, True, 'replace'))

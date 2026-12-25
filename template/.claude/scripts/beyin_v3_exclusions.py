@@ -109,5 +109,5 @@ def save_exclusions(vault, items):
     valid = validate_exclusions(items)
     path.parent.mkdir(parents=True, exist_ok=True)
     content = (json.dumps({'excluded_components': valid}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    _files().write_file(path, content)
+    _files().write_file(path, content, keep_edits=True)
     return valid

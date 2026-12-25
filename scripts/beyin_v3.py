@@ -1444,7 +1444,11 @@ def _write_unchanged(path, original, data, message):
 
 
 def _write_hook_json(path, data):
-    _files().write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+    _files().write_file(path, _hook_json(data))
+
+
+def _hook_json(data):
+    return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
 
 def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
@@ -1716,10 +1720,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 raise RuntimeError("Hook configuration changed during reconciliation; preserved")
             backup_path = _backup_hook_file(path, original_bytes)
             _local_hook_file(vault, path)
-            if path.read_bytes() != original_bytes:
-                raise RuntimeError("Hook configuration changed after backup; preserved")
+            _write_unchanged(path, original_bytes, _hook_json(data), "Hook configuration changed after backup; preserved")
             reconciled_originals[name] = original_bytes
-            _write_hook_json(path, data)
             reconciled_files.append({
                 "file": name,
                 "backup": str(backup_path.relative_to(vault).as_posix()),
