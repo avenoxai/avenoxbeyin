@@ -631,6 +631,23 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(report['findings'], [])
         self.assertGreater(report['pairs_compared'], 0)
 
+    def test_report_says_when_the_limit_cut_findings(self):
+        self._public_twin()
+        for name in ('ikiz-a', 'ikiz-b', 'ikiz-c'):
+            (self.vault / 'knowledge' / (name + '.md')).write_text(self.SHARED, encoding='utf-8')
+        full = audit_module.audit_memory(self.vault, state=self.state, limit=1000)
+        total = len(full['findings'])
+        self.assertGreater(total, 2)
+        self.assertNotIn('findings_total', full)
+        self.assertNotIn('--limit', audit_module.format_audit_human(full))
+        for limit in (2, 0):
+            with self.subTest(limit=limit):
+                cut = audit_module.audit_memory(self.vault, state=self.state, limit=limit)
+                self.assertEqual(cut['findings_total'], total)
+                human = audit_module.format_audit_human(cut)
+                self.assertIn(f'Bulgu: {limit} / {total} (kalanlar icin --limit {total})', human)
+                self.assertNotIn('hafiza durumu dengeli', human)
+
     def test_full_scan_scores_only_pairs_that_pass_the_overlap_gate(self):
         shared = 'elma armut kiraz vişne ceviz'
         notes = {

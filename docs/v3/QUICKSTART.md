@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(prefix="beyin-v3-smoke-") as temporary:
 `python3 beyin.py audit --human` compares eligible notes for overlap and possible
 status contradictions without editing them. `audit knowledge/note.md` limits the
 comparison to one note. Findings are advice, not independently verified facts.
+The list stops at `--limit` (default 20). When it cuts findings, `findings_total`
+and the `--human` header say how many there were.
 The vault-wide scan skips archive and template folders, including numbered or decorated
 names such as `📦 900-Archive` and `📋 Templates`.
 

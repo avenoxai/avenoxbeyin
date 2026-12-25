@@ -741,6 +741,7 @@ def audit_memory(
     type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
     findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'],
                                     item['older_note'], item['newer_note']))
+    findings_total = len(findings)
     findings = findings[:limit]
 
     return {
@@ -756,6 +757,8 @@ def audit_memory(
         'threshold': threshold,
         'min_shared': min_shared,
         'findings': findings,
+        # Present only when --limit cut the list: how many findings there were.
+        **({'findings_total': findings_total} if findings_total > len(findings) else {}),
     }
 
 
@@ -768,19 +771,23 @@ def format_audit_human(report: dict) -> str:
     findings = report.get('findings', [])
     linked_skipped = report.get('linked_pairs_skipped', 0)
     template_skipped = report.get('template_pairs_skipped', 0)
+    total = report.get('findings_total', len(findings))
+    shown = str(len(findings))
+    if total > len(findings):
+        shown += f" / {total} (kalanlar icin --limit {total})"
 
     if target:
         lines.append(f"Hedef Not: {target}")
-        lines.append(f"Karsilastirilan Not: {notes_scanned} | Bulgu: {len(findings)}\n")
+        lines.append(f"Karsilastirilan Not: {notes_scanned} | Bulgu: {shown}\n")
     else:
-        lines.append(f"Taranan Not: {notes_scanned} | Aday Karsilastirma: {pairs_compared} | Bulgu: {len(findings)}\n")
+        lines.append(f"Taranan Not: {notes_scanned} | Aday Karsilastirma: {pairs_compared} | Bulgu: {shown}\n")
 
     if linked_skipped:
         lines.append(f"Birbirine bagli oldugu icin raporlanmayan ortusme: {linked_skipped} cift\n")
     if template_skipped:
         lines.append(f"Ortak sablon yapisi disinda icerigi ayri oldugu icin raporlanmayan ortusme: {template_skipped} cift\n")
 
-    if not findings:
+    if not total:
         lines.append("Belirgin bir tekrar, celiski veya guncellik sorunu tespit edilmedi; hafiza durumu dengeli.")
         return '\n'.join(lines)
 
