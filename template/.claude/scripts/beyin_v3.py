@@ -4502,6 +4502,10 @@ def render_context(context, budget_chars, prefix="", suffix=""):
             delivered.scores = packed.scores
             delivered.evidence = {r['id']: getattr(context, 'evidence', {})[r['id']]
                                   for r in delivered['records'] if r['id'] in getattr(context, 'evidence', {})}
+            if local_feedback:
+                kept_ids = {r['id'] for r in delivered['records']}
+                delivered.local_feedback = {key: verdict for key, verdict in local_feedback.items()
+                                            if key in kept_ids}
             return prefix + text + tail, delivered
         if payload_budget == 0:
             # A nonsensically small budget cannot carry even an empty envelope.
