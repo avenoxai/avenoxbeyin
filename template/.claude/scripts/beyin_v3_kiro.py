@@ -29,11 +29,30 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
+
+
+def _is_reparse_or_link(info):
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    return bool(stat.S_ISLNK(info.st_mode) or (getattr(info, "st_file_attributes", 0) & reparse))
+
+
+def _is_plain_hook_path(hook):
+    try:
+        info = os.lstat(hook)
+        if _is_reparse_or_link(info) or not stat.S_ISREG(info.st_mode):
+            return False
+        parent_info = os.lstat(hook.parent)
+        if _is_reparse_or_link(parent_info) or not stat.S_ISDIR(parent_info.st_mode):
+            return False
+    except OSError:
+        return False
+    return True
 
 
 def context(vault, state, event, payload):
@@ -44,12 +63,15 @@ def context(vault, state, event, payload):
     if event == "UserPromptSubmit" and (not prompt or isinstance(prompt, str) and not prompt.strip()):
         payload["prompt"] = os.environ.get("USER_PROMPT", "")
     hook = Path(__file__).with_name("beyin_v3_hook.py")
+    if not _is_plain_hook_path(hook):
+        return ""
     no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []  # the hook keeps compiled modules
     command = [sys.executable, *no_bytecode, str(hook), "--vault", str(vault), "--state", str(state),
                "--harness", "kiro", "--event", event]
+    env = dict(os.environ, NoDefaultCurrentDirectoryInExePath="1")
     try:
         result = subprocess.run(command, input=json.dumps(payload), text=True,
-                                encoding="utf-8", capture_output=True,
+                                encoding="utf-8", capture_output=True, env=env,
                                 timeout=18 if os.name == "nt" else 7)
         if result.returncode:
             return ""
