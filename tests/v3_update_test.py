@@ -1101,7 +1101,7 @@ class OfflineUpdateTest(unittest.TestCase):
             'asset_sha256': '11' * 32,
             'checksum_url': None,
         }
-        with patch.object(self.module, '_download', return_value=(self.package, '3.0.1', fake_meta, '"etag-301"')):
+        with patch.object(self.module, '_download_release', return_value=(self.package, '3.0.1', fake_meta, '"etag-301"')):
             self.module.update(self.vault, self.state)
         self.assertTrue(cache_file.exists())
         st = releases.status(self.vault, self.state)

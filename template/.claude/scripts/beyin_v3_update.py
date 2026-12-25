@@ -371,6 +371,12 @@ def _validate_package(package):
 
 
 def _download(directory):
+    """(package, version). The release workflow checks the published package through this function."""
+    return _download_release(directory)[:2]
+
+
+def _download_release(directory):
+    """(package, version, release metadata, ETag) of the latest release, its checksum verified."""
     import beyin_v3_releases as releases
     metadata, tag = releases.fetch_metadata()
     if metadata is None: raise ValueError('release metadata missing')
@@ -1185,7 +1191,7 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
         expected = None
         release_meta = None
         release_tag = None
-        if package is None: package, expected, release_meta, release_tag = _download(temporary)
+        if package is None: package, expected, release_meta, release_tag = _download_release(temporary)
         manifest, files = validate_package(package)
         if expected and manifest['version'] != expected: raise ValueError('release tag/package mismatch')
         stage = Path(temporary) / 'package'
