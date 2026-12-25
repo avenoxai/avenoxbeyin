@@ -106,7 +106,7 @@ class SpacedPropertyTest(unittest.TestCase):
         for row in ('özel: çok gizli', 'görünürlük: hidden', 'kişiye özel: high', 'erişim: engellendi', 'erişim izni:',
                     'görünürlük:\n  - no', 'görev:\n  erişim: low', 'sır: evet\ngörev: x', 'kimler görebilir: yalnız ben',
                     'saklı: evet\ngörev: x', 'şahsi: evet', 'yalnız ben: evet\ngörev: x', 'kimler görür: yalnız ben',
-                    'görünmesin: evet', 'iç kullanım: evet'):
+                    'görünmesin: evet', 'iç kullanım: evet', 'kısıtlı: evet\ngörev: x', 'ifşa: hayır'):
             with self.subTest(row), self.assertRaises(ValueError):
                 parse(unicodedata.normalize('NFD', f'---\ntitle: Bir\n{row}\n---\n') + 'Gövde.\n')
         self.assertEqual(len(parse(unicodedata.normalize('NFD', '---\ngörev: ev\nbaşlık: çok gizli\n---\n'))[0]), 2)
