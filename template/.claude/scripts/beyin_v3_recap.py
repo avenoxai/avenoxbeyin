@@ -944,10 +944,6 @@ def format_human(result: dict) -> str:
     return '\n\n'.join(sections)
 
 
-# A decision note with one of these statuses is not decided (yet), or no longer holds.
-_NOT_DECIDED = frozenset(('rejected', 'reddedildi', 'cancelled', 'canceled', 'iptal', 'draft', 'taslak', 'proposed', 'oneri'))
-
-
 def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> dict:
     """The last seven local days for `beyin.py hafta`.
 
@@ -955,7 +951,7 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
     shown first and cited later need not have been the reason."""
     from collections import Counter
     from datetime import timedelta
-    from beyin_v3 import RETIRED_STATUSES, _list_title, _status_word
+    from beyin_v3 import RETIRED_STATUSES, UNDECIDED_STATUSES, _list_title, _status_word
     from beyin_v3_journey import _companion_dirs, _is_companion_structural, _verifiable_date
     from beyin_v3_learning import receipt_learning
     from beyin_v3_projections import recent_receipts
@@ -966,9 +962,11 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
     receipts = [item for item in found['items'] if not item.get('summary_withheld')]
     refs = {ref for item in receipts for ref in item['refs']}
 
+    excluded = RETIRED_STATUSES | UNDECIDED_STATUSES.keys()
+
     def decided(record):
         """The day of a decision note of this week; a decision without a date of its own is left out."""
-        if record.get('kind') != 'decision' or _status_word(record) in RETIRED_STATUSES | _NOT_DECIDED:
+        if record.get('kind') != 'decision' or _status_word(record) in excluded:
             return None
         days = (_verifiable_date(record.get(key)) for key in ('date', 'tarih', 'created', 'created_at'))
         day = next(filter(None, days), None)

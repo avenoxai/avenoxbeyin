@@ -669,6 +669,13 @@ def _rejected_inference(record):
 # allow-list of `active` alone silently hid most real vaults' notes from per-turn context.
 RETIRED_STATUSES = frozenset(("superseded", "retired", "archived", "archive", "deprecated", "obsolete",
                               "replaced", "arsiv", "arsivlendi", "eski", "emekli", "gecersiz"))
+# These statuses keep a decision out of the weekly summary. When a related note
+# is shown in plain text, keep the qualification that would otherwise disappear.
+UNDECIDED_STATUSES = {
+    "draft": "Taslak", "taslak": "Taslak", "proposed": "Öneri", "oneri": "Öneri",
+    "rejected": "Reddedildi", "reddedildi": "Reddedildi",
+    "cancelled": "İptal edildi", "canceled": "İptal edildi", "iptal": "İptal edildi",
+}
 _STATUS_FOLD = str.maketrans("ŞşĞğÜüÇçÖöİIı", "SsGgUuCcOoiii")
 
 

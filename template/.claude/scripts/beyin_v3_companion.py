@@ -2069,6 +2069,19 @@ def one_line(text):
     return text.translate(_ONE_LINE)
 
 
+def _related_label(record):
+    """Keep explicit qualifiers in the source header, outside the clipped body."""
+    from beyin_v3 import UNDECIDED_STATUSES, _marker, _status_value
+    label = f'\n[Related source: {one_line(record["source"])}]\n'
+    status = _marker(_status_value(record))
+    cue = UNDECIDED_STATUSES.get(status)
+    if status in ('teyitsiz', 'unconfirmed'):
+        cue = 'Teyitsiz'
+    if not cue:
+        cue = {'inference': 'Çıkarım', 'plan': 'Plan', 'clipping': 'Alıntı'}.get(_marker(record.get('kind')))
+    return label + (f'({cue})\n' if cue else '')
+
+
 def _task_line(record, store=None):
     """A task's title, due date and next step on one line; its body alone does not say that it is due."""
     from beyin_v3 import _is_closed_task, _is_task
@@ -3201,7 +3214,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             record = _parked_part(record, whole.get('Threads.md', ''), parked[record['source']], query)
             if record is None:
                 continue
-        label = f'\n[Related source: {one_line(record["source"])}]\n'
+        label = _related_label(record)
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
             task = _task_line(record, store)
