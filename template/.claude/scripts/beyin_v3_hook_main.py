@@ -981,17 +981,29 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if event == "PostToolUse":
             if bridge_cli is None and _edits_only_outside_vault(vault, payload):
                 return None
+            only_session_notes = vault is not None and _edits_only_session_notes(vault, payload)
+            edits_knowledge = vault is not None and _edits_knowledge(vault, payload)
             last = time.time()
-            if not edited.exists():
-                atomic(edited, {"at": last})
-            elif vault is not None and _edits_only_session_notes(vault, payload):
-                last = edited.stat().st_mtime
-            if vault is not None and _edits_knowledge(vault, payload):
-                marker = json.loads(edited.read_text(encoding="utf-8"))
-                if marker.get("knowledge") is not True:
-                    atomic(edited, dict(marker, knowledge=True))
-            # The file's own time is the last edit: parallel edits need no read and rewrite for it.
-            os.utime(edited, (last, last))
+            from beyin_v3_learning import _ledger_lock
+            folder.mkdir(parents=True, exist_ok=True)
+            # Serialize with the same lock as _receipt_reminder_result so parallel PostToolUse
+            # edits cannot drop knowledge=True, clobber the window start, or rewind mtime.
+            with _ledger_lock(folder, timeout=0.3, lock_name="receipt-reminder.lock"):
+                try:
+                    existing_stat = edited.stat()
+                except FileNotFoundError:
+                    existing_stat = None
+                if existing_stat is None:
+                    marker = {"at": last, "knowledge": True} if edits_knowledge else {"at": last}
+                    atomic(edited, marker)
+                    target_mtime = last
+                else:
+                    target_mtime = existing_stat.st_mtime if only_session_notes else max(existing_stat.st_mtime, last)
+                    if edits_knowledge:
+                        marker = json.loads(edited.read_text(encoding="utf-8"))
+                        if marker.get("knowledge") is not True:
+                            atomic(edited, dict(marker, knowledge=True))
+                os.utime(edited, (target_mtime, target_mtime))
             return None
         # A continued Stop gives no reminder, but it still closes a window that has its receipt.
         continued = payload.get("stop_hook_active") is True
