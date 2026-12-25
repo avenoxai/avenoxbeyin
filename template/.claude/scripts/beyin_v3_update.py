@@ -980,6 +980,29 @@ def recover(vault, state):
 PREFLIGHT_TIMEOUT = 120
 
 
+_PREFLIGHT_ENV_ALLOW = frozenset({
+    'PATH', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE',
+    'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'NUMBER_OF_PROCESSORS',
+    'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'TMPDIR',
+    'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+})
+
+
+def _preflight_env():
+    """Minimal environment for synthetic release preflight; never leak secrets or loaders."""
+    env = {k: v for k, v in os.environ.items() if k.upper() in _PREFLIGHT_ENV_ALLOW}
+    env.update(
+        PYTHONDONTWRITEBYTECODE='1',
+        PYTHONNOUSERSITE='1',
+        BEYIN_UPDATES_OFF='1',
+        BEYIN_JEV_DISABLE='1',
+        BEYIN_V3_NO_SPAWN='1',
+    )
+    if os.name == 'nt':
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return env
+
+
 def _preflight(stage, files):
     for name, data in files.items():
         if name.endswith('.py'):
@@ -992,8 +1015,7 @@ def _preflight(stage, files):
     (test_vault / 'proof.md').write_text('---\n{"id":"release-probe","kind":"fact","status":"active"}\n---\nsynthetic checksum verification\n', encoding='utf-8')
     receipt = stage.parent / 'probe-receipt.json'
     receipt.write_text(json.dumps({'event_id':'release-probe','summary':'Synthetic release validation','refs':['proof.md']}), encoding='utf-8')
-    environment = os.environ.copy()
-    environment['PYTHONDONTWRITEBYTECODE'] = '1'
+    environment = _preflight_env()
     for command in (['init'], ['sync'], ['context','checksum'], ['receipt','--file',str(receipt)]):
         result = subprocess.run([sys.executable,str(stage/'scripts/beyin_v3.py'),'--vault',str(test_vault),'--state',str(test_state)]+command,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
