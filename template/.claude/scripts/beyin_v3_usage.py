@@ -85,7 +85,10 @@ def _connect(state, *, mode="rw", timeout=0):
     if path.is_symlink():
         raise ValueError("Usage database must not be a symlink")
     uri = path.absolute().as_uri() + "?mode=" + mode
-    return closing(sqlite3.connect(uri, uri=True, timeout=timeout))
+    db = closing(sqlite3.connect(uri, uri=True, timeout=timeout))
+    if mode != "ro":
+        path.chmod(0o600)  # SQLite creates with the umask; an earlier 0644 file is closed here too
+    return db
 
 
 def _schema(db):

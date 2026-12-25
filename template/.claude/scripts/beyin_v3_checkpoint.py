@@ -36,8 +36,7 @@ def goal_setting(state, setting=None):
     path = Path(state) / 'session-goal.enabled'
     if setting == 'on':
         try:
-            with path.open('xb'):
-                pass
+            path.touch(mode=0o600, exist_ok=False)
         except FileExistsError:
             pass
     if setting == 'off':

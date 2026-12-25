@@ -121,6 +121,34 @@ class BackupPrivateModesTest(unittest.TestCase):
         self.assert_private(backups)
         self.assert_numbered_keep_suffix(backups)
 
+    @unittest.skipUnless(POSIX_MODES, 'POSIX file modes')
+    def test_state_files_with_private_text_are_owner_only_and_older_ones_are_closed(self):
+        self.run_cli('init')
+        note = self.vault / 'elma.md'
+        note.write_text('# Elma\n\nSentetik karar.\n', encoding='utf-8')
+        session = 'a' * 24
+        names = ('note-usage.sqlite3', 'learning-state.jsonl')
+
+        def write(number):
+            self.run_cli('receipt', '--harness', 'claude', '--event-id', f'modes-{number}', '--session', session,
+                         '--summary', 'Sentetik sonuç', '--ref', 'elma.md')
+            self.run_cli('learn', '--candidate', f'Sentetik aday {number}', '--session', session)
+
+        def modes(files):
+            return {name: oct(stat.S_IMODE((self.state / name).stat().st_mode)) for name in files}
+
+        write(1)
+        self.run_cli('preferences', '--session-goal', 'on')
+        self.run_cli('preferences', '--receipt-notice', 'on')
+        created = names + ('learning-state.lock', 'session-goal.enabled', 'receipt-notice.enabled')
+        self.assertEqual(modes(created), dict.fromkeys(created, '0o600'))
+        for name in names:
+            (self.state / name).chmod(0o644)  # as an earlier version left it
+        write(2)
+        self.assertEqual(modes(names), dict.fromkeys(names, '0o600'))
+        self.run_cli('learn', '--resolve', 'discarded', '--session', session)  # replaces the whole ledger
+        self.assertEqual(modes(names), dict.fromkeys(names, '0o600'))
+
     def test_gemini_md_backup_is_private(self):
         gemini = self.home / '.gemini/config/GEMINI.md'
         gemini.parent.mkdir(parents=True)
