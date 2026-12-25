@@ -16,6 +16,14 @@ import time
 import unicodedata
 import zipfile
 
+try:
+    from beyin_v3_files import about, names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
+    def names_file(_name):
+        return lambda read: read
+
 MAX_PACKAGE = 32 * 1024 * 1024
 # Managed hook definitions whose change asks the client for a trust review (beyin_entry.TRUST_REVIEW).
 HOOK_FILES = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json')
@@ -138,6 +146,11 @@ def _this_vault(recorded, vault):
 def _read_journal(path):
     """A journal or backup from the state folder. A damaged one is named: the decoder's message
     ("Expecting value: line 1") says neither which file nor what to do."""
+    with about(path):
+        return _parse_journal(path)
+
+
+def _parse_journal(path):
     try:
         journal = json.loads(path.read_bytes().decode('utf-8'))
         if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
@@ -151,6 +164,7 @@ def _read_journal(path):
     return journal
 
 
+@names_file('.beyin-version')
 def current_version(vault):
     path = vault / '.beyin-version'
     value = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
@@ -238,6 +252,11 @@ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
 
 
 def validate_package(package):
+    with about(package):
+        return _validate_package(package)
+
+
+def _validate_package(package):
     with zipfile.ZipFile(package) as archive:
         infos = archive.infolist()
         names = [entry.filename for entry in infos]
@@ -362,10 +381,14 @@ def locked(vault, state):
         code = (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff
         if code in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
             # "file is not a database" names no file.
-            raise ValueError(path.name + ' in the state folder is damaged; ' +
-                             ('it holds no data: move it out of that folder and run this again'
-                              if path.name == 'update-lock.sqlite3' else
-                              'run beyin.py doctor for its repair step, then run this again')) from exc
+            with about(path):
+                raise ValueError(path.name + ' in the state folder is damaged; ' +
+                                 ('it holds no data: move it out of that folder and run this again'
+                                  if path.name == 'update-lock.sqlite3' else
+                                  'run beyin.py doctor for its repair step, then run this again')) from exc
+        if code == sqlite3.SQLITE_CANTOPEN and path.exists() and (path.is_dir() or not os.access(path, os.R_OK)):
+            with about(path):
+                raise ValueError(path.name + ' in the state folder cannot be opened') from exc
         if code == sqlite3.SQLITE_FULL:
             raise ValueError('the disk that holds the state folder is full; free some space, then run this again') from exc
         if not isinstance(exc, sqlite3.OperationalError):
@@ -871,6 +894,14 @@ def _without_moved_hooks(vault, state, journal):
 
 def _recover_locked(vault, state):
     path = state / 'update-journal.json'
+    try:
+        return _resume(vault, state, path)
+    except KeyError:  # a field the journal has to hold
+        with about(path):
+            raise
+
+
+def _resume(vault, state, path):
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
     journal = _read_journal(path)
     if not _this_vault(journal.get('vault'), vault): raise ValueError('journal belongs to another vault')
@@ -1096,6 +1127,10 @@ def update(vault, state, package=None, check=False, *, preview=False):
         return result
 
 
+CHANGED_HINT = ('{} son guncellemeden sonra degismis; geri alma durdu, hicbir dosya degismedi. '
+                'Dosyayi guncellemenin yazdigi haline dondurup komutu yeniden calistirin.')
+
+
 def _merge_json(base, current, target):
     absent = object()
     def merge(b, c, t):
@@ -1199,12 +1234,16 @@ def rollback(vault, state):
             if not unchanged(actual, decode(item['new']), restore):
                 try:
                     if actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
+                        with about(path):
+                            json.loads(actual)
                         restore = _merge_json(decode(item['new']), actual, restore)
                     else:
                         raise ValueError('rollback conflict: changed managed file ' + item['name'] +
                                          (' (deleted)' if actual is None else ' (content differs)'))
-                except ValueError:
+                except ValueError as exc:
                     if not from_pending:
+                        if getattr(exc, 'beyin_file', None) is None:
+                            exc.beyin_hint = CHANGED_HINT.format(item['name'])
                         raise
                     kept.append(item['name'])
                     continue
@@ -1242,7 +1281,9 @@ def rollback(vault, state):
         if recorded:
             actual = marker.read_bytes() if marker.exists() else None
             if actual != decode(migration_result):
-                raise ValueError('migration marker changed; rollback conflict')
+                error = ValueError('migration marker changed; rollback conflict')
+                error.beyin_hint = CHANGED_HINT.format(marker.name)
+                raise error
             operations.append({'scope':'state','name':'v2-migration.json','old':encode(actual),'new':original.get('migration_backup')})
         operations.sort(key=lambda item: item['name'] == '.beyin-version')
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,

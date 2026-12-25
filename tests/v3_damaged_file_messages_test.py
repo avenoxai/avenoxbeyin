@@ -363,5 +363,20 @@ class InstallerFileTest(InstalledVault):
                 self.assertEqual(self.beyin('--json', 'sync').returncode, 0)
 
 
+class UpdaterFileTest(InstalledVault):
+    def test_package_and_journal(self):
+        package = self.root / 'paket.zip'
+        self.check(package, lambda: self.beyin('--json', 'update', '--package', str(package)),
+                   breakages={'cut off': (b'PK\x03\x04' + PRIVATE.encode(), 'geçersiz ya da eksik bir değer içeriyor')},
+                   step='Paketi yeniden indirip')
+        self.check(self.state / 'update-journal.json', lambda: self.beyin('--json', 'recover'),
+                   step='yarım kalan sürümün kurucusunu')
+
+    def test_version_stamp(self):
+        self.check(self.vault / '.beyin-version', lambda: self.beyin('--json', 'recover'),
+                   breakages={'wrong encoding': BREAKAGES['wrong encoding'],
+                              'wrong type': (b'elma', 'geçersiz ya da eksik bir değer içeriyor')}, step=files.REINSTALL)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -43,6 +43,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 sys.dont_write_bytecode = True
+try:
+    from beyin_v3_files import about, names_file
+except ImportError:  # not beside this module: an interrupted update, or a load by path
+    from contextlib import nullcontext as about
+
+    def names_file(_name):
+        return lambda read: read
 
 OFFICIAL = 'https://api.github.com/repos/avenoxai/avenoxbeyin/releases/latest'
 WEB = 'https://github.com/avenoxai/avenoxbeyin/releases/'
@@ -164,6 +171,7 @@ def fetch_metadata(etag=None):
     return value, tag
 
 
+@names_file('.beyin-version')
 def installed_version(vault):
     path = Path(vault) / '.beyin-version'
     current = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
@@ -195,6 +203,11 @@ def check(vault, state=None):
 
 
 def read_json(path):
+    with about(path):
+        return _read_json(path)
+
+
+def _read_json(path):
     path = Path(path)
     if path.is_symlink(): raise ReleaseError('unsafe_state_file')
     if not path.exists(): return None
