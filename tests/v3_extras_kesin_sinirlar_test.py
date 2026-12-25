@@ -107,8 +107,14 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi(None, ('git push origin $(git branch --show-current)', 'echo $(date) git push --force', 'echo `date` git push -f',
                           'echo x > $(date +%F).py', 'echo $(cd ../proje; echo x > a.py)'))
 
+    def test_a_substitution_before_the_command_does_not_hide_it(self):
+        self.hepsi('git-destructive', (
+            'env $(cat .env | xargs) git push -f', 'env `cat .env` git reset --hard', 'env $(cat a)$(cat b) git push -f',
+            '$(command -v sudo) git push --force', 'timeout $(cat sure) git push -f', '$(brew --prefix)/bin/git push -f'))
+        self.hepsi(None, ('env $(cat .env | xargs) git push', 'env $(cat .env) echo git push -f', '$(cat a)', 'env $(cat .env)'))
+
     def test_deeply_nested_substitutions_are_quick(self):
-        for metin in ('$(' * 20000, '$(a `b` ' * 5000, 'case x in a) ' * 5000, 'git $(a) ' * 5000):
+        for metin in ('$(' * 20000, '$(a `b` ' * 5000, 'case x in a) ' * 5000, 'git $(a) ' * 5000, 'git ' + '$(a) ' * 5000):
             basla = time.monotonic()
             self.assertIsNone(self.bak(metin))
             self.assertLess(time.monotonic() - basla, 2, metin[:20])

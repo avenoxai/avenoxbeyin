@@ -164,7 +164,7 @@ def program(sozcuk):
 
 
 def soy(sozcukler):
-    """Baştaki değişken atamalarını ve sudo, env, then gibi sarmalayıcıları atar."""
+    """Baştaki değişken atamalarını, sudo, env, then gibi sarmalayıcıları ve env $(cat .env) git ... içindeki $(...)'ı atar."""
     i, sarmal = 0, None
     while i < len(sozcukler):
         sozcuk = sozcukler[i]
@@ -172,7 +172,7 @@ def soy(sozcukler):
             sarmal = program(sozcuk)
         elif sarmal and sozcuk.startswith('-'):
             i += sozcuk in SARMAL[sarmal].split()
-        elif not (re.match(r'\w+=', sozcuk) or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
+        elif not (re.match(r'\w+=', sozcuk) or not sozcuk.strip('$') or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
             break
         i += 1
     return sozcukler[i:]
