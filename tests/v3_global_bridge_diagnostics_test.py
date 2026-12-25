@@ -108,8 +108,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
                 target.write_text(json.dumps(installed), encoding='utf-8-sig')
                 result = json.loads(self.cli(self.old, 'bridge', '--harness', harness, '--uninstall'))
                 self.assertGreater(result['removed_count'], 0)
-                self.assertEqual(json.loads(target.read_text(encoding='utf-8'))['custom-setting'],
-                                 original['custom-setting'])
+                self.assertEqual(json.loads(target.read_text(encoding='utf-8-sig')), original)
 
     def test_doctor_reads_stale_bridge_paths_in_bom_global_settings(self):
         for harness, relative in (

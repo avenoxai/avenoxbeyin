@@ -29,6 +29,7 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
 import argparse
 import base64
 import contextlib
+import glob
 import hashlib
 import io
 import json
@@ -942,12 +943,13 @@ def _global_json_snapshot(path):
     return resolved, _global_json_stamp(_global_json_stat(resolved))
 
 
-def _write_global_json(path, data, *, expected=None):
+def _write_global_json(path, data, *, expected=None, text=None):
     """Update global settings through symlinks and keep shared inodes intact."""
     from beyin_v3_sync import atomic
     path = Path(path)
     target = path.resolve()
-    text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+    if text is None:
+        text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
     current = _global_json_stat(target)
     stamp = _global_json_stamp(current)
 
@@ -1206,6 +1208,33 @@ def _settings_snapshot(path):
     return snapshot, settings
 
 
+def _backup_text(path, matches):
+    """Text of a .bak this bridge made whose content is what uninstall leaves, so the user's own
+    formatting comes back; None when they edited the file since, or removed the backup."""
+    for backup in sorted(path.parent.glob(glob.escape(path.name) + '*.bak'),
+                         key=lambda item: item.lstat().st_mtime_ns, reverse=True):
+        try:
+            if backup.is_symlink() or not backup.is_file():
+                continue
+            text = backup.read_bytes().decode('utf-8')
+            if matches(text):
+                return text
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def _settings_value(data):
+    """What two settings files must share to say the same; an empty `hooks` or event says nothing."""
+    hooks = data.get('hooks') if isinstance(data, dict) else None
+    if isinstance(hooks, dict):
+        kept = {event: groups for event, groups in hooks.items() if groups}
+        data = {key: value for key, value in data.items() if key != 'hooks'}
+        if kept:
+            data['hooks'] = kept
+    return json.dumps(data, sort_keys=True)  # text, where true and 1 differ
+
+
 def _without_bridge(groups):
     cleaned, removed = [], 0
     for group in groups:
@@ -1257,10 +1286,14 @@ def remove_gemini_md(home=None):
     bom, original = _read_gemini_md(gemini_path)
     if not _GEMINI_SPAN.search(original):
         return 0
-    _backup_file(gemini_path)
     eol = _gemini_eol(original)
     new_content = _GEMINI_SPAN.sub(eol * 2, original).strip()
-    if new_content:
+    before = _backup_text(gemini_path, lambda raw: raw.startswith('\ufeff') == bool(bom)
+                          and raw.removeprefix('\ufeff').strip() == new_content)
+    _backup_file(gemini_path)
+    if before is not None:
+        _write_gemini_md(gemini_path, before)
+    elif new_content:
         _write_gemini_md(gemini_path, bom + new_content + eol)
     else:
         gemini_path.unlink()
@@ -1731,7 +1764,13 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
                     if modified and not hooks_map:
                         del data['hooks']
             if modified:
-                _write_global_json(target, data, expected=snapshot)
+                text = _backup_text(target, lambda raw: _settings_value(json.loads(raw.removeprefix('\ufeff')))
+                                    == _settings_value(data))
+                if text is None and not data and not target.is_symlink():
+                    _check_snapshot(target, snapshot)
+                    target.unlink()  # install made this file: an existing one has its backup
+                else:
+                    _write_global_json(target, data, expected=snapshot, text=text)
 
     if harness == 'antigravity':
         removed_count += remove_gemini_md(home=home)
