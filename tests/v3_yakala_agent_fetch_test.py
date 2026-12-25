@@ -375,6 +375,16 @@ class TableTextTest(unittest.TestCase):
         table = '<table><tr><td><pre>1\n2</pre></td><td><pre>if a:\n    b</pre></td></tr></table>'
         self.assertEqual(self.both(table), [['1', '2 | if a:', 'b']] * 2)
 
+    def test_blocks_of_a_minified_page_do_not_run_together(self):
+        page = (f'<html><body><p>{"Uzun makale metni. " * 15}SON</p><dl><dt>Terim</dt><dd>Tanım</dd></dl><h5>Beş</h5>'
+                '<h6>Altı</h6><blockquote>Alıntı</blockquote>Sonra<ul><li>bir</li><li>iki</li></ul>Devam'
+                '<h3>Örnek</h3><pre>kod</pre><p>bir <b>ka</b><i>lın</i> söz</p></body></html>')
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertEqual([line for line in text.split('SON', 1)[1].splitlines() if line],
+                         ['Terim', 'Tanım', 'Beş', 'Altı', 'Alıntı', 'Sonra', 'bir', 'iki', 'Devam', 'Örnek', 'kod',
+                          'bir kalın söz'])
+
     def test_an_empty_grid_is_not_taken_for_an_article(self):
         page = '<html><body><table>' + ('<tr>' + '<td> </td>' * 7 + '</tr>') * 40 + '</table><p>Yükleniyor</p></body></html>'
         with patch.object(yakala, '_fetch_html', return_value=page):
