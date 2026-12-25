@@ -354,11 +354,15 @@ class TaskDuePriorityTest(unittest.TestCase):
                 self.assertIn('Panel notu.', output)
                 self.assertNotIn(key[:20], output)
                 self.assertIn(shown, output)
+        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
+        (self.state / 'secret-patterns.txt').write_text('ab\n', encoding='utf-8')  # too short: refused as a pattern
+        self.assertIn('Task: due 2026-10-20\nPanel notu.', companion_mod.context(self.store, 9000, 'session-12345678', 'claude'))
 
     def test_the_task_line_repeats_no_title_and_prints_only_a_date(self):
         task = {'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko', 'text': '# Kasko\r\n\r\nPoliçe.', 'due_at': '2026-10-20'}
         self.assertEqual(companion_mod._task_line(task), 'Task: due 2026-10-20\n')
         self.assertEqual(companion_mod._task_line(dict(task, text='Poliçe.', due_at='yarın')), 'Task: Kasko\n')
+        self.assertEqual(companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'C', 'text': '# C#'}), 'Task: C\n')
 
     def test_a_long_next_step_leaves_the_task_line_bounded(self):
         line = companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'b' * 500,

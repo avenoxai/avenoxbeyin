@@ -1582,10 +1582,18 @@ def scope_key(value):
     return fold(str(value).strip())
 
 
+# The rules template shows the tag in backticks, and people copied it so: right at the start it is the tag.
+OPENING_TAG = re.compile(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
+
+
+def _masked_item(item):
+    return _masked_code(OPENING_TAG.sub(r'\1\3', item))
+
+
 def rule_scopes(rule_text):
     """Set of lower-cased scope names for a rule, or empty set for global. A tag in code is an example."""
     scopes = set()
-    for match in SCOPE_TAG.finditer(_masked_code(rule_text)):
+    for match in SCOPE_TAG.finditer(_masked_item(rule_text)):
         raw = match.group(1) or match.group(2)
         if raw:
             for item in raw.split(','):
@@ -1612,7 +1620,7 @@ def filter_scoped_rules(text, active_project=None):
         nonlocal current_rule, is_rule
         if current_rule:
             # Masked as one item, so a fence is seen whole; a tag still ends with its line.
-            masked = _masked_code('\n'.join(current_rule)).split('\n')
+            masked = _masked_item('\n'.join(current_rule)).split('\n')
             scopes = set().union(*map(rule_scopes, masked))
             if not scopes or active in scopes:
                 filtered_lines.extend(current_rule)
@@ -1710,7 +1718,7 @@ def _item_lines(item):
         match = ITEM_FENCE.match(line)
         if match and not (match[1][0] == '`' and '`' in match[2]):
             fence = match[1]
-            yield raw_line, True
+            yield raw_line, line.lstrip()[0] in '`~'  # beside a list marker the line is read as before
             continue
         yield raw_line, False
 
@@ -2094,8 +2102,9 @@ def _task_line(record, store=None):
             from beyin_v3_preferences import read
             if read(store.vault_root)['secret_filter']:
                 from beyin_v3_secrets import redact
+                redact('', store.state_dir)  # a damaged secret-patterns.txt raises here, not in the opening
         except (ImportError, OSError, ValueError):
-            record = {'due_at': record.get('due_at')}
+            redact, record = None, {'due_at': record.get('due_at')}
 
     def field(name, limit):
         value = record.get(name)
@@ -2107,7 +2116,7 @@ def _task_line(record, store=None):
         return value if len(value) <= limit else value[:limit - 1] + '…'
 
     title, action = field('title', 160), field('next_action', 200)
-    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].strip('# \t\r'):
+    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].lstrip('# \t').rstrip():
         title = ''  # the body opens with it
     due = re.match(r'\d{4}-\d{2}-\d{2}', str(record.get('due_at')))
     parts = (title, due and 'due ' + due[0], action and 'next: ' + action)
