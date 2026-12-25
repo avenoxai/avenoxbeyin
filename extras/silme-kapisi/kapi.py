@@ -32,7 +32,8 @@ EV = os.path.expanduser('~').replace('\\', '/')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
-ISTEMCI_SQL = re.compile(r'\b(?:DROP\s+SCHEMA|TRUNCATE\s+["\w])', re.IGNORECASE)  # yalnız veritabanı istemcisinde aranır
+# Yalnız veritabanı istemcisinde ve ifadenin başında: GRANT TRUNCATE ON x ya da bir yazı değeri silmez
+ISTEMCI_SQL = re.compile(r'(?:^|;)[^\S\n]*(?:DROP\s+SCHEMA|TRUNCATE\s+["\w])', re.IGNORECASE | re.MULTILINE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
@@ -624,8 +625,8 @@ def git(args, d, giris):
 
 def sql_argumani(yazilar):
     """Argümanlarda silen SQL var mı; seçeneğe bitişik yazılan ifade (psql -c"...") seçeneksiz okunur."""
-    metin = ' '.join(BITISIK_SQL.sub('', y) for y in yazilar)
-    return SQL.search(metin) or ISTEMCI_SQL.search(metin)
+    yazilar = [BITISIK_SQL.sub('', y) for y in yazilar]
+    return SQL.search(' '.join(yazilar)) or ISTEMCI_SQL.search('\n'.join(yazilar))
 
 
 def veritabani(args, d, giris):
@@ -734,7 +735,7 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
 
 
 _PS_SILME = re.compile(
-    r'(?:^|[;\n|&{]\s*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)\b',
+    r'(?:^|[;\n|&{][^\S\n]*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)\b(?!\s+(?:env|alias):)',
     re.IGNORECASE,
 )
 _PS_ENC_FLAG = re.compile(r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$', re.IGNORECASE)
