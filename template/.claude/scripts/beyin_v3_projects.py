@@ -263,7 +263,11 @@ def _save_project_scopes(vault_root, data):
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp_path, path)
+        try:
+            from beyin_v3_sync import _safe_replace
+        except ImportError:  # an older beyin_v3_sync.py beside this file (interrupted update, rollback)
+            _safe_replace = os.replace
+        _safe_replace(temp_path, path)
     finally:
         if os.path.exists(temp_path):
             try:
