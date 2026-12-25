@@ -412,7 +412,8 @@ def _write_json(state, filename, document):
             out.write('\n')
             out.flush()
             os.fsync(out.fileno())
-        os.replace(temporary, state / filename)
+        from beyin_v3_sync import _safe_replace
+        _safe_replace(temporary, state / filename)
         if os.name != 'nt':  # the rename itself survives a crash; Windows has no directory fsync here
             directory = os.open(state, os.O_RDONLY)
             try:
