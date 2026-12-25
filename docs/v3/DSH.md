@@ -1,31 +1,15 @@
-# DeepSeek Harness (DSH): açık CLI kullanımı
+# DeepSeek Harness (DSH)
 
-V3 `context --harness dsh` ve `receipt --harness dsh` değerlerini tanır. Bu destek
-istemciye özgü otomatik hook, oturum köprüsü veya canlı bağlam teslimi anlamına gelmez.
-DSH iç API'sine veya Node bağımlılığına ihtiyaç duymaz.
+DSH ile Beyin yalnız açık komutla kullanılır. Otomatik hook, skill bağlantısı ve oturum aktarımı yoktur; DSH'nin kendisiyle canlı deneme yapılmadı.
 
-Kurulu CLI'ı açıkça çağırın:
+Ajana veya terminale şu komutları ver (Windows'ta `python3` yerine `py -3`):
 
 ```sh
-python3 "<vault>/beyin.py" --vault "<vault>" context "<soru>" --harness dsh --project <proje>
-python3 "<vault>/beyin.py" --vault "<vault>" receipt --harness dsh --event-id "<tekil>" --summary "<özet>" --ref "<not yolu>"
+python3 "<kasa>/beyin.py" --vault "<kasa>" context "<soru>" --harness dsh --project <proje>
+python3 "<kasa>/beyin.py" --vault "<kasa>" receipt --harness dsh --event-id "<tekil>" --summary "<özet>" --ref "<not yolu>"
 ```
 
-Windows'ta `python3` yerine `py -3` kullanılabilir. Aynı kaynak, gizlilik ve proje
-filtreleri geçerlidir; yeni bir otomatik not aktarımı yoktur.
+- `context` ilgili notları getirir. `private` notlar burada da dışarıda kalır. `--project` isteğe bağlıdır.
+- `receipt` iş kaydını `receipts/` altına yazar. Aynı komutu aynı `--event-id` ile yinelemek ikinci kayıt açmaz.
 
-## Makbuz ve rollback uyumu
-
-DSH makbuzları `harness: manual` + `client: dsh` olarak yazılır. Yeni sürüm `dsh`
-olarak okur; 3.12.0 gibi eski okuyucular desteklemedikleri yeni `harness` değerini
-almak yerine `manual` görür. İstemci tercihi `.beyin-preferences.json` içine
-kaydedilmez. Eski sürüme dönüşte DSH makbuzları korunur; `--harness dsh` seçeneğinin
-eski CLI'da bulunması beklenmez.
-
-## Doğrulama sınırı
-
-Kurulu paket üzerinde CLI, makbuz tekrarları, yeniden eşitleme ve kaynak filtreleri
-sentetik vault testleriyle doğrulanır. DSH canlı istemcisi, talimat/skill keşfi ve
-hook teslimi bu desteğin parçası değildir. #673'teki isteğe bağlı oturum köprüsü ve
-oturum tarayıcısı bu dar değişikliğe dahil edilmemiştir; ayrı güvenlik ve yaşam
-döngüsü incelemesi gerektirir. [Gerçek istemci kontrolleri](LIVE-CLIENTS.md).
+Kayıt dosyasında `harness: manual` ve `client: dsh` yazar. Böylece DSH'yi tanımayan eski bir sürüme dönsen de kayıt okunur; o sürümde `--harness dsh` seçeneği bulunmaz.

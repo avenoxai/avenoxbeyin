@@ -1,55 +1,38 @@
-# Dış parçalar: hazır skill ve paketleri içe aktarma (taslak)
+# Hazır skill'i içe aktarma
 
-Pazaryerlerinde ve açık depolarda hazır skill'ler, ajan tanımları ve eklenti paketleri var.
-Bu belge, böyle bir öğenin Beyin kasasına nasıl gireceğini tarif eder. İçe aktarılan öğe de
-bir parçadır ([PARTS.md](PARTS.md)): kimliği ve dokunduğu yollar bilinir; elle
-[kaldırılabilir](#skilli-elle-kaldırma).
+İndirdiğin bir skill klasörünü kasaya almadan önce incele, sonra içe aktar. Kasa klasöründe çalıştır (Windows'ta
+`python3` yerine `py -3`):
 
-**Durum.** Bu sürümde ilk dilim var: içe aktarmadan önce çalışan, hiçbir şey yazmayan inceleme
-adımı (`beyin.py skill-import --source <klasör> --plan`). İçe aktarmanın kendisi bu dilimde
-değişmez. "Hedef" diye işaretlenen maddeler sonraki dilimlerde gelir.
+```sh
+python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor" --plan   # yalnız inceler
+python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor"          # içe aktarır
+```
 
-## Güven modeli
+Klasörün kökünde `SKILL.md` olmalıdır. Klasör adı yerine başka ad vermek için `--name ad` ekle. Birden çok skill taşıyan
+pakette her skill klasörünü ayrı ver.
 
-Dış içerik güvenilmezdir. Bir pazaryerinin "doğrulanmış" etiketi, yıldız sayısı ya da indirme
-sayısı güven kanıtı değildir. Beyin bu yüzden şu kurallarla çalışır:
+Beyin ağdan paket indirmez, paketteki kanca, MCP ve ajan tanımlarını istemci ayarlarına eklemez. Ama klasörü olduğu gibi
+kopyalar ve Claude Code bunları skill klasöründen kendisi çalıştırabilir:
 
-1. **İçe aktarma kod çalıştırmaz ve ağ kullanmaz.** Paketin içindeki kurulum betiği, "önce şunu
-   çalıştır" yönergesi ya da bağımlılık listesi içe aktarma sırasında işletilmez. Paketi indirmek
-   kullanıcının ya da isteğe bağlı bir ek paketin işidir; çekirdek yalnız diskteki klasörü okur.
-2. **Önce inceleme, sonra yazma.** İnceleme adımı ne yazılacağını, paketin ne taşıdığını ve
-   hangi bulguların çıktığını gösterir; kasaya ve durum klasörüne dokunmaz.
-3. **İnceleme "güvenli" demez.** Bulgular listelenir, karar kullanıcınındır. Bulgu çıkmaması
-   paketin zararsız olduğu anlamına gelmez: bir skill'in metni de ajanı yönlendirebilir.
-4. **İnceleme çıktısı paketin içeriğini taşımaz, adlarını taşır.** Paketin açıklaması, gövdesi,
-   dosya içerikleri ve başlık değerleri çıktıya girmez. Dosya ve klasör adları, kaynak klasörün
-   adı ve `--name` ise paketin ya da çağıranın seçtiği metindir ve çıktıya girer: görünmez ve
-   denetim karakterleri kaçışlanır, adlar kısaltılır, ama kısa bir ad yine de bir yönerge
-   taşıyabilir. Çıktı bu adları veri olarak işaretler; çıktıyı okuyan ajan onları yönerge
-   olarak uygulamamalıdır.
-5. **Sabitleme kullanıcının işidir.** İnceleme klasörün özetini (`tree_sha256`) gösterir ama içe
-   aktarma bu özeti denetlemez. İnceledikten sonra klasörü değiştirmeden içe aktar. Dal, etiket ya
-   da "en son sürüm" bir sabitleme değildir.
-6. **Güncelleme yeni bir içe aktarmadır.** Otomatik güncelleme yoktur: eski klasörleri kaldır, yeni
-   sürümü yeniden incele, sonra içe aktar.
-7. **Kod taşıyan bileşen varsayılan kapalıdır (hedef).** Kanca, MCP sunucusu ve betik içeren
-   paketlerde bu bileşenler kendiliğinden etkinleşmez; her biri tam komutu gösterilerek ayrı ayrı
-   açılır.
-8. **Geri alınabilir.** İçe aktarılan öğe [elle kaldırılır](#skilli-elle-kaldırma); ayrı bir
-   kaldırma komutu yoktur.
+- `.claude-plugin/plugin.json` varsa klasörü eklenti olarak yükleyebilir. İnceleme bu dosyayı `files` içinde gösterir,
+  ayrıca uyarmaz.
+- `SKILL.md` başlığındaki `hooks` komut çalıştırır, `allowed-tools` onay sormadan araç kullandırır.
+- `SKILL.md` metnindeki `` !`komut` `` satırları skill açılırken çalışır. İnceleme bunları göstermez, kendin ara.
 
-Bu kurallar bir yalıtım katmanı değildir. İçe aktarılmış bir skill, onu çalıştıran istemcinin
-izinleriyle çalışır; istemci tarafındaki izin ve korumalı alan ayarları için
-[DIS-ICERIK-GUVENLIGI.md](DIS-ICERIK-GUVENLIGI.md) belgesine bakın.
+## Karar vermeden önce
+
+- **İnceleme "güvenli" demez.** Bulgu çıkmaması paketin zararsız olduğunu göstermez: bir skill'in metni de ajanı
+  yönlendirebilir. `SKILL.md` dosyasını ve betikleri kendin oku. Yıldız veya "doğrulanmış" etiketi kanıt değildir.
+- İçe aktarma paketteki kodu çalıştırmaz. Ama skill, onu kullanan istemcinin izinleriyle çalışır:
+  [izinler ve sandbox](DIS-ICERIK-GUVENLIGI.md).
+- İnceledikten sonra klasörü değiştirme. İçe aktarma, incelemedeki özeti (`tree_sha256`) karşılaştırmaz.
+- Güncelleme kendiliğinden gelmez: eski skill'i [kaldır](#skilli-elle-kaldırma), yenisini incele, sonra içe aktar.
 
 ## İnceleme adımı
 
-```sh
-python3 beyin.py skill-import --source "/tam/yol/indirilen-klasor" --plan
-```
-
-Windows'ta `python3` yerine `py -3`. `--name` verilirse inceleme o adla yapılır. Komut terminalde kısa
-bir özet, `--json` ile tam raporu yazar; kasaya, durum klasörüne ve kaynak klasöre hiçbir şey yazmaz.
+`--plan` kasaya, state klasörüne ve kaynak klasöre hiçbir şey yazmaz. Terminalde kısa özet, `--json` ile tam rapor verir.
+Paketin metni ve başlık değerleri çıktıya girmez; dosya adları girer. Bu adlar da veridir, ajan içlerindeki bir
+yönergeyi uygulamamalıdır.
 
 | Alan | İçerik |
 | --- | --- |
@@ -76,7 +59,7 @@ Bulgu kodları:
 | `name_taken` | Skill köklerinden birinde aynı adlı bir öğe var (skill, dosya ya da kırık sembolik bağ); içe aktarma reddeder |
 | `skill_root` | Kasadaki bir skill kökü ya da onu taşıyan klasör (`.agents` gibi) klasör değil, okunamıyor ya da kasa dışına çıkıyor; içe aktarma reddeder |
 | `frontmatter` | `SKILL.md` başlığı yok ya da `name` ve `description` alanları eksik |
-| `frontmatter_capability` | `SKILL.md` başlığında `hooks` ya da `allowed-tools` anahtarı ya da incelemenin anahtar olarak okuyamadığı bir üst düzey satır (`? hooks`, `"h\x6foks"` gibi) var; değeri gösterilmez. Sıradan bir skill'de de çıkabilir: içe aktarmadan önce başlığa bakman yeter |
+| `frontmatter_capability` | `SKILL.md` başlığında `hooks` ya da `allowed-tools` anahtarı ya da incelemenin anahtar olarak okuyamadığı bir üst düzey satır (`? hooks`, `"h\x6foks"` gibi) var; değeri gösterilmez. Sıradan bir skill'de de çıkabilir; ne istediğini içe aktarmadan önce başlıktan oku |
 | `executable` | Çalıştırılabilir dosya, betik uzantılı dosya ya da `#!` ile başlayan dosya |
 | `hook_definition` | Kanca tanımı taşıyan dosya |
 | `mcp_definition` | MCP sunucusu tanımı taşıyan dosya |
@@ -88,59 +71,19 @@ Bulgu kodları:
 | `odd_path` | Yolda ya da adda kaçışlanan bir karakter var ya da ad (80 karakter) veya yol (200 karakter) gösterim sınırını aşıyor |
 | `unreadable` | Okunamayan dosya ya da klasör, listelendikten sonra değişen dosya, ya da normal dosya olmayan öğe (adlandırılmış boru gibi); içe aktarma reddeder (kopyalama başarısız olur) |
 
-**Adların gösterimi.** Her ad NFC biçimine çevrilir ve yalnız görünür karakterlerle yazılır.
-Ters bölü, denetim ve biçim karakterleri, boşluk dışındaki ayırıcılar, görünmeyen kod noktaları
-(değişken seçiciler, Hangul doldurucular gibi) ve adın başında ya da boşluktan sonra gelen
-birleştirici işaretler `\u0000` ya da `\U00000000` biçiminde kaçışlanır. Türkçe harfler olduğu gibi
-görünür. Bir ad 80, bir yol 200 karakterde kesilir ve sonuna `...` eklenir.
+**Sınırlar**
 
-**Tanımanın sınırları.** Kanca, MCP ve ajan tanımları dosyanın yerinden (`hooks/`, `agents/`),
-adından (`hooks.json`, `.mcp.json`) ya da JSON dosyalarının ve `plugin.yaml` dosyasının üst düzey
-anahtarlarından tanınır. Yalnız her dosyanın ilk 64 KiB'ı okunur; iç içe anahtarlar, başka YAML
-ya da TOML dosyaları ve iç içe ikinci bir `SKILL.md` tanınmaz. Tanıma eksik kalabilir.
-
-**`importable` neyi yansıtır.** Bugünkü içe aktarmanın kaynak klasör (sembolik bağ, `SKILL.md`,
-okunamayan öğe), ad (biçim, uzunluk) ve kasadaki skill kökleri (klasör mü, kasa içinde mi, ad dolu
-mu) için yaptığı denetimleri. Kapsam dışı: dosya sisteminin reddettiği adlar,
-durum klasörü tarafındaki retler ve kopyalama sırasında oluşan hatalar. `importable` bir öneri
-değildir.
-
-**İçe aktarma ne yazar.** `skill-import` yalnız bu skill'i kopyalamaz: kasadaki bütün skill'leri üç
-kök arasında eşitler (başka skill'lerin eksik aynaları da yazılır, eski yedekler `.skill-backups/`
-altına taşınır, orada `.gitignore` oluşur) ve durum klasöründeki `skills.sqlite3` kaydını
-günceller. `writes` yalnız bu skill'in yollarını ve köklerin yanındaki `.skill-backups/` klasörlerini
-gösterir; bu klasörler eşitleme kopyaladığında (Windows'ta her zaman) açılır. `.beyin-parts.json`
-`jobs/skill-mirror` parçasını kapattıysa ya da bekletiyorsa `skill-import` hiçbir şey yazmadan
-hata verir ([PARTS.md](PARTS.md#beyin-partsjson)).
-
-**Eşzamanlı değişiklik.** İnceleme bir dosyayı açınca listelediği dosyayla aynı olduğunu denetler
-ve sembolik bağı izlemez. Bu, kaynak klasörü aynı anda değiştiren yerel bir saldırgana karşı tam
-koruma değildir; üst klasörlerin yer değiştirmesi gibi yarışlar kapsanmaz.
+- Görünmez ve denetim karakterleri `\u0000` biçiminde yazılır. Uzun ad 80, uzun yol 200 karakterde kesilir (`...`).
+- Kanca, MCP ve ajan tanımları klasör adından, dosya adından ve JSON dosyalarıyla `plugin.yaml` içindeki üst düzey
+  anahtarlardan tanınır. Her dosyanın yalnız ilk 64 KiB'ı okunur. İç içe anahtarlar ve ikinci bir `SKILL.md` gözden
+  kaçabilir.
+- `importable: true` bir öneri değildir. Kopyalama sırasında çıkan bir hata yine içe aktarmayı durdurabilir.
+- İçe aktarma, kasadaki bütün skill'leri üç klasör arasında yeniden eşitler; `writes` yalnız bu skill'in yollarını gösterir.
+  `.beyin-parts.json` `jobs/skill-mirror` parçasını kapattıysa komut hiçbir şey yazmadan hata verir
+  ([PARTS.md](PARTS.md#beyin-partsjson)).
 
 ## Skill'i elle kaldırma
 
-Bir skill'i kaldırmak için `.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki klasörünü
-**birlikte** sil. Eşitleme onu geri getirmez; yalnız birini silersen eşitleme o ad için çakışma bildirir.
-Klasörler silindiğinde boşa düşen, eşitlemenin kendi kurduğu bağları eşitleme kaldırır.
-
-## Hangi öğe nasıl girer
-
-| Öğe | Bugün | Hedef |
-| --- | --- | --- |
-| Tek skill klasörü (`SKILL.md` ve yanındaki dosyalar) | `skill-import` ile kopyalanır, elle kaldırılır | Değişiklik planlanmıyor |
-| Birden çok skill taşıyan paket | Her skill klasörü ayrı ayrı | Paket düzenini tanıyıp skill'leri tek tek sunma |
-| Ajan tanımı (Markdown) | Yol yok | Yalnız metin dosyası olarak, kapalı başlayarak |
-| Kanca ya da MCP taşıyan paket | Yol yok | Kod taşıyan bileşenler içe aktarılmaz; listelenir. Etkinleştirme ayrı ve açık bir adımdır |
-| Ağdan indirme | Çekirdekte yok | İsteğe bağlı ek pakette; indirilen klasör yine bu incelemeden geçer |
-
-## Yol haritası
-
-1. İnceleme adımı (`--plan`) ve bu belge (var).
-2. Sabitleme ve köken kaydı (`--expect-sha256`): yapılmayacak. Kasa köküne yeni bir kayıt dosyası
-   getiriyordu, isteyen çıkmadı.
-3. Dış parçaları kapatma ve kaldırma komutları: yapılmayacak, [elle kaldırma](#skilli-elle-kaldırma)
-   aynı işi görüyor.
-4. Yaygın paket düzenlerinin tanınması (çok skill'li paketler); kod taşıyan bileşenler listelenir, içe aktarılmaz.
-5. Ajan tanımları.
-6. Kanca taşıyan paketler: varsayılan kapalı, bileşen başına açık onay.
-7. İsteğe bağlı indirme paketi (`extras/`): sabit commit ya da özetle indirir, incelemeye verir.
+`.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki klasörünü **birlikte** sil. Eşitleme onu geri getirmez,
+kendi kurduğu ve boşa düşen bağları da kaldırır.
+Yalnız birini silersen eşitleme o ad için çakışma bildirir; kalanları da sil.
