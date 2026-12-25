@@ -452,6 +452,26 @@ class WebPrivacyTest(WebFixture):
         self.assertEqual(response.status, 404)
         self.assertIn('status": "active"', (self.vault / 'tasks/gizli-gorev.md').read_text(encoding='utf-8'))
 
+    def test_a_folder_excluded_since_the_last_sync_is_hidden_at_once(self):
+        self.write('Terapi/seans.md', '---\nid: seans\ntitle: Seans\n---\nZambak konusmasi\n')
+        self.write('Bahce/sula.md', '---\nid: sula\ntitle: Bahce\n---\nZambak sulama\n')
+        self.core.run_json('task-create', {
+            'source': 'tasks/Terapi/ara.md', 'text': 'Zambak randevusu.',
+            'metadata': {'id': 'terapi-ara', 'title': 'Terapisti ara', 'status': 'active', 'owner': 'ben'}})
+        self.core.run('sync')
+
+        def seen():
+            return ({item['id'] for item in self.core.search('zambak')['sonuclar']},
+                    {item['id'] for item in self.core.tasks()['gorevler']})
+
+        self.assertEqual(seen(), ({'seans', 'sula', 'terapi-ara'}, {'acik-gorev', 'terapi-ara'}))
+        self.core.run('preferences', '--index-exclude-dir', 'Terapi')  # no sync yet
+        self.assertEqual(seen(), ({'sula'}, {'acik-gorev'}))
+        for ident in ('seans', 'terapi-ara'):
+            with self.assertRaises(web.WebError):
+                self.core.record(ident)
+        self.assertIsNone(self.core.visible_task('terapi-ara'))
+
     def test_search_snippet_centers_on_turkish_folded_matches(self):
         cookie, _ = self.login()
         intro = 'Giris paragrafi genel bilgi icerir. ' * 15

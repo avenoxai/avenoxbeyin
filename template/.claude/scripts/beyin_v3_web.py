@@ -291,13 +291,20 @@ class Core:
             row = db.execute('SELECT payload FROM records WHERE id=?', (ident,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def _eligible(self, store, records):
+        """What retrieval would deliver, without the folders excluded since the last sync."""
+        from beyin_v3_index import exclusions, path_excluded, root_keys
+        keys, report = exclusions(self.state, self.vault)
+        roots = root_keys(report)
+        return store._eligible('internal', records=[r for r in records if not path_excluded(r['source'], keys, roots)])
+
     def visible_task(self, ident):
         """A task only when retrieval itself would deliver it: never a private or stale one."""
         store = self.store()
         record = self._row(store, ident) if isinstance(ident, str) else None
         if not record or record.get('kind') != 'task':
             return None
-        eligible, _ = store._eligible('internal', records=[record])
+        eligible, _ = self._eligible(store, [record])
         return eligible[0] if eligible and record['id'] not in store._superseded_ids() else None
 
     def tasks(self):
@@ -305,7 +312,7 @@ class Core:
         records = store._records()
         superseded = store._superseded_ids(records)
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
-        eligible, stale = store._eligible('internal', records=tasks)
+        eligible, stale = self._eligible(store, tasks)
         from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order
         order = {status: index for index, status in enumerate(self.statuses)}
@@ -323,7 +330,8 @@ class Core:
         query = _line(query, 200)
         if len(query) < 2:
             return {'sonuclar': []}
-        found = self.store().candidates(query, audience='internal', limit=SEARCH_LIMIT, due_tiebreak=True)
+        store = self.store()
+        found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=SEARCH_LIMIT, due_tiebreak=True))
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
@@ -331,7 +339,7 @@ class Core:
     def record(self, ident):
         store = self.store()
         record = self._row(store, ident) if isinstance(ident, str) and ident else None
-        eligible, _ = store._eligible('internal', records=[record]) if record else ([], 0)
+        eligible, _ = self._eligible(store, [record]) if record else ([], 0)
         if not eligible or record['id'] in store._superseded_ids():
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
         text = str(eligible[0].get('text') or '')
@@ -361,7 +369,7 @@ class Core:
         store = self.store()
         records = store._records()
         superseded = store._superseded_ids(records)
-        eligible, _ = store._eligible('internal', records=records)
+        eligible, _ = self._eligible(store, records)
         eligible = [record for record in eligible if record['id'] not in superseded]
         by_source = {record['source']: record['id'] for record in eligible if record.get('source')}
 
