@@ -174,6 +174,62 @@ def current_version(vault):
 
 
 
+def _is_reparse_point(path):
+    try:
+        if os.path.islink(path):
+            return True
+        if hasattr(os.path, 'isjunction') and os.path.isjunction(path):
+            return True
+        info = os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if getattr(info, 'st_reparse_tag', 0):
+        return True
+    attrs = getattr(info, 'st_file_attributes', 0)
+    return bool(attrs & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+
+
+def _safe_regular_script(path, root=None):
+    target = Path(path)
+    if _is_reparse_point(target):
+        return None
+    try:
+        info = os.lstat(target)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+        return None
+    try:
+        resolved = target.resolve(strict=True)
+        if root is not None:
+            base = Path(root)
+            resolved_root = base.resolve(strict=True)
+            if not resolved.is_relative_to(resolved_root):
+                return None
+            current = target.parent
+            while True:
+                if current == base:
+                    if _is_reparse_point(current):
+                        return None
+                    break
+                try:
+                    if not current.resolve(strict=True).is_relative_to(resolved_root):
+                        return None
+                except (OSError, RuntimeError):
+                    return None
+                if _is_reparse_point(current):
+                    return None
+                parent = current.parent
+                if parent == current:
+                    break
+                current = parent
+    except (OSError, RuntimeError):
+        return None
+    return resolved
+
+
 def _evaluate_condition(condition, vault, state, result):
     if not isinstance(condition, str):
         return False
@@ -182,12 +238,27 @@ def _evaluate_condition(condition, vault, state, result):
     if condition == 'yakala_installed':
         return (state / 'yakala.json').is_file()
     if condition == 'bridge_installed' or condition.startswith('bridge_installed:'):
-        # From the installed vault: a caller that loaded this module by path has no scripts folder
-        # on sys.path (the offline tests, an embedding tool).
-        scripts = str(Path(vault) / '.claude/scripts')
-        if scripts not in sys.path:
-            sys.path.append(scripts)
-        from beyin_v3_bridge import global_bridge_paths
+        # Load the vault's bridge module directly from a verified regular file without
+        # mutating sys.path or poisoning sys.modules['beyin_v3_bridge'] across vaults.
+        vault_root = Path(vault)
+        dot_claude = vault_root / '.claude'
+        scripts = dot_claude / 'scripts'
+        if not dot_claude.exists() or not scripts.exists():
+            return False
+        if _is_reparse_point(dot_claude) or _is_reparse_point(scripts):
+            return False
+        bridge_path = _safe_regular_script(scripts / 'beyin_v3_bridge.py', vault_root)
+        if bridge_path is None:
+            return False
+        spec = importlib.util.spec_from_file_location('beyin_update_bridge', bridge_path)
+        if spec is None or spec.loader is None:
+            return False
+        bridge = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(bridge)
+            global_bridge_paths = bridge.global_bridge_paths
+        finally:
+            sys.modules.pop('beyin_update_bridge', None)
         harness = condition.partition(':')[2] or None
         if harness not in (None, 'claude', 'codex', 'antigravity', 'opencode'):
             return False
@@ -873,33 +944,47 @@ def _resumed_plan(original, current):
 @contextmanager
 def _migration_guard(vault, state, directory, original=None):
     module_path = directory / 'beyin_v3_migrate.py'
-    if not module_path.exists():
+    if not os.path.lexists(module_path):
         yield None
         return
-    sys.path.insert(0, str(directory))
+    if _is_reparse_point(directory):
+        raise ValueError('unsafe migration scripts directory')
+    safe_path = _safe_regular_script(module_path, directory)
+    if safe_path is None:
+        raise ValueError('unsafe migration module')
+    folder = str(directory)
+    sys.path.insert(0, folder)
     try:
-        spec = importlib.util.spec_from_file_location('beyin_update_migration', module_path)
+        spec = importlib.util.spec_from_file_location('beyin_update_migration', safe_path)
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         with module.migration_guard(vault, state) as current:
             yield module, _resumed_plan(original, current) if original else current
     finally:
-        sys.path.remove(str(directory))
+        sys.modules.pop('beyin_update_migration', None)
+        if folder in sys.path:
+            sys.path.remove(folder)
 
 
 def hook_ownership(vault):
     """({part: state} for the hook registrations not left `on`, {part: paths}) from this release's
     reader next to this module; None when it cannot be loaded (a half-applied older runtime)."""
     directory = Path(__file__).resolve().parent
-    sys.path.insert(0, str(directory))
+    parts_path = _safe_regular_script(directory / 'beyin_v3_parts.py', directory)
+    if parts_path is None:
+        return None
+    folder = str(directory)
+    sys.path.insert(0, folder)
     try:
-        spec = importlib.util.spec_from_file_location('beyin_update_parts', directory / 'beyin_v3_parts.py')
+        spec = importlib.util.spec_from_file_location('beyin_update_parts', parts_path)
         parts = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(parts)
         return parts.hook_states(parts.read_switches(vault)), parts.HOOK_PARTS
     except Exception:
         return None
     finally:
-        sys.path.remove(str(directory))
+        sys.modules.pop('beyin_update_parts', None)
+        if folder in sys.path:
+            sys.path.remove(folder)
 
 
 def _without_moved_hooks(vault, state, journal):
