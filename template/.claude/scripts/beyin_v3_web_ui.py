@@ -107,8 +107,8 @@ meter { width: 100%; height: 10px; }
 @media (max-width: 760px) { .kabuk { grid-template-columns: 1fr; } .yan { position: static; height: auto; } .ikili { grid-template-columns: 1fr; }
   .kabuk { grid-template-rows: auto 1fr; } main { padding: 16px; }
   .yan { flex-flow: row wrap; gap: 10px; padding: 10px 16px 0; border-right: 0; border-bottom: 1px solid var(--cizgi); min-width: 0; }
-  .yan .marka small, .yan .alt .rozet, .yan .alt small { display: none; }
-  .yan .alt { flex-direction: row; margin: 0 0 0 auto; }
+  .yan .alt small { display: none; }
+  .yan .alt { flex-flow: row wrap; align-items: center; margin: 0 0 0 auto; }
   .yan nav { order: 1; width: 100%; flex-direction: row; overflow-x: auto; scrollbar-width: none; }
   .yan nav a { white-space: nowrap; }
   .yan nav a.secili { box-shadow: inset 0 -2px 0 var(--limon); } }
@@ -259,28 +259,33 @@ APP_JS = r"""
   }
   async function bugun() {
     $('bugun-tarih').textContent = bugunTarihi();
+    if ($('bugun-sorgu').value) { bugunAra(); }
     await Promise.all([bugunIsler(), bugunMakbuzlar()]);
   }
   let sonArama = 0;
   let aramaSayaci = null;
-  async function bugunAra() {
+  function bugunAra(gecikme = 0) {
     clearTimeout(aramaSayaci);
     const istek = ++sonArama;
     const sorgu = $('bugun-sorgu').value.trim();
     const liste = $('bugun-sonuclar');
     $('bugun-isler').hidden = sorgu.length > 1;
-    if (sorgu.length < 2) { bosalt(liste); $('bugun-sonuc-notu').textContent = ''; return; }
-    let veri = null, hata = '';
-    try { veri = await api('/api/ara?q=' + encodeURIComponent(sorgu)); } catch (error) { hata = error.message; }
-    if (istek !== sonArama) { return; }  // a later key was typed; its answer counts
     if (liste.contains(document.activeElement)) { $('bugun-sorgu').focus(); }  // its row goes away
     bosalt(liste);
-    $('bugun-sonuc-notu').textContent = hata || (veri.sonuclar.length ? veri.sonuclar.length + ' sonuç' : 'Sonuç yok.');
-    if (hata) { return; }
-    veri.sonuclar.forEach(function (s) {
-      liste.append(acilirSatir(s.id, s.baslik, el('span', { class: 'ust-bilgi' },
-        el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' })), s.ozet));
-    });
+    $('bugun-sonuc-notu').textContent = sorgu.length < 2 ? '' : 'Aranıyor…';
+    if (sorgu.length < 2) { return; }
+    if (gecikme) { aramaSayaci = setTimeout(yukle, gecikme); } else { yukle(); }
+    async function yukle() {
+      let veri = null, hata = '';
+      try { veri = await api('/api/ara?q=' + encodeURIComponent(sorgu)); } catch (error) { hata = error.message; }
+      if (istek !== sonArama) { return; }
+      $('bugun-sonuc-notu').textContent = hata || (veri.sonuclar.length ? veri.sonuclar.length + ' sonuç' : 'Sonuç yok.');
+      if (hata) { return; }
+      veri.sonuclar.forEach(function (s) {
+        liste.append(acilirSatir(s.id, s.baslik, el('span', { class: 'ust-bilgi' },
+          el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' })), s.ozet));
+      });
+    }
   }
   function bugunTus(event) {
     const kutu = $('bugun-sorgu');
@@ -676,10 +681,6 @@ APP_JS = r"""
       sonGozdenYukleme += 1;
       sonGozdenOnizleme += 1;
     }
-    if (ad !== 'arama') {
-      sonAramaIstek += 1;
-      sonAramaOnizleme += 1;
-    }
     document.querySelectorAll('.gorunum').forEach(function (g) { g.hidden = g.id !== 'gorunum-' + ad; });
     document.querySelectorAll('.yan nav a').forEach(function (a) { a.classList.toggle('secili', a.dataset.gorunum === ad); });
     if (YUKLE[ad]) { YUKLE[ad]().catch(function (error) { bildir(error.message, true); }); }
@@ -719,7 +720,7 @@ APP_JS = r"""
     $('yeni-gorev').addEventListener('submit', gorevOlustur);
     $('arama-formu').addEventListener('submit', ara);
     $('proje-filtre').addEventListener('change', panoyuCiz);
-    $('bugun-sorgu').addEventListener('input', function () { clearTimeout(aramaSayaci); aramaSayaci = setTimeout(bugunAra, 200); });
+    $('bugun-sorgu').addEventListener('input', function () { bugunAra(200); });
     $('kutu-kapat').addEventListener('click', function () { $('kutu').close(); });
     window.addEventListener('keydown', bugunTus);
     // A page left open overnight must not call yesterday today.

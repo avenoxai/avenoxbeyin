@@ -62,7 +62,7 @@ const window = {
 };
 const document = {
   querySelector: () => ({ content: '1' }),
-  querySelectorAll: selector => selector === '.gorunum' ? ['gorunum-arama', 'gorunum-kokpit'].map(get) : [],
+  querySelectorAll: selector => selector === '.gorunum' ? ['gorunum-arama', 'gorunum-makbuzlar'].map(get) : [],
   getElementById: get,
   createElement: tag => new Element(tag),
   createTextNode: text => {
@@ -134,6 +134,28 @@ async function main() {
 
   assert.match(previewTitle.textContent, /Diğer Kayıt/);
   assert.equal(preview.textContent, 'GÜNCEL METİN');
+
+  // Arama keeps its query when we visit another tab. The pending reply is still its only result.
+  function navigate(hash) {
+    window.location.hash = hash;
+    window.hashchange();
+    if (hash === '#makbuzlar') { respond(next('/api/makbuzlar'), { makbuzlar: [], toplam: 0, gun: 14 }); }
+  }
+  queryInput.value = 'izmir';
+  form.dispatch('submit', { preventDefault() {} });
+  const search = next('/api/ara?q=izmir');
+  navigate('#makbuzlar');
+  respond(search, { sonuclar: [{ id: 'izmir', baslik: 'İzmir', kaynak: 'İzmir.md' }] });
+  await flush();
+  navigate('#arama');
+  assert.match(results.text(), /İzmir/);
+  results.children[0].dispatch('click');
+  const detail = next('/api/kayit?id=izmir');
+  navigate('#makbuzlar');
+  navigate('#arama');
+  respond(detail, { baslik: 'İzmir', kaynak: 'İzmir.md', metin: 'Çeşme' });
+  await flush();
+  assert.equal(preview.textContent, 'Çeşme');
 }
 
 main().catch(err => {

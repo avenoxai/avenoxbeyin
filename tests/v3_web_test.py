@@ -959,6 +959,11 @@ class WebAssetTest(unittest.TestCase):
         self.assertIn("$('yeni-gorev').hidden = SALT_OKUNUR;", ui.APP_JS)
         self.assertIn('[hidden] { display: none !important; }', ui.APP_CSS)
 
+    def test_compact_header_keeps_vault_and_write_mode_visible(self):
+        # With two vaults side by side, these are the only labels identifying each window.
+        for selectors in re.findall(r'([^{}]+)\{[^{}]*\bdisplay:\s*none\b', ui.APP_CSS):
+            self.assertNotRegex(selectors, r'#kasa-adi\b|#mod-rozeti\b|\.yan\b[^,]*\.(?:marka|rozet)\b')
+
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_a_date_without_a_time_is_shown_as_that_day(self):
         function = re.search(r'  function zaman\(value\).*?\n  }\n', ui.APP_JS, re.S).group(0)

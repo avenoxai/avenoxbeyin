@@ -13,7 +13,9 @@ class Element {
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
   contains(node) { return this === node || this.children.some(child => child.contains(node)); }
+  querySelectorAll(tag) { return this.children.flatMap(c => c.tag === tag ? [c] : c.querySelectorAll(tag)); }
   focus() { document.activeElement = this; }
+  remove() {}
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
   setAttribute() {}
   addEventListener(name, handler) { this.handlers[name] = handler; }
@@ -32,9 +34,16 @@ const get = id => {
   if (!nodes.has(id)) { nodes.set(id, new Element(id)); }
   return nodes.get(id);
 };
-const window = { location: { hash: '' }, addEventListener(name, handler) { this[name] = handler; } };
+const keys = [];
+const window = {
+  location: { hash: '' },
+  addEventListener(name, handler) {
+    if (name === 'keydown') { keys.push(handler); } else { this[name] = handler; }
+  },
+};
+const press = key => keys.forEach(handler => handler({ key, target: document.activeElement, preventDefault() {} }));
 const document = {
-  querySelector: () => ({ content: '1' }),
+  querySelector: selector => ({ content: selector.includes('salt-okunur') ? '0' : '1' }),
   querySelectorAll: () => [],
   getElementById: get,
   createElement: tag => new Element(tag),
@@ -59,8 +68,12 @@ const fetch = url => {
   if (url.startsWith('/api/ara')) { return new Promise(resolve => { waiting[url] = json => resolve(reply(json)); }); }
   return Promise.resolve(reply(answers[url]));
 };
-vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout, clearTimeout });
-const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
+// Let a reply arrive between a keypress and the next search without racing a real clock.
+const timers = new Set();
+const tick = () => { for (const fn of [...timers]) { timers.delete(fn); fn(); } };
+vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch,
+  setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } });
+const settle = () => new Promise(resolve => setImmediate(resolve));
 
 (async () => {
   document.DOMContentLoaded();
@@ -99,22 +112,52 @@ const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(get('kutu').open, false);
 
   // Typing searches by itself, and a slow answer to an earlier text does not replace the later one.
-  const type = async text => { get('bugun-sorgu').value = text; get('bugun-sorgu').handlers.input(); await settle(300); };
+  const input = get('bugun-sorgu');
+  const type = text => { input.value = text; input.handlers.input(); };
   const found = baslik => ({ sonuclar: [{ id: baslik, baslik, tur: 'note', kaynak: 'n.md', ozet: '<b>' }] });
-  await type('ka');
-  await type('kapak');
+  type('ka'); tick();
+  type('kapak'); tick();
   assert.equal(get('bugun-isler').hidden, true);
   waiting['/api/ara?q=kapak'](found('yeni'));
   await settle();
   get('bugun-sonuclar').children[0].children[0].focus();
-  await type('kapakl');
+  type('kapakl'); tick();
   waiting['/api/ara?q=kapakl'](found('yeni'));
   await settle();
   assert.equal(document.activeElement, get('bugun-sorgu'));  // the focused row was replaced
   waiting['/api/ara?q=ka'](found('eski'));
   await settle();
   assert.match(get('bugun-sonuclar').text(), /^yeni \|.*<b>$/);
-  await type('');
+  press('ArrowDown');
+  assert.equal(document.activeElement, get('bugun-sonuclar').children[0].children[0]);
+  press('ArrowUp');
+  assert.equal(document.activeElement, input);
+
+  // Down followed by Enter must never open the last query's note while the new one is pending.
+  type('iz');
+  press('ArrowDown');
+  assert.equal(document.activeElement, input);
+  tick();
+  type('izmir');
+  waiting['/api/ara?q=iz'](found('İznik'));
+  await settle();
+  assert.equal(get('bugun-sonuclar').children.length, 0);
+  press('Enter');
+  waiting['/api/ara?q=izmir'](found('İzmir'));
+  tick();
+  await settle();
+  assert.match(get('bugun-sonuclar').text(), /İzmir/);
+  assert.equal(asked.filter(url => url === '/api/ara?q=izmir').length, 1);
+
+  // Eşitle must refresh the results currently on screen, even when the query has not changed.
+  answers['/api/esitle'] = { durum: 'succeeded', dizinlenen: 1, cakisma: 0 };
+  await get('esitle').handlers.click();
+  assert.equal(get('bugun-sonuclar').children.length, 0);
+  tick();
+  waiting['/api/ara?q=izmir']({ sonuclar: [] });
+  await settle();
+  assert.match(get('bugun-sonuc-notu').textContent, /Sonuç yok/);
+  type(''); tick();
   assert.equal(get('bugun-sonuclar').children.length, 0);
   assert.equal(get('bugun-isler').hidden, false);
 })().catch(error => { console.error(error); process.exit(1); });
