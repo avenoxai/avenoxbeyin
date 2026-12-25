@@ -932,10 +932,13 @@ def _check_windows_replacement_metadata(source, staged):
         return
     handle = wintypes.HANDLE(found)
     try:
-        if info.name != '::$DATA' or kernel.FindNextStreamW(handle, ctypes.byref(info)):
-            raise OSError('Windows source has alternate data streams; preserved')
-        if ctypes.get_last_error() != 38:  # ERROR_HANDLE_EOF
-            raise ctypes.WinError(ctypes.get_last_error())
+        # Dropbox marks its files with a small stream and writes it again by itself.
+        while info.name.startswith(('::$DATA', ':com.dropbox.attr')):
+            if not kernel.FindNextStreamW(handle, ctypes.byref(info)):
+                if ctypes.get_last_error() != 38:  # ERROR_HANDLE_EOF
+                    raise ctypes.WinError(ctypes.get_last_error())
+                return
+        raise OSError('Windows source has alternate data streams; preserved')
     finally:
         kernel.FindClose(handle)
 

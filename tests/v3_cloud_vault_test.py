@@ -1,4 +1,5 @@
 """A vault inside OneDrive, Dropbox, iCloud or Google Drive on Windows works like any other one."""
+import ctypes
 import importlib
 import json
 import os
@@ -8,10 +9,13 @@ import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-from cloud_folder import ATTRIBUTE, JUNCTION_TAG, SYMLINK_TAG, cloud_python
+import beyin_v3_bridge as bridge
+import beyin_v3_note_metadata as metadata
+from cloud_folder import ATTRIBUTE, Info, JUNCTION_TAG, SYMLINK_TAG, cloud_python
 from v3_package_helpers import INSTALLER, ScratchDirectory, isolated_env
 
 SESSION = '1234567890abcdef12345678'
@@ -33,6 +37,76 @@ class LinkTest(unittest.TestCase):
                 self.assertFalse(is_link(details(stat.S_IFDIR | 0o755)))
                 self.assertTrue(is_link(details(stat.S_IFDIR | 0o755, tag=JUNCTION_TAG)))
                 self.assertTrue(is_link(details(stat.S_IFLNK | 0o777, tag=SYMLINK_TAG)))
+
+
+class ReplacementTest(unittest.TestCase):
+    """note-edit writes a new file and renames it: what the service itself adds to a note is no reason to refuse."""
+
+    def replace(self, attributes):
+        """Replace a note that has these Windows attributes by a new file, which has none of them yet."""
+        with ScratchDirectory(prefix='v3-cloud-') as folder:
+            note = Path(folder) / 'not.md'
+            note.write_bytes(b'eski')
+            real = os.stat
+
+            def shown(path, **options):
+                info = real(path, **options)
+                extra = attributes if os.fspath(path) == str(note) else 0
+                return Info(info, st_file_attributes=stat.FILE_ATTRIBUTE_ARCHIVE | extra, st_reparse_tag=0)
+
+            with (patch.object(os, 'name', 'nt'), patch.object(os, 'stat', shown),
+                  patch.object(Path, 'lstat', lambda path: shown(path, follow_symlinks=False)),
+                  patch.object(bridge, '_copy_windows_security_metadata'),
+                  patch.object(bridge, '_check_windows_replacement_metadata')):
+                with metadata.staged_note(note, b'yeni') as publish:
+                    publish()
+            return note.read_bytes()
+
+    @unittest.skipIf(os.name == 'nt', 'attributes are simulated; see the next test')
+    def test_a_note_kept_on_this_device_is_replaced(self):
+        for attributes in (0x80000, 0x100000, 0x400000 | 0x1000 | 0x200 | ATTRIBUTE):
+            with self.subTest(attributes=hex(attributes)):
+                self.assertEqual(self.replace(attributes), b'yeni')
+        for attributes in (stat.FILE_ATTRIBUTE_HIDDEN, stat.FILE_ATTRIBUTE_ENCRYPTED, stat.FILE_ATTRIBUTE_READONLY):
+            with self.subTest(attributes=hex(attributes)), self.assertRaises(OSError):
+                self.replace(attributes)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows attribute and stream')
+    def test_a_note_with_the_marks_of_onedrive_and_dropbox_is_replaced_on_windows(self):
+        with ScratchDirectory(prefix='v3-cloud-') as folder:
+            note = Path(folder) / 'not.md'
+            note.write_bytes(b'eski')
+            subprocess.run(['attrib', '+P', str(note)], capture_output=True, timeout=60)
+            Path(str(note) + ':com.dropbox.attributes').write_bytes(b'x')
+            metadata.atomic_note(note, 'yeni')
+            self.assertEqual(note.read_bytes(), b'yeni')
+
+    def test_only_dropbox_own_stream_does_not_stop_a_replacement(self):
+        def check(*names):
+            left = list(names)
+
+            def following(_, info):
+                if left:
+                    info._obj.name = left.pop(0)
+                    return 1
+                return 0
+
+            def first(path, level, info, flags):
+                following(None, info)
+                return 1
+
+            kernel = SimpleNamespace(FindFirstStreamW=first, FindNextStreamW=following, FindClose=lambda handle: 1)
+            with (patch.object(bridge, '_windows_security_descriptor', return_value=b''),
+                  patch.object(ctypes, 'WinDLL', create=True, return_value=kernel),
+                  patch.object(ctypes, 'get_last_error', create=True, return_value=38)):  # ERROR_HANDLE_EOF
+                bridge._check_windows_replacement_metadata('note', 'staged')
+
+        check('::$DATA')
+        check('::$DATA', ':com.dropbox.attributes:$DATA')
+        check(':com.dropbox.attrs:$DATA', '::$DATA')
+        for name in (':benim:$DATA', ':com.dropbox.ignored:$DATA'):
+            with self.subTest(name=name), self.assertRaisesRegex(OSError, 'alternate data streams'):
+                check('::$DATA', ':com.dropbox.attrs:$DATA', name)
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'the simulation reads /proc and needs symlinks')
