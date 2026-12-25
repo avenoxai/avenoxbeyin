@@ -2772,6 +2772,9 @@ def main():
         parser.error("--rebind-state requires --state: the state folder named in the vault's .beyin-runtime.json")
     os.umask(0o077)
     try:
+        # A shell leaves a quoted "~/kasa" as it is typed.
+        args.vault = args.vault.expanduser()
+        args.state = args.state and args.state.expanduser()
         _reject_windows_drive_state(args.state)
         # An explicit state path needs no CLI defaults during a regular install.
         if args.state is None or args.reconcile_hooks:
