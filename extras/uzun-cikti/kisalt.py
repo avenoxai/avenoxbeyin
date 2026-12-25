@@ -116,7 +116,7 @@ def kisalt(metin, klasor):
 
 
 def kanca():
-    olay = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+    olay = json.loads(sys.stdin.buffer.read().decode('utf-8-sig'))
     klasor, yanit = klasor_yolu(), olay.get('tool_response')
     temizle(klasor)
     if (olay.get('tool_name') != 'Bash' or not isinstance(yanit, dict) or not isinstance(yanit.get('stdout'), str)

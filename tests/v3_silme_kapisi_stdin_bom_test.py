@@ -15,13 +15,9 @@ class SilmeKapisiStdinBomTest(unittest.TestCase):
     def test_hook_blocks_rm_when_stdin_has_utf8_bom(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            target = root / "kasa-Şule" / "not.md"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("merhaba\n", encoding="utf-8")
-
             payload = {
                 "tool_name": "Bash",
-                "tool_input": {"command": f'rm "{target}"'},
+                "tool_input": {"command": 'rm "/srv/kasa-Şule/not.md"'},  # never run; rm under /tmp is free
                 "cwd": str(root),
             }
             raw = b"\xef\xbb\xbf" + json.dumps(payload, ensure_ascii=False).encode("utf-8")

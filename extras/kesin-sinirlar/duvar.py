@@ -361,6 +361,7 @@ def karar(olay, acik, kasa, serbest=(), powershell=False):
         return None
     if arac == 'apply_patch':  # Codex: yamanın metni command alanındadır
         yollar = [y.strip() for y in YAMA_YOLU.findall(str(girdi.get('command') or ''))]
+        yollar += ['./' + y for y in yollar if y.startswith('~')]  # yama ~ işaretini açmayabilir: kasada ~ adlı klasör
     elif arac in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'):
         yollar = [girdi.get('file_path') or girdi.get('notebook_path') or '']
     else:
@@ -375,7 +376,7 @@ def kanca(args):
     acik = {ad for _, ad in isaretler(kural_metni(args.kurallar))} & GUARDS.keys()
     if 'no-code-in-vault' in acik and not args.kasa:
         raise ValueError('no-code-in-vault için --kasa gerekli')
-    neden = karar(json.loads(sys.stdin.buffer.read().decode('utf-8')), acik, args.kasa, args.serbest,
+    neden = karar(json.loads(sys.stdin.buffer.read().decode('utf-8-sig')), acik, args.kasa, args.serbest,
                   args.powershell)
     if not neden:
         return 0

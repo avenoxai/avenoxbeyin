@@ -87,6 +87,11 @@ class UzunCikti(unittest.TestCase):
                 self.assertEqual(self.sonuc.returncode, 0, self.sonuc.stderr)
                 self.assertEqual(self.dosyalar(), [])
 
+    def test_event_with_a_powershell_bom_is_read(self):
+        olay = {'tool_name': 'Bash', 'tool_input': {'command': 'make'}, 'tool_response': yanit(UZUN)}
+        s = self.calistir(girdi=b'\xef\xbb\xbf' + json.dumps(olay).encode())
+        self.assertIn(b'KISALTILDI', s.stdout, s.stderr)
+
     def test_error_lines_in_the_middle_stay_visible(self):
         for hata in ('src/a.c:3: error: x', 'Traceback (most recent call last):', 'ValueError: x', '2 FAILED', 'npm ERR! x',
                      'bash: foo: command not found', 'HATA: yazılamadı', 'İŞLEM BAŞARISIZ', 'Killed', 'thread main panicked'):
