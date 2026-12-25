@@ -123,7 +123,7 @@ def runnable(path):
 def native(client, suffixes=None):
     # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
     for item in os.get_exec_path():
-        folder = Path(item)
+        folder = Path(item.strip().strip('"'))
         if not folder.is_absolute() or folder == Path.cwd():
             continue
         for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):

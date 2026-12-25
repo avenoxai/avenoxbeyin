@@ -250,6 +250,18 @@ class LauncherRecoveryTest(unittest.TestCase):
             self.launcher.register_windows_path(registry, directory, data, config, remove=True)
             registry.DeleteValue.assert_called_once_with(key, 'Path')
 
+    def test_native_accepts_quoted_path_entry(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / 'Program Files' / 'codex bin'
+            tools.mkdir(parents=True)
+            suffix = '.cmd' if os.name == 'nt' else ''
+            binary = tools / ('codex' + suffix)
+            binary.write_text('@echo off\r\n' if os.name == 'nt' else '#!/bin/sh\n', encoding='utf-8')
+            binary.chmod(0o755)
+            with mock.patch.dict(os.environ, {'PATH': f'"{tools}"'}):
+                self.assertEqual(self.launcher.native('codex'), binary)
+
 
 class WindowsNpmLauncherTest(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'real Windows npm wrappers')
