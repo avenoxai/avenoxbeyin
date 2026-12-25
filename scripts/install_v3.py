@@ -2078,6 +2078,10 @@ On an empty local context search, use a configured note-language hint to retry w
         next_manifest["excluded_components"] = sorted(user_excluded)
     else:
         next_manifest.pop("excluded_components", None)
+    # New modules land first and withdrawn ones go last: an install or update that stops half way
+    # never leaves a module beside it without the new one it imports.
+    planned = dict(sorted(planned.items(), key=lambda item: 1 if not item[0].startswith('.claude/scripts/')
+                          else 2 if item[1] is None else 0 if seen.get(item[0]) is None else 1))
     spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     if plan_only:

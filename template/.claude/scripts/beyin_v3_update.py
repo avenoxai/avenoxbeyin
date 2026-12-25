@@ -1260,7 +1260,9 @@ def rollback(vault, state):
             if actual != decode(migration_result):
                 raise ValueError('migration marker changed; rollback conflict')
             operations.append({'scope':'state','name':'v2-migration.json','old':encode(actual),'new':original.get('migration_backup')})
-        operations.sort(key=lambda item: item['name'] == '.beyin-version')
+        # A module the older release does not have goes after the modules that import it are back.
+        operations.sort(key=lambda item: 2 if item['name'] == '.beyin-version' else
+                        item['new'] is None and item['name'].startswith('.claude/scripts/'))
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,
                    'source': 'pending' if from_pending and not _same_backup(state, original) else 'last-update'}
         found = hook_ownership(vault)
