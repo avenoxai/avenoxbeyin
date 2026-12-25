@@ -1,0 +1,57 @@
+Problem: with auto sync off the global bridge drops [kaydetme] (Claude, Antigravity), so chat-trace write still saves that session; the vault's own hook keeps it since #2117.
+Fix: with auto sync off the bridge does nothing except keep the marker, as the vault's own hook does.
+Untested: a real Antigravity or Claude Code client, Windows and macOS.
+--- a/template/.claude/scripts/beyin_v3_bridge.py
++++ b/template/.claude/scripts/beyin_v3_bridge.py
+@@ -2055,9 +2055,10 @@
+             print(quiet); return 0
+         from beyin_v3_preferences import read
+         settings = read(vault)
+-        if not settings['auto_sync']:
++        if not settings['auto_sync'] and not opt_out and event != NEXT_PROMPT_EVENT:
+             print(quiet); return 0
+-        if args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation') and marker is not None:
++        if (settings['auto_sync'] and args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation')
++                and marker is not None):
+             # Only now, once this conversation is one the bridge serves (an allowed project, no
+             # skip or no-memory, sync on), does it leave the once-per-conversation marker.
+             try:
+@@ -2082,6 +2083,13 @@
+                 grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
+         original_session = payload['session_id']
+         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
++        if not settings['auto_sync']:
++            # As in the vault's own hook: nothing runs, but [kaydetme] is still kept for chat trace.
++            from beyin_v3_hook import receipt_reminder
++            if opt_out:
++                payload.update(prompt=payload['lastUserInput'])
++            receipt_reminder(payload, state, args.harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
++            print(quiet); return 0
+         if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
+             from beyin_v3_writelog import remember_bridged
+             remember_bridged(state, args.harness, original_session, payload['session_id'])
+--- a/tests/v3_bridge_test.py
++++ b/tests/v3_bridge_test.py
+@@ -1507,6 +1507,22 @@
+                 stop = dict(base, hookEventName='Stop', fullyIdle=True, lastUserInput=prompts[-1])
+                 self.assertEqual(self.agy_run(run['Stop'], stop)['decision'], decision)
+ 
++    def test_kaydetme_is_kept_while_auto_sync_is_off(self):
++        (self.vault / '.beyin-preferences.json').write_text('{"auto_sync": false}')
++        folder = self.state / 'receipt-reminders'
++        optional = ['--event', 'Stop', '--event', 'UserPromptSubmit']
++        for number, text in enumerate(('fix it', '[kaydetme] fix it')):
++            self.assertEqual(self.agy('PreInvocation', [self.project], invocationNum=0, lastUserInput=text), {})
++            self.assertEqual(self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', prompt=text),
++                                         harness='claude', extra=optional), {})
++            self.assertEqual(len(list(folder.glob('*.optout'))), 2 * number)
++        key = json.dumps([str(self.project.resolve()), self.payload['session_id']])
++        self.assertTrue((folder / (hashlib.sha256(key.encode()).hexdigest() + '.optout')).is_file())
++        self.assertEqual(self.queued(), [])
++        # Nothing was opened meanwhile: with auto sync on again the conversation still gets its opening.
++        (self.vault / '.beyin-preferences.json').write_text('{"auto_sync": true}')
++        self.assertIn('injectSteps', self.agy('PreInvocation', [self.project], invocationNum=0, lastUserInput='next'))
++
+     def test_antigravity_abnormal_stop_respects_termination_reason_and_error(self):
+         # Abnormal/terminal Stop reasons and non-empty errors must stop immediately without
+         # queuing, spawning a worker, or clearing the external-project .edited marker.
