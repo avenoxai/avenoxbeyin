@@ -621,6 +621,25 @@ class DeletedManagedFilesTest(InstallerCase):
         self.assertEqual((vault / '.codex/config.toml').read_text(encoding='utf-8').strip(), 'model = "x"')
         self.assertEqual((vault / '.claude/settings.json').read_text(encoding='utf-8'), '{"model": "benim-modelim"}\n')
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX permission bits and file links')
+    def test_a_linked_settings_file_comes_back_private(self):
+        for lost in (('private.json',), ('private.json', '.claude')):
+            with self.subTest(lost=lost):
+                vault, state = self.fresh()
+                target, link = vault / 'private.json', vault / '.claude/settings.json'
+                content = '{\n  "env": {\n    "SECRET": "synthetic"\n  }\n}\n'
+                target.write_text(content, encoding='utf-8')
+                target.chmod(0o600)
+                link.parent.mkdir()
+                link.symlink_to('../private.json')
+                self.installed(vault, state)
+                programs = [path for path in vault.rglob('*') if path.is_file() and path.stat().st_mode & 0o100]
+                self.lose(vault, *lost, *(path.relative_to(vault).as_posix() for path in programs))
+                self.assertIn('private.json', self.installed(vault, state)['restored_deleted'])
+                self.assertEqual(target.read_text(encoding='utf-8'), content)
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                self.assertEqual({path.stat().st_mode & 0o777 for path in programs}, {0o700} if programs else set())
+
     def test_a_shared_file_without_a_usable_recorded_copy_is_refused(self):
         vault, state, whole = self.shared()
         self.lose(vault, 'AGENTS.md')

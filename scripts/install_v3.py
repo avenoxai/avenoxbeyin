@@ -2301,9 +2301,9 @@ On an empty local context search, use a configured note-language hint to retry w
         for operation in operations:
             path = updater._destination(vault, state, operation)
             if path not in deleted: continue
-            # A file the user shares comes back private: the mode it had is not recorded.
-            operation['old_mode'] = (0o600 if operation['scope'] == 'state' or operation['name'] in USER_REGION_FILES
-                                     else operation.get('new_mode', 0o644))
+            # Private: the mode it had is not recorded, and a linked settings file is planned under the name
+            # of its target, which does not tell that the user shares it. A launcher stays executable.
+            operation['old_mode'] = 0o600 | (operation.get('new_mode', 0) & stat.S_IXUSR)
             if not path.exists():
                 updater.atomic(path, deleted[path])
                 path.chmod(operation['old_mode'])
