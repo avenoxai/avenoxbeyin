@@ -2461,7 +2461,7 @@ def load_skills():
 # (datetime.fromisoformat alone also takes 20260924, 2026-W39-4, a zone-less time or, on newer
 # versions, 24:00).
 RECAP_BOUND = (r"\d{4}-\d{2}-\d{2}"
-               r"(T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2}))?")
+               r"(T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:[0-5]\d))?")
 
 
 def recap_bound(value: str):
