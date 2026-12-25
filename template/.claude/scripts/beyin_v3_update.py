@@ -761,6 +761,9 @@ def _reinstall_backup(record, journal):
     record['operations'][-1:-1] = changes.values()
     if 'migration_result' in journal and journal['migration_backup'] == record.get('migration_result'):
         record['migration_result'] = journal['migration_result']
+    # Record which reinstall journal was merged so rollback() recognises a stop before
+    # update-journal.json is removed, matching _same_backup() for ordinary upgrades.
+    record['merged_reinstall_digest'] = digest(jbytes(journal))
     return record
 
 
@@ -843,14 +846,16 @@ def _apply(vault, state, journal, migration=None):
     if journal['direction'] == 'update':
         # Keep the pending journal separate so a stopped reinstall can still be cancelled.
         if previous is not None:
-            finalized_bytes = jbytes(_reinstall_backup(previous, journal))
-        elif journal['from_version'] == journal['to_version'] and (state / 'last-update.json').exists():
-            try:
-                _read_journal(state / 'last-update.json')
-            except ValueError:
-                # A reinstall is no newer release: the damaged backup may still be repaired by hand.
-                _set_aside(state, state / 'last-update.json')
-        atomic(state / 'last-update.json', finalized_bytes if finalized_bytes is not None else jbytes(journal))
+            if previous.get('merged_reinstall_digest') != digest(jbytes(journal)):
+                atomic(state / 'last-update.json', jbytes(_reinstall_backup(previous, journal)))
+        else:
+            if journal['from_version'] == journal['to_version'] and (state / 'last-update.json').exists():
+                try:
+                    _read_journal(state / 'last-update.json')
+                except ValueError:
+                    # A reinstall is no newer release: the damaged backup may still be repaired by hand.
+                    _set_aside(state, state / 'last-update.json')
+            atomic(state / 'last-update.json', finalized_bytes if finalized_bytes is not None else jbytes(journal))
     elif journal.get('source') != 'pending':
         # A rollback that cancelled a stopped update never used last-update.json: that is still
         # the backup of the previous successful update and stays.
@@ -1539,6 +1544,16 @@ def rollback(vault, state):
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
                              'or run the installer to finish it and install again')
+        committed_backup = (
+            _committed_backup(state, original, vault)
+            if from_pending and original.get('direction') == 'update'
+            else None
+        )
+        if committed_backup is not None:
+            # A reinstall stopped after merging its changes into last-update.json and before
+            # removing update-journal.json: roll back the merged backup instead of undoing only
+            # the reinstall and leaving last-update.json describing bytes no longer on disk.
+            original = committed_backup
         # Undoing the first install takes Beyin out of the vault, as an uninstall does: what it put into
         # the clients' own folders goes first, or the hooks and shortcut would outlive what they start.
         removes = not from_pending and any(item['name'] == '.beyin-version' and item['old'] is None
@@ -1675,7 +1690,7 @@ def rollback(vault, state):
         operations.sort(key=lambda item: 3 if item['name'] == '.beyin-version' else 0 if _writes_index(item) else
                         2 if item['new'] is None and item['name'].startswith('.claude/scripts/') else 1)
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,
-                   'source': 'pending' if from_pending and not _same_backup(state, original) else 'last-update'}
+                   'source': 'pending' if from_pending and committed_backup is None else 'last-update'}
         found = hook_ownership(vault)
         if found is not None:
             journal['hook_ownership'] = found[0]
@@ -1702,12 +1717,26 @@ def rollback(vault, state):
         return result
 
 
+def _committed_backup(state, journal, vault=None):
+    """The last-update.json record if it already commits this stopped update or reinstall journal."""
+    try:
+        stored = json.loads((state / 'last-update.json').read_bytes())
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if stored == journal:
+        return stored
+    if (isinstance(stored, dict) and stored.get('direction') == 'update'
+            and (stored.get('vault') == journal.get('vault')
+                 if vault is None else _this_vault(stored.get('vault'), vault))
+            and journal.get('from_version') == journal.get('to_version')
+            and stored.get('merged_reinstall_digest') == digest(jbytes(journal))):
+        return stored
+    return None
+
+
 def _same_backup(state, journal):
     """Whether last-update.json already is this stopped update's own backup.
 
     An update stopped after writing it but before removing its journal: cancelling the update
     consumes that backup, as a rollback of the finished update would."""
-    try:
-        return json.loads((state / 'last-update.json').read_bytes()) == journal
-    except (OSError, ValueError, UnicodeError):
-        return False
+    return _committed_backup(state, journal) is not None
