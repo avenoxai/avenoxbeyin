@@ -31,6 +31,24 @@ def _tiny_png(width=4, height=4, color=(20, 40, 60)):
 
 
 class KapakAtomicWriteTest(unittest.TestCase):
+    def test_long_prompt_name_saves_the_paid_image_and_skips_it_on_retry(self):
+        uret = _load_uret()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prompt = root / ("istanbul-" * 26 + "ışık.txt")
+            prompt.write_text("Boğazda gün doğumu", encoding="utf-8")
+            out = root / "kapak"
+            args = ["api", "--prompts", str(prompt), "--out", str(out)]
+            image = _tiny_png()
+            response = {"data": [{"b64_json": base64.b64encode(image).decode("ascii")}]}
+            with (patch.object(uret, "api_key", return_value=None),
+                  patch.object(uret, "api_call", return_value=(response, None)) as call,
+                  patch.object(uret, "donusturucu", return_value=(None, None))):
+                self.assertEqual(uret.main(args), 0)
+                self.assertEqual((out / (prompt.stem + ".png")).read_bytes(), image)
+                self.assertEqual(uret.main(args), 0)
+                call.assert_called_once()
+
     def test_png_yap_uses_atomic_replace(self):
         uret = _load_uret()
         with tempfile.TemporaryDirectory() as tmp:

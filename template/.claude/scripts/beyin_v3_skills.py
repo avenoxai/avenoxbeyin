@@ -298,7 +298,7 @@ def _relocate_parked(skills_root, vault):
     return moved, refused
 
 
-def _copy(source, target, expected, vault, source_root=None, cache=None):
+def _copy(source, target, expected, vault, source_root=None, cache=None, report=None):
     # Rechecked by a fresh walk: an edit since the first look must still stop the copy.
     if target.exists() and _tree(target, vault, cache, True) != expected:
         raise ValueError('skill changed concurrently')
@@ -316,6 +316,12 @@ def _copy(source, target, expected, vault, source_root=None, cache=None):
             try: rename_file(stage, target)
             except BaseException:
                 rename_file(backup, target);raise
+            if report is not None:
+                # Only this copy's backup belongs to the caller, even if another agent also ran.
+                report.setdefault('overwritten', []).append({
+                    'skill': target.name, 'copy': target.relative_to(vault).as_posix(),
+                    'source': str(source) if source_root else source.relative_to(vault).as_posix(),
+                    'backup': backup.relative_to(vault).as_posix()})
         else: rename_file(stage, target)
     finally:
         if cache is not None:cache.forget(target)
@@ -366,12 +372,16 @@ def _replaceable(roots, name, vault):
     from beyin_v3_parts import SKILLS
     if name.casefold() in SKILLS:
         raise ValueError("Bu skill Beyin'in parçası; onu beyin.py update günceller.")
-    listed=[{p.name for p in root.iterdir()} for root in roots]  # as written on disk, also where letter case is ignored
+    # A plan sees missing roots before sync creates them. Kiro is a derived copy.
+    listed=[{p.name for p in root.iterdir()} if root.exists() else set() for root in roots]
     if not any(name in names for names in listed):
         near=sorted(n for n in set().union(*listed) if n.casefold()==name.casefold())
         raise ValueError('Bu adla kurulu bir skill yok. '+('Kurulu olanın adı '+near[0]+'; onu --name ile yazın.' if near
                          else 'İlk kurulum için --replace yazmayın.'))
-    found=[root/name for root,names in zip(roots,listed) if name in names]
+    # Sync also opens a Kiro copy spelled differently on a case-insensitive disk.
+    found=[root/name for root in roots[:2]]
+    kiro=roots[2]/name
+    if _entry_identity(kiro) is not None:found.append(kiro)
     if (any(name not in names for names in listed[:2]) or not all(_inside(p,vault) for p in found)
             or len(hashes:={_tree(p,vault) for p in found})!=1):
         raise ValueError('Kurulu kopyalar eksik ya da birbirinden farklı; hiçbir şey değişmedi. Önce beyin.py skill-sync '
@@ -428,7 +438,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None, replace=False):
                     taken.beyin_hint='Bu adla bir skill kurulu. Bu klasörle güncellemek için komutun sonuna --replace ekleyin; eski hali saklanır.'
                     raise taken
             if current is None or current!=_tree(source,source):
-                _copy(source,roots[0]/name,current,vault,source_root=source,cache=cache)
+                _copy(source,roots[0]/name,current,vault,source_root=source,cache=cache,report=result)
             # Only an accepted import can replace the stale baseline.
             db.execute('DELETE FROM skills WHERE name=?',(name,))
             if replace:  # the other copies still hold this version, so the pass below brings them along
@@ -497,13 +507,15 @@ def _sync_skills(vault, state, mode, *, skill_import=None, replace=False):
                 if not h:
                     raise ValueError('skill source missing')
                 source=next(p for p,value in zip(paths,hashes) if value==h)
-                for target in paths:
+                # Claude can link to Kiro. Update real folders first, including on resume.
+                targets = sorted(paths, key=Path.is_symlink) if previous and changed else paths
+                for target in targets:
                     current=_tree(target,vault,cache) if target.exists() or target.is_symlink() else None
                     if current==h:continue
                     if current is None and mode=='symlink' and target!=paths[0]:
                         try:target.symlink_to(os.path.relpath(source,target.parent),target_is_directory=True)
                         except OSError:_copy(source,target,None,vault,cache=cache)
-                    else:_copy(source,target,current,vault,cache=cache)
+                    else:_copy(source,target,current,vault,cache=cache,report=result)
                 if h!=previous:  # an unchanged row would cost every sync a commit and its disk flushes
                     db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h
                 result['synced'].append(name)

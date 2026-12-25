@@ -1382,7 +1382,7 @@ def yerine_yaz(path, data):
     """Aynı klasörde yeni, tahmin edilemeyen adlı bir dosyaya yaz, sonra yerine taşı: hedefte duran bir
     bağlantı izlenmez (bağlantının kendisi değişir), yarım dosya kalmaz."""
     path = Path(path)
-    tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex[:12]}.tmp')
+    tmp = path.with_name(f'.{uuid.uuid4().hex[:12]}.tmp')
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     fd = os.open(tmp, flags, 0o666)
     try:

@@ -143,6 +143,31 @@ class AgreesWithImportTest(Base):
         json.dumps(plan)
         return plan
 
+    def test_replace_plan_without_a_kiro_root_matches_the_update(self):
+        vault, state = self.fresh('eski')
+        for side in ('.agents', '.claude'):
+            write(vault / side / 'skills/ölçüm', {'SKILL.md': 'ilk'})
+        source = write(self.base / 'Yeni Paket/ölçüm', {'SKILL.md': 'son'})
+        plan = imports.review(source, vault=vault, replace=skills.check_replace)
+        self.assertFalse((vault / '.kiro').exists())
+        self.assertTrue(plan['importable'], plan['findings'])
+        self.assertEqual(skills.import_skill(vault, state, source, replace=True)['conflicts'], [])
+        self.assertEqual((vault / '.kiro/skills/ölçüm/SKILL.md').read_bytes(), b'son')
+
+    def test_replace_checks_an_edited_kiro_copy_with_different_capitalization(self):
+        vault, state = self.fresh('kiro')
+        for side in ('.agents', '.claude'):
+            write(vault / side / 'skills/özet', {'SKILL.md': 'ilk'})
+        write(vault / '.kiro/skills/Özet', {'SKILL.md': 'Kiro değişikliği'})
+        if not (vault / '.kiro/skills/özet').is_dir():
+            self.skipTest('requires a case-insensitive filesystem')
+        source = write(self.base / 'özet', {'SKILL.md': 'yeni'})
+        before = tree(vault)
+        self.assertFalse(imports.review(source, vault=vault, replace=skills.check_replace)['importable'])
+        with self.assertRaises(ValueError):
+            skills.import_skill(vault, state, source, replace=True)
+        self.assertEqual(tree(vault), before)
+
     def test_every_case_matches_the_import(self):
         ok = write(self.base / 'ornek', {'SKILL.md': skill_md(), 'a/b.txt': 'b', 'a-b/c.txt': 'c', 'A.txt': 'x'})
         no_skill = write(self.base / 'bos', {'README.md': 'x'})

@@ -178,6 +178,58 @@ class SkillsTest(unittest.TestCase):
 
     def backups(self):
         return [p for side in (".agents",".claude",".kiro") for p in (self.vault/side/".skill-backups").glob(".v3-backup-*")]
+
+    def test_replace_skill_first_created_in_kiro(self):
+        m = module()
+        self.write(".kiro", "özet", "ilk")
+        m.sync_skills(self.vault, self.state, mode="symlink")
+        source = Path(self.tmp.name) / "özet"
+        source.mkdir()
+        (source / "SKILL.md").write_bytes(b"son")
+        result = m.import_skill(self.vault, self.state, source, mode="symlink", replace=True)
+        self.assertEqual(result["conflicts"], [])
+        for side in (".agents", ".claude", ".kiro"):
+            self.assertEqual((self.vault / side / "skills/özet/SKILL.md").read_bytes(), b"son")
+        self.assertEqual({(p / "SKILL.md").read_bytes() for p in self.backups()}, {b"ilk"})
+
+        # Stop the next update after the shared folder was installed. Follow doctor's advice.
+        copy = m._copy
+        def stop_after_copy(*args, **kwargs):
+            copy(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        (source / "SKILL.md").write_bytes(b"yeni")
+        with patch.object(m, "_copy", stop_after_copy), self.assertRaises(KeyboardInterrupt):
+            m.import_skill(self.vault, self.state, source, mode="symlink", replace=True)
+        self.assertEqual(m.copies_behind(self.vault, self.state), ["özet"])
+        self.assertEqual(m.sync_skills(self.vault, self.state)["conflicts"], [])
+        self.assertEqual((self.vault / ".claude/skills/özet/SKILL.md").read_bytes(), b"yeni")
+
+    def test_competing_replacements_report_only_their_own_backups(self):
+        spec = importlib.util.spec_from_file_location("skills_cli", ROOT / "scripts/beyin_v3.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        skills = cli.load_skills()
+        install = skills.import_skill
+        initial, first, second = [Path(self.tmp.name) / label / "yazı" for label in ("ilk", "bir", "iki")]
+        for folder in (initial, first, second):
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(folder.parent.name, encoding="utf-8")
+        install(self.vault, self.state, initial, mode="copy")
+
+        def finish_first(vault, state, source, **options):
+            # The other agent finishes while this command is waiting to enter the mirror.
+            install(vault, state, first, **options)
+            return install(vault, state, source, **options)
+
+        with patch.object(skills, "import_skill", finish_first):
+            result, code = cli.main(["--vault", str(self.vault), "--state", str(self.state),
+                                     "skill-import", "--source", str(second), "--replace"], return_result=True)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(len(self.backups()), 6)
+        previous = [(self.vault / row["backup"] / "SKILL.md").read_bytes() for row in result["overwritten"]]
+        self.assertEqual(previous, [b"bir"] * 3)
+
     def test_replace_updates_one_skill_everywhere_and_keeps_the_old_copies(self):
         m=module()
         for mode in ("copy","symlink"):
