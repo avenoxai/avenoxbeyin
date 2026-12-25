@@ -1427,6 +1427,23 @@ def plan_drift(updater, vault, state, operations):
     return moved
 
 
+def backed_up_record(vault, state):
+    """v3-install.json as the last install or update of this vault wrote it, from last-update.json; None
+    without one. Doctor's way out of a damaged record is to move it aside and run the installer: planned
+    without any record, every Beyin file counted as the user's own and a later uninstall left them all."""
+    spec = importlib.util.spec_from_file_location("beyin_install_record", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    try:
+        journal = updater._read_journal(state / "last-update.json")
+        if journal.get("direction") != "update" or not updater._this_vault(journal.get("vault"), vault):
+            return None
+        found = next(updater.decode(operation["new"]) for operation in journal["operations"]
+                     if operation.get("scope") == "state" and operation.get("name") == "v3-install.json")
+        return found if isinstance(json.loads(found)["files"], dict) else None
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
 def _reject_windows_drive_state(state):
     # A drive, a \\server share or %LOCALAPPDATA% is a relative folder name on POSIX: it would be made in the
     # working directory. Path("C:/") is spelled "C:" there.
@@ -1455,6 +1472,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     manifest_path = state / "v3-install.json"
     # The bytes the plan starts from: the transaction re-reads them under the updater lock.
     manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
+    lost_record = manifest_bytes is None and restore_deleted and not uninstall
+    if lost_record:
+        manifest_bytes = backed_up_record(vault, state)
     manifest = json.loads(manifest_bytes.decode("utf-8")) if manifest_bytes is not None else {"files": {}}
     ownership = hook_policy(vault)
     inactive = {path: entry["state"] for entry in ownership.values() if entry["state"] != "on"
@@ -1626,6 +1646,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 deleted[(vault / name).resolve()] = content
         if manifest.get("version") and not stamp_target.exists():
             deleted[stamp_target] = (manifest["version"] + "\n").encode()
+        if lost_record and manifest_bytes is not None:
+            deleted[manifest_path] = manifest_bytes
 
     def held(path):
         """The bytes the plan starts from: the file's own, or the recorded ones of a deleted file."""
@@ -2245,7 +2267,8 @@ On an empty local context search, use a configured note-language hint to retry w
             path = updater._destination(vault, state, operation)
             if path not in deleted: continue
             # A file the user shares comes back private: the mode it had is not recorded.
-            operation['old_mode'] = 0o600 if operation['name'] in USER_REGION_FILES else operation.get('new_mode', 0o644)
+            operation['old_mode'] = (0o600 if operation['scope'] == 'state' or operation['name'] in USER_REGION_FILES
+                                     else operation.get('new_mode', 0o644))
             if not path.exists():
                 updater.atomic(path, deleted[path])
                 path.chmod(operation['old_mode'])

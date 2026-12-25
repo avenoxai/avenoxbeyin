@@ -862,7 +862,9 @@ DAMAGED_REPAIRS = {
     'receipt-gaps.json': 'Bir sonraki beyin.py sync bu dosyayi yeniden yazar; state klasorunden silebilirsiniz.',
     'v3-install.json': ('Kurulum kaydi okunamiyor; dosyayi state klasorunun yedeginden geri yukleyin. Yedek yoksa dosyayi '
                         'state klasorunden baska bir yere tasiyin ve kasadaki surumle ayni paketin install_v3.py '
-                        'kurucusunu ayni vault ve state ile calistirin; notlariniza dokunmaz.'),
+                        'kurucusunu ayni vault ve state ile calistirin; notlariniza dokunmaz. Kurucu kaydi son '
+                        'islemin yedeginden (last-update.json) geri kurar; o yedek de yoksa sonraki --uninstall '
+                        'Beyin dosyalarini yerinde birakir, elle temizlemeniz gerekir.'),
     'v2-migration.json': ('Dosyayi state klasorunun yedeginden geri yukleyin; duzelene kadar guncelleme durur ve daily '
                           'oturum ozeti gorunumleri oldugu gibi kalir, kayit ve arama calisir. Yedek yoksa ve kasa '
                           "V2'den gecmediyse dosyayi state klasorunden baska bir yere tasimak yeterlidir."),
