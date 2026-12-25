@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.35.0** "Depodaki anahtar nerede" ya da "depo adresi neydi" gibi sorular notunu buluyor. Açılışta en çok geciken görev önce, adı ve son tarihiyle geliyor. Eski kartlar arşive taşınırken karar listeleri ve açık işler tam kalıyor, biten iş geri açılmıyor. Makbuzdan sonra değişen not da hatırlatılıyor. Büyük kasada not değiştirdikten sonraki mesaj daha az bekliyor. [Sürüm notu](docs/v3/releases/3.35.0.md) · [Önceki sürüm](docs/v3/releases/3.34.0.md).
+> **V3.36.0** "Kiranın" ve "vadenin" gibi sözcükler notunu buluyor. Bir kez yazdığın `[kaydetme]` bütün oturum boyunca geçerli. Web sayfaları daha okunur kaydediliyor. Beyin'in kaydı istemci ayarından silinmişse `doctor` bunu ve nasıl geri geleceğini söylüyor. Aynı kasayı iki bilgisayarda kullanırken öbür bilgisayarın devir kartı silinmiyor. [Sürüm notu](docs/v3/releases/3.36.0.md) · [Önceki sürüm](docs/v3/releases/3.35.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
