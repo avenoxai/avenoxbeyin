@@ -353,6 +353,8 @@ class ComponentExclusionTest(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertIn("skils", json.loads(doctor.stdout)["exclusions_error"])
+        # --human counts the file as one thing to look at; the JSON status an agent reads must agree.
+        self.assertEqual(json.loads(doctor.stdout)["status"], "needs_attention")
         self.assertNotEqual(self.cli().returncode, 0)
 
     def test_exclusions_file_with_utf8_bom_is_accepted(self):
