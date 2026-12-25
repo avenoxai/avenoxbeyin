@@ -609,6 +609,19 @@ def _updated_note(engine, raw, payload):
     return render(meta, text.rstrip('\n') + '\n')
 
 
+def _refuse_kept_secret(engine, content, payload):
+    """Refuse an update that would write a secret in a field of the person back to the note.
+
+    note_edit reads the note as text, where a list under `parola` or a recovery phrase with one word
+    per key shows no secret. Fields the update brings are masked already and are no reason to refuse."""
+    from beyin_v3_sync import parse
+    metadata, _ = parse(content)
+    protected, count = engine._protect_metadata(metadata)
+    kept = metadata.keys() - (payload.get('metadata') or {}).keys()
+    if count and any(protected[field] != metadata[field] for field in kept):
+        raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
+
+
 def _stored_task_fields(engine, fields):
     """Task fields as task_create and update_task store them, or None if they refuse them."""
     fields = dict(fields or {})
@@ -762,6 +775,8 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     conflict_count += 1
                 else:
                     desired = _updated_note(sync_engine, raw, payload)
+                    if desired != raw:
+                        _refuse_kept_secret(sync_engine, desired, payload)
                     try:
                         res = sync_engine.note_edit({'source': source, 'expected_sha256': expected,
                             'edits': [{'old': raw, 'new': desired}]})
