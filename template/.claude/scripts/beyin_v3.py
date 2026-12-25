@@ -1395,12 +1395,19 @@ def _case_roots(query):
 _ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
 
 
+# Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
+# as is every -ması/-mesi (olması, gelmesi, elması): their "root" would find kuruş, yarış, olmasın and elmas.
+_NOT_ROOTS_IN_S = frozenset(("kurus", "yaris", "karis", "kendis", "biris", "baskas"))
+
+
 def _s_roots(query):
     """{stem: (second stem, spelled root)}: adresi -> {"adre": ("adres", "adres")}, adres -> {"adres": ("adre", "adres")}."""
     text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
     found = {}
     for match in _ROOT_IN_S.finditer(text):
         root = _fold(match[1])
+        if match[1][-1] == "s" and (root in _NOT_ROOTS_IN_S or root.endswith(("mas", "mes"))):
+            continue
         stem, possessive = _stem(root + _fold(match[2])), _stem(root + "i")
         if possessive != root and stem in (root, possessive) and root != "konus":  # konu+su, not konuş+u
             found[stem] = (possessive if stem == root else root), match[1]

@@ -504,6 +504,17 @@ class TurkishRootInSTest(VaultTestCase):
         self.assertEqual(self.context('Bahçe çiçeği konusu ne oldu'), [])
         self.assertEqual(self.context('bahçe konusu neydi'), [])
 
+    def test_another_word_with_the_same_ending_brings_no_note(self):
+        for ident, text in (('salon', 'Düğün bizde olmasın, salon tutulsun.'), ('kapi', 'Kapı kartını başkasına verme.'),
+                            ('pazar', 'Elma 50 kuruş oldu, pazar pahalı.'), ('gezi', 'Amasya gezisi: annem elmas yüzük baktı.'),
+                            ('tarla', 'Ali tarlada iki karış toprak kazdı.'), ('kosu', 'Koşu yarış takvimi asıldı.')):
+            self.ingest(ident, text, f'knowledge/{ident}.md')
+        for query in ('salonun geniş olması lazım mı', 'kapıyı başkası mı açtı', 'elma kurusu nerede',
+                      'Amasya elması ne zaman toplanır', 'Ali karisi kim'):
+            with self.subTest(query):
+                self.assertEqual(self.context(query), [])
+        self.assertEqual(self.context('koşu yarışı ne zaman'), ['kosu'])  # spelled with ş it is the word itself
+
     def test_coverage_counts_the_word_as_found(self):
         runtime = evaluator.load_runtime()
         self.assertEqual(runtime.query_term_coverage('depo adresi', [{'text': 'Depo adres: Rıhtım'}])[1], [])
