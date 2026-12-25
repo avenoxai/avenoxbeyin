@@ -174,12 +174,12 @@ def _companion_dirs(vault: Path, state: Path | None, threads_source: Path | None
 
 
 def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
-    rel = source.replace('\\', '/')
+    rel = unicodedata.normalize('NFC', source.replace('\\', '/'))
     name = Path(rel).name
     if name == 'Kurallar.md':
         return True
     for cdir in comp_dirs:
-        prefix = cdir.rstrip('/') + '/'
+        prefix = unicodedata.normalize('NFC', cdir.rstrip('/')) + '/'
         if rel.startswith(prefix):
             sub = rel[len(prefix):]
             if sub in _COMPANION_STRUCTURAL_FILES or sub.startswith(('Arşiv/', 'Arsiv/', 'Archive/')):
