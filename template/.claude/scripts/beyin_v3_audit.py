@@ -654,6 +654,18 @@ def audit_memory(
         given = Path(target_file)
         if not given.is_absolute():
             given = vault / given
+        if given.is_symlink():
+            raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
+        try:
+            rel_parts = given.relative_to(vault).parts
+        except ValueError:
+            rel_parts = ()
+        if rel_parts:
+            cur = vault
+            for part in rel_parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
         target_path = given.resolve()
 
         if not target_path.is_file():
