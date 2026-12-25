@@ -788,6 +788,7 @@ class SecretFilterTest(unittest.TestCase):
                      'find . -name "sshpass.exe" -print', 'find . -name "mysql.exe" -perm 755',
                      'if (Test-Path "%ssqlcmd.exe" -PathType Leaf) { 1 }' % base,
                      '$p = Start-Process "%ssqlcmd.exe" -PassThru -Wait' % base,
+                     'Split-Path "%ssqlcmd.exe" -Parent' % base,
                      'Get-ChildItem -Filter "sqlcmd.exe" -Path C:\\ -Recurse',
                      'New-NetFirewallRule -Program "%ssqlcmd.exe" -Direction Inbound -Protocol TCP' % base):
             self.assert_flag_text_kept(text)
@@ -795,6 +796,12 @@ class SecretFilterTest(unittest.TestCase):
         for command in ('& "%smysql.exe" -u root -p%s app', '& "%ssqlcmd.exe" -S s -U sa -P%s',
                         '& "%sbcp.exe" db.dbo.t out f.txt -S s -U sa -P %s'):
             self.assert_flag_value_masked(command % (base, value), value)
+        value = 'Zx99secretQ'
+        for command in ("mysql -u root -print'%s' app", 'mysql -u root -path\\!%s app', 'sqlcmd -S s -U sa -Path"%s"',
+                        'sshpass -print\\$%s ssh a@b', 'mysql -u root -print}%s app'):
+            with self.subTest(command=command):
+                self.assertNotIn(value, redact(command % value, self.state)[0])
+        self.assertEqual(redact('mysql -u root -pRofile app', self.state)[1], 1)
 
     def test_status_exception_in_free_text_metadata_only(self):
         save(self.vault, {'secret_filter': True})

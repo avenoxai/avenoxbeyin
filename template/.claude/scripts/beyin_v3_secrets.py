@@ -426,10 +426,12 @@ _ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
 _PATH_QUOTE = r"""(?:(?<=\.exe)\\{0,8}["'])?"""
 _EXE = r"(?:\.exe)?" + _PATH_QUOTE
 # A whole option of find or of a PowerShell cmdlet that starts with a password letter. The .exe before
-# it is what the command looks for or handles, and no tool runs: find -name "mysql.exe" -print,
-# Test-Path "...\sqlcmd.exe" -PathType Leaf.
-_OTHER_OPTION = (r"""(?i:ath(?:type)?|erm|rint[0f]?|rune|assthru|rofile|rogram|roperty|rotocol|ipelinevariable)"""
-                 r"""(?=[\s;|&<>)}"'\x60\\]|\Z)""")
+# it is then what the command looks for or handles: find -name "mysql.exe" -print, Test-Path
+# "...\sqlcmd.exe" -PathType Leaf. A quote or a backslash that goes on (-print'x9') is a password.
+_OPTION_END = r"""(?=[\s;|&<>]|\\{1,8}(?-i:[nr])|["'\x60\\)}]+(?:[\s;|&<>,:\]]|\Z)|\Z)"""
+_FIND_OPTION = r"(?-i:ath|erm|rint[0f]?|rune|assthru)" + _OPTION_END
+_CMDLET_OPTION = (r"(?i:ath(?:type)?|arent|assthru|ercentcomplete|rofile|rogram|roperty|rotocol|ipelinevariable)"
+                  + _OPTION_END)
 # curl -u / --user and proxy credentials of one command (user:password, quoted
 # or unquoted, with optional preceding flags). The short option may end a cluster
 # of flags that take no value (-sSu) and may hold its value (-uNAME:PASS).
@@ -502,11 +504,11 @@ _FLAG_VALUE = (
 _SHORT_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
     r"sshpass" + _EXE + "(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
-    + _ARG_GAP + "(?-i:-p)(?!" + _OTHER_OPTION + ")(?:" + _ARG_GAP + ")?"
+    + _ARG_GAP + "(?-i:-p)(?!" + _FIND_OPTION + ")(?:" + _ARG_GAP + ")?"
     r"|(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|slap|pump|binlog|upgrade|sh)|_upgrade)?" + _EXE +
     # Several words (mysqldump db table -u root) need a client option after them.
     r"(?:(?:" + _ARG_WORD + "){2,6}(?=" + _ARG_GAP + "(?-i:-[uh]|--user|--host))|" + _ARG_WORD + ")?"
-    + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort|" + _OTHER_OPTION + "))"
+    + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort|" + _FIND_OPTION + "))"
     r"|(?:docker|podman)(?:\.exe)?" + _own_options("-p", 1, 6) + _ARG_GAP + "login(?:" + _ARG_WORD + ")?"
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))(?:" + _ARG_GAP + ")?"
     r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")" + _FLAG_VALUE)
@@ -516,7 +518,7 @@ _SHORT_PASSWORD_FLAG = re.compile(
 _SQL_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:(?:sqlcmd|osql)(?:\.exe)?"
     r"|bcp" + _EXE + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
-    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola|" + _OTHER_OPTION + "))(?:" + _ARG_GAP + ")?"
+    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola|" + _CMDLET_OPTION + "))(?:" + _ARG_GAP + ")?"
     + _FLAG_VALUE)
 # An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
 # the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
