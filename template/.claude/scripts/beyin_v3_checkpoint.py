@@ -249,8 +249,9 @@ def _prepare_card(content, card, session, now):
         # The marker names the text this session wrote. Anything else in the card came from somebody
         # else (a line the person added): that card stays below the new one, without the markers.
         kept = ""
-        if opening.group(1) != _step_key(session, "card", written.partition(" · ")[2].rpartition(" · ")[0], live):
-            kept = newline + written + content[opening.end():close]
+        heading = re.fullmatch(rf"## \d{{4}}-\d\d-\d\d \d\d:\d\d · (.+) · {re.escape(short)}", written)
+        if not heading or opening.group(1) != _step_key(session, "card", heading[1], live):
+            kept = newline + written + newline + _closed_fence(live).replace("\n", newline) + newline
         updated = content[:opening.start()] + card_text + kept + content[close + len(ending.group()):]
         return updated, owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.

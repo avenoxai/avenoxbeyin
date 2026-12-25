@@ -140,6 +140,23 @@ class CheckpointTest(unittest.TestCase):
                 self.assertNotIn("Rapor gönderildi.", text)
                 self.assertEqual((text.count(added), text.count("## 20")), (1, 2))
 
+    def test_a_card_edited_in_its_heading_or_with_an_open_fence_hides_no_card(self):
+        path = self.comp / "Last-Session.md"
+        for old, new in ((" · is · ", " (Ayşe 14:30 ara) · is · "), ("A bir", "A bir\n```\nkopya")):
+            with self.subTest(new):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                send = lambda session, body: run_checkpoint(self.sync, self.vault, self.state, {
+                    "card": {"label": "is", "body": body}}, session=session)
+                send("bbb", "B bir")
+                send("aaa", "A bir")
+                path.write_text(path.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+                send("aaa", "A iki")
+                send("bbb", "B iki")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(new, text)
+                self.assertNotIn("B bir", text)
+                self.assertEqual(text.count("<!-- beyin-checkpoint:"), 2)
+
     def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
         path = self.comp / "Last-Session.md"
         original = path.read_bytes()
