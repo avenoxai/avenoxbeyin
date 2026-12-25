@@ -2213,7 +2213,11 @@ class SyncEngine:
             # Triage and recency read this stamp, so a task that carries it must not keep its creation
             # day. A task without the key (hand-written, or dated by an Obsidian alias) gets none.
             if 'updated_at' in metadata and 'updated_at' not in changes:
-                metadata['updated_at'] = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
+                today = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
+                current = metadata['updated_at']
+                # A timestamp of today says more than the day, and recency would rank the bare day below it.
+                if not (isinstance(current, str) and re.match(r'\d{4}-\d{2}-\d{2}', current) and current[:10] >= today):
+                    metadata['updated_at'] = today
             metadata['revision'] = expected_revision + 1
             # The criterion is judged as it stood before completion, so neither it nor the
             # opt-in can arrive with the closing update. Compared exactly, as stored.

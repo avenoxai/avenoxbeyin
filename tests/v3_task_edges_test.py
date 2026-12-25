@@ -62,6 +62,15 @@ class TaskEdgesTest(unittest.TestCase):
         given = self.engine.update_task('edge-task', 2, {'updated_at': '2026-02-01'})
         self.assertEqual(given['updated_at'], '2026-02-01')
 
+    def test_task_update_keeps_a_timestamp_that_is_not_older_than_today(self):
+        stamp = datetime.now().strftime('%Y-%m-%d') + 'T23:59:00+03:00'
+        future = '2999-01-01'
+        for number, value in enumerate((stamp, future)):
+            with self.subTest(value=value):
+                name = f'edge-{number}'
+                self.engine.task_create(f'tasks/{name}.md', 'Test body.', dict(self.metadata, id=name, updated_at=value))
+                self.assertEqual(self.engine.update_task(name, 1, {'status': 'waiting'})['updated_at'], value)
+
     def test_task_update_adds_no_updated_at_to_a_task_without_one(self):
         (self.vault / 'tasks').mkdir()
         hand = self.vault / 'tasks/hand.md'
