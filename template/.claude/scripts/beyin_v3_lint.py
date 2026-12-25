@@ -36,8 +36,10 @@ MOC_END_MARKER = "<!-- beyin-moc:end -->"
 HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
 # An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
-CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
+CLOSING_HASHES_PATTERN = re.compile(r"(?:^|(?<![ \t])[ \t]+)#+[ \t]*$")
 LINE_END_PATTERN = re.compile(r"\r\n?|\n")
+# What Obsidian leaves out of a heading when it compares it with a link.
+HEADING_MARKS_PATTERN = re.compile(r"""[!"#$%&()*+,.:;<=>?@^`{|}~/\\\[\]]""")
 BLOCK_ID_PATTERN = re.compile(r"(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
@@ -111,15 +113,41 @@ def _lines_outside_code(text, *, blank_inline_code=True):
         yield line_idx, line
 
 
-def _headings(text):
-    headings = set()
-    for _, line in _lines_outside_code(text, blank_inline_code=False):
+def _heading_rows(text):
+    """(level, title without code and comments, title as written) of each ATX heading outside code and comments."""
+    raw = LINE_END_PATTERN.split(text)
+    for line_idx, line in _lines_outside_code(text, blank_inline_code=False):
         # Match the raw line: a masked `a` span must not pass for heading indentation.
         match = HEADING_PATTERN.fullmatch(line)
         if match:
             title = _blank_inline_code(line)[match.start(1):]
-            headings.add(_norm_key(title.strip().rstrip("#").strip()))
-    return headings
+            yield line.count("#", 0, match.start(1)), title, raw[line_idx - 1][match.start(1):]
+
+
+def _loose_heading(title):
+    """A heading as Obsidian compares it: a link cannot hold "Toplantı: bütçe" or "`config`", so it writes a
+    space for each such mark, and "Toplantı bütçe" reaches the heading."""
+    return " ".join(_norm_key(HEADING_MARKS_PATTERN.sub(" ", title)).split())
+
+
+def _headings(text):
+    headings = set()
+    for _level, title, raw in _heading_rows(text):
+        for value in (title, raw):
+            headings |= {_norm_key(CLOSING_HASHES_PATTERN.sub("", value)), _loose_heading(value)}
+    return headings - {""}
+
+
+def _heading_paths(text):
+    """Last title -> the titles above each heading that has it, for [[note#Heading#Subheading]]."""
+    paths, above = defaultdict(list), []
+    for level, _shown, raw in _heading_rows(text):
+        while above and above[-1][0] >= level:
+            above.pop()
+        key = _loose_heading(raw)
+        paths[key].append([title for _, title in above])
+        above.append((level, key))
+    return paths
 
 
 def _block_ids(text):
@@ -582,7 +610,8 @@ def lint_vault(vault_root, folder=None, *, state=None):
     outgoing_links = defaultdict(set)
     incoming_links = defaultdict(set)
     all_extracted_count = 0
-    # One read and one parse per target and run: [text, headings, anchors, block ids], or None when unreadable.
+    # One read and one parse per target and run: [text, headings, anchors, block ids, heading paths],
+    # or None when unreadable.
     # Re-parsing per link made many links to one large note cost links x target size.
     target_headings = {}
 
@@ -594,18 +623,30 @@ def lint_vault(vault_root, folder=None, *, state=None):
                 target_headings[resolved_path] = None
             else:
                 blocks = _block_ids(text) if '^' in text else ()
-                target_headings[resolved_path] = [text, _headings(text), None, blocks]
+                target_headings[resolved_path] = [text, _headings(text), None, blocks, None]
         entry = target_headings[resolved_path]
         if entry is None:
             return False
         if _norm_key(heading) in entry[1]:
             return True
+        loose = _loose_heading(heading)
+        if loose and not heading.startswith('^') and not heading.endswith('\\'):  # the odd pipe escape
+            if loose in entry[1]:
+                return True
+            if '#' in heading:
+                if entry[4] is None:
+                    entry[4] = _heading_paths(entry[0])
+                *above, last = [part for part in map(_loose_heading, heading.split('#')) if part]
+                for titles in entry[4].get(last, ()):
+                    rest = iter(titles)
+                    if all(part in rest for part in above):
+                        return True
         if heading.startswith('^'):
             return heading[1:].lower() in entry[3]
         if not markdown:
             return False
         if entry[2] is None:
-            entry[2], entry[0] = _heading_anchors(entry[0]), None
+            entry[2] = _heading_anchors(entry[0])
         return heading.lower() in entry[2]
 
     for rel_path in all_files:

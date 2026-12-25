@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -768,6 +769,20 @@ class KnowledgeLintTest(unittest.TestCase):
                      '%% not: güncelle\n[[kayıp]]\n```mermaid\n%% düğüm\n```', '> ```\n> x\n\n[[kayıp]]'):
             with self.subTest(text=text):
                 self.assertEqual([link['raw'] for link in linter.extract_wikilinks(text)], ['[[kayıp]]'])
+
+    def test_heading_links_are_compared_as_obsidian_writes_them(self):
+        # A link cannot hold ":" or "#": picking "Toplantı: bütçe" in Obsidian writes [[b#Toplantı bütçe]].
+        (self.vault / 'b.md').write_text(
+            '# Toplantı: bütçe\n## C# ve F#\n## C#\n## `config` dosyası ##\n## **Önemli** <!-- kart -->\n## C:\\Temp notları\n'
+            '# Kararlar\n## Kira\n### Ocak\n# Sonra\n## ???\n', encoding='utf-8')
+        good = ('[[b#Toplantı bütçe]] [[b#Toplantı: bütçe]] [[b#C ve F]] [[b#C# ve F#]] [[b#C#]] [[b#config dosyası]] '
+                '[[b#`config` dosyası]] [[b#Önemli]] [[b#**önemli**]] [[b#???]] [[b#C Temp notları]] '
+                '[[b#Kararlar#Kira]] [[b#Kararlar#Ocak]] [[b#Kararlar#Kira#Ocak\\|x]] [t](b.md#Toplantı%20bütçe)')
+        (self.vault / 'a.md').write_text(unicodedata.normalize('NFD', good), encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links'], [])
+        bad = '[[b#Toplantı]] [[b#toplantı-bütçe]] [[b#Sonra#Kira]] [[b#Kira#Kararlar]] [[b#Kararlar#Yok]] [[b#!!]]'
+        (self.vault / 'a.md').write_text(bad, encoding='utf-8')
+        self.assertEqual(' '.join(link['raw'] for link in linter.lint_vault(self.vault)['broken_links']), bad)
 
     def test_pasted_separators_do_not_shift_the_line_number(self):
         (self.vault / 'a.md').write_text('Slayttan\x0byapıştırılan\u2028metin\x0c\n[[yok]]\n', encoding='utf-8')
