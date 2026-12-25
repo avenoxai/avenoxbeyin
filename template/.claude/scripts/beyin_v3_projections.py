@@ -1211,7 +1211,8 @@ def _coverage_threshold(at, turn_at, edit_at):
     that edits again still needs its own receipt. Without an observed edit (other harnesses,
     rows from before edit_at existed) the latest prompt boundary applies as before.
     """
-    return edit_at or turn_at or at
+    # A receipt is stamped in whole microseconds, an event finer: one of the same clock step follows it.
+    return (edit_at or turn_at or at) - 1e-6
 
 
 def hermes_without_terminal(db):
