@@ -496,7 +496,10 @@ def claim_check(state, settings, event, now=None, skip_reason=None):
     state = Path(state)
     try:
         state.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(state / 'check-cadence.sqlite3', timeout=1)) as db, db:
+        cadence = state / 'check-cadence.sqlite3'
+        if cadence.is_symlink():
+            return skip(SKIP_REFUSED)
+        with closing(sqlite3.connect(cadence, timeout=1)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS cadence (id INTEGER PRIMARY KEY, started REAL)')
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT started FROM cadence WHERE id=1').fetchone()
