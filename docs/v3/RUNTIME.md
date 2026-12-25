@@ -231,7 +231,7 @@ sayılır. İndekse 500'den çok not eklenirse beklenmez. Eksik bir şey görün
 bütün satırlarını denetler, hiçbir istemin çıkaramadığı eski notları siler. Isıtma, imzası değişmemiş notu dosyadan yeniden okumaz. Silinen,
 gizlenen ve düzenlenen notların eski kelimelerini sonraki istem dosyadan çıkarır ve üzerine yazar; `beyin.py sync --passages`
 bunu hemen yapar. SQLite sayfanın boş yerinde tek tük bir kelimenin kopyasını birkaç istem daha tutabilir (sentetik denemede yaklaşık
-binde biri). Hiçbiri kalmasın istersen durum klasöründeki `passages.sqlite3` dosyasını sil, sonraki istemler yeniden kurar. Az notlu bir projenin istemi, kasanın öteki notlarını dosyadan atmaz. Her kayıt, notun hala okunduğu gibi durduğunu veritabanına sorar: istem çalışırken silinen ya da düzenlenen bir not indekse girmez. Güncelleme yarım kalmışken indekse yazılmaz. Python'un Unicode tabloları değişince (3.11'den 3.12'ye geçmek gibi) indeks bir kez baştan kurulur.
+binde biri). Hiçbiri kalmasın istersen durum klasöründeki `passages.sqlite3` ve `token-counts.json` dosyalarını sil, sonraki istemler yeniden kurar. Notların eski metni ayrıca `history` için `memory.sqlite3` içinde durur. Az notlu bir projenin istemi, kasanın öteki notlarını dosyadan atmaz. Her kayıt, notun hala okunduğu gibi durduğunu veritabanına sorar: istem çalışırken silinen ya da düzenlenen bir not indekse girmez. Güncelleme yarım kalmışken indekse yazılmaz. Python'un Unicode tabloları değişince (3.11'den 3.12'ye geçmek gibi) indeks bir kez baştan kurulur.
 
 #### Güncelleme ve geri dönüş
 
