@@ -269,6 +269,11 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         if not _safe_regular_file(source, vault, max_bytes=MAX_THREADS_BYTES):
             return [], True
         read_errors = []
+        if state is not None:
+            from beyin_v3_index import exclusions
+            _keys, report = exclusions(state, vault)
+            if report and report.get('error'):
+                return [], True
         excluded, root_excluded = _scan_exclusion_keys(vault, state)
         if not _scan_allowed(source, vault, excluded, onerror=read_errors.append, root_excluded=root_excluded):
             return [], bool(read_errors)
@@ -279,11 +284,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         except Exception:
             return [], True
         if isinstance(meta, dict):
-            vis = str(meta.get('visibility') or '').strip().lower()
-            if vis and vis not in ('public', 'internal'):
-                return [], False
-            from beyin_v3 import _untrusted
-            if _untrusted(meta):
+            from beyin_v3 import _untrusted, effective_visibility
+            if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
                 return [], False
     except (OSError, ValueError, UnicodeError):
         return [], True
