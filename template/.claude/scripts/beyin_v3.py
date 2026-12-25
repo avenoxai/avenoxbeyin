@@ -1383,6 +1383,9 @@ _CASE_AFTER_POSSESSIVE = re.compile(
 # beside kira. Folded it also reads as a consonant stem (balonun, balon+un), so the passage search
 # tries the root only where more passages use it than the inflected stem (as _query_roots does).
 _GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
+# Here the root itself ends in n (gold, not six; novel, not Rome), however often the vault writes the other.
+_ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin insan zaman roman koyun neden düzen "
+                         "duzen kalan gelen bayan aslan yılan yilan yasin selin baran turan").split())
 
 
 def _case_roots(query):
@@ -1391,7 +1394,7 @@ def _case_roots(query):
     found = {}
     for match in _GENITIVE_ON_FOUR.finditer(text):
         stem, second = _stem(_fold(match.group())), _stem(_fold(match[1]))
-        if stem == second + "n":
+        if stem == second + "n" and match[1] + "n" not in _ROOTS_IN_N:
             found[stem] = second, match[1]
     for match in _CASE_AFTER_POSSESSIVE.finditer(text):
         name, root, possessive = match.groups()

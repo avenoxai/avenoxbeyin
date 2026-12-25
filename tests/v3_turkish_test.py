@@ -429,6 +429,23 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
         self.assertEqual(self.context('balonun turu'), ['balon'])
         self.assertEqual(self.context('balonun salonu'), [])
 
+    def test_a_root_that_itself_ends_in_n_does_not_find_the_shorter_word(self):
+        notes = {'paket': 'Altı aylık paket fiyatı 900 lira.', 'gezi': 'Roma gezisinin özeti burada.',
+                 'kapi': 'Kapı bakımı asla ertelenmez.', 'kira': 'Ofis kira bedeli aylık 18.500 lira.'}
+        for id, text in notes.items():
+            self.ingest(id, text, f'knowledge/{id}.md')
+        for question in ('altının fiyatı ne', 'ALTININ FİYATI', 'romanın özeti', 'aslanın bakımı'):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [])
+        # The spelled word decides: köyünün is not koyunun, yaşının is not Yasin'in.
+        self.ingest('koy', 'Şirince köyü nüfusu 600 kişi.', 'knowledge/koy.md')
+        self.ingest('yas', 'Elif yaşı kaydı yenilendi.', 'knowledge/yas.md')
+        for question, note in (('kiranın bedeli ne', 'kira'), ('köyünün nüfusu kaç', 'koy'), ('yaşının kaydı', 'yas')):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [note])
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime.query_term_coverage('altının fiyatı', [{'text': notes['paket']}])[1], ['altinin'])
+
     def test_a_case_ending_after_the_possessive_finds_the_newer_note_too(self):
         # "sitesini" stems to "sites": only the old plan, which repeats that very form, was delivered.
         self.ingest('plan', 'Kestane kafenin sitesini Ghost üzerine kuruyoruz.', 'projects/kestane/plan.md')
