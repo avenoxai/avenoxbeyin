@@ -1,0 +1,1 @@
+Kaydın metninden bir şey kalmıyor: tablolar hemen ardından gelen eşitlemede temizleniyor, günlükte yalnız geri çevrilemeyen bir özet, oturum kimliği ve zaman duruyor. Bu yüzden değiştirmiyoruz. Teşekkürler!

@@ -1,0 +1,1 @@
+Yeni Python sürümleri junction içine zaten girmiyor, geniş bir denetim ise OneDrive'daki kasaları bozabilirdi. Junction bağlantısını kullanıcı ancak kendisi kurar, bu yüzden değiştirmiyoruz. Teşekkürler!
