@@ -128,7 +128,7 @@ def _trial(home, start, end, tz=None):
     except (OSError, ValueError) as exc:
         raise weekly.ozet.DosyaHatasi(f"Deney klasörü {Path(home).absolute()} yok, bağlantılı ya da açılamıyor. "
                                       "Deneyin gerçek klasörünü verin.") from exc
-    if path.is_symlink() or not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+    if path.is_symlink() or not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink > 1:
         raise weekly.ozet.DosyaHatasi(f"{path} geçersiz deney yolu, {weekly.ozet.dosya_nedeni(path)}. {TRIAL_STEP}")
     try:
         return _trial_metrics(path, start, end, tz)

@@ -1,5 +1,6 @@
 """A vault inside OneDrive, Dropbox, iCloud or Google Drive on Windows works like any other one."""
 import ctypes
+import hashlib
 import importlib
 import json
 import os
@@ -76,10 +77,26 @@ class ReplacementTest(unittest.TestCase):
         with ScratchDirectory(prefix='v3-cloud-') as folder:
             note = Path(folder) / 'not.md'
             note.write_bytes(b'eski')
-            subprocess.run(['attrib', '+P', str(note)], capture_output=True, timeout=60)
+            subprocess.run(['attrib', '+P', str(note)], capture_output=True, timeout=60, check=True)
+            self.assertTrue(os.stat(note).st_file_attributes & 0x80000)
             Path(str(note) + ':com.dropbox.attributes').write_bytes(b'x')
             metadata.atomic_note(note, 'yeni')
             self.assertEqual(note.read_bytes(), b'yeni')
+
+    def test_an_undo_moves_a_note_on_a_disk_without_hard_links(self):
+        import beyin_v3_writelog as writelog
+        with ScratchDirectory(prefix='v3-cloud-') as folder:
+            note, archive = Path(folder).resolve() / 'not.md', Path(folder).resolve() / 'arşiv.md'
+            note.write_bytes(b'metin')
+            digest = hashlib.sha256(b'metin').hexdigest()
+            with patch.object(os, 'link', side_effect=OSError(22, 'Incorrect function'), create=True):
+                if os.name != 'nt':
+                    with self.assertRaises(OSError):
+                        writelog._move_without_replace(note, archive, digest)
+                with patch.object(os, 'name', 'nt'):
+                    writelog._move_without_replace(note, archive, digest)
+            self.assertFalse(note.exists())
+            self.assertEqual(archive.read_bytes(), b'metin')
 
     def test_only_dropbox_own_stream_does_not_stop_a_replacement(self):
         def check(*names):
@@ -182,11 +199,12 @@ class CloudVaultTest(unittest.TestCase):
         outside.mkdir()
         (outside / 'gizli.md').write_text('gizli\n', encoding='utf-8')
         os.symlink(outside, self.vault / 'junction-dış')
-        os.symlink(outside / 'gizli.md', self.vault / 'knowledge/bağ.md')
+        os.symlink(self.vault / 'knowledge/bahçe.md', self.vault / 'knowledge/bağ.md')
         sha256 = json.loads(self.beyin('note-read', 'knowledge/bahçe.md'))['sha256']
-        for name in ('junction-dış/gizli.md', 'knowledge/bağ.md'):
+        for name, old, reason in (('junction-dış/gizli.md', 'gizli', 'symlink or junction path rejected'),
+                                  ('knowledge/bağ.md', 'güneş', 'symlink source rejected')):
             with self.subTest(name=name):
-                self.note_edit(name, 'gizli', 'açık', sha256=sha256, code=1)
+                self.assertIn(reason, self.note_edit(name, old, 'açık', sha256=sha256, code=1))
         self.assertEqual((outside / 'gizli.md').read_text(encoding='utf-8'), 'gizli\n')
         companion = next(self.vault.glob('*850-Companion'))
         companion.rename(outside / 'companion')

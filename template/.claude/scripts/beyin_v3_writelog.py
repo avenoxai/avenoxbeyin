@@ -25,10 +25,11 @@ import sqlite3
 import stat
 import unicodedata
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import remove_file, rename_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
+    rename_file = os.rename
 
 AUDIENCES = ('public', 'internal')
 LOG_DATABASE = 'writes.sqlite3'
@@ -764,7 +765,14 @@ def _move_without_replace(source, destination, digest):
     if not destination.exists():
         if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
             raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
-        os.link(source, destination, follow_symlinks=False)
+        try:
+            os.link(source, destination, follow_symlinks=False)
+        except OSError:
+            if os.name != 'nt':
+                raise
+            rename_file(source, destination)  # Google Drive's disk has no hard links; Windows refuses a taken name
+            _checked_bytes(destination, digest)
+            return
         _fsync_parent(destination)
     if not source.samefile(destination):
         raise ValueError('archive destination occupied; existing files preserved')
