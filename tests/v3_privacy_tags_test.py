@@ -26,7 +26,7 @@ class PrivacyTagsTest(unittest.TestCase):
             tag = root + '/konu' if hides else 'ev/' + root
             quoted = json.dumps('#ev #' + tag, ensure_ascii=False)
             forms = [f'{key}: {tag}', f'{key}: [ev, {tag}]', f'{key}:\n  - ev\n  - "#{tag}"', f'{key}: ev, {tag}',
-                     f'{key}: {quoted}', f'{key}: [{quoted}]', f'{{"{key}": {quoted}}}']
+                     f'{key}: {quoted}', f'{key}: [{quoted}]', f'{key}: ["ev, {tag}"]', f'{key}: "#ev;#{tag}"', f'{{"{key}": {quoted}}}']
             if hides:
                 forms.append(f'{key}: #ev #{tag}')  # a comment to YAML; sync asks about `#ev #ev/gizli`
             for form in forms:

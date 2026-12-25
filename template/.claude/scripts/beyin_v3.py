@@ -124,11 +124,12 @@ def _privacy_tag_match(entries):
         if _fold_privacy_token(key) not in PRIVACY_TAG_KEYS:
             continue
         if isinstance(value, str):
-            items = [part.strip() for part in value.split(",")] if "," in value else [value.strip()]
+            items = [value]
         elif isinstance(value, list):
-            items = [item.strip() for item in value if isinstance(item, str)]
+            items = [item for item in value if isinstance(item, str)]
         else:
             continue
+        items = [part.strip() for item in items for part in re.split("[,;]", item)]
         # A quoted "#ev #gizli" is two tags. Without a second # the spaces belong to the label ("özel gün").
         items += [word for item in items if "#" in item.lstrip("#") for word in item.split() if word[0] == "#"]
         for item in items:
