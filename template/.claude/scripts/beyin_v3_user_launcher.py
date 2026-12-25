@@ -271,7 +271,10 @@ def save(path, data):
 @contextmanager
 def settings_lock(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / 'beyin-launcher.lock').open('a+b') as lock:
+    lock_path = directory / 'beyin-launcher.lock'
+    if lock_path.is_symlink():
+        raise ValueError('Mevcut kilit dosyası korundu: ' + str(lock_path))
+    with lock_path.open('a+b') as lock:
         lock.seek(0)
         if os.name == 'nt':
             import msvcrt
