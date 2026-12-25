@@ -2144,38 +2144,29 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
     return marker + text[-keep:] if tail else text[:keep] + marker
 
 
-def _visible_lines(text, *, lf_only=False):
-    """(raw_lines, bare_lines, visible) with comments and fenced code masked in document order.
-
-    Combines beyin_v3_passage.visible_lines (HTML/Obsidian comments and fences in document order)
-    with item_line_fence (fences that open on the same line as a list marker outside comments).
-    """
-    from beyin_v3_passage import visible_lines
-    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
-    bares = [line.rstrip('\n') for line in lines_in] if lf_only else text.splitlines()
-    if bares and bares[0].startswith('\ufeff'):
-        bares[0] = bares[0][1:]
-    masked = list(visible_lines(bares))
-    in_item = item_line_fence(['' if shown is None else shown for shown in masked])
-    visible = [None if shown is None or in_item(index) else shown for index, shown in enumerate(masked)]
-    return lines_in, bares, visible
-
-
 def headings(text, level, *, lf_only=False):
-    """Real Markdown headings, excluding examples inside fenced code blocks and comments.
+    """Real Markdown headings, excluding examples inside fenced code blocks.
 
     A BOM at the start of the file is not part of the first line: its heading offset
     points just after the BOM (#1412)."""
-    found, offset = [], 0
-    lines_in, bares, visible = _visible_lines(text, lf_only=lf_only)
-    pattern = re.compile(r'^#{' + str(level) + r'} [^\n]+')
-    for line, bare, shown in zip(lines_in, bares, visible):
+    found, fence, offset = [], None, 0
+    # Excerpts use multiline anchors, so only LF starts a fence there.
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
         if not offset and line.startswith('\ufeff'):
             line, offset = line[1:], 1
-        if shown is not None:
-            candidate = re.sub(r'\x00+', ' ', shown) if '\x00' in shown and '\x00' not in bare else shown
-            if pattern.match(candidate) and candidate.lstrip('#').strip():
-                found.append(offset)
+        match = FENCE.match(line)
+        if fence:
+            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+                    and not line[match.end():].strip()):
+                fence = None
+        elif in_item(index):
+            pass
+        elif match:
+            fence = match[1]
+        elif re.match(r'^#{' + str(level) + r'} [^\n]+', line):
+            found.append(offset)
         offset += len(line)
     return found
 
@@ -2334,18 +2325,23 @@ def thread_view(text, budget, brief=False):
 
 
 def thread_prose(text, *, lf_only=False):
-    """Overview input without fenced examples or comments; full topic cards keep their source text."""
-    lines = []
-    lines_in, bares, visible = _visible_lines(text, lf_only=lf_only)
-    for line, bare, shown in zip(lines_in, bares, visible):
-        if shown is None:
+    """Overview input without fenced examples; full topic cards keep their source text."""
+    lines, fence = [], None
+    # Excerpts use multiline anchors, so only LF starts a fence there.
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
+        match = FENCE.match(line)
+        if fence:
+            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+                    and not line[match.end():].strip()):
+                fence = None
+                lines.append('\n')
+        elif in_item(index):
+            lines.append('\n')
+        elif match:
+            fence = match[1]
             lines.append('\n')  # do not join paragraphs on opposite sides of an example
-        elif '\x00' in shown and '\x00' not in bare:
-            cleaned = re.sub(r'\x00+', ' ', shown)
-            if not cleaned.strip():
-                lines.append('\n')  # do not join paragraphs on opposite sides of a comment
-            else:
-                lines.append(cleaned + line[len(bare):])
         else:
             lines.append(line)
     return ''.join(lines)

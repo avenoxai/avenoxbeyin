@@ -217,16 +217,9 @@ def _line_headings(content, level):
 
 def _left_open(text):
     """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
-    from beyin_v3_passage import visible_lines
-    lines = text.splitlines()
-    if lines and lines[0].startswith("\ufeff"):
-        lines[0] = lines[0][1:]
-    # visible_lines yields None for fenced code and NUL-masks comments in document order.
-    # Restore real fence lines so unclosed fences stay visible while commented fences are hidden.
-    masked = [raw if shown is None else shown for raw, shown in zip(lines, visible_lines(lines))]
-    in_item = item_line_fence(masked)
-    opened = None
-    for index, line in enumerate(masked):
+    opened, lines = None, text.splitlines()
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
         mark = FENCE.match(line)
         if not opened:
             opened = None if in_item(index) else mark
