@@ -246,7 +246,7 @@ def _preview(project, state, key, now, allow_large):
     through = max([_timestamp(m["at"]) for m in messages] +
                   ([_timestamp(weeks[-1]["through"])] if weeks and weeks[-1]["through"] else []), default=None)
     batch = _digest(key, weeks, [m["id"] for m in messages], private, links, retained)
-    result = dict(project=key, batch=batch, since=start.isoformat(),
+    result = dict(project=key, batch=batch, at=now.isoformat(), since=start.isoformat(),
                   through=through.isoformat() if through else None,
                   messages=messages, sessions=len({m["session"] for m in messages}), chars=chars,
                   skipped_links=links, skipped_private=private, rejected=rejected,

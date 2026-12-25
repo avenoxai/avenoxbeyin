@@ -644,6 +644,22 @@ def _check_task_dates(fields):
             raise ValueError(field + ' must be an ISO date or timestamp') from exc
 
 
+def _date_completion(metadata, old_status):
+    """Keep `completed_at`, the day journey counts a finished task under, in step with a status change.
+
+    A date already there under any name journey reads stays. A task that was finished before, by hand
+    or by an older version, gets none: nobody can say when that was.
+    """
+    from beyin_v3_journey import COMPLETED_TASK_STATUSES, _TASK_DATE_KEYS
+    was_completed = _status_word(dict(metadata, status=old_status)) in COMPLETED_TASK_STATUSES
+    if metadata['status'] != 'done':
+        if was_completed:
+            metadata.pop('completed_at', None)
+    elif not was_completed and not any(isinstance(metadata.get(key), str) and metadata[key].strip()
+                                       for key in _TASK_DATE_KEYS):
+        metadata['completed_at'] = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
+
+
 def _check_stored_receipt_refs(refs):
     # receipt() checks existence before journaling. Both recovery and a fresh scan
     # must accept historical paths after a move, without following them.
@@ -2312,6 +2328,8 @@ class SyncEngine:
                 linked = self._ref_identities(before['evidence_refs']) if 'evidence_refs' in changes else None
             metadata.update(changes)
             metadata['revision'] = expected_revision + 1
+            if 'status' in changes:
+                _date_completion(metadata, before['status'])
             # The criterion is judged as it stood before completion, so neither it nor the
             # opt-in can arrive with the closing update. Compared exactly, as stored.
             if (metadata.get('completion_contract') == 'strict' and metadata.get('status') == 'done'
@@ -2674,6 +2692,8 @@ class SyncEngine:
         metadata, meta_redacted = self._protect_metadata(metadata)
         redacted += meta_redacted
         metadata.update(kind='task', revision=1)
+        if metadata['status'] == 'done' and metadata['created_at'][:10] == now_date:
+            metadata['completed_at'] = now_date  # an older created_at does not say when it was finished
         issue = self._completion_issue(metadata, source, linked=set())
         if issue:
             raise ValueError(issue)

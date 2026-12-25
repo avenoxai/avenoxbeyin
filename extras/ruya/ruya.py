@@ -21,6 +21,10 @@ import weekly
 VERSION = "0.6.0"
 
 
+class Superseded(ValueError):
+    """A review of the project was closed after this packet was scanned. Closed weeks are part of its evidence."""
+
+
 def parse():
     parser = argparse.ArgumentParser(allow_abbrev=False,description="Rüya " + VERSION)
     parser.add_argument("--version", action="version", version=VERSION)
@@ -121,6 +125,14 @@ def _printable(items, shown):
             for d in items]
 
 
+def _scanned(a, at):
+    cutoff = weekly._timestamp(at)
+    weeks = weekly.history(a.project,a.state,enabled=True)
+    if weeks and cutoff < weekly._timestamp(weeks[-1]["closed_at"]):
+        raise Superseded
+    return cutoff
+
+
 def _automatic(a, packet, view):
     meta = packet["automation"]
     path = a.input.absolute()
@@ -210,7 +222,7 @@ def run(a):
         return dict(view, **{key: _printable(view[key], shown) for key in ("rejected","accepted","pending")})
     packet = load(a.input)
     if "automation" in packet:
-        cutoff = weekly._timestamp(packet["automation"]["at"])
+        cutoff = _scanned(a,packet["automation"]["at"])
         def validate(snapshot):
             return _automatic(a,packet,snapshot)
         view = validate(weekly.preview(a.project,a.state,now=cutoff,**opts))
@@ -220,7 +232,12 @@ def run(a):
         if a.input.name.lower() == "packet.json" and (
                 a.input.parent.name.lower().startswith("weekly-") or a.input.with_name("status.json").exists()):
             raise ValueError("Review legacy evidence manually")
-        view = weekly.preview(a.project,a.state,**opts)
+        # A review held in the reviewed project adds the proposal and the user's answer to the same transcripts.
+        # They wait for the next review. A packet without the time of its preview is compared with everything up to now.
+        cutoff = _scanned(a,packet["at"]) if "at" in packet else None
+        view = weekly.preview(a.project,a.state,now=cutoff,**opts)
+        if cutoff is not None:
+            opts.update(reviewed_at=cutoff,validate_selection=lambda snapshot: snapshot)
     result, rows, notes = review.prepare(view,packet,_shown(a) if view["pending"] else lambda item: True)
     if op == "review":
         return result
@@ -238,6 +255,9 @@ if __name__ == "__main__":
     except (ImportError,LookupError,ValueError,TypeError,AttributeError,OSError,sqlite3.Error,RecursionError,OverflowError,
             ozet.Hata) as exc:
         # Untrusted paths, exception messages, payloads and decision text never land in a traceback.
-        print("İşlem tamamlanamadı. Kapsamı, izinleri, dosya biçimini, kanıtları ve güncel inceleme kimliğini kontrol edin.",
+        print("Bu paket hazırlandıktan sonra projede bir inceleme kapatıldı. Paket artık kapatılamaz. "
+              "Karar verilmemiş iletiler, eski paket önce kapatıldıysa sonraki incelemede yeniden gelir."
+              if isinstance(exc, Superseded) else
+              "İşlem tamamlanamadı. Kapsamı, izinleri, dosya biçimini, kanıtları ve güncel inceleme kimliğini kontrol edin.",
               type(exc).__name__, file=sys.stderr)
         sys.exit(1)
