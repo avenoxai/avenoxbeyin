@@ -856,6 +856,26 @@ class MemoryAuditorTest(unittest.TestCase):
         )
         self.assertEqual((target['findings'], target['template_pairs_skipped']), ([], 1))
 
+    def test_yakala_cards_of_different_addresses_are_two_records(self):
+        """Empty or shortly processed cards share all but the address; dozens of them hid real duplicates."""
+        def card(name, url, extra='', kind='yakala'):
+            self._write_card(f'inbox/{name}.md', (
+                f'---\ntur: "{kind}"\ndurum: "islendi"\nbaslik: "{url}"\nurl: "{url}"\n---\n\n# {url}\n\n'
+                f'## Neden\n\n_(not yok)_\n\n## Kaynak\n\n{url}\n\n## Islendi\n\n{extra}_(bilgi notu yok)_\n'))
+        address = 'https://www.video.example/reel/'
+        card('bir', address + 'Abc123', 'Nota programı, bize katkısı yok.\n\n')
+        card('iki', address + 'Def456')
+        report = audit_module.audit_memory(self.vault, state=self.state)
+        self.assertEqual((report['findings'], report['template_pairs_skipped']), ([], 1))
+        # One address captured twice is one record, and another kind of note keeps the ordinary rule.
+        card('uc', address + 'Def456')
+        card('dort', address + 'Ghi789', kind='alinti')
+        found = {frozenset((f['older_note'], f['newer_note']))
+                 for f in audit_module.audit_memory(self.vault, state=self.state)['findings']}
+        self.assertIn(frozenset(('inbox/iki.md', 'inbox/uc.md')), found)
+        self.assertIn(frozenset(('inbox/iki.md', 'inbox/dort.md')), found)
+        self.assertNotIn(frozenset(('inbox/bir.md', 'inbox/iki.md')), found)
+
     def test_template_cards_with_duplicate_values_are_still_flagged(self):
         """Genuine duplicate customer cards sharing both template AND actual values still flag near_duplicate."""
         for label, extra in (
