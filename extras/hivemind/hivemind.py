@@ -348,7 +348,8 @@ atexit.register(hooksuz_kaldir)
 def git_komutu(kovan):
     # Hook çalışmaz, alt modül izlenmez; kovan yolu açıkça verilir.
     return ["git", "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + hooksuz_klasor(), "-c", "core.quotepath=false",
-            "-c", "gc.auto=0", "-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false",
+            "-c", "gc.auto=0", "-c", "maintenance.auto=false",  # gc.auto=0 iken de fetch arka planda bakım süreci açar
+            "-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false",
             "-c", "push.gpgSign=false", "-c", "push.recurseSubmodules=no", "-c", "core.bigFileThreshold=1m"]
 
 
