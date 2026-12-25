@@ -890,7 +890,10 @@ DAMAGED_REPAIRS = {
 }
 def python_command():
     """What a person types before beyin.py on this system."""
-    return "py -3" if os.name == "nt" else "python3"
+    if os.name != "nt":
+        return "python3"
+    import shutil
+    return "py -3" if shutil.which("py") else "python"
 
 
 def refuse_unscanned_copy(state, vault):

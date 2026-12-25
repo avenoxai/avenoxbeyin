@@ -131,8 +131,8 @@ def _local_cli(text, platform=os.name, which=None):
     """
     if platform == 'nt' and which is None:
         from shutil import which
-    if platform == 'nt' and which('py'):
-        return text.replace('python3 beyin.py', 'py -3 beyin.py')
+    if platform == 'nt':
+        return text.replace('python3 beyin.py', ('py -3' if which('py') else 'python') + ' beyin.py')
     return text
 
 

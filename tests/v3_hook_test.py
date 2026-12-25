@@ -602,7 +602,7 @@ class HookInstallerTest(unittest.TestCase):
         hook, text = load_hook(), 'run python3 beyin.py receipt'
         found, missing = (lambda name: name), (lambda name: None)
         self.assertEqual(hook._local_cli(text, 'nt', found), 'run py -3 beyin.py receipt')
-        self.assertEqual(hook._local_cli(text, 'nt', missing), text)
+        self.assertEqual(hook._local_cli(text, 'nt', missing), 'run python beyin.py receipt')
         self.assertEqual(hook._local_cli(text, 'posix', found), text)
 
     def test_installed_stop_receipt_reminder_includes_learning_line(self):

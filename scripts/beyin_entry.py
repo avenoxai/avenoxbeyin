@@ -51,7 +51,10 @@ INSTALL_URL = REPO_URL + '#kurulum'
 
 def python_command():
     """What a person types before beyin.py on this system."""
-    return 'py -3' if sys.platform == 'win32' else 'python3'
+    if sys.platform != 'win32':
+        return 'python3'
+    import shutil
+    return 'py -3' if shutil.which('py') else 'python'  # Conda, uv and Scoop bring no py launcher
 
 
 def release_notes_url(result):
@@ -2879,7 +2882,7 @@ def human_result(result, command, installed_version=None):
                                 (remote_only_line(result['remote_only_notes'].get('count'), result['remote_only_notes'].get('sources') or ())
                                  if command == 'sync' and isinstance(result.get('remote_only_notes'), dict) else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
-                                homepage_lines(result.get('workspace_homepages'), 'py -3' if sys.platform == 'win32' else 'python3') +
+                                homepage_lines(result.get('workspace_homepages'), python_command()) +
                                 (passage_cache_lines(result['passages']) if command == 'sync' and
                                  isinstance(result.get('passages'), dict) else []))
     if command == 'skill-sync' and status == 'off' and result.get('note'):
