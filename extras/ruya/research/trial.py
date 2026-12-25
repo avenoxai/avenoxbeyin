@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from contextlib import closing
 import hashlib,json,os,sqlite3,time,uuid
 import ruya_settings as settings
+from ruya_files import write_file
 ROOT=settings.ROOT
 HOME=settings.path("trial")
 VAULT=settings.path("vault")
@@ -29,11 +30,7 @@ def slot_key(start,number,interval=INTERVAL):
 def dumps(o):return json.dumps(o,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def save(p,obj):
-    tmp=p.with_name('.new-'+uuid.uuid4().hex)
-    with tmp.open('x',encoding='utf8') as f:
-        json.dump(obj,f,ensure_ascii=False,indent=2,allow_nan=False)
-        f.flush();os.fsync(f.fileno())
-    os.replace(tmp,p)
+    write_file(p,json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False).encode('utf8'))
 def local(t):return datetime.fromtimestamp(t,TR)
 def db(home=HOME,mode='rw'):
     file=home/'trial.db'

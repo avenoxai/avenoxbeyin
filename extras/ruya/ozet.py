@@ -38,6 +38,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -444,8 +445,58 @@ def iz_oku(ruya, proje):
     return deger
 
 
-def iz_yaz(ruya, proje, deger):
+# beyin_v3_files.py ile aynı kalır (tests/v3_file_writes_test.py denetler): bu dosya tek başına da çalışır.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)
+
+
+def _read_only(path):
+    """True only for a file that carries the Windows read-only attribute.
+
+    Read from the file's own attributes: os.access also answers False for a target it cannot
+    query at all, such as one pending deletion, and that one is worth a retry.
+    """
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _patiently(operation, *paths, waits=WAITS):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
+
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
+    WinError 5 for a read-only target, which no wait will lift (#230).
+    """
+    for wait in (*waits, None):
+        try:
+            return operation(*paths)
+        except PermissionError as exc:
+            if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
+def yerine_yaz(hedef, metin):
     """Bu çağrıya özel geçici dosyaya yazar, sonra yerine taşır. Sabit geçici ad kullanılmaz."""
+    fd, gecici = tempfile.mkstemp(prefix=".ruya-", suffix=".json", dir=Path(hedef).parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as yaz:
+            yaz.write(metin)
+            yaz.flush()
+            os.fsync(yaz.fileno())
+        _patiently(os.replace, gecici, hedef)
+    finally:
+        if os.path.exists(gecici):
+            os.unlink(gecici)
+
+
+def iz_yaz(ruya, proje, deger):
     klasor = Path(ruya) / DURUM_KLASORU
     if klasor.is_symlink() or (klasor.exists() and not _klasor_mu(klasor)):
         raise Hata(f"{klasor} bir bağlantı ya da klasör değil; iz yazılmadı.")
@@ -453,17 +504,8 @@ def iz_yaz(ruya, proje, deger):
     hedef = iz_yolu(ruya, proje)
     if hedef.is_symlink() or (hedef.exists() and not _duz_dosya(hedef)):
         raise Hata(f"{hedef} düz bir dosya değil; iz yazılmadı.")
-    fd, gecici = tempfile.mkstemp(prefix=".ruya-", suffix=".json", dir=klasor)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as yaz:
-            yaz.write(json.dumps({"schema": 1, "proje": proje, **deger}, ensure_ascii=False, indent=1,
+    yerine_yaz(hedef, json.dumps({"schema": 1, "proje": proje, **deger}, ensure_ascii=False, indent=1,
                                  sort_keys=True) + "\n")
-            yaz.flush()
-            os.fsync(yaz.fileno())
-        os.replace(gecici, hedef)
-    finally:
-        if os.path.exists(gecici):
-            os.unlink(gecici)
     return hedef
 
 
@@ -542,7 +584,7 @@ def temizle(ozet_yolu, vazgec=False):
             hatalar.append(f"{ad}: düz dosya değil, silinmedi")
             continue
         try:
-            yol.unlink()
+            _patiently(os.unlink, yol)
             silinen.append(ad)
         except OSError as e:
             hatalar.append(f"{ad}: {e.strerror or e}")

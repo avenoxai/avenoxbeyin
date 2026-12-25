@@ -7,7 +7,6 @@ import os
 import queue
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -250,22 +249,13 @@ class _Worker:
 
     def _save(self, ids, keys, matrix):
         import win32crypt
+        from ruya_files import write_file  # here: the -I worker cannot import neighbours
 
         header = json.dumps([self.generation, ids, keys], ensure_ascii=False).encode("utf-8")
         data = len(header).to_bytes(8, "little") + header + matrix.tobytes(order="C")
         blob = win32crypt.CryptProtectData(data, "Rüya embedding vectors", None, None, None, 1)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix="embed-", delete=False) as tmp:
-            pending = Path(tmp.name)
-        try:
-            with pending.open("wb") as out:
-                out.write(MAGIC)
-                out.write(blob)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(pending, self.path)
-        finally:
-            pending.unlink(missing_ok=True)
+        write_file(self.path, MAGIC + blob)
 
     def refresh(self, documents):
         self._load()
