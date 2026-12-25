@@ -533,6 +533,18 @@ def shred(args, d, giris):
     raise Durdu('kalıcı silme')
 
 
+def cop_bosalt(args, d, giris):
+    """Çöpe taşımak geri alınır, çöpü boşaltmak alınmaz."""
+    if '--dry-run' not in [s.yazi for s in args]:
+        raise Durdu('çöp kutusunu boşaltma')
+
+
+def gio(args, d, giris):
+    yazilar = [s.yazi for s in args]
+    if yazilar[:1] == ['trash'] and '--empty' in yazilar[:yazilar.index('--') if '--' in yazilar else None]:
+        raise Durdu('çöp kutusunu boşaltma')
+
+
 def dd(args, d, giris):
     """Diske ya da başka bir cihaza yazan dd; imaj dosyası yaratmak ve /dev/null serbesttir."""
     if any(re.match(r'of=/dev/(?!(?:null|zero|full|stdout|stderr|tty)$|(?:fd|shm|pts)/)', s.yazi) for s in args):
@@ -767,7 +779,7 @@ def cp(args, d, giris):
 
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'gio': gio, 'trash-empty': cop_bosalt, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
