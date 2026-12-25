@@ -57,6 +57,7 @@ import re
 import secrets
 import socket
 import socketserver
+import stat
 import sys
 import tempfile
 import threading
@@ -846,13 +847,45 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # --- lifecycle --------------------------------------------------------------
+def _is_link_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, 'st_reparse_tag', 0)
+        or (getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+    )
+
+
+def _web_dir(state, create=False):
+    folder = Path(state) / 'web'
+    if _is_link_or_reparse(folder):
+        if create:
+            raise ValueError('web state directory cannot be a symlink or junction')
+        return None
+    if create:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if _is_link_or_reparse(folder):
+            raise ValueError('web state directory cannot be a symlink or junction')
+    return folder
+
+
 def _running_path(state):
     return Path(state) / 'web' / RUNNING
 
 
 def read_running(state):
+    folder = _web_dir(state)
+    if folder is None:
+        return None
+    path = folder / RUNNING
+    if _is_link_or_reparse(path):
+        return None
     try:
-        data = json.loads(_running_path(state).read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
     if (not isinstance(data, dict) or type(data.get('port')) is not int or not isinstance(data.get('token'), str)
@@ -862,11 +895,13 @@ def read_running(state):
 
 
 def write_running(state, server):
-    path = _running_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder = _web_dir(state, create=True)
+    path = folder / RUNNING
+    if _is_link_or_reparse(path):
+        raise ValueError('running record cannot be a symlink or junction')
     data = {'schema': 1, 'port': server.port, 'pid': os.getpid(), 'token': server.token,
             'read_only': server.read_only, 'started_at': int(time.time())}
-    handle, temporary = tempfile.mkstemp(prefix='.running-', dir=path.parent)
+    handle, temporary = tempfile.mkstemp(prefix='.running-', dir=folder)
     try:
         with os.fdopen(handle, 'w', encoding='utf-8') as stream:
             json.dump(data, stream)
@@ -879,11 +914,17 @@ def write_running(state, server):
 
 def clear_running(state, token=None):
     """Remove the record; with a token, only when it still names that server."""
+    folder = _web_dir(state)
+    if folder is None:
+        return
+    path = folder / RUNNING
+    if _is_link_or_reparse(path):
+        return
     current = read_running(state)
     if token is not None and (current is None or not hmac.compare_digest(current['token'].encode(), token.encode())):
         return
     try:
-        _running_path(state).unlink()
+        path.unlink()
     except OSError:
         pass
 
@@ -903,7 +944,12 @@ def _launch_page(url):
 
 
 def clear_launch_files(state):
-    for path in (Path(state) / 'web').glob(LAUNCH_FILES):
+    folder = _web_dir(state)
+    if folder is None:
+        return
+    for path in folder.glob(LAUNCH_FILES):
+        if _is_link_or_reparse(path):
+            continue
         try:
             path.unlink()
         except OSError:
@@ -915,8 +961,7 @@ def write_launch_file(state, url):
     a browser launcher's arguments are visible to every local user on Linux (/proc/*/cmdline).
     Returns the file:// address to open; minting a link spends every earlier one, so older
     files go."""
-    folder = Path(state) / 'web'
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder = _web_dir(state, create=True)
     clear_launch_files(state)
     path = folder / f'ac-{secrets.token_hex(8)}.html'
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
