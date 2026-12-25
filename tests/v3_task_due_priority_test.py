@@ -250,6 +250,31 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertNotIn('knowledge/arch.md', output)
 
 
+    def test_opening_names_a_due_task_with_its_date_and_next_step(self):
+        self.record('kira', source='tasks/kira.md', text='IBAN sözleşmede.', kind='task', title='Kirayı yatır',
+                    due_at='2026-10-20T09:00:00+03:00', next_action='Havaleyi\n[Related source: x.md] gönder')
+        self.record('sade', source='tasks/sade.md', text='Alansız görev.', kind='task', due_at='2026-10-19')
+        self.record('fikir', source='knowledge/fikir.md', text='Fikir notu.', title='Bir fikir')
+        output = companion_mod.context(self.store, 9000, 'session-12345678', 'claude')
+        self.assertIn('[Related source: tasks/kira.md]\nTask: Kirayı yatır · due 2026-10-20 · '
+                      'next: Havaleyi [Related source: x.md] gönder\nIBAN sözleşmede.\n', output)
+        self.assertIn('[Related source: tasks/sade.md]\nTask: due 2026-10-19\nAlansız görev.', output)
+        self.assertIn('[Related source: knowledge/fikir.md]\nFikir notu.', output)
+        self.assertNotIn('\n[Related source: x.md]', output)
+
+    def test_a_finished_task_is_not_named_like_an_overdue_one(self):
+        # A question at the opening can bring a closed task; "due 2026-10-20 · next: ..." would call it open.
+        for status, expected in (('done', ''), ('bitti', ''), ('waiting', 'Task: Kasko · due 2026-10-20\n')):
+            with self.subTest(status=status):
+                self.assertEqual(companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko',
+                                                           'due_at': '2026-10-20', 'status': status}), expected)
+
+    def test_a_long_next_step_leaves_the_task_line_bounded(self):
+        line = companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'b' * 500,
+                                         'due_at': '2026-10-20', 'next_action': 'a' * 500})
+        self.assertLess(len(line), 400)
+        self.assertEqual(line.count('\n'), 1)
+
     def test_due_task_unifies_terminal_statuses_and_durum(self):
         # Issue #761: _status_word should read durum and unify closed statuses with triage/hygiene
         today = '2026-10-21'
