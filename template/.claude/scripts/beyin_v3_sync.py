@@ -2820,6 +2820,8 @@ class SyncEngine:
                        'source TEXT NOT NULL, before_sha256 TEXT, after_sha256 TEXT NOT NULL, '
                        'PRIMARY KEY(operation, ordinal))')
             db.execute('CREATE INDEX IF NOT EXISTS write_log_at ON write_log(at)')
+            db.execute('CREATE INDEX IF NOT EXISTS write_log_session ON write_log(session, harness, at)')
+            db.execute('CREATE INDEX IF NOT EXISTS write_log_source ON write_log(source, at)')
             db.executemany('INSERT OR IGNORE INTO write_log VALUES (?,?,?,?,?,?,?,?,?)', rows)
             prune_write_log(db, time.time(), PRUNE_BATCH)
 

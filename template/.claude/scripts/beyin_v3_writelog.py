@@ -423,7 +423,10 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         raise ValueError('this session key has rows from several clients; give --client')
     client = client or next(iter(clients), None)
     result['client'] = client
-    histories = {source: [row for row in everything if row[4] == source] for source in sorted(visible)
+    grouped = {}
+    for row in everything:
+        grouped.setdefault(row[4], []).append(row)
+    histories = {source: grouped.get(source, []) for source in sorted(visible)
                  if (source, client) in eligible}
     for hashed, history in histories.items():
         path, _, current, revisions = visible[hashed]
