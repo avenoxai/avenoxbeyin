@@ -1648,8 +1648,10 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     numbers = []  # the place each number names, None when it names none
 
     def counts(number):
-        place = re.search(r'\d+', unicodedata.normalize('NFKC', str(number))) if prose else None
-        numbers.append(int(place[0]) if place and len(place[0]) <= 3 and 0 < int(place[0]) <= 24 else None)
+        found = re.findall(r'\d+', unicodedata.normalize('NFKC', str(number))) if prose else ()
+        # `bip39_7` names place 7; 0.7 names none.
+        place = found and int(found[-1 if isinstance(number, str) else 0][-9:])
+        numbers.append(place if place and place <= 24 else None)
         return 1
 
     while stack:
