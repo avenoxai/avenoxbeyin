@@ -94,7 +94,7 @@ def _read_device(path):
     try:
         from beyin_v3_notes import _unlinked
         _unlinked(path)
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     dev = data.get("device") if isinstance(data, dict) else None
@@ -400,7 +400,7 @@ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
         return []
 
     mutations = []
-    with open(queue_file, 'r', encoding='utf-8') as f:
+    with open(queue_file, 'r', encoding='utf-8-sig') as f:
         for number, line in enumerate(f, 1):
             if not line.strip():
                 continue
@@ -431,7 +431,7 @@ def _read_tombstones(state):
     if not path.is_file():
         return []
     try:
-        items = json.loads(path.read_text(encoding="utf-8"))
+        items = json.loads(path.read_text(encoding="utf-8-sig"))
     except ValueError as exc:
         raise ValueError("invalid " + TOMBSTONE_FILE + "; preserve and repair it") from exc
     if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("mutation_id"), str)
