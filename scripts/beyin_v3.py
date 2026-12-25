@@ -2822,6 +2822,10 @@ def main(argv=None, return_result=False, outside_check=True):
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
+        if os.path.exists(state / "memory.sqlite3-journal"):
+            _ensure_scripts_path()
+            from beyin_v3_hook_done import recover_index
+            recover_index(state)
         # Before any index, engine or queue is opened; after the bytecode switch, since the check
         # imports runtime modules (a dry-run checkpoint must not leave a cache behind).
         # The local web page is the owner's own door, like Yakala: it passes outside_check=False.

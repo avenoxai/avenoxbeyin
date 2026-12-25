@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_hook as hook  # noqa: E402
 import beyin_v3_hook_done as ledger  # noqa: E402
+from v3_package_helpers import inherited_env  # noqa: E402
 
 
 class HookDoneLedgerTest(unittest.TestCase):
@@ -229,6 +230,38 @@ class HookDoneLedgerTest(unittest.TestCase):
         self.assertEqual(report["acknowledged_events"], 2)
         self.assertEqual(report["lifecycle"]["claude"]["events"], ["SessionStart"])
         self.assertEqual(report["lifecycle"]["codex"]["events"], ["Stop"])
+
+    def test_a_write_cut_halfway_does_not_stop_the_hook_and_doctor(self):
+        # The child ends inside a transaction whose first pages are already in the database file.
+        note = self.vault / "notes/kira.md"
+        note.parent.mkdir()
+        note.write_text("# Kira bedeli\n\nKira bedeli 900 avro.\n", encoding="utf-8")
+        cut = ("import os, sqlite3, sys\n"
+               "db = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+               "db.execute('PRAGMA cache_size=5')\n"
+               "db.execute('BEGIN IMMEDIATE')\n"
+               "db.execute('CREATE TABLE cut(x)')\n"
+               "db.executemany('INSERT INTO cut VALUES (?)', [('y' * 3000,)] * 400)\n"
+               "os._exit(9)\n")
+        journal = self.state / "memory.sqlite3-journal"
+        scripts = ROOT / "template/.claude/scripts"
+        place = ["--vault", str(self.vault), "--state", str(self.state)]
+        prompt = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "cwd": str(self.vault),
+                             "prompt": "Kira bedeli hakkında ne biliyoruz"})
+        commands = ((ROOT / "scripts/beyin_v3.py", [*place, "doctor"], None),
+                    (scripts / "beyin_v3_hook.py", [*place, "--harness", "claude"], prompt))
+        for script, args, text in commands:
+            with self.subTest(script=script.name):
+                self.assertEqual(subprocess.run([sys.executable, "-c", cut, str(self.store.database)]).returncode, 9)
+                self.assertGreater(journal.stat().st_size, 0)
+                done = subprocess.run([sys.executable, "-B", str(script), *args], input=text, text=True,
+                                      encoding="utf-8", capture_output=True, timeout=60, cwd=self.vault,
+                                      env=inherited_env(BEYIN_V3_NO_SPAWN="1"))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("failed or conflicted", done.stdout)
+                self.assertFalse(journal.exists())
+                with closing(sqlite3.connect(self.store.database)) as db:
+                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='cut'").fetchone())
 
     def test_doctor_reports_legacy_recent_and_archived_history(self):
         _old_key, _old = self.marker("archive", harness="claude", event="SessionStart")
