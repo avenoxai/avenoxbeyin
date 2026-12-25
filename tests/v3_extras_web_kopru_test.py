@@ -13,6 +13,7 @@ Tests verify:
 """
 
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -421,6 +422,27 @@ class WebKopruPackTest(unittest.TestCase):
                                       "--out", str(out), "--json")
                 self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), shown)
                 self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
+        moved = self.vault / "knowledge" / "Yeni ad.md"
+        for place in (note, moved, None):
+            with self.subTest(place=place):
+                for path in (note, moved):
+                    path.unlink(missing_ok=True)
+                if place:
+                    place.write_text("Karar.\n" if place == note else "---\nprivate: true\n---\nKarar.\n", encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
+                                      "--out", str(out), "--json")
+                self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), place == note)
+                self.assertEqual("receipt_source_blocked" in result.stdout, place != note)
+
+    def test_a_receipt_of_work_outside_the_vault_is_shared(self):
+        name = "receipts/" + hashlib.sha256(b"olay-2").hexdigest() + ".md"
+        (self.vault / "receipts").mkdir(exist_ok=True)
+        (self.vault / name).write_text(f'---\nkind: receipt\nevent_id: olay-2\nharness: claude\nrefs: ["{name}"]\n---\n'
+                                       "External work: site\n\nDIS_KANARYA\n", encoding="utf-8")
+        cfg, out = self.base / "kopru.json", self.base / "OZET.md"
+        cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
+        result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
+        self.assertIn("DIS_KANARYA", out.read_text(encoding="utf-8"), result.stdout + result.stderr)
 
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
