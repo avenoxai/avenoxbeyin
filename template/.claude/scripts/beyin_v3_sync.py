@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -626,12 +626,32 @@ def _header_says_private(text):
                for line in lines[1:end])
 
 
-def _copy_says_private(path):
-    """The same question about a file sync copy, before or without indexing it."""
+def _note_says_private(path):
+    """Whether a file outside the index says private. What its header parses to decides; the words
+    in it count only when it cannot be parsed. A file that is not UTF-8 is read as Windows wrote it."""
+    with open(path, 'rb') as handle:
+        utf16 = handle.read(2) in (b'\xff\xfe', b'\xfe\xff')
+    heads = [read_head(path, 'utf-16' if utf16 else 'utf-8-sig')]
+    if '\ufffd' in heads[0]:
+        heads.append(read_head(path, 'cp1254'))
+    for head in heads:
+        try:
+            private = effective_visibility(parse(head)[0]) not in ('public', 'internal')
+        except ValueError:
+            private = _header_says_private(head)
+        if private:
+            return True
+    return False
+
+
+def _source_warning(source, reason, path):
+    """A warning about a file the scan does not index as it stands; see _PRIVACY_REFUSAL."""
     try:
-        return _is_regular_local_file(path, SOURCE_MAX_BYTES) and _header_says_private(read_head(path))
-    except OSError:
-        return False
+        private = _PRIVACY_REFUSAL.match(reason) or (
+            _is_regular_local_file(path, float('inf')) and _note_says_private(path))
+    except (OSError, UnicodeError):
+        private = False
+    return {'source': source, **({'kind': 'privacy_refused'} if private else {}), 'reason': reason}
 
 
 def _check_source_size(size):
@@ -1526,12 +1546,9 @@ class SyncEngine:
                     prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
                     # Never indexed; a name that is not UTF-8 is shown printable, as below.
-                    copy = {'source': _printable_source(relative_directory, name),
-                            'reason': 'file sync conflict copy; compare it with the original, '
-                                      'keep the right side and delete the other'}
-                    if _copy_says_private(Path(directory) / name):
-                        copy['kind'] = 'privacy_refused'
-                    warnings.append(copy)
+                    warnings.append(_source_warning(_printable_source(relative_directory, name),
+                                                    'file sync conflict copy; compare it with the original, '
+                                                    'keep the right side and delete the other', Path(directory) / name))
                     continue
                 if not _utf8_name(name):
                     warnings.append({'source': _printable_source(relative_directory, name),
@@ -1541,11 +1558,9 @@ class SyncEngine:
                 original = numbered_copy_of(name, siblings)
                 if original is not None:
                     self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
-                    copy = {'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
-                                                          'keep the right side and delete the other'}
-                    if _copy_says_private(Path(directory) / name):
-                        copy['kind'] = 'privacy_refused'
-                    warnings.append(copy)
+                    warnings.append(_source_warning(relative, 'possible file sync copy; compare it with the original, '
+                                                              'keep the right side and delete the other',
+                                                    Path(directory) / name))
                 try:
                     # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
                     path, resolved = self._scan_path(relative)

@@ -994,6 +994,17 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*named})
         self.assertEqual(shown['warning_count'], 7)
 
+    def test_a_copy_that_is_not_private_keeps_its_name(self):
+        for name, front in (('Gezi', 'private: false'), ('Kitap', 'title: Gizli Bahçe')):
+            for suffix in ('', ' 2', ' (Ali-PC conflicted copy 2026-11-04)'):
+                (self.vault / f'notes/{name}{suffix}.md').write_text(
+                    f'---\n{front}\n---\nZirkon acik.\n', encoding='utf-8', newline='\n')
+        self.cli('sync')
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w},
+                         {f'notes/{name}{suffix}.md' for name in ('Gezi', 'Kitap')
+                          for suffix in (' 2', ' (Ali-PC conflicted copy 2026-11-04)')})
+
     def test_only_sync_names_alias_private_notes(self):
         synced = json.loads(self.cli('sync').stdout)
         self.assertEqual(synced['status'], 'degraded')
