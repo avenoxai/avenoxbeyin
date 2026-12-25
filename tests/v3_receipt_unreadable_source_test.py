@@ -12,10 +12,9 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 # Reads the real database the way the SessionStart hook does: read-only, without a sync first.
 RECEIPT_READER = '''import json, sqlite3, sys
@@ -43,7 +42,7 @@ class UnreadablePrivateRefTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-unreadable-refs-')
+        cls.tmp = ScratchDirectory(prefix='beyin-unreadable-refs-')
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
         cls.vault.mkdir()

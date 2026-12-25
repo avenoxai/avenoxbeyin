@@ -7,11 +7,10 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 
 def engine_json(value):
@@ -21,7 +20,7 @@ def engine_json(value):
 
 class ReceiptNewlineIdentityTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-receipt-newlines-')
+        tmp = ScratchDirectory(prefix='v3-receipt-newlines-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault = self.root / 'vault'

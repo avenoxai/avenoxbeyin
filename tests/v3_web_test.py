@@ -17,7 +17,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unicodedata
@@ -31,7 +30,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import beyin_v3_web as web  # noqa: E402
 import beyin_v3_web_ui as ui  # noqa: E402
-from v3_package_helpers import clean_environ, inherited_env, install, isolated_env  # noqa: E402
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install, isolated_env  # noqa: E402
 
 CLI = web.load_cli()
 PRIVATE_NOTE = 'PRIVNOTE7731'
@@ -48,7 +47,7 @@ class WebFixture(unittest.TestCase):
         environment = clean_environ()
         environment.start()
         self.addCleanup(environment.stop)
-        temp = tempfile.TemporaryDirectory()
+        temp = ScratchDirectory()
         self.addCleanup(temp.cleanup)
         self.vault = Path(temp.name) / 'vault'
         self.state = Path(temp.name) / 'state'
@@ -477,7 +476,7 @@ class WebPrivacyTest(WebFixture):
 
 class WebReceiptsCoreTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = ScratchDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.vault, self.state = root / 'vault', root / 'state'
@@ -811,7 +810,7 @@ class WebLifecycleTest(unittest.TestCase):
         environment = clean_environ()
         environment.start()
         self.addCleanup(environment.stop)
-        temp = tempfile.TemporaryDirectory()
+        temp = ScratchDirectory()
         self.addCleanup(temp.cleanup)
         self.vault = Path(temp.name) / 'vault'
         self.state = Path(temp.name) / 'state'
@@ -1065,7 +1064,7 @@ class WebLifecycleTest(unittest.TestCase):
 
 class WebInstalledEntryTest(unittest.TestCase):
     def test_standalone_web_status_follows_a_bom_runtime_pin(self):
-        with tempfile.TemporaryDirectory(prefix='v3-web-pin-') as tmp:
+        with ScratchDirectory(prefix='v3-web-pin-') as tmp:
             root = Path(tmp)
             vault, state = root / 'vault', root / 'state'
             vault.mkdir()
@@ -1085,7 +1084,7 @@ class WebInstalledEntryTest(unittest.TestCase):
                     self.assertTrue(running.is_file())
 
     def test_installed_entry_runs_web_and_install_never_starts_or_wires_it(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with ScratchDirectory() as temp:
             root = Path(temp)
             vault, state = root / 'vault', root / 'state'
             vault.mkdir()
@@ -1108,7 +1107,7 @@ class WebInstalledEntryTest(unittest.TestCase):
 
     def test_installed_web_commands_work_through_a_legacy_code_page_pipe(self):
         # The entry leaves a piped stdout alone; on Windows it is cp1252 there, which has no ı or ş.
-        with tempfile.TemporaryDirectory() as temp:
+        with ScratchDirectory() as temp:
             root = Path(temp)
             vault, state = root / 'vault', root / 'state'
             vault.mkdir()
@@ -1184,7 +1183,7 @@ class WebInstalledEntryTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('beyin_web_release_updater', SCRIPTS / 'beyin_v3_update.py')
         updater = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(updater)
-        with tempfile.TemporaryDirectory() as temp:
+        with ScratchDirectory() as temp:
             package = Path(temp) / 'beyin-v3.zip'
             builder.build(package, '9.9.9')
             manifest, files = updater.validate_package(package)
@@ -1324,7 +1323,7 @@ class WebReviewTest(WebFixture):
 
 class WebTaskSummaryTest(unittest.TestCase):
     def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with ScratchDirectory() as temp:
             root = Path(temp)
             vault = root / 'vault'
             (vault / 'tasks').mkdir(parents=True)

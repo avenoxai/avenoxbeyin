@@ -3,11 +3,10 @@
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot  # noqa: E402
+from v3_package_helpers import (ScratchDirectory, install, isolated_env, patient_hook, run_python, snapshot)  # noqa: E402
 from v3_passage_test import Vault, runtime  # noqa: E402
 
 QUERY = 'kalibrasyon kovası yedekleme kuralı'
@@ -160,7 +159,7 @@ class InstalledVaultTest(unittest.TestCase):
     """The per-turn hook, sync and doctor of a real install, with real Markdown sources."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-supersedes-')
+        self.tmp = ScratchDirectory(prefix='v3-supersedes-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault, self.state = root / 'vault', root / 'state'

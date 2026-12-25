@@ -4,10 +4,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python
 
 # Exercise the real entry points, not a copied options expression. Only the process
 # boundary is intercepted; queue/cadence and installed module imports remain real.
@@ -43,7 +42,7 @@ print(json.dumps(calls))
 
 class BackgroundWindowTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.env = isolated_env(self.root / 'home')

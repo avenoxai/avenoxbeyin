@@ -8,7 +8,6 @@ import subprocess
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -16,7 +15,8 @@ from unittest.mock import patch
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import ROOT, build_package, changed_runtime_release, clean_environ, install, isolated_env, rewrite_zip, snapshot, run_python
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, changed_runtime_release, clean_environ,
+                                 install, isolated_env, rewrite_zip, run_python, snapshot)
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -39,7 +39,7 @@ def writable(path):
 class OfflineUpdateTest(unittest.TestCase):
     def setUp(self):
         self.module = load_updater()
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-update-test-')
+        self.tmp = ScratchDirectory(prefix='v3-update-test-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Synthetic Vault Ölçüm'

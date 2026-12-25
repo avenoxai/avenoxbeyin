@@ -14,11 +14,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -59,7 +58,7 @@ def writes_refused(code=errno.EACCES):
 
 class _Case(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='v3-read-only-client-')
+        temp = ScratchDirectory(prefix='v3-read-only-client-')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -317,7 +316,7 @@ class SeatbeltReadOnlyTest(unittest.TestCase):
     """The real refusal: an installed vault under the sandbox Codex uses on macOS."""
 
     def test_an_installed_vault_answers_note_read(self):
-        with tempfile.TemporaryDirectory(prefix='v3-seatbelt-') as temp:
+        with ScratchDirectory(prefix='v3-seatbelt-') as temp:
             root = Path(temp).resolve()
             vault, state = root / 'vault', root / 'state'
             (vault / 'notes').mkdir(parents=True)

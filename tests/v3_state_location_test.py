@@ -11,11 +11,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 from v3_transaction_root_test import link_directory
 
 ROOT = Path(os.environ.get("BEYIN_TEST_REPO", Path(__file__).resolve().parents[1]))
@@ -33,7 +32,7 @@ CONTAINER = "C:" + SEP + "Users" + SEP + "ada" + SEP + "AppData" + SEP + "Local"
 
 class StateLocationTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="v3-state-location-")
+        tmp = ScratchDirectory(prefix="v3-state-location-")
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
         self.vault = base / "vault"

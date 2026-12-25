@@ -6,10 +6,9 @@ import json
 from pathlib import Path
 import re
 import shutil
-import tempfile
 import unittest
 
-from v3_package_helpers import INSTALLER, ROOT, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, run_installer, run_python, snapshot
 
 VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8-sig').strip()
 SKILL = '.agents/skills/beyin/SKILL.md'
@@ -18,7 +17,7 @@ OLD_ENGINE = '.claude/scripts/beyin_v3_hook.py'
 
 class UnrecordedVaultTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='v3-unrecorded-')
+        temp = ScratchDirectory(prefix='v3-unrecorded-')
         self.addCleanup(temp.cleanup)
         # Windows TEMP may use an 8.3 alias; the installer persists resolved paths.
         self.root = Path(temp.name).resolve()
@@ -31,8 +30,7 @@ class UnrecordedVaultTest(unittest.TestCase):
         shutil.copytree(self.other, self.vault, symlinks=True)
 
     def run_installer(self, vault, state, *arguments):
-        return run_python(INSTALLER, ['--vault', vault, '--state', self.root / state, '--version', VERSION, *arguments],
-                          ROOT, self.env)
+        return run_installer(vault, self.root / state, self.env, '--version', VERSION, *arguments)
 
     def install(self, vault, state):
         result = self.run_installer(vault, state)

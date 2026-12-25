@@ -7,11 +7,10 @@ import os
 from pathlib import Path
 import stat
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -20,7 +19,7 @@ import beyin_v3_learning as learning
 
 class LearningListErrorsTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='private-list-canary-')
+        tmp = ScratchDirectory(prefix='private-list-canary-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.state = self.root / 'state'

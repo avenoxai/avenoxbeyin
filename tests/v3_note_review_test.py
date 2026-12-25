@@ -9,7 +9,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -19,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_note_metadata as note_metadata
 import beyin_v3_notes as notes
 import beyin_v3_sync as sync
+from v3_package_helpers import ScratchDirectory, run_installer
 
 SPEC = importlib.util.spec_from_file_location('note_review_cli', ROOT / 'scripts/beyin_v3.py')
 cli = importlib.util.module_from_spec(SPEC)
@@ -27,7 +27,7 @@ SPEC.loader.exec_module(cli)
 
 class NoteReviewTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
         self.vault = Path(self.temp.name) / 'vault'
         self.vault.mkdir()
@@ -566,9 +566,7 @@ print(json.dumps(result))
         self.assertIn('--vault', result['message'])
 
     def test_installed_note_usage_keeps_json_in_human_mode(self):
-        installed = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'),
-                                    '--vault', str(self.vault), '--state', str(self.state)],
-                                   text=True, capture_output=True, env=self.env, timeout=40)
+        installed = run_installer(self.vault, self.state, self.env, timeout=40, text=True, errors='replace')
         self.assertEqual(installed.returncode, 0, installed.stderr + installed.stdout)
         result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-read', '--human'],
                                 text=True, capture_output=True, env=self.env, timeout=20)

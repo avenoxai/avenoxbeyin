@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -15,12 +14,12 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_homepages import create as create_homepage
 from beyin_v3_homepages import CELL, CREATION
 from beyin_v3_sync import SyncEngine, parse, render
-from v3_package_helpers import install, isolated_env
+from v3_package_helpers import ScratchDirectory, install, isolated_env
 
 
 class HomepageCreateTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = ScratchDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault = root / 'vault'

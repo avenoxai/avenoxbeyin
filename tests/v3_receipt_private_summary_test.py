@@ -8,10 +8,9 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 WITHHELD_SUMMARY = '[summary withheld: the receipt refers to a private or untrusted source]'
 
@@ -20,7 +19,7 @@ class PrivateSummaryTest(unittest.TestCase):
     GENERAL, PRIVATE, LATER = 'Zirkongenel karar kaydi.', 'Zirkongizli ayrinti kaydi.', 'Zirkonsonradan gizli kayit.'
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-private-summary-')
+        tmp = ScratchDirectory(prefix='beyin-private-summary-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state, home = root / 'vault', root / 'state', root / 'home'
@@ -94,7 +93,7 @@ class CurrentScanSummaryTest(unittest.TestCase):
                        'public-excluded', 'private-excluded', 'unreadable-public',
                        'excluded-public')
         for transition in transitions:
-            with self.subTest(transition=transition), tempfile.TemporaryDirectory(prefix='view-privacy-') as tmp:
+            with self.subTest(transition=transition), ScratchDirectory(prefix='view-privacy-') as tmp:
                 root = Path(tmp)
                 vault, state = root / 'vault', root / 'state'
                 source = vault / 'vendor/note.md'

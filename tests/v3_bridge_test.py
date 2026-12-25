@@ -10,12 +10,12 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 import zipfile
 from unittest.mock import patch
 
-from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, install, snapshot, without_hook_clock
+from v3_package_helpers import (HANG_GUARD, ScratchDirectory, clean_environ, inherited_env, install, snapshot,
+                                 without_hook_clock)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -26,7 +26,7 @@ from beyin_v3_sync import SyncEngine
 
 
 def _supports_file_operation(operation):
-    with tempfile.TemporaryDirectory() as directory:
+    with ScratchDirectory() as directory:
         path = Path(directory) / 'settings.json'
         path.touch()
         try:
@@ -190,7 +190,7 @@ class BridgeTest(unittest.TestCase):
 
     def setUp(self):
         kwargs = {'ignore_cleanup_errors': True} if sys.version_info >= (3, 10) else {}
-        self.tmp = tempfile.TemporaryDirectory(**kwargs)
+        self.tmp = ScratchDirectory(**kwargs)
         self.addCleanup(self.cleanup_tmp)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'Brain Space'; self.vault.mkdir()
@@ -2695,7 +2695,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'Windows only')
     def test_windows_label_on_a_real_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             plain, low = Path(tmp) / 'plain.md', Path(tmp) / 'low.md'
             plain.write_text('a', encoding='utf-8')
             low.write_text('b', encoding='utf-8')
@@ -2707,7 +2707,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'Windows only')
     def test_windows_owner_name_and_copy_on_real_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             src = Path(tmp) / 'source.md'
             dst = Path(tmp) / 'staged.tmp'
             src.write_text('hello', encoding='utf-8')

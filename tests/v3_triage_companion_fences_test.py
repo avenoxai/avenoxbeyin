@@ -3,19 +3,18 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_companion as companion
 import beyin_v3_triage as triage
-from tests.v3_package_helpers import install, isolated_env
+from tests.v3_package_helpers import ScratchDirectory, install, isolated_env
 
 
 class CompanionFenceSummaryTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='triage-companion-fences-')
+        self.tmp = ScratchDirectory(prefix='triage-companion-fences-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'

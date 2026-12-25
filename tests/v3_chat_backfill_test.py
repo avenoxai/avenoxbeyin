@@ -7,11 +7,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, inherited_env, isolated_env
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, isolated_env, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -71,7 +70,7 @@ class BackfillTest(unittest.TestCase):
         import beyin_v3_chat_backfill as backfill
         import beyin_v3_chat_trace as trace
         self.backfill, self.trace = backfill, trace
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-chat-backfill-')
+        self.tmp = ScratchDirectory(prefix='v3-chat-backfill-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault, self.state = self.root / 'Sentetik Kasa Ş', self.root / 'state'
@@ -733,7 +732,7 @@ class BackfillTest(unittest.TestCase):
 class InstalledBackfillTest(unittest.TestCase):
     def setUp(self):
         import beyin_v3_chat_backfill as backfill
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-installed-backfill-')
+        self.tmp = ScratchDirectory(prefix='v3-installed-backfill-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault, self.state = self.root / 'Sentetik Vault', self.root / 'runtime'
@@ -742,9 +741,7 @@ class InstalledBackfillTest(unittest.TestCase):
         self.env = inherited_env(**isolated_env(self.root / 'home'), CLAUDE_CONFIG_DIR=str(self.config),
                                  BEYIN_UPDATES_OFF='1')
         self.env.pop('CLAUDE_CODE_SESSION_ID', None)
-        done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                               '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                              env=self.env, timeout=60)
+        done = run_installer(self.vault, self.state, self.env, timeout=60, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         folder = self.config / 'projects' / backfill.sanitized(str(self.vault))
         transcript = Transcript('aaaaaaaa-aaaa-4aaa-8aaa-00000000000a', self.vault, '2026-09-21')

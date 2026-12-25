@@ -16,10 +16,9 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -71,7 +70,7 @@ class ReviewNameTest(unittest.TestCase):
 class SensitiveFoldersTest(unittest.TestCase):
     def setUp(self):
         self.index = load_index()
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-scope-')
+        tmp = ScratchDirectory(prefix='beyin-scope-')
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name).resolve()
         for name in ('🔐 Kasa', '410-Şifreler', '🔐 400-Vault', 'Wallet', 'Projects', '.secrets-vault'):
@@ -175,7 +174,7 @@ class SuggestedCommandTest(unittest.TestCase):
 class InstallerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-install-scope-')
+        cls.tmp = ScratchDirectory(prefix='beyin-install-scope-')
         cls.base = Path(cls.tmp.name).resolve()
         home = cls.base / 'home'
         home.mkdir()
@@ -199,9 +198,7 @@ class InstallerTest(unittest.TestCase):
         return vault, self.base / ('state-%d' % self.count)
 
     def installer(self, vault, state, *extra):
-        done = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(vault), '--state', str(state),
-                               '--version', '3.0.0', *extra], capture_output=True, env=self.env,
-                              cwd=str(self.base), timeout=120)
+        done = run_installer(vault, state, self.env, '--version', '3.0.0', *extra, cwd=self.base, timeout=120)
         out = (done.stdout if done.returncode == 0 else done.stderr).decode('utf-8', errors='replace')
         return done.returncode, (json.loads(out) if out.strip().startswith('{') else out)
 

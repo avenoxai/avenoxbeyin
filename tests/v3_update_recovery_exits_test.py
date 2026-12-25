@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import (ROOT, changed_runtime_release, install, isolated_env, rewrite_zip,
+from v3_package_helpers import (ScratchDirectory, ROOT, changed_runtime_release, install, isolated_env, rewrite_zip,
                                 run_python, snapshot)
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
@@ -62,7 +62,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 class RecoveryExitsTest(unittest.TestCase):
     def setUp(self):
         self.module = load_updater()
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-update-exits-')
+        self.tmp = ScratchDirectory(prefix='v3-update-exits-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'Synthetic Vault'

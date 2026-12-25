@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -21,7 +20,7 @@ import beyin_v3_hatirla as hatirla  # noqa: E402
 import beyin_v3_preferences as preferences  # noqa: E402
 import beyin_v3_yakala as yakala  # noqa: E402
 from v3_hatirla_test import Scripted  # noqa: E402
-from v3_package_helpers import isolated_env  # noqa: E402
+from v3_package_helpers import ScratchDirectory, isolated_env, run_installer  # noqa: E402
 import v3_yakala_pano_test as pano  # noqa: E402
 
 ROLLBACK_BASELINE = 'v3.21.0'
@@ -49,7 +48,7 @@ class SideBySideSettingTest(unittest.TestCase):
     """Reading, CLI toggling, isolation and uninstall ownership of state/yakala-hatirla.json."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-yaninda-ayar-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-yaninda-ayar-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.vault = self.base / 'vault'
@@ -143,10 +142,7 @@ class SideBySideSettingTest(unittest.TestCase):
 
     def test_installed_beyin_py_entry_handles_hatirla_yaninda(self):
         env = isolated_env(self.base / 'home')
-        install_res = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault), '--state', str(self.state)],
-            capture_output=True, text=True, encoding='utf-8', env=env, timeout=60,
-        )
+        install_res = run_installer(self.vault, self.state, env, timeout=60, text=True)
         self.assertEqual(install_res.returncode, 0, install_res.stdout + install_res.stderr)
         for args, expected_status, expected_on in (
             (['yakala', 'hatirla-yaninda'], 'hatirla_yaninda', False),
@@ -662,7 +658,7 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
     """Hatırla side placement, vertical clamping, search refocus on Activate, and focus return on Esc."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-yaninda-win-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-yaninda-win-')
         self.addCleanup(self.tmp.cleanup)
         self.vault = self.state = Path(self.tmp.name)
 
@@ -922,7 +918,7 @@ class SideBySideRollbackTest(unittest.TestCase):
     """Rollback safety: fixed baseline tag and strict readers work unchanged with yakala-hatirla.json present."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-yaninda-rollback-')
+        self.tmp = ScratchDirectory(prefix='v3-hatirla-yaninda-rollback-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.vault = self.base / 'vault'
