@@ -281,6 +281,16 @@ class WebPrivacyTest(WebFixture):
         query = urlencode({'yol': str(source)})
         self.assertEqual(self.get_json('/api/envanter/onizle?' + query, cookie), (200, {'metin': None}))
 
+    def test_inventory_preview_says_when_the_text_is_cut(self):
+        from beyin_v3_web_inventory import preview
+        for length, cut in ((2000, False), (2001, True)):
+            with self.subTest(length=length):
+                text = ('satır \n' * length)[:length - 1] + 'x'
+                self.write('.agents/skills/uzun/SKILL.md', text)
+                source = self.vault.resolve() / '.agents/skills/uzun/SKILL.md'
+                shown = preview(self.vault.resolve(), self.state, str(source))
+                self.assertEqual(shown, text[:2000] + '\n\n[Kısaltıldı]' if cut else text)
+
     def test_inventory_lists_vault_scoped_mcp_servers_from_claude_json(self):
         """Claude Code keys ~/.claude.json projects by a forward-slash path on Windows too
         (D:/notes/vault). The lookup used str(vault), so a Windows vault lost its MCP servers."""

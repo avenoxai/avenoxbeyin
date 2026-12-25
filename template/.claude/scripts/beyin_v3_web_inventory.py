@@ -199,5 +199,6 @@ def preview(vault, state, selected):
     if not selected:
         return None
     for body, *_ in markdown_items(vault, state, selected):
-        return redact(body, state)[0][:2000]
+        text = redact(body, state)[0]
+        return text if len(text) <= 2000 else text[:2000] + '\n\n[Kısaltıldı]'
     return None
