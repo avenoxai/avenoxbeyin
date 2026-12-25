@@ -124,7 +124,7 @@ class WindowsPolicyTest(unittest.TestCase):
         self.assertEqual(len(set(map(y.canonical, same))), 1)
 
     def test_webmail_and_telegram_name_the_open_item_in_the_fragment(self):
-        for page, first, second in (('https://mail.google.com/mail/u/0/', '#inbox/FMfcgzA', '#inbox/FMfcgzB'),
+        for page, first, second in (('https://mail.google.com/mail/u/0/', '#inbox/FMfcgzQXKWdJbXqLA', '#inbox/FMfcgzQXKWdJbXqLB'),
                                     ('https://web.telegram.org/a/', '#-1001', '#-1002'),
                                     ('https://web.telegram.org/k/', '#@bir', '#@iki')):
             with self.subTest(page=page):
