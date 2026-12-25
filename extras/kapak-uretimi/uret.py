@@ -564,7 +564,7 @@ class Cikti:
             return False
         row = self.rows.get(job['id'])
         try:
-            info = gorsel_bilgi(png)
+            gorsel_bilgi(png)
         except (OSError, ValueError):
             return False
         if row is None:
