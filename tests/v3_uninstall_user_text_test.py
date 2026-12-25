@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, isolated_env
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
@@ -53,6 +53,20 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
 
     def uninstall(self):
         return self.install('--uninstall')
+
+    def test_uninstall_without_state_uses_the_folder_the_vault_names(self):
+        self.env.update(isolated_env(self.base / 'home'))
+        self.install()
+        installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
+        wrong = self.run_cli(*installer, '--state', self.base / 'baska')
+        self.assertEqual(wrong.returncode, 1, wrong.stdout)
+        message = json.loads(wrong.stderr)['message']
+        self.assertIn('Nothing was uninstalled', message)
+        self.assertIn('--state ' + str(self.state.resolve()), message)
+        self.assertTrue((self.vault / 'beyin.py').exists())
+        self.assertGreater(self.ok(*installer)['restored'], 0)
+        self.assertFalse((self.vault / 'beyin.py').exists())
+        self.assertEqual(self.ok(*installer), {'status': 'uninstalled', 'restored': 0})
 
     def uninstall_conflict(self):
         result = self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--uninstall')

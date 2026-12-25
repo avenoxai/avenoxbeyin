@@ -1496,6 +1496,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
         journal_path = state / "update-journal.json"
         if not manifest_path.exists() and not journal_path.exists():
+            # A finished uninstall leaves no pin: with one, the record is in another folder or lost.
+            if (vault / ".beyin-runtime.json").exists():
+                pinned = _pinned_state(vault)
+                raise ValueError("Nothing was uninstalled: " + str(state) + " holds no install record of this vault. " +
+                                 ("Run this again with --state " + str(pinned) if pinned not in (None, state) else
+                                  "Pass the --state folder used at installation. If its v3-install.json was lost, run "
+                                  "the installer with this --vault and --state first, then uninstall"))
             return {"status": "uninstalled", "restored": 0}
         # Read the record, plan and apply under the updater lock: a concurrent install cannot change
         # the record in between, and a stopped uninstall is finished from its own journal.
@@ -2713,7 +2720,8 @@ def main():
         kept = tuple(name.replace("\\", "/") for name in args.keep_customized_legacy)
         excluded = tuple(name.replace("\\", "/") for name in args.exclude_component)
         included = tuple(name.replace("\\", "/") for name in args.include_component)
-        selected_state = args.state or defaults.default_state(args.vault.resolve())
+        selected_state = (args.state or (_pinned_state(args.vault) if args.uninstall else None)
+                          or defaults.default_state(args.vault.resolve()))
         saved = None
         if (args.index_exclude_dir or args.index_exclude_root_dir) and not args.plan:
             # Written, durably, before install() creates or keeps a single hook: a hook is what
