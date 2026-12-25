@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from v3_package_helpers import (HANG_GUARD, ScratchDirectory, clean_environ, inherited_env, isolated_path,
-                                    patient_hook, run_installer, without_hook_client, without_hook_clock)
+                                    patient_hook, quick_disk_env, run_installer, without_hook_client, without_hook_clock)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -96,7 +96,7 @@ class HookInstallerTest(unittest.TestCase):
         self.env = {'HOME': str(home), 'USERPROFILE': str(home), 'APPDATA': str(home / 'appdata'),
                     'LOCALAPPDATA': str(home / 'localappdata'), 'TEMP': str(self.root), 'TMP': str(self.root),
                     'PATH': isolated_path(), 'PYTHONIOENCODING': 'utf-8', 'PYTHONDONTWRITEBYTECODE': '1',
-                    'BEYIN_V3_NO_SPAWN': '1'}
+                    'BEYIN_V3_NO_SPAWN': '1', **quick_disk_env()}
         inherited = inherited_env()
         for key in ('SYSTEMROOT', 'WINDIR'):
             if key in inherited:
