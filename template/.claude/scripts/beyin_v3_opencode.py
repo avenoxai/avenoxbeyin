@@ -91,6 +91,8 @@ function directoryOf(value) {
 // One session tracker behind both plugin APIs, so 1.x and 2.x queue identical events.
 function lifecycle(state, infoOf) {
   const sessions = new Map()
+  const opening = new Map()
+  const generations = new Map()
   // The hook names the project from cwd; without it every session in every folder is
   // attributed to whichever directory the OpenCode service was started in.
   const send = (event, id, prompt) => {
@@ -103,16 +105,29 @@ function lifecycle(state, infoOf) {
     return info && !info.child ? info : undefined
   }
 
-  async function open(id) {
-    if (!sessions.has(id)) {
+  function open(id) {
+    if (sessions.has(id)) return Promise.resolve(sessions.get(id))
+    if (opening.has(id)) return opening.get(id)
+    const gen = generations.get(id) || 0
+    const pending = (async () => {
       let info = {}
       try {
         info = (await infoOf(id)) || {}
       } catch {}
       // Sub-agent sessions never submit receipts; tracking them would report false gaps.
-      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, tries: 0, turn: "" })
-    }
-    return sessions.get(id)
+      const entry = { child: Boolean(info.child), cwd: info.cwd, start: null, tries: 0, starting: false, turn: "", ended: false }
+      if ((generations.get(id) || 0) !== gen) {
+        entry.ended = true
+        return entry
+      }
+      sessions.set(id, entry)
+      return entry
+    })()
+    opening.set(id, pending)
+    pending.finally(() => {
+      if (opening.get(id) === pending) opening.delete(id)
+    })
+    return pending
   }
 
   return {
@@ -121,17 +136,27 @@ function lifecycle(state, infoOf) {
     async message(id, prompt) {
       if (typeof id !== "string" || !id) return
       const info = await open(id)
-      if (info.child) return
+      if (info.child || info.ended || sessions.get(id) !== info) return
       if (info.start === null && info.tries === 0) {
         info.tries = 1
-        info.start = await send("SessionStart", id, prompt())
+        info.starting = true
+        try {
+          info.start = await send("SessionStart", id, prompt())
+        } finally {
+          info.starting = false
+        }
         return info
       }
-      if (info.start === null) {
+      if (info.start === null && !info.starting) {
         // Only a real answer is kept for the session; the prompt goes with this turn's own event.
         info.tries += 1
-        info.start = await send("SessionStart", id)
-        if (info.start === null && info.tries >= START_TRIES) info.start = ""
+        info.starting = true
+        try {
+          info.start = await send("SessionStart", id)
+          if (info.start === null && info.tries >= START_TRIES) info.start = ""
+        } finally {
+          info.starting = false
+        }
       }
       info.turn = (await send("UserPromptSubmit", id, prompt())) ?? ""
       return info
@@ -151,12 +176,15 @@ function lifecycle(state, infoOf) {
       if (tracked(id)) await send("Stop", id)
     },
     async end(id) {
+      if (typeof id !== "string" || !id) return
+      generations.set(id, (generations.get(id) || 0) + 1)
+      opening.delete(id)
       const info = tracked(id)
       if (info && !info.ended) {
         info.ended = true
         await send("SessionEnd", id)
       }
-      sessions.delete(id)
+      if (!info || sessions.get(id) === info) sessions.delete(id)
     },
   }
 }

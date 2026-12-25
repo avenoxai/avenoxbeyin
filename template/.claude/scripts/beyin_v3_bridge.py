@@ -1436,6 +1436,8 @@ function directoryOf(value) {
 // session directory, never from the directory the OpenCode service was started in.
 function lifecycle(infoOf) {
   const sessions = new Map()
+  const opening = new Map()
+  const generations = new Map()
   const send = (event, id) => {
     const info = sessions.get(id)
     // Without a session folder the bridge would see the service's own directory: send nothing.
@@ -1445,16 +1447,29 @@ function lifecycle(infoOf) {
     const info = typeof id === "string" && id ? sessions.get(id) : undefined
     return info && !info.child ? info : undefined
   }
-  async function open(id) {
-    if (!sessions.has(id)) {
+  function open(id) {
+    if (sessions.has(id)) return Promise.resolve(sessions.get(id))
+    if (opening.has(id)) return opening.get(id)
+    const gen = generations.get(id) || 0
+    const pending = (async () => {
       let info = {}
       try {
         info = (await infoOf(id)) || {}
       } catch {}
       // Sub-agent sessions never submit receipts; tracking them would report false gaps.
-      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, ended: false })
-    }
-    return sessions.get(id)
+      const entry = { child: Boolean(info.child), cwd: info.cwd, start: null, starting: false, ended: false }
+      if ((generations.get(id) || 0) !== gen) {
+        entry.ended = true
+        return entry
+      }
+      sessions.set(id, entry)
+      return entry
+    })()
+    opening.set(id, pending)
+    pending.finally(() => {
+      if (opening.get(id) === pending) opening.delete(id)
+    })
+    return pending
   }
   return {
     sessions,
@@ -1462,8 +1477,13 @@ function lifecycle(infoOf) {
     async message(id) {
       if (typeof id !== "string" || !id) return
       const info = await open(id)
-      if (info.child || info.start !== null) return
-      info.start = await send("SessionStart", id)
+      if (info.child || info.ended || info.starting || info.start !== null || sessions.get(id) !== info) return
+      info.starting = true
+      try {
+        info.start = await send("SessionStart", id)
+      } finally {
+        info.starting = false
+      }
     },
     // SessionStart context stays for the whole session.
     context(id) {
@@ -1477,12 +1497,15 @@ function lifecycle(infoOf) {
       if (tracked(id)) await send("Stop", id)
     },
     async end(id) {
+      if (typeof id !== "string" || !id) return
+      generations.set(id, (generations.get(id) || 0) + 1)
+      opening.delete(id)
       const info = tracked(id)
       if (info && !info.ended) {
         info.ended = true
         await send("SessionEnd", id)
       }
-      sessions.delete(id)
+      if (!info || sessions.get(id) === info) sessions.delete(id)
     },
   }
 }
