@@ -1,0 +1,780 @@
+Problem: the automatic search sends useless notes to most prompts, finds the right one for too few, and slows down with the vault.
+Fix: one index of passages in memory.sqlite3, kept by triggers; one score; silence unless the prompt speaks of something the notes hold. Behind BEYIN_SEARCH=new, off by default.
+Untested: Windows and macOS; vaults of other languages than Turkish and English.
+
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 6cfd43d5..351bc519 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2595,6 +2595,14 @@ class MemoryStore:
+             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
+ 
+     def _context_for(self, harness, query, *, write_passages=True, **kwargs):
++        if os.environ.get("BEYIN_SEARCH") == "new" and not kwargs.get("list_mode") and not kwargs.get("also"):
++            if _MODULE_DIR not in sys.path:
++                sys.path.insert(0, _MODULE_DIR)
++            try:
++                from beyin_v3_search import context_for as search_context
++                return search_context(self, harness, query, **kwargs)
++            except (ImportError, RuntimeError, sqlite3.DatabaseError):
++                pass  # an index that is still being built, or no index at all: the notes themselves answer
+         if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
+             try:
+                 if _MODULE_DIR not in sys.path:
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 81b62649..473a4942 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -27,8 +27,10 @@ from collections import Counter
+ import hashlib
+ import json
+ import math
++import os
+ from pathlib import Path
+ import re
++import sqlite3
+ import sys
+ import time
+ import unicodedata
+@@ -1150,6 +1152,9 @@ def warm(store):
+     an index that cannot be written ends the run. "pending" is then the honest answer.
+     """
+     started = time.monotonic()
++    if os.environ.get("BEYIN_SEARCH") == "new" and not store.read_only:
++        from beyin_v3_search import fill
++        fill(store)
+     config = settings(store.state_dir)
+     records, best, spare, complete = None, -1, WARM_SPARE_STEPS, False
+     while spare and not complete:
+@@ -1590,6 +1595,12 @@ def loose_ranking(store, query, project=None, limit=32):
+     this process for the same scope is used, so nothing is built or read here; without one the
+     result is empty and the caller keeps its own order.
+     """
++    if os.environ.get("BEYIN_SEARCH") == "new":
++        from beyin_v3_search import related
++        try:
++            return related(store, query, project, limit)
++        except (RuntimeError, sqlite3.DatabaseError):
++            return []
+     memo = getattr(store, "_passage_index", None)
+     if not memo or memo[0] != ("internal", project, None):
+         return []
+diff --git a/template/.claude/scripts/beyin_v3_search.py b/template/.claude/scripts/beyin_v3_search.py
+new file mode 100644
+index 00000000..2a20aa63
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_search.py
+@@ -0,0 +1,470 @@
++"""The search core: which notes answer a question, from an index inside memory.sqlite3.
++
++A note is cut into passages of about 900 characters. Every word of a passage is one row of
++search_postings, with the value that word has there (BM25: how often, in how long a passage; a word of
++the note's own name counts three times, one of its folder or project once). A question adds up the rows
++of its words. A word counts more the fewer notes hold it, and little when everybody says it all day
++(EVERYDAY): in a small vault "acaba" is as rare as a customer's name. SQLite does the adding, so a prompt
++reads a handful of notes and never the whole vault.
++
++An automatic turn stays silent below CERTAIN, and earlier when the prompt does not sound like a question
++about something of the person ("ne konuşmuştuk", "kaçtaydı", "did we ..."): code and small talk share
++words with some note as well. Every number here was measured with bench/search_eval.py.
++
++Triggers on `records` mark every changed note in `metadata`, in the transaction of the change itself and
++whoever writes: this release, an older one after a rollback, or a tool. They name no table that only this
++release knows, so losing the index never stops a sync. catch_up() works the marks off, sync before it
++commits and a prompt when something is left. Notes that wait are never delivered from their old passages.
++"""
++from __future__ import annotations
++
++import hashlib
++import json
++import math
++from pathlib import PurePosixPath
++import re
++import sqlite3
++import time
++
++from beyin_v3 import (HARNESSES, STOPWORDS, TERM_DICTIONARY_SOURCE, _allowed_statuses, _check_deadline, _context_deadline,
++                      _dictation_aliases, _dictionary_expansion, _fold, _is_closed_task, _name_candidates, _short_root,
++                      _status_allowed, _stem, _term_dictionary, _token_counts, _tokens, _untrusted, effective_visibility,
++                      is_due_task, pack_context, pack_widened, resolve_supersedes)
++from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _IDENTIFIER, _compile_dotted_patterns,
++                              _dotted_match_score, _passage_tokens, _query_dotted_names, _query_terms, pool, second_stems,
++                              settings, split_blocks)
++
++# What people say to each other and to an assistant in any conversation, whatever it is about.
++EVERYDAY = frozenset(map(_stem, """
++    hatirla hatirlat hatirlatir konusunu konusuna sectik sectim secmistik secmistim zamandi
++    abi abla acaba acil adam adet ait aklima aksam alan aldim aldik aliyor alir almak alsana ama anda anladim anlat anlatti
++    ara arada arasinda arkadas artik asil aslinda asagi atalim ay ayni ayri az bak bakalim baksana baska basla basladi bazi
++    belki belli ben bence benden beni beri bey bile bilgi bilmiyorum biraz birisi birkac birlikte bitti biz bizde bize bizi
++    bos boyle bugun buldum bulur buna bunda bundan bunlar bunu bunun bura buyuk butun canim cevap cabuk calis calisiyor cikar
++    cikti cok cunku daha dakika dedi dedik dedim degil demek demisti den der devam disari diger diye diyor dogru dolayi durum
++    dun dusun eger eksik eski et etmek etti evet fakat falan fark fazla filan fikir galiba gece gecen gel geldi geliyor gelir
++    gene genel gerek gerekiyor gercekten geri gibi gidecegim git gitti gonderecegim gonder gor gore gorunuyor gun guzel hadi
++    hafta hala halde halletmek hani hanim hatirla hatirlat hatirliyorum hayir hazir hem hemen henuz hep hepsi her herhalde
++    herkes hic hoca iki ikinci ilgili ilk ise iste istiyor iyi kac kaca kacta kadar kalan kaldi kalsin kanka karar kendi kez
++    kisa kisaca kimden kime kisi konu konus konustuk konusmustuk koy kotu kucuk lazim lutfen mesaj mesela neden nerede neyse
++    nihayet niye normal not oldugu olmaz olsun olur oluyor ona onlar onu onun ora orada orta obur once onceki oyle ozet ogren
++    para peki resmen saat sabah sadece sakin sana sanirim sen senin sence sey seyi simdi suna surada siz size sonra sonuc
++    sor sordu soruyor soru soyledi soylemisti sure sart tam tamam tane tarih tek tekrar tum tut tutar ugras unuttum uzun uc
++    uzerinde ustune vakit var vardi ver verdi veriyor ya yahu yan yani yap yapacagim yaptik yapiyor yapar yarin yaz yazacagim
++    yazar yazdi yazi yaziyor yeni yer yerine yerde yoksa yukari yuzden zaman zaten zor yazsana soylesene bakar misin olmus
++    olacak olmasi yapmak yapmasi istemiyorum bilmem birden ariyor arayacagim bekle buradaki suradaki yardim liste basina
++    sonuna sira ornek kontrol metin cumle acikla cevir duzelt ekle sil degistir dosya
++    actually after again all also always another any anything as ask back be because been before being best better between but
++    by call can change check come could day doing don done down each english even ever every explain first fix give go going
++    good got had help here him his i if into just keep know last less let like little long look made make many maybe me mean
++    more most much need new next note now off old one only other out over own put quick really right run said same see send set
++    she should since so some something still such take text than thanks their them then there these they thing things think
++    those time today tomorrow too two under up update us use very want way we week well went while will without work would
++    write yes yesterday yet you your
++""".split()))
++CODE = frozenset(map(_stem, """
++    api app array async backend bash bug build button branch cache class cli code commit component config console container css
++    database debug deploy docker endpoint error export file form framework frontend function github hook html http import index
++    input install interface issue java javascript js json kod kodu kodlama key kubernetes lib library link linux log loop main
++    merge method modal module node npm null object output package page parse patch php pr python push query react refactor regex
++    release repo repository request response route script server sql state string sunucu table tablo terminal test token type
++    typescript uygulama url user value variable veri veritabani version web yaml fonksiyon hata satir sutun sayfa buton klasor
++    ekran degisken dizi sorgu derle calistir yukle kur kurulum ayar
++""".split()))
++_LIGHT = EVERYDAY | CODE
++# The person means something that was said, done or decided before.
++_REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|elastik|mantik|sandik|yastik|bitik|acik)\b)"
++                         r"(?:\w{2,}[dt][iu]k|\w{2,}m[iu]s(?:t[iu]k?|[iu][mz])|\w+[iu]yordu\w*|\w+[ae]cakt[iu]\w*|ney[dt]i|kimdi|"
++                         r"hangisiydi|neresiydi|nere[dy]e?ydi|zamandi|kacti|kactaydi|kadardi|did (?:we|i)|our)\b")
++
++# Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
++# version: with two Pythons on one computer each would build the index of the other again.
++_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68"
++VERSION = "5:" + hashlib.sha256(" ".join(sorted(_tokens(_PROBE))).encode()).hexdigest()[:16]
++PASSAGE = 900  # characters
++TEXT_CHARS = 3_600_000  # leading text of a note that is searched
++BITS = 13  # a passage is note << BITS | its number
++QUERY_WORDS = 32  # the rarest words of a prompt
++# Pasted text (LONG_CHARS, LONG_TERMS) holds every common word of the vault: only its rarest words ask, and several
++# of them have to stand together.
++LONG_WORDS, LONG_TOGETHER, LONG_COMMON = 12, 4, 0.25
++LEVELS = {"public": 0, "internal": 1, "private": 2}  # anything else is for nobody
++CERTAIN = 1.5  # below this an automatic turn stays silent
++UNASKED = 0.6  # more is needed when nothing says that the person asks about something of theirs
++CODED = 1.0  # and more again when it speaks of code, in two words or more
++EVERYDAY_WEIGHT = 0.3
++SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written
++WHOLE = 0.66  # a passage that holds this share of what a short question names is certain as well
++WEAKER = 0.55  # an automatic turn leaves out notes below this share of the best one
++PENDING = 0.02  # of the vault may wait for catch_up before a question has to use another way
++_TABLES = ("search_notes", "search_postings")
++_SCHEMA = (
++    "CREATE TABLE search_notes(note INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, level INTEGER NOT NULL, "
++    "replaces INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL, words TEXT NOT NULL)",
++    "CREATE TABLE search_postings(word TEXT, passage INTEGER, value INTEGER, PRIMARY KEY(word, passage)) WITHOUT ROWID",
++)
++_GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?![\w]|[.]\d)")
++_CHANGES = {"insert": "NEW", "update": "NEW", "delete": "OLD"}
++_MARK = "search_dirty:"
++_MARKED = "key >= 'search_dirty:' AND key < 'search_dirty;'"
++
++
++class Pending(RuntimeError):
++    """The index is not complete enough to answer."""
++
++
++def passages(record):
++    """[(start, end)] of about PASSAGE characters, cut after a line, else after a word."""
++    text = record["text"]
++    if record.get("chat_trace"):  # a month of other conversations: one summary never brings the next one along
++        return [match.span() for match in re.finditer(r"(?s)\S.*?(?=\n[ \t]*\n|\Z)", text[:TEXT_CHARS])][:1 << BITS] or [(0, 0)]
++    spans, start, size = [], 0, min(len(text), TEXT_CHARS)
++    while size - start > PASSAGE:
++        half, full = start + PASSAGE // 2, start + PASSAGE
++        end = max(text.rfind("\n", half, full), text.rfind(" ", half, full) if "\n" not in text[half:full] else -1) + 1 or full
++        spans.append((start, end))
++        start = end
++    return spans + [(start, size)]
++
++
++def _create(db):
++    for event in _CHANGES:
++        db.execute(f"DROP TRIGGER IF EXISTS search_{event}")
++    for table in _TABLES:
++        db.execute(f"DROP TABLE IF EXISTS {table}")
++    for statement in _SCHEMA:
++        db.execute(statement)
++    for event, row in _CHANGES.items():
++        db.execute(f"CREATE TRIGGER search_{event} AFTER {event} ON records BEGIN "
++                   f"INSERT OR REPLACE INTO metadata VALUES ('{_MARK}' || {row}.id, ''); END")
++    db.execute("INSERT OR REPLACE INTO metadata VALUES ('search_version', ?)", (VERSION,))
++
++
++def _sound(db):
++    """Whether this index is ours and whole: the triggers go when somebody recreates `records`."""
++    names = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'search!_%' ESCAPE '!'")}
++    return ({f"search_{event}" for event in _CHANGES} | set(_TABLES) <= names
++            and db.execute("SELECT value FROM metadata WHERE key='search_version'").fetchone() == (VERSION,))
++
++
++def _waiting(db):
++    """The notes whose passages are missing or old, in the order of their ids."""
++    marked = {key[len(_MARK):] for key, in db.execute(f"SELECT key FROM metadata WHERE {_MARKED}")}
++    notes, records = db.execute("SELECT (SELECT COUNT(*) FROM search_notes), (SELECT COUNT(*) FROM records)").fetchone()
++    if notes != records:
++        marked.update(id for id, in db.execute(
++            "SELECT id FROM records WHERE id NOT IN (SELECT id FROM search_notes) UNION ALL "
++            "SELECT id FROM search_notes WHERE id NOT IN (SELECT id FROM records)"))
++    return sorted(marked)
++
++
++def catch_up(db, seconds):
++    """Index the changed notes inside the caller's write transaction. Returns how many are left.
++
++    Rows that contradict each other start the index again; the caller's own changes stay."""
++    db.execute("SAVEPOINT search")
++    try:
++        left = _catch_up(db, seconds)
++        if not left and db.execute("SELECT EXISTS(SELECT 1 FROM search_notes) AND NOT EXISTS(SELECT 1 FROM search_postings)"
++                                   ).fetchone()[0]:
++            raise ValueError("the index lost its words")
++    except (sqlite3.DatabaseError, TypeError, ValueError):
++        db.execute("ROLLBACK TO search")
++        _create(db)
++        left = _catch_up(db, seconds)
++    db.execute("RELEASE search")
++    return left
++
++
++def _catch_up(db, seconds):
++    deadline = time.monotonic() + seconds
++    if not _sound(db):
++        _create(db)
++    changed, done = _waiting(db), 0
++    for id in changed:
++        if done and time.monotonic() >= deadline:
++            break
++        old = db.execute("SELECT note, words FROM search_notes WHERE id=?", (id,)).fetchone()
++        if old:
++            count, *words = old[1].split(" ")
++            db.executemany("DELETE FROM search_postings WHERE word=? AND passage BETWEEN ? AND ?",
++                           [(word, old[0] << BITS, old[0] << BITS | int(count)) for word in words])
++            db.execute("DELETE FROM search_notes WHERE id=?", (id,))
++        row = db.execute("SELECT payload FROM records WHERE id=?", (id,)).fetchone()
++        if row:
++            _add(db, json.loads(row[0]))
++        db.execute("DELETE FROM metadata WHERE key=?", (_MARK + id,))
++        done += 1
++    if done:  # superseded notes leave the search; one hidden replacement needs the whole graph
++        db.execute("UPDATE search_notes SET retired=0 WHERE retired")
++        if db.execute("SELECT 1 FROM search_notes WHERE replaces LIMIT 1").fetchone():
++            records = [json.loads(payload) for payload, in db.execute("SELECT payload FROM records")]
++            db.executemany("UPDATE search_notes SET retired=1 WHERE id=?", [(id,) for id in resolve_supersedes(records)[0]])
++    return len(changed) - done
++
++
++def _counts(text):
++    counts = _token_counts(text)
++    counts = {word: counts.get(word, 1) for word in _passage_tokens(text)}  # D-68 is one word more
++    for number in _GROUPED.findall(text):
++        counts[number.replace(".", "")] = 1  # 18.500 is asked for as 18500
++    return counts
++
++
++def _add(db, record):
++    source, spans = PurePosixPath(str(record.get("source", ""))), passages(record)
++    name = set(_counts(" ".join(_name_candidates(record)))) | _passage_tokens(source.stem)  # 2026-12-01-GÖREV-42
++    # Of the folder the part a person named: without the numbered shelves of the vault.
++    shelf = [part for part in source.parts[:-1] if not re.search(r"\d00-", part)]
++    place = set(_counts(" ".join(shelf[-2:]) + " " + str(record.get("project") or ""))) - STOPWORDS - name
++    counts = [_counts(record["text"][start:end]) for start, end in spans]
++    if record.get("facts"):
++        for word, often in _counts(json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS]).items():
++            counts[0][word] = counts[0].get(word, 0) + often
++    beside = name | place
++    note = db.execute("INSERT INTO search_notes(id, level, replaces, updated, words) VALUES (?,?,?,?,?)", (
++        record["id"], 9 if _untrusted(record) else LEVELS.get(effective_visibility(record), 9), bool(record.get("supersedes")),
++        str(record.get("updated_at") or ""), " ".join([str(len(spans)), *sorted(beside.union(*counts))]))).lastrowid
++    rows = []
++    for number, found in enumerate(counts):
++        length = 1.2 * (0.25 + 0.75 * sum(found.values()) / 100)
++        for word in beside.union(found):
++            often = found.get(word, 0) + 3 * (word in name) + (word in place)
++            rows.append((word, note << BITS | number, round(2200 * often / (often + length))))
++    db.executemany("INSERT INTO search_postings VALUES (?,?,?)", rows)
++
++
++def _spelled(db, word, level):
++    """The words of visible notes one letter away from a word the vault does not hold."""
++    letters, near = "abcdefghijklmnopqrstuvwxyz", set()
++    for i in range(len(word) + 1):
++        left, right = word[:i], word[i:]
++        near |= {left + right[1:], left + right[1:2] + right[:1] + right[2:]}
++        near |= {left + letter + rest for letter in letters for rest in (right, right[1:])}
++    near = sorted(near - {word, ""})
++    return [found for found, in db.execute(
++        f"SELECT DISTINCT word FROM search_postings AS p WHERE word IN ({','.join('?' * len(near))}) AND EXISTS("
++        "SELECT 1 FROM search_notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near, BITS, level])]
++
++
++def rank(db, words, level, long=False, beside=frozenset()):
++    """([[score, note id, passage number, the note's second passage or None, share]], {word: spellings}), best note first.
++
++    words: {word: its other spellings}; the best spelling counts. A score is counted in words that only one note
++    holds: 1.0 is one such word, met once. share: how much of what was asked, the light words aside, the passage holds;
++    9 when it holds a code like D-68. beside: words that rank and are no part of what was asked.
++    """
++    # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
++    notes = db.execute("SELECT COUNT(*) FROM search_notes").fetchone()[0]
++    total, common = max(100, notes), max(3, LONG_COMMON * notes) if long else notes
++    asked, fixes = [], {}
++
++    def ask(word, spellings, share=1.0):
++        rows = [(spelled, db.execute("SELECT COUNT(DISTINCT passage >> ?) FROM search_postings WHERE word=?",
++                                     (BITS, spelled)).fetchone()[0]) for spelled in spellings]
++        for spelled, found in rows:
++            if 0 < found <= common:
++                weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
++                asked.append((weight * (EVERYDAY_WEIGHT if word in _LIGHT else 1), spelled, word,
++                              99 if _IDENTIFIER.fullmatch(word) else word in subject))
++        return any(found for _, found in rows)
++    subject = words.keys() - _LIGHT - beside
++    if beside and not subject:  # "Lale Bahçe kararlar": beside the name of the project an everyday word is a subject
++        subject = words.keys()
++    for word in sorted(words, key=lambda word: (-len(word), word)):
++        if not ask(word, sorted({word, *words[word]})) and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha():
++            fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
++            ask(word, fixes[word], SPELLED_WEIGHT)
++    asked = sorted(asked, key=lambda row: (-row[0], row[1]))[:LONG_WORDS if long else QUERY_WORDS]
++    if not asked:
++        return [], fixes
++    best = {}
++    for score, id, number, held in db.execute(
++            f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
++            "held AS (SELECT passage, subject, MAX(weight * value) AS score FROM asked CROSS JOIN search_postings "
++            "USING (word) GROUP BY passage, meant), "
++            "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held FROM held "
++            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) "
++            "SELECT score, id, passage & ?, held FROM added JOIN search_notes ON note = passage >> ? "
++            f"WHERE level <= ? AND NOT retired AND '{_MARK}' || id NOT IN (SELECT key FROM metadata WHERE {_MARKED}) "
++            "ORDER BY score DESC, updated DESC, id, passage",
++            [value for row in asked for value in row] + [LONG_TOGETHER if long else 1, (1 << BITS) - 1, BITS, level]):
++        if id not in best:
++            best[id] = [score, id, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
++        elif best[id][3] is None:
++            best[id][3] = number
++    return list(best.values()), fixes
++
++
++def _question(query, project, automatic):
++    """({word: its other spellings}, the words that only name the project). Empty: nothing was asked."""
++    own = _tokens(project or "")
++    terms, joined = _query_terms(query, STOPWORDS)
++    if terms <= own or automatic and terms - own <= ACK_WORDS:
++        return {}, own
++    second = second_stems(query, terms, STOPWORDS)
++    return {term: {other for other in (joined.get(term), _short_root(term), second.get(term, (None,))[0]) if other}
++            for term in terms}, own & terms
++
++
++def _users_words(store, db, words, audience):
++    """The user's own spellings: knowledge/Sozluk.md and the dictation aliases."""
++    rows = db.execute("SELECT payload FROM records JOIN search_notes USING (id) WHERE NOT retired AND instr(payload, ?)",
++                      (TERM_DICTIONARY_SOURCE,)).fetchall()
++    records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE]
++    meant = {}
++    if records:
++        _dictionary_expansion(_term_dictionary(store._eligible(audience, records=records)[0]), set(words), meant)
++    for heard, name in _dictation_aliases(store.vault_root).items():
++        meant.setdefault(_stem(heard), set()).add(_stem(name))
++    for word in words.keys() & meant.keys():
++        words[word] |= meant[word]
++
++
++def _ready(store, seconds=1.0):
++    """Bring the index up to date if this store may write; Pending when too much is missing."""
++    with store._connect() as db:
++        db.execute("PRAGMA busy_timeout=200")
++        try:
++            waiting = _waiting(db) if _sound(db) else None
++            if waiting != [] and not store.read_only:
++                try:
++                    db.execute("BEGIN IMMEDIATE")
++                    catch_up(db, seconds)
++                    waiting = _waiting(db)
++                except sqlite3.OperationalError:
++                    pass  # another process writes, most likely the same rows
++            enough = waiting is not None and len(waiting) <= 5 + PENDING * db.execute("SELECT COUNT(*) FROM search_notes").fetchone()[0]
++        except sqlite3.DatabaseError as error:
++            raise Pending("search index unreadable") from error
++        if enough and waiting:  # a waiting note may replace one that would still be delivered
++            rows = [db.execute("SELECT payload FROM records WHERE id=?", (id,)).fetchone() for id in waiting]
++            enough = not any(row and json.loads(row[0]).get("supersedes") for row in rows)
++    if not enough:
++        raise Pending("search index incomplete")
++
++
++def fill(store, seconds=600.0):
++    """Finish the index in short transactions, so that nobody waits long. Returns whether it is complete."""
++    deadline = time.monotonic() + seconds
++    while time.monotonic() < deadline:
++        with store._connect() as db:
++            db.execute("BEGIN IMMEDIATE")
++            if not catch_up(db, 1.0):
++                return True
++        time.sleep(0.05)
++    return False
++
++
++def _candidates(store, query, project, audience, statuses, automatic):
++    """Yields ({word: spellings}, [notes changed since the sync]), then (score, record, passage number, second one):
++    fresh, visible and wanted, best first."""
++    (words, own), allowed, config = _question(query, project, automatic), _allowed_statuses(statuses), settings(store.state_dir)
++    with store._connect() as db:
++        deadline = _context_deadline.get()
++        if deadline is not None:
++            db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
++        if not automatic:
++            _users_words(store, db, words, audience)
++        found, fixes = rank(db, words, LEVELS[audience], long=len(query) > LONG_CHARS or len(words) > LONG_TERMS, beside=own)
++        changed = [0]
++        yield fixes, changed
++        certain = whole = 0
++        if automatic:  # strict_floor of the user's settings moves the line in the same proportion
++            remembered = _REMEMBERED.search(_fold(query))
++            certain = CERTAIN + (0 if remembered else UNASKED + CODED * (len(CODE.intersection(words)) >= 2))
++            certain *= config["floor"] / FLOOR
++            whole = WHOLE * max(1, config["floor"] / FLOOR)
++        dotted = _compile_dotted_patterns(_query_dotted_names(query))
++        size = 24 if dotted else 8
++        while found:
++            _check_deadline()
++            part, found = found[:size], found[size:]
++            rows = dict(db.execute(f"SELECT id, payload FROM records WHERE id IN ({','.join('?' * len(part))})",
++                                   [row[1] for row in part]))
++            records = [json.loads(rows[id]) for _, id, *_ in part if id in rows]
++            fresh, stale = store._eligible(audience, project, records=records)
++            changed[0] += stale
++            if automatic:
++                fresh = pool(store, fresh, statuses, config["exclude"], superseded=(),
++                             strict_keep=config.get("strict_keep", ()))
++            wanted = {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
++            if dotted:  # mavi.example.com is one name, not three words
++                for row in part:
++                    if row[1] in wanted:
++                        start, end = passages(wanted[row[1]])[row[2]]
++                        row[0] += _dotted_match_score((wanted[row[1]], "", start, end, ""), dotted, {})
++                part.sort(key=lambda row: -row[0])
++            for score, id, number, second, share in part:
++                if id in wanted:
++                    if score < certain and share < whole:  # the best note a reader may get decides, not the best one there is
++                        return
++                    certain = 0
++                    yield score, wanted[id], number, second
++
++
++def related(store, query, project=None, limit=32):
++    """Note ids for the advisor's loose pool, best first. It ranks and never admits: the caller has its own gates."""
++    _ready(store)
++    with store._connect() as db:
++        words, own = _question(query, project, False)
++        return [id for _, id, *_ in rank(db, words, LEVELS["internal"], beside=own)[0][:limit]]
++
++
++def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
++                strict=False, explicit=False, share="top", today=None, **_ignored):
++    """The same result shape as MemoryStore.retrieve."""
++    if harness not in HARNESSES:
++        raise ValueError("unsupported harness")
++    if (audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0
++            or type(budget_chars) is not int or budget_chars < 0):
++        raise ValueError("invalid query, audience or budget")
++    _ready(store)
++    found = _candidates(store, query, project, audience, [statuses] if isinstance(statuses, str) else statuses, strict)
++    (fixes, stale), chosen = next(found), []
++    for row in found:
++        if strict and chosen and row[0] < WEAKER * chosen[0][0]:
++            break
++        chosen.append(row)
++        if len(chosen) >= 2 * limit:
++            break
++    # Closed tasks last; of two that match alike, the one that is due first.
++    chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0], not is_due_task(row[1], today)))
++    chosen = chosen[:limit]
++    # A note can move or turn private while others were read: look once more before it leaves.
++    still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in chosen])[0]}
++    chosen = [row for row in chosen if row[1]["id"] in still]
++    if not strict:
++        result = pack_context([row[1] for row in chosen], limit, budget_chars, stale[0], query=query, project=project,
++                              share=share, scores=[row[0] for row in chosen])
++        shown = _tokens(" ".join(f"{r.get('title') or ''} {r['text']}" for r in result["records"]))
++        repaired = {word: near for word, nears in fixes.items() for near in nears[:1] if near in shown}
++        if repaired:
++            result["corrected_terms"] = repaired
++        return result
++    from beyin_v3_evidence import reference
++    excerpts, evidence, seconds, wider = [], {}, {}, {}
++    for _, record, *numbers in chosen:
++        spans = passages(record)
++        blocks = split_blocks(record["text"]) if len(record["text"]) < 100_000 else []
++
++        def cut(numbers):
++            """The record with these passages only, each under its heading, and where they stand in the note."""
++            places = []
++            for start, end in (spans[min(number, len(spans) - 1)] for number in sorted(numbers)):
++                heading = next((head for head, _, stop in blocks if stop > start), "")
++                shown = heading.split(" > ")[-1] in record["text"][start:end]
++                places.append(("" if shown else heading, start, end))
++            proof = reference(record, places, "strict")
++            evidence.setdefault(record["id"], dict(proof, variants=[]))["variants"] += proof["variants"]
++            return dict(record, text=proof["variants"][0]["text"], text_truncated=len(spans) > len(numbers))
++        first, second = numbers
++        excerpts.append(cut([first]))
++        if second is not None:
++            # For a conversation that was given the first one already, and where the room is left for both.
++            seconds[record["id"]] = cut([second])
++            wider[record["id"]] = cut([first, second])
++    packed = pack_widened(excerpts, wider, limit, budget_chars, stale[0])
++    packed.evidence = {r["id"]: evidence[r["id"]] for r in packed["records"]}
++    packed.seconds = seconds
++    return packed
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index ee169c19..b3cdf277 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -2702,6 +2702,9 @@ class SyncEngine:
+                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
+                 indexed[id] = payload
+             cache.save(indexed)
++            if os.environ.get("BEYIN_SEARCH") == "new":
++                from beyin_v3_search import catch_up
++                catch_up(db, 5.0)  # the search index commits with the notes it describes
+             # Rebind surviving aliases after a rename and retire a path once
+             # it points at a genuinely different file. The canonical path is
+             # governed by desired/tracked projection ownership instead.
+diff --git a/tests/v3_search_core_test.py b/tests/v3_search_core_test.py
+new file mode 100644
+index 00000000..45aeccf3
+--- /dev/null
++++ b/tests/v3_search_core_test.py
+@@ -0,0 +1,223 @@
++"""The search core behind BEYIN_SEARCH=new: right note, silence, privacy, and an index that repairs itself."""
++from pathlib import Path
++import os
++import sqlite3
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
++import beyin_v3 as runtime  # noqa: E402
++import beyin_v3_search as core  # noqa: E402
++
++LONG = "\n".join(f"Satır {n}: bugün atölyede olağan işler, kayda değer bir şey yok." for n in range(60))
++NOTES = {
++    "a.md": "Kombi bakımı 14 Mart'ta, usta Selami, 1.800 lira tuttu.",
++    "b.md": "Bisiklet zinciri yağlandı, arka fren balatası bitmek üzere.",
++    "c.md": LONG + "\nYedek anahtar komşu Nermin'de duruyor.\n" + LONG,
++    "gizli.md": "Kombi bakımı için gizli hesap parolası turkuaz.",
++}
++
++
++class SearchCoreTest(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory(prefix="v3-search-core-")
++        self.addCleanup(self.tmp.cleanup)
++        switch = patch.dict(os.environ, BEYIN_SEARCH="new")
++        switch.start()
++        self.addCleanup(switch.stop)
++        self.vault = Path(self.tmp.name) / "vault"
++        self.vault.mkdir()
++        self.store = runtime.MemoryStore(Path(self.tmp.name) / "state", self.vault)
++        self.addCleanup(self.store.close)
++        for source, text in NOTES.items():
++            self.write(source, text, visibility="private" if source == "gizli.md" else "internal")
++
++    def write(self, source, text, **fields):
++        (self.vault / source).write_text(text, encoding="utf-8")
++        self.store.ingest({"id": source[:-3], "source": source, "text": text, "facts": {}, "kind": "note",
++                           "status": "active", "updated_at": "2026-10-11T10:00:00Z", "visibility": "internal", **fields})
++
++    def ids(self, query, strict=True, **options):
++        with patch.object(runtime, "shared_context", side_effect=AssertionError("the core did not answer")):
++            found = self.store.context_for("claude", query, strict=strict, explicit=not strict, **options)
++        return [r["id"] for r in found["records"]]
++
++    def sql(self, *statements):
++        db = sqlite3.connect(self.store.database)
++        try:
++            with db:
++                return [db.execute(*s) if isinstance(s, tuple) else db.execute(s).fetchall() for s in statements]
++        finally:
++            db.close()
++
++    def test_the_right_note_first_and_silence_otherwise(self):
++        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
++        self.assertEqual(self.ids("KOMBİ BAKIMI kaça mal oldu"), ["a"])
++        for prompt in ("tamam, devam", "teşekkürler", "bana bir python fonksiyonu yaz"):
++            self.assertEqual(self.ids(prompt), [])
++
++    def test_a_passage_with_its_place_in_the_note(self):
++        found = self.store.context_for("claude", "yedek anahtar komşu kimde", strict=True)
++        self.assertEqual([r["id"] for r in found["records"]], ["c"])
++        self.assertIn("Nermin", found["records"][0]["text"])
++        self.assertLess(len(found["records"][0]["text"]), core.PASSAGE + 10)
++        start, end, offset = found.evidence["c"]["variants"][0]["spans"][0]
++        self.assertEqual(NOTES["c.md"][start:end], found["records"][0]["text"][offset:offset + end - start])
++
++    def test_private_notes_need_the_private_audience(self):
++        for strict in (True, False):
++            self.assertNotIn("gizli", self.ids("kombi bakımı gizli parola", strict))
++            self.assertIn("gizli", self.ids("kombi bakımı gizli parola", strict, audience="private"))
++
++    def test_a_superseded_or_changed_note_is_not_delivered(self):
++        self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")
++        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["yeni"])
++        (self.vault / "yeni.md").write_text("Başka bir şey.", encoding="utf-8")
++        self.assertEqual(self.ids("kombi bakımı ne zamandı"), [])
++
++    def test_what_happens_while_it_searches_is_seen_before_delivery(self):
++        def private():
++            (self.vault / "private").mkdir()
++            os.replace(self.vault / "konu", self.vault / "private/konu")
++            try:
++                os.symlink(self.vault / "private/konu", self.vault / "konu", target_is_directory=True)
++            except OSError:
++                pass  # no links here (Windows): the folder is just gone
++        for name, change in (("deleted", lambda: (self.vault / "konu/k.md").unlink()), ("private", private),
++                             ("repository", lambda: (self.vault / "konu/.git").mkdir())):
++            with self.subTest(name):
++                self.setUp()
++                (self.vault / "konu").mkdir()
++                self.write("konu/k.md", "Sauna sobası Oulu'dan geldi.")
++                self.assertEqual(self.ids("sauna sobası oulu"), ["konu/k"])
++                original, calls = self.store._eligible, []
++
++                def eligible(*args, **kwargs):
++                    result = original(*args, **kwargs)
++                    if not calls:
++                        change()
++                    calls.append(1)
++                    return result
++                with patch.object(self.store, "_eligible", eligible):
++                    self.assertEqual(self.ids("sauna sobası oulu"), [])
++                self.assertGreater(len(calls), 1)
++
++    def test_one_letter_wrong_in_the_explicit_search(self):
++        self.assertEqual(self.ids("bisklet zinciri", False)[0], "b")
++
++    def test_an_older_release_writes_and_the_index_follows(self):
++        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
++        with patch.dict(os.environ, BEYIN_SEARCH="old"):  # knows nothing of the index; the triggers do
++            self.write("d.md", "Kombi bakımı için yedek parça listesi: conta, sensör.")
++        self.assertEqual(self.sql(f"SELECT key FROM metadata WHERE {core._MARKED}"), [[("search_dirty:d",)]])
++        self.assertIn("d", self.ids("kombi sensör conta"))
++        self.sql("DELETE FROM records WHERE id='d'")
++        self.assertNotIn("d", self.ids("kombi sensör conta"))
++        self.assertEqual(self.sql("SELECT count(*) FROM search_notes")[0], [(4,)])
++
++    def test_a_damaged_index_is_built_again(self):
++        wanted = self.ids("kombi bakımı ne zamandı")
++        for damage in ("DROP TABLE search_postings", "DROP TABLE search_notes",
++                       "UPDATE metadata SET value='another' WHERE key='search_version'", "DROP TRIGGER search_insert"):
++            with self.subTest(damage=damage):
++                self.sql(damage)
++                self.assertEqual(self.ids("kombi bakımı ne zamandı"), wanted)
++
++    def test_emptied_rows_are_noticed_by_the_next_catch_up(self):
++        wanted = self.ids("kombi bakımı ne zamandı")
++        for damage in ("DELETE FROM search_postings", "DELETE FROM search_notes WHERE id='a'"):
++            with self.subTest(damage=damage):
++                self.sql(damage)
++                core.fill(self.store)
++                self.assertEqual(self.ids("kombi bakımı ne zamandı"), wanted)
++
++    def test_a_lost_index_never_stops_a_release_that_does_not_know_it(self):
++        self.ids("kombi")
++        self.sql("DROP TABLE search_postings", "DROP TABLE search_notes")
++        with patch.dict(os.environ, BEYIN_SEARCH="old"):
++            self.write("d.md", "Karavan aküsü değişti.")  # the triggers that stayed write into a table every release has
++            self.assertEqual([r["id"] for r in self.store.context_for("claude", "karavan aküsü", strict=True)["records"]], ["d"])
++        self.assertEqual(self.ids("karavan aküsü"), ["d"])
++
++    def test_two_pythons_share_one_index(self):
++        self.assertTrue(core.fill(self.store))
++        found = subprocess.run([sys.executable, "-c", "import sys, unicodedata; unicodedata.unidata_version = '1.0'; "
++                                "sys.path.insert(0, sys.argv[1]); import beyin_v3_search; print(beyin_v3_search.VERSION)",
++                                str(ROOT / "template/.claude/scripts")], capture_output=True, text=True)
++        self.assertEqual(found.stdout.strip(), core.VERSION, found.stderr)
++        with self.store._connect() as db:
++            self.assertTrue(core._sound(db))
++            self.assertEqual(core._waiting(db), [])
++
++    def test_codes_names_and_grouped_numbers(self):
++        self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
++        self.write("karar.md", "D-68: vitrin mavi kalıyor.")
++        self.write("teklif.md", "Çatı teklifi 18.500 lira.")
++        self.assertEqual(self.ids("GÖREV-42 bitti mi"), ["2026-12-01-GÖREV-42"])
++        self.assertEqual(self.ids("D-68'i hatırlat"), ["karar"])
++        self.assertEqual(self.ids("d68 neydi"), ["karar"])
++        self.assertEqual(self.ids("teklif 18500 müydü"), ["teklif"])
++
++    def test_everyday_words_alone_bring_nothing(self):
++        self.write("gun.md", "Bugün akşam geldim, sonra tamam dedim, yarın bakarım.")
++        for prompt in ("bugün akşam geldim", "tamam sonra bakarım", "yarın gelsene akşam"):
++            self.assertEqual(self.ids(prompt), [], prompt)
++
++    def test_the_project_and_the_name_of_its_note(self):
++        (self.vault / "bahce").mkdir()
++        self.write("bahce/kararlar.md", "Çit yeşil boyanacak.", project="lale-bahce")
++        self.assertEqual(self.ids("Lale Bahçe kararlar", project="lale-bahce"), ["bahce/kararlar"])
++        self.assertEqual(self.ids("Lale Bahçe", project="lale-bahce"), [])
++
++    def test_pasted_text_needs_more_than_common_words(self):
++        for n in range(8):
++            self.write(f"n{n}.md", f"rapor ekip toplantı bütçe karar tarih plan{n}")
++        paste = "rapor ekip toplantı bütçe karar tarih " + " ".join(f"yapıştırılan{chr(97 + n % 26)}{n}" for n in range(130))
++        self.assertEqual(self.ids(paste), [])
++        self.assertEqual(self.ids(paste + " bisiklet zinciri arka fren balatası")[:1], ["b"])
++
++    def test_a_spelling_never_tells_a_word_of_a_note_the_reader_may_not_see(self):
++        self.write("x.md", "Zorblatex projesi.", visibility="private")
++        self.write("y.md", "Zorblatey projesi.", project="garaj")
++        for options in ({}, {"project": "ev"}):
++            found = self.store.context_for("claude", "bisiklet zinciri zorblatec", explicit=True, **options)
++            self.assertNotIn("zorblatex", str(found).lower())
++        self.assertNotIn("zorblatey", str(found).lower())
++
++    def test_a_changed_strong_note_does_not_let_a_weak_one_through(self):
++        self.write("aku.md", "Karavan aküsü modeli seçildi: Varta 95 Ah, karavan aküsü modeli kesin.")
++        self.write("tatil.md", LONG[:600] + " Karavan kiralamıştık, çocuklar tren modeli aldı.")
++        question = "karavan aküsü modeli hangisi seçildi, faturaya ne yazacağım, garanti kaç yıl"
++        self.assertEqual(self.ids(question)[0], "aku")
++        (self.vault / "aku.md").write_text("Değişti.", encoding="utf-8")
++        self.assertEqual(self.ids(question), [])
++
++    def test_a_passage_carries_its_own_heading(self):
++        text = "# Araba bakımı\n" + LONG[:800] + "\n```\n# eski ayar\n```\n## Dişçi\nDişçi randevusu Pelin hanımda, salı 15.30.\n"
++        self.write("h.md", text)
++        found = self.store.context_for("claude", "dişçi randevusu pelin", strict=True)["records"][0]["text"]
++        self.assertIn("Dişçi randevusu", found)
++        self.assertLessEqual(found.count("Araba bakımı"), 1)
++        self.assertFalse(found.startswith("eski ayar"), found[:80])
++
++    def test_a_waiting_replacement_does_not_leave_the_old_note_in_use(self):
++        self.ids("kombi")
++        self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")
++        reader = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
++        with self.assertRaises(core.Pending):
++            core.context_for(reader, "claude", "kombi bakımı", strict=True)
++
++    def test_a_reader_never_writes_and_an_unfinished_index_does_not_answer(self):
++        reader = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
++        with self.assertRaises(core.Pending):
++            core.context_for(reader, "claude", "kombi bakımı", strict=True)
++        self.assertTrue(core.fill(self.store))
++        self.assertEqual([r["id"] for r in core.context_for(reader, "claude", "kombi bakımı", strict=True)["records"]], ["a"])
++
++
++if __name__ == "__main__":
++    unittest.main()
