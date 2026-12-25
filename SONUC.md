@@ -33,7 +33,7 @@ The hook format is still accepted everywhere. New events (Claude: `StopFailure`,
 - Full suite at 2a6699a8: 532 modules, 8821 tests, 212 skipped, 3 modules failed. One was my error, fixed in 2bdfc2df. The other two fail the same way on the base:
   - `v3_extras_kapak_codex_sandbox_test` (`…winds_down_after_an_error…`).
   - `v3_uninstall_user_text_test` (`…concurrent_install_needs`): its sqlite stand-in has no `DatabaseError`, needed since eaefc5a7.
-- Rerun of the 100 related modules at the final code (fafab9f3): still running when this was written.
+- Rerun of the 100 related modules at the final code (fafab9f3): 1505 tests; the only failure is `…concurrent_install_needs` from above.
 - `evaluate_v3.py`: 16 of 16 cases pass. Independent reviewers attacked the fixes; what they confirmed is fixed or listed below.
 
 ## Left out, and why
