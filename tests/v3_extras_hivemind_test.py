@@ -1476,7 +1476,8 @@ class HivemindPackTest(unittest.TestCase):
     def test_a_secret_written_in_markdown_is_refused(self):
         for text in ("**Şifre:** Ankara1923x", "- **Wi-Fi şifresi:** `Ankara1923x`", "**Parola**: Ankara1923x", "- `token`: abcd1234efgh",
                      "__API_KEY__ = abcd1234efgh", "***parola*** : **Ankara1923x**", "| parola | Ankara1923x |",
-                     "| **Modem şifresi** | `Ankara1923x` |"):
+                     "| **Modem şifresi** | `Ankara1923x` |", "| Modem | parola | Ankara1923x |", "**Şifre:** 19231923",
+                     "Token: 1.250.000abC!9", "Şifre: 1990-05-12", "parola = 12.345.678"):
             result = self.draft(self.a, "plan", "ilk satır\n" + text, ok=False)
             self.assertNotEqual(result.returncode, 0, text)
             self.assertIn("2. satırda anahtar ya da parola ataması var", result.stderr, text)
@@ -1484,12 +1485,16 @@ class HivemindPackTest(unittest.TestCase):
         # Bold labels and tables without a value in them pass.
         self.draft(self.a, "plan", "**Token:** bu hafta 3 kez yenilendi\n**Şifre**: kasada, 1Password içinde\n| token | 1.250.000 |\n"
                                    "| parola | açıklama |\n| şifre | 2026-12-03 |\n| token | kısa1 |")
+        # Token counts, dates and a shell pipe are not a password.
+        self.draft(self.a, "plan", "**Token:** 1.250.000 harcandı\n- **Token**: **12.345.678**\ntoken: 1.250.000\n`token`: 2026-12-03'te yenilendi\n"
+                                   "**Tokenlar:** 200.000-300.000\necho -n \"$PASSWORD\" | sha256sum\necho $TOKEN | sha256sum | cut -c1-8")
 
     def test_hyphenated_names_are_not_an_api_key(self):
         self.draft(self.a, "plan", "Not: task-management-dashboard.md\nDal: fix/disk-cleanup-weekly-job\nhelpdesk-ticket-automation-notes\n"
-                                   "https://ornek.com/blog/risk-degerlendirme-raporu\ndisk-temizligi-nasil-yapilir notu")
+                                   "https://ornek.com/blog/risk-degerlendirme-raporu\ndisk-temizligi-nasil-yapilir notu\ntask-2026-q4-planlama-raporu")
         key = "sk-" + "proj-" + "a1B2" * 5
-        for text in (key, "anahtar=" + key, "`" + key + "`", "https://ornek.com/?k=" + key, "ad_" + key, "anahtarım:" + key):
+        for text in (key, "anahtar=" + key, "`" + key + "`", "https://ornek.com/?k=" + key, "ad_" + key, "anahtarım:" + key,
+                     'log: "satır\\n' + key + '"', "k%3D" + key, "anahtar" + key):
             result = self.draft(self.a, "plan", text, ok=False)
             self.assertNotEqual(result.returncode, 0, text)
             self.assertIn("1. satırda anahtar var", result.stderr, text)

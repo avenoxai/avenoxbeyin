@@ -209,9 +209,14 @@ TEMIZLENEN = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTOR
               "GIT_CONFIG_PARAMETERS", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE")
 
 # Kovana yazılan her şeyi karşı taraf ve depo sağlayıcısı okur. Liste tam değildir.
+# Yanındaki değer yalnız binlik sayı ya da tarihse token harcama sayısıdır: **Token:** 1.250.000, token: 2026-12-03'te
+GIZLI_ETIKET = (r"(?:api[_-]?key|secret|passw(?:or)?d|parola|şifre|sifre"
+                r"|token(?!\w*\W*(?:\d{1,3}(?:[.,]\d{2,3})+(?:[-/]\d{1,3}(?:[.,]\d{2,3})+)?|\d{4}-\d\d-\d\d)"
+                r"(?:['’/][^\W\d]+)?[^\w\s]*(?!\S)))\w*[\"'`*_~]{0,6}\s*")
 GIZLI = (
-    ("anahtar", re.compile(  # sk- sözcük başında aranır: task-management-dashboard anahtar değildir
-        r"(?<![^\W_])sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}"
+    ("anahtar", re.compile(  # task-management-dashboard anahtar değildir: harfe bitişik sk- yalnız 20 harf-rakamlık kesintisiz dizi varsa sayılır
+        r"(?<![^\W_])sk-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{0,40}?(?=[A-Za-z]{0,19}\d)[A-Za-z0-9]{20}"
+        r"|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}"
         r"|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}"
         r"|ya29\.[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
         r"|hooks\.slack\.com/services/|(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,}|SG\.[A-Za-z0-9_-]{16,}\."
@@ -220,9 +225,10 @@ GIZLI = (
     ("özel anahtar bloğu", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
     ("adres içinde parola", re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@")),
     ("anahtar ya da parola ataması", re.compile(
-        # Etiket Markdown ile de yazılır: **Şifre:** V, - `token`: V. Tabloda (| parola | V |) harfsiz sayı ve tarih geçer.
-        r"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d|parola|şifre|sifre)\w*[\"'`*_~]{0,6}\s*"
-        r"(?:[:=]\s*(?:[\"'`*_~]{1,6}\s*)?(?=\S*\d)\S{8,}|\|\s*(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,})")),
+        # Etiket Markdown ile de yazılır: **Şifre:** V, - `token`: V
+        r"(?i)" + GIZLI_ETIKET + r"[:=]\s*(?:[\"'`*_~]{1,6}\s*)?(?=\S*\d)\S{8,}")),
+    ("anahtar ya da parola ataması", re.compile(  # tablo: | parola | V |; echo $TOKEN | sha256sum tablo değildir
+        r"(?i)\|[^|]{0,60}?" + GIZLI_ETIKET + r"\|\s*(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,}")),
     ("kart numarası biçimi", re.compile(r"(?<!\d)(?:\d{4}([ .-])\d{4}\1\d{4}\1\d{2,4}|\d{4}[ .-]\d{6}[ .-]\d{5})(?!\d)")),
     ("IBAN biçimi", re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}")),
     ("uzun sayı dizisi", re.compile(r"(?<!\d)\d{11,}(?!\d)")),

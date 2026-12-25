@@ -254,7 +254,7 @@ class RuyaPackTest(unittest.TestCase):
     def test_hyphenated_names_are_not_masked_as_a_key(self):
         key = "sk-" + "a1B2" * 4
         write_session(self.projects / "-home-u-kasa", "aaaaaaaa1111", "task-management-dashboard.md ve disk-temizligi-nasil-yapilir",
-                      f"anahtar {key} ve ad_{key}", hour=11)
+                      f"anahtar {key} ve ad_{key} ve satır\\n{key}ABCD", hour=11)
         text = Path(self.summary("-home-u-kasa", "--since", SINCE)["yol"]).read_text(encoding="utf-8")
         self.assertIn("task-management-dashboard.md ve disk-temizligi-nasil-yapilir", text)
         self.assertIn("anahtar ", text)

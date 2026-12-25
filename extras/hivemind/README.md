@@ -97,7 +97,7 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   yeniden yazılırsa uyarı saklanır ve bir sonraki `oku` ya da `durum` çıktısında gösterilir.
 - Sık görülen anahtar biçimleri, özel anahtar blokları, içinde parola olan adresler, değeri rakam
   içeren `token=...`, `"password": "..."` gibi atamalar (`**Şifre:** ...` ve `| parola | ... |` diye
-  Markdown ile yazılanlar dahil), `Bearer` başlıkları, kart ve IBAN biçimleri ve 11 haneden uzun sayı
+  Markdown ile yazılanlar dahil; `Token: 1.250.000` gibi bir sayı ya da tarih geçer), `Bearer` başlıkları, kart ve IBAN biçimleri ve 11 haneden uzun sayı
   dizileri taslak aşamasında reddedilir; değer ekrana yazılmaz.
 - Kovan bir kasanın içinde duramaz; betik bunu reddeder. Kasa ile kovan arasında dosya taşınmaz.
 - Commit yazarı `<ad> <ad@hivemind.invalid>`, zamanı UTC olur; kişisel git adın, e-postan ve saat
