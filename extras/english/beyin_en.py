@@ -79,6 +79,10 @@ LINES = [
     ('Gizlilik uyarısı ({}): visibility satırı üst bilginin dışında kaldığı için notu gizlemiyor. {}',
      'PRIVACY ({}): the visibility line is outside the header, so it does NOT hide the note. Write visibility: private '
      'between two --- lines at the very top of the note.'),
+    ('State klasörü kasanın içinde olamaz: {}', 'The state folder cannot be inside the vault: {}'),
+    ('--state ile kasa dışında bir klasör ver{}', 'Give a folder outside the vault, or leave --state out.'),
+    ("Gizlilik uyarısı ({}): '{}' alanı bu notu gizlemiyor{}",
+     "PRIVACY ({}): '{}' does NOT hide this note. Write visibility: private between two --- lines at its very top."),
     ('Okunamayan veya indekslenmeyen notlar ({}):', 'Notes that could not be read ({}):'),
     ('{} not okunamadı; aranmaz ve hatırlanmaz:', '{} notes could not be read and will not be found:'),
     ('- {}: üst bilgide {}. satır: {}', '- {}: line {} of the header is not valid'),
@@ -152,7 +156,14 @@ def install(vault, options):
     script = ROOT / 'scripts/install_v3.py'
     if not script.is_file():
         sys.exit('Run this file from a full copy of the Beyin repository.')
-    run = subprocess.run([sys.executable, str(script), '--vault', str(vault), *options], capture_output=True, encoding='utf-8')
+    run = subprocess.run([sys.executable, str(script), '--vault', str(vault), *options], capture_output=True, encoding='utf-8',
+                         errors='replace')
+    if run.returncode:
+        try:
+            error = json.loads(run.stderr)
+            run.stderr = '\n'.join(filter(None, [error.get('message'), error.get('hint')])) or run.stderr
+        except ValueError:
+            pass
     if run.returncode or '--plan' in options or '--uninstall' in options:
         print(translate(run.stdout + run.stderr))
         return run.returncode
@@ -175,7 +186,7 @@ def main(args):
     if not (vault / 'beyin.py').is_file():
         sys.exit(f'No Beyin is installed in {vault}')
     run = subprocess.run([sys.executable, str(vault / 'beyin.py'), command, *options, '--human'], cwd=vault,
-                         capture_output=True, encoding='utf-8')
+                         capture_output=True, encoding='utf-8', errors='replace')
     print(translate(run.stdout + run.stderr))
     return run.returncode
 

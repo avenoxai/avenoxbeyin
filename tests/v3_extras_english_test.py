@@ -32,11 +32,14 @@ class EnglishTest(unittest.TestCase):
             self.assertIn('have not been read yet', run('doctor'))
             (vault / 'şifreli.md').write_text('x\n---\nvisibility: private\n---\n', encoding='utf-8')
             (vault / 'bad.md').write_text('---\nx: [\n---\nz', encoding='utf-8')
+            (vault / 'wish.md').write_text('---\ngizlilik: gizli\n---\nz', encoding='utf-8')
             for text in (run('sync'), run('doctor')):
                 self.assertIn('PRIVACY', text)
                 self.assertIn('- bad.md: line 2 of the header is not valid', text)
             (vault / 'şifreli.md').write_text('fine', encoding='utf-8')
+            (vault / 'wish.md').write_text('fine', encoding='utf-8')
             (vault / 'bad.md').write_text('fine', encoding='utf-8')
+            self.assertNotIn('{', run('install', '--state', str(vault / 'inside'), code=1))
             hook = patient_hook(base, vault / '.claude/scripts/beyin_v3_hook.py')
             opening = run_python(hook, ['--vault', vault, '--state', base / 'state', '--harness', 'codex', '--event', 'SessionStart'],
                                  vault, env, {'session_id': 's', 'cwd': str(vault)}).stdout.decode()
