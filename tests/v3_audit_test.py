@@ -4,10 +4,12 @@ import itertools
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unicodedata
 import unittest
 from unittest import mock
@@ -1458,6 +1460,53 @@ class TemplatePairInvariantTest(unittest.TestCase):
         kept = audit_module.audit_memory(vault, limit=5)['findings']
         self.assertEqual((kept[0]['older_note'], kept[0]['newer_note']),
                          ('knowledge/z-kopya1.md', 'knowledge/z-kopya2.md'))
+
+
+class SharedWordCountTest(unittest.TestCase):
+    """The audit counts shared words for a block of notes at once: it must count what a walk over all pairs counts."""
+
+    @staticmethod
+    def notes(count, words, seed):
+        chooser = random.Random(seed)
+        notes = []
+        for i in range(count):
+            text = ' '.join(f'soz{chooser.randrange(words)}q' for _ in range(chooser.randrange(0, 40)))
+            if notes and i % 9 == 0:
+                text = notes[-1][1] + ' ek'
+            notes.append((f'notes/{i:04d}.md', text))
+        return [audit_module._candidate(Path(name), name, {'title': f'Not {i}', 'created': f'2026-01-{1 + i % 28:02d}'}, text)
+                for i, (name, text) in enumerate(notes)]
+
+    def report(self, notes, **options):
+        with tempfile.TemporaryDirectory(prefix='v3-audit-pairs-') as folder, \
+                mock.patch.object(audit_module, 'scan_audit_candidates', return_value=notes):
+            return audit_module.audit_memory(folder, limit=10 ** 6, **options)
+
+    def test_every_pair_is_counted_as_a_walk_over_all_pairs_counts_it(self):
+        for block, (seed, threshold, min_shared) in itertools.product(
+                (1, 7, 4096), ((1, .6, 5), (2, 0.0, 1), (3, 1.0, 3), (4, .35, 2), (5, .6, 60))):
+            with self.subTest(block=block, seed=seed), mock.patch.object(audit_module, '_BLOCK', block):
+                notes = self.notes(60, 70, seed)
+                report = self.report(notes, threshold=threshold, min_shared=min_shared)
+                shared = [(a, b) for a, b in itertools.combinations(notes, 2)
+                          if len(a['tokens'] & b['tokens']) >= min_shared]
+                answers = [audit_module._evaluate_pair(a, b, threshold, min_shared) for a, b in shared]
+                expected = {(f['older_note'], f['newer_note'], f['type'], f['overlap'])
+                            for f in answers if isinstance(f, dict)}
+                self.assertEqual(report['pairs_compared'], len(shared))
+                self.assertEqual({(f['older_note'], f['newer_note'], f['type'], f['overlap'])
+                                  for f in report['findings']}, expected)
+                self.assertEqual(len(report['findings']), len(expected))
+
+    def test_pairs_that_only_share_common_words_take_no_memory(self):
+        common = ' '.join(f'ortak{k}q' for k in range(6))
+        notes = [audit_module._candidate(Path(f'n{i}.md'), f'n{i}.md', {'title': f'Not {i}'},
+                                         common + ''.join(f' ozel{i}x{k}q' for k in range(12))) for i in range(500)]
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        report = self.report(notes)
+        self.assertEqual((report['pairs_compared'], report['findings']), (500 * 499 // 2, []))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 6_000_000)
 
 
 if __name__ == '__main__':
