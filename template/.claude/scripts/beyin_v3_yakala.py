@@ -14581,11 +14581,21 @@ class _AgentMusicProxy:
         self.auth = 'Basic ' + base64.b64encode(('yakala:' + self.secret).encode('ascii')).decode('ascii')
         self.lock = threading.Lock()
         self.requests = self.bytes = 0
-        self.channels, self.server, self.thread = set(), None, None
+        self.channels, self.server, self.thread, self.closed = set(), None, None, False
+
+    def _track(self, sock):
+        with self.lock:
+            if self.closed:
+                raise TimeoutError('Video aracinin ag suresi doldu.')
+            self.channels.add(sock)
+
+    def _untrack(self, sock):
+        with self.lock:
+            self.channels.discard(sock)
 
     def consume(self, amount=0, request=False):
         with self.lock:
-            if time.monotonic() >= self.deadline:
+            if self.closed or time.monotonic() >= self.deadline:
                 raise TimeoutError('Video aracinin ag suresi doldu.')
             self.bytes += amount
             self.requests += int(request)
@@ -14609,8 +14619,7 @@ class _AgentMusicProxy:
                 remote = None
                 try:
                     self.request.settimeout(2)
-                    with owner.lock:
-                        owner.channels.add(self.request)
+                    owner._track(self.request)
                     raw = b''
                     while b'\r\n\r\n' not in raw:
                         part = self.request.recv(4096)
@@ -14637,8 +14646,7 @@ class _AgentMusicProxy:
                         return
                     owner.consume(request=True)
                     remote = _agent_music_connect(owner.target(match[1]), owner.deadline, tls=False)
-                    with owner.lock:
-                        owner.channels.add(remote)
+                    owner._track(remote)
                     self.request.sendall(b'HTTP/1.1 200 Connection Established\r\n\r\n')
                     if extra:
                         owner.consume(len(extra))
@@ -14657,11 +14665,9 @@ class _AgentMusicProxy:
                 except (OSError, ValueError, UnicodeError):
                     pass  # no URLs, credentials, request/response bytes or extractor errors in logs
                 finally:
-                    with owner.lock:
-                        owner.channels.discard(self.request)
-                        if remote is not None:
-                            owner.channels.discard(remote)
+                    owner._untrack(self.request)
                     if remote is not None:
+                        owner._untrack(remote)
                         remote.close()
 
         class Server(socketserver.ThreadingTCPServer):
@@ -14679,10 +14685,8 @@ class _AgentMusicProxy:
         return self
 
     def __exit__(self, *_):
-        if self.server is not None:
-            self.server.shutdown()
-            self.server.server_close()
         with self.lock:
+            self.closed = True
             channels = list(self.channels)
         for channel in channels:
             try:
@@ -14690,6 +14694,9 @@ class _AgentMusicProxy:
             except OSError:
                 pass
             channel.close()
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
         if self.thread is not None:
             self.thread.join(0.5)
 
