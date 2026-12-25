@@ -432,7 +432,7 @@ def sarmali_soy(sozler, d, giris):
         kalan = kalan[ad in ONCE_ARGUMAN:]
         while kalan and ad in ('env', 'sudo') and (
                 ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'  # env "PATH=$PATH" rm x
-                or bolundu and kalan[1:] and kalan[0].yazi.startswith('$')):  # env -S '${X} rm x': X boşsa komut rm'dir
+                or bolundu and kalan[1:] and re.fullmatch(r'\$(?:\w+|\{\w+\})', kalan[0].yazi)):  # env -S '${X} rm x': X boşsa komut rm'dir
             kalan = kalan[1:]
         if ad == 'flock' and kalan and kalan[0].yazi == '-c':
             kalan = kalan[1:]

@@ -154,6 +154,7 @@ INCELEME_DURAN = [
     '$SUDO rm -rf /opt/x', 'SUDO=; $SUDO rm -rf /opt/x', 'SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo; $SUDO rm -rf /opt/x', '$SUDO git reset --hard',
     'ssh ev "$SUDO rm -rf /srv/x"', 'for d in y1 y2; do cp -r s $d; done; for d in e1 e2; do rm -rf $d; done',
     'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x',
+    "env -S '${HOME}/bin/rm -rf x'", "env -S 'A=1 ${HOME}/bin/rm x'",
     "env -S '${X} rm x'", 'env -S "\\$X A=1 rm x"', "env -S 'A=1 $X rm x'", 'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
     "bash -c - 'rm x'", "env -S 'bash -c' - 'rm x'", 'echo "rm x" | bash -',
     'env -u A -S rm x', 'cd /tmp/a; find -O3 /srv -delete', 'cd /tmp/a; find -L -D tree /srv -delete', 'cd /tmp/a; find -O /srv -delete',
