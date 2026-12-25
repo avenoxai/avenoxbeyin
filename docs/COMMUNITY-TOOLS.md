@@ -20,8 +20,7 @@ Vault'u ağ, küre ve genel bakış olarak gösteren salt okunur bir uygulama. a
   kontrol edebilirsin.
 - Aracın README'si uygulamanın App Sandbox kullanmadığını (ağ erişimini macOS sınırlamaz) ve dağıtılan sürümün
   Apple tarafından onaylanmadığını (notarize edilmediğini) belirtir; güncel durumu orada kontrol et.
-- Klasör sözleşmesi [#478](https://github.com/avenoxai/avenoxbeyin/issues/478)'de tartışılıyor; sözleşme değişirse
-  uyum aracın sahibinin sorumluluğundadır.
+- avenoxbeyin'in klasör düzeni değişirse uyum aracın sahibinin sorumluluğundadır.
 - Sorunlar için: [beyin-mac issues](https://github.com/yigit2015/beyin-mac/issues).
 
 ## Kovan (Linux)

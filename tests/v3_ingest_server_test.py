@@ -358,7 +358,7 @@ class IngestServerTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         recipe = re.search(r'^yakala\(\) \{$.*?^\}$', guide, re.S | re.M)[0]
-        for shown, value in (('100.x.y.z:8484', f'127.0.0.1:{server.server_address[1]}'), ('<token-dosyasındaki-değer>', token)):
+        for shown, value in (('BILGISAYAR_ADRESI:8484', f'127.0.0.1:{server.server_address[1]}'), ('TOKEN', token)):
             self.assertIn(shown, recipe)
             recipe = recipe.replace(shown, value)
         for text in ('yarın ekmek al', 'Alışveriş\n\nsüt al', 'Ali "salı gel" dedi', r'C:\yeni\not.txt', '@ahmet aradı'):

@@ -1,6 +1,6 @@
 # Karar notu: OpenAI Decisions API, Jev için açık seçimli sağlayıcı (ölçülene kadar gölge)
 
-Durum öneri. Kullanıcı belgesi: [JEV.md, OpenAI bölümü](../JEV.md#openai-decisions-api-isteğe-bağlı-henüz-ölçülmedi). Google kararının ([jev-google.md](jev-google.md)) desenini izler; yalnız farklar burada.
+Durum: uygulandı, yalnız gölge çalışır. Kullanıcı belgesi: [JEV.md, OpenAI bölümü](../JEV.md#openai-decisions-api-isteğe-bağlı-henüz-ölçülmedi). Google kararının ([jev-google.md](jev-google.md)) desenini izler; yalnız farklar burada.
 
 ## Sorun
 
