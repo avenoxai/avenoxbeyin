@@ -1230,8 +1230,8 @@ class _WindowsCommitLock:
 ATTACHED_FILES = 'ekli_dosyalar'
 
 
-def _attached_files(meta):
-    value = meta.get(ATTACHED_FILES) or []
+def _meta_strings(meta, key):
+    value = meta.get(key) or []
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -1240,14 +1240,12 @@ def _attached_files(meta):
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
+def _attached_files(meta):
+    return _meta_strings(meta, ATTACHED_FILES)
+
+
 def _capture_ids(meta):
-    value = meta.get('yakalama_idleri') or []
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return []
-    return [item for item in value if isinstance(item, str) and re.fullmatch(r'[a-f0-9]{32}', item)] if isinstance(value, list) else []
+    return [item for item in _meta_strings(meta, 'yakalama_idleri') if re.fullmatch(r'[a-f0-9]{32}', item)]
 
 
 def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=()):
