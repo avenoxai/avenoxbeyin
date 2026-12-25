@@ -540,7 +540,12 @@ def _read_vault_note(
         skipped.append({"source": rel, "reason": "total_size_limit"})
         return None, None
 
-    text = raw_bytes.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        # Bir harfi okunamayan başlıkta `özel: true` görülmez; eşitleme de böyle bir notu almaz.
+        text = raw_bytes.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        skipped.append({"source": rel, "reason": "not_utf8"})
+        return None, None
     try:
         metadata, body, _warnings, conflict = core["beyin_v3_sync"]._parse_frontmatter(text)
     except Exception:

@@ -296,7 +296,7 @@ def _scan_front_values(path, keys):
     A private note whose header is a BOM, longer than the old 4 KiB peek, unterminated, or not
     parseable must not be treated as public. None means fail closed.
     """
-    from beyin_v3_sync import parse
+    from beyin_v3_sync import parse, raw_header_hides
     limit = 1024 * 1024
     # Keep small header probes independent of the platform's default file buffer.
     with path.open(encoding='utf-8', errors='replace', buffering=8192) as handle:
@@ -311,7 +311,8 @@ def _scan_front_values(path, keys):
             for line in chunk.splitlines(keepends=True):
                 if not lines:
                     if line.lstrip('\ufeff').strip() != '---':
-                        return {}
+                        # Two such marks open a UTF-16 file, whose header this does not read.
+                        return None if line.startswith('\ufffd') and raw_header_hides(path.read_bytes()[:limit]) else {}
                     lines.append(line)
                     size += len(line)
                     if size > limit:
@@ -322,6 +323,8 @@ def _scan_front_values(path, keys):
                 if size > limit:
                     return None
                 if line.strip() == '---':
+                    if any('\ufffd' in row for row in lines) and raw_header_hides(path.read_bytes()[:limit]):
+                        return None
                     try:
                         metadata, _ = parse(''.join(lines))
                     except (TypeError, ValueError, RecursionError):

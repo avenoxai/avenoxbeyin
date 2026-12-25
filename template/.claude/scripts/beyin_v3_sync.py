@@ -623,6 +623,15 @@ def header_hides(text, allowed=('public', 'internal'), trust=False):
     return any(_hides(piece) or trust and re.fullmatch(r'\W*trust\W+untrusted\W*', _plain(piece)) for piece in pieces)
 
 
+def raw_header_hides(raw, allowed=('public', 'internal'), trust=False):
+    """header_hides for the bytes of a note that may not be UTF-8: UTF-16 by its mark, else Windows Turkish too."""
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return header_hides(raw.decode('utf-16', 'replace'), allowed, trust)
+    text = raw.decode('utf-8', 'replace')
+    return (header_hides(text, allowed, trust)
+            or '\ufffd' in text and header_hides(raw.decode('cp1254', 'replace'), allowed, trust))
+
+
 def _outside_wish(text, body):
     """What sync says about a privacy line that stands outside the header, where it hides nothing, or None.
 
@@ -837,8 +846,7 @@ def _refused_says_private(path):
             raw = handle.read(1 << 16)
     except OSError:
         return False
-    encoding = 'utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8'
-    return header_hides(raw.decode(encoding, 'replace'))
+    return raw_header_hides(raw)
 
 
 def _check_source_size(size):
@@ -1921,7 +1929,7 @@ class SyncEngine:
                 if path.is_symlink():
                     continue  # it is read nowhere; its target is not this vault's to look at
                 _check_source_size(path.stat().st_size)
-                if header_hides(path.read_text(encoding='utf-8', errors='replace')):
+                if raw_header_hides(path.read_bytes()):
                     return True
         except FileNotFoundError:
             return False  # gone since the folder was listed

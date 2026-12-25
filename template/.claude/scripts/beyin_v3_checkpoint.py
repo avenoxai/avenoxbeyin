@@ -639,7 +639,7 @@ def _withheld_refs(vault, state, refs):
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
     from beyin_v3_source_paths import EXCLUDED_DIRS
-    from beyin_v3_sync import header_hides
+    from beyin_v3_sync import raw_header_hides
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
@@ -654,7 +654,7 @@ def _withheld_refs(vault, state, refs):
                 source = path.relative_to(vault).as_posix()
                 hidden = sensitive_source(source) or path_excluded(source, names, root_names)
                 if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
-                    hidden = header_hides(path.read_text(encoding="utf-8", errors="replace"))
+                    hidden = raw_header_hides(path.read_bytes())
             except (OSError, ValueError):  # missing, or outside the vault: its own step says so
                 continue
             if hidden:

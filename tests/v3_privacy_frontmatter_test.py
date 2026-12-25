@@ -508,6 +508,26 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         ('json-repeated', '{"remote_allowed": false, "remote_allowed": true}\n'),
     )
 
+    def test_a_private_note_in_another_encoding_stays_private_everywhere(self):
+        from beyin_v3_checkpoint import _withheld_refs
+        for encoding, line in (('utf-16', 'visibility: private'), ('cp1254', 'özel: true')):
+            with self.subTest(encoding=encoding):
+                note = self.write_note('knowledge/a.md', '---\nid: h\ntitle: A\n---\nZirkon ESKI.\n')
+                self.engine.sync()
+                self.assertTrue(self.engine.store.history('h'))
+                note.write_bytes(f'---\nid: h\n{line}\n---\nZirkon GIZLI.\n'.encode(encoding))
+                (self.vault / 'knowledge/a (1).md').write_text('Zirkon kopya.\n', encoding='utf-8')
+                self.engine.sync()
+                self.assertEqual(self.engine.store.history('h'), [])
+                self.assertEqual(_withheld_refs(self.vault, self.state, ['knowledge/a.md']), ['knowledge/a.md'])
+                self.assertFalse(beyin_v3_triage._scan_allowed(note, self.vault, frozenset()))
+                rows = [row for row in self.engine._scan()[1] if row['source'].startswith('knowledge/a')]
+                self.assertTrue(rows)
+                self.assertTrue(all(row.get('hidden') or row.get('kind') == 'privacy_refused' for row in rows), rows)
+        plain = self.write_note('knowledge/b.md', '')
+        plain.write_bytes('---\ntitle: Çiçek\n---\nAçık.\n'.encode('cp1254'))
+        self.assertTrue(beyin_v3_triage._scan_allowed(plain, self.vault, frozenset()))
+
     def test_remote_flags_in_any_letter_case_keep_a_note_local(self):
         paths = {f'notes/{name}.md': self.write_note(f'notes/{name}.md', f'---\n{header}---\nZirkon {name}.\n')
                  for name, header in self.REMOTE_BLOCKED}

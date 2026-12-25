@@ -2644,12 +2644,12 @@ class MemoryStore:
     def _hidden_since(self, source, allowed):
         """Whether the note of a record that left the index is still there and now hides itself. A copied
         id or an unreadable header drops the record with its last open snapshot, so the note is asked."""
-        from beyin_v3_sync import header_hides
+        from beyin_v3_sync import raw_header_hides
         try:
-            text = (self.vault_root / self._source(source)).read_text(encoding="utf-8", errors="replace")
+            raw = (self.vault_root / self._source(source)).read_bytes()
         except (ValueError, OSError):
             return False  # deleted: the audit trail stays
-        return header_hides(text, allowed, trust=True)
+        return raw_header_hides(raw, allowed, trust=True)
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()
