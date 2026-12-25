@@ -169,7 +169,7 @@ def _local_sync_failure():
 def _read_last_sync(state):
     path = Path(state) / LAST_SYNC_FILE
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except (FileNotFoundError, OSError, ValueError):
         return None
     if not isinstance(data, dict) or 'status' not in data:
@@ -486,7 +486,7 @@ def _obsidian(vault):
     folder = Path(vault) / '.obsidian'
     result = {'vault': folder.is_dir(), 'sync_plugin': False, 'syncthing': (Path(vault) / '.stfolder').exists()}
     try:
-        plugins = json.loads((folder / 'core-plugins.json').read_text(encoding='utf-8'))
+        plugins = json.loads((folder / 'core-plugins.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return result
     # Older Obsidian wrote a list of enabled ids, newer versions a {id: bool} object.
