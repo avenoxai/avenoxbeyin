@@ -1635,11 +1635,12 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertIn(line + '\nYeni satır.', (self.vault / source).read_text(encoding='utf-8'))
         # What is glued to the mask, or fills a field on a line written with an escaped break, is masked.
         for text in ('Şifre: [REDACTED]Synth3ticValue99', 'Şifre: Synth3ticValue99[REDACTED]',
-                     'Şifre: [REDACTED].Synth3ticValue99', '"şifre: [REDACTED]\\nparola:Synth3ticValue99"'):
+                     'Şifre: [REDACTED].Synth3ticValue99', '"şifre: [REDACTED]\\nparola:Synth3ticValue99"',
+                     'parola: [REDACTED]\\nPGPASSWORD=galatasaray'):
             with self.subTest(text=text):
                 shown, count = redact(text, self.state)
                 self.assertEqual(count, 1)
-                self.assertNotIn('Synth3ticValue99', shown)
+                self.assertNotRegex(shown, 'Synth3ticValue99|galatasaray')
         chain = 'password:[REDACTED]\\n' * 300
         self.assertEqual(redact(chain, self.state), (chain, 0))
         started = time.monotonic()

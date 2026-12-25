@@ -1730,7 +1730,7 @@ def _is_masked_field(match, value):
         label, sign, rest = re.fullmatch(r'([^:=]*)([:=]?)(.*)', line, re.S).groups()
         word, rest = label.strip(_MASK_MARKS), rest.strip(_MASK_MARKS)
         if (_CREDENTIAL_LOOK.search(word) or not (sign or word == 'REDACTED' or _reads_as_prose(word))
-                or not (rest == 'REDACTED' or _reads_as_prose(rest))):
+                or rest != 'REDACTED' and (not _reads_as_prose(rest) or any(True for _ in _secret_spans(_ASSIGNMENT, line)))):
             return False
     prefix = name[:max(at for at in range(len(name)) if at == 0 or _LABEL.fullmatch(name, at))]
     return len(prefix) <= 12 and not any(letter.isdigit() for letter in prefix)
