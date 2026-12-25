@@ -642,6 +642,9 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
             '### Boş madde etiket\n- **Sonraki adım:**\n- Komşu not\n- **Açık:** gerçek iş\n'
             '### Boş adım\n**Sonraki adım:**\n\n**Açık:** formu düzelt\n'
             '### Yalnız etiket\n**Sonraki adım:**\n'
+            '### Girintili liste\n**Sonraki adım:**\n    - Anahtarı al\n    - Kapıyı aç\n'
+            '### Sekmeli liste\n**Sonraki adım:**\n\n\t- Boyayı seç\nNot: başka satır\n'
+            '### Kalın sözcük\n**Sonraki adım:**\n- **Pompa** için ölçüm yap\n'
             '### Başka etiket\n**Next:**\nDurum: beklemede\n\n**Açık:**\n- **Dosyalar:** a.md\n'
             '### Başka bölüm\n**Next:**\n#### Geçmiş\n- 2026-12-01: ilk kayıt\n'
             '## Closed Threads\n### Eski\n**Next:**\n- kapalı adım\n')
@@ -651,6 +654,9 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
                      '"Açık liste" için açık kalan iş: Alan adını yenile.',
                      '"Alt satır" için sıradaki adım: Faturayı gönder.',
                      '"Madde etiket" için sıradaki adım: Raporu yaz.',
+                     '"Girintili liste" için sıradaki adım: Anahtarı al.',
+                     '"Sekmeli liste" için sıradaki adım: Boyayı seç.',
+                     '"Kalın sözcük" için sıradaki adım: Pompa için ölçüm yap.',
                      '"Boş madde etiket" için açık kalan iş: gerçek iş.',
                      '"Boş adım" için açık kalan iş: formu düzelt.'):
             self.assertIn(line, pending)

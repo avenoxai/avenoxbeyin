@@ -255,6 +255,10 @@ def _below_label(lines: list[str], index: int) -> list[str]:
     label, below = lines[index], lines[index + 1:]
     if ITEM.match(label.lstrip()):  # a label that is a list item itself holds only the lines indented deeper
         depth = len(label) - len(label.lstrip())
+    else:  # an indented list below a plain label ends with its own indent
+        first = next((line for line in below if line.strip()), '')
+        depth = len(first) - len(first.lstrip()) - 1
+    if depth >= 0:
         below = list(takewhile(lambda line: not line.strip() or len(line) - len(line.lstrip()) > depth, below))
         below = dedent('\n'.join(below)).split('\n')
     items = _following_open_list(below, 0, range(len(below)))
@@ -321,9 +325,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
                 continue
             step = match.group(1).strip()
             for step in [step] if step.strip('*') else _below_label(lines, index):
-                if step.startswith('**') and step.endswith('**') and len(step) > 4:
-                    step = step[2:-2].strip()
-                step = plain_text(step)
+                step = plain_text(re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'\1', step).strip())
                 if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
                     yield step
 
