@@ -718,6 +718,33 @@ def _short_err(proc):
     return text.splitlines()[-1][:240] if text else 'git command failed'
 
 
+def _first_err(proc):
+    # When a rebase cannot start, git names the cause first and ends with `could not detach HEAD`.
+    for line in (proc.stderr or '').splitlines():
+        if line.startswith(('error: ', 'fatal: ')):
+            return line.strip()[:240]
+    return _short_err(proc)
+
+
+def _dirty_worktree(vault):
+    """The `dirty_worktree` result when the work tree has uncommitted changes, or None."""
+    status_out = _git(vault, 'status', '--porcelain')
+    if status_out.returncode != 0:
+        raise DevicesError(_short_err(status_out))
+    dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
+    if not dirty_lines:
+        return None
+    return {
+        'status': 'dirty_worktree',
+        'dirty_files': dirty_lines[:30],
+        'pushed': False,
+        'rebased': False,
+        'recovery_steps': [
+            'Commit or stash local changes before running devices --sync-once.',
+        ],
+    }
+
+
 def _sync_summary(sync_out):
     if not isinstance(sync_out, dict):
         return None
@@ -846,20 +873,8 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     if not comp['upstream']:
         raise DevicesError('current branch has no upstream; run: git branch --set-upstream-to=origin/' + comp['branch'])
 
-    status_out = _git(vault, 'status', '--porcelain')
-    if status_out.returncode != 0:
-        raise DevicesError(_short_err(status_out))
-    dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
-    if dirty_lines:
-        result = {
-            'status': 'dirty_worktree',
-            'dirty_files': dirty_lines[:30],
-            'pushed': False,
-            'rebased': False,
-            'recovery_steps': [
-                'Commit or stash local changes before running devices --sync-once.',
-            ],
-        }
+    result = _dirty_worktree(vault)
+    if result:
         _write_last_sync(state, result)
         return result
 
@@ -899,6 +914,16 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             _write_last_sync(state, result)
             return result
         rebased_proc = _git(vault, 'rebase', target, timeout=SYNC_TIMEOUT)
+        if rebased_proc.returncode != 0 and not _in_progress_conflict(vault):
+            # No rebase is in progress, so no notes conflict and there is nothing to continue. Another
+            # session may have saved a note during the fetch, or another Git program holds the index.
+            reason = _first_err(rebased_proc)
+            result = _dirty_worktree(vault)
+            if not result:
+                raise DevicesError('git rebase failed: ' + reason)
+            result['message'] = reason
+            _write_last_sync(state, result)
+            return result
         if rebased_proc.returncode != 0:
             conflicts = _unmerged_files(vault)
             result = {

@@ -502,6 +502,55 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertFalse(payload["pushed"])
         self.assertIn("unsaved local edit", (vault_a / "shared.md").read_text(encoding="utf-8"))
 
+    def remote_change(self, vault, name):
+        (vault / name).write_text("# From the other device\n", encoding="utf-8")
+        git(vault, "add", name)
+        git(vault, "commit", "-q", "-m", "change on the other device")
+        git(vault, "push", "-q", "origin", "main")
+
+    def test_note_saved_during_the_fetch_is_a_dirty_worktree_not_a_conflict(self):
+        _, (vault, state), (other, _) = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        self.remote_change(other, "from-b.md")
+        head = git(vault, "rev-parse", "HEAD")
+        real_git = devices._git
+        # A new note the other device also added under the same name, and an edit of a tracked note.
+        for name, line in (("from-b.md", "?? from-b.md"), ("shared.md", "M shared.md")):
+            def saved_during_fetch(path, *args, **kwargs):
+                done = real_git(path, *args, **kwargs)
+                if args[0] == "fetch":
+                    (vault / name).write_text("# Saved by another session\n", encoding="utf-8")
+                return done
+
+            with self.subTest(name), mock.patch.object(devices, "_git", side_effect=saved_during_fetch):
+                result = devices.sync_once(vault, state, push=True)
+                self.assertEqual((result["status"], result.get("dirty_files")), ("dirty_worktree", [line]), result)
+                self.assertEqual((result["rebased"], result["pushed"]), (False, False))
+                self.assertIn("Commit or stash local changes", result["recovery_steps"][0])
+                self.assertNotIn("rebase --continue", json.dumps(result))
+                self.assertEqual(devices.status(vault, state)["last_sync"]["status"], "dirty_worktree")
+                self.assertEqual(git(vault, "rev-parse", "HEAD"), head)
+                self.assertEqual((vault / name).read_text(encoding="utf-8"), "# Saved by another session\n")
+            (vault / name).unlink()
+
+    def test_rebase_that_cannot_start_reports_the_git_error_not_a_conflict(self):
+        _, (vault, state), (other, _) = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        self.remote_change(other, "from-b.md")
+        # Another Git program holds the index while it works; the work tree itself is clean.
+        lock = vault / ".git" / "index.lock"
+        lock.write_bytes(b"")
+        code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+        self.assertEqual((code, out), (1, ""), err)
+        self.assertIn("git rebase failed", err)
+        self.assertIn("index.lock", err)
+        self.assertNotIn("last_sync", devices.status(vault, state))
+
+        lock.unlink()
+        code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["status"], "synced")
+
     def test_two_machines_distinct_paths_offline_edits_receipts_and_union_merge(self):
         _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
         for v, s in ((vault_a, state_a), (vault_b, state_b)):
