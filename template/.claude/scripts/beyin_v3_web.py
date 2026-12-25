@@ -157,13 +157,18 @@ def _title(record):
     return Path(str(record.get('source') or '')).stem[:200]
 
 
+_TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
+
+
 def _snippet(text, query, width=240):
-    text = ' '.join(str(text or '').split())
-    words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
+    text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
+    folded = text.translate(_TURKISH_FOLD)
+    words = [word for word in re.findall(r'\w+', unicodedata.normalize('NFC', query)) if len(word) >= 2]
     match = None
     for word in sorted(words, key=len, reverse=True):
-        # re.IGNORECASE folds ı/i/I/İ without changing the text's length (str.lower() would).
-        match = re.search(re.escape(word), text, re.IGNORECASE)
+        # _TURKISH_FOLD is strictly 1-to-1, so match offsets stay aligned with text; re.IGNORECASE
+        # then handles ASCII case without str.lower() expanding dotted capitals like 'İ'.
+        match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
         if match:
             break
     start = max(0, match.start() - width // 3) if match else 0
