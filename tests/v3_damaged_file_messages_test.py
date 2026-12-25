@@ -149,6 +149,9 @@ class ExplainTest(unittest.TestCase):
         error.winerror = 32  # held for reading as well: no permission is missing
         with patch('builtins.open', side_effect=PermissionError(13, 'Permission denied')):
             self.assertEqual(files.explain(error), {})
+        self.path.unlink()
+        self.path.mkdir()  # no wait helps here
+        self.assertIn('klasör', files.explain(error)['hint'])
 
     def test_a_large_record_is_still_read(self):
         path = self.path.with_name('v3-install.json')

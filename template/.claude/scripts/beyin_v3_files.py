@@ -337,7 +337,8 @@ def explain(exc, state=None):
         if not os.path.lexists(path) and isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
             return {}  # a new file in a folder that Beyin may not write to
         if isinstance(exc, OSError) and exc.errno is not None and (
-                problem is None or problem.startswith(CONTENT) or getattr(exc, 'winerror', None) in (5, 32, 33)):
+                problem is None or problem.startswith(CONTENT) or
+                problem.startswith('okunamadı') and getattr(exc, 'winerror', None) in (5, 32, 33)):
             return {}  # a full disk, a read-only place or another program: not what the file holds
         if os.path.islink(path) and os.path.exists(path) and re.search('symlink|regular|config_invalid', str(exc)):
             problem = 'bir bağlantı; burada dosyanın kendisi olmalı'  # a live link that the reader refuses
