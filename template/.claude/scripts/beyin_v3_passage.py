@@ -369,7 +369,10 @@ def second_stems(query, terms, ignored):
             ending = (_TOPIC_POSSESSIVE if _fold(root) == "konu" else _POSSESSIVE) + r"(?!\w)"
 
         def pattern(text):
-            return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))) + ending)
+            words = "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text)))
+            if text[-1:].isdigit():  # 18.500 and 18.500,00, not 118.500 or 18.500.000
+                return re.compile(r"(?<![\w.,])" + words + r"(?!\d|\.\d|,\d{3})")
+            return re.compile(r"(?<!\w)" + words + ending)
 
         exact, folded = pattern(root.translate(_UNMARKED)), pattern(_fold(root))
 

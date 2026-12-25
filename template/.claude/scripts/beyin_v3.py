@@ -1407,9 +1407,21 @@ def _s_roots(query):
     return found
 
 
+# A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
+# where the text spells the whole number.
+# A year is not grouped; 2000 may also be a price.
+_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+
+
+def _grouped_numbers(query):
+    """{number: (last group, grouped spelling)}: 18500 -> {"18500": ("500", "18.500")}."""
+    return {number: (number[-3:], f"{int(number):,}".replace(",", "."))
+            for number in _PLAIN_NUMBER.findall(str(query))}
+
+
 def _question_roots(query):
-    """Both kinds of second stem; a word that has both keeps the one of _case_roots."""
-    return {**_s_roots(query), **_case_roots(query)}
+    """Every kind of second stem; a word that has two keeps the one of _case_roots."""
+    return {**_grouped_numbers(query), **_s_roots(query), **_case_roots(query)}
 
 
 # A hyphenated name (#430) keeps its parts and also counts once as the joined word, so
