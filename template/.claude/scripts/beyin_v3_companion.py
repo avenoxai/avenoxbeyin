@@ -2767,9 +2767,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             path = target / name if target is not None else None
             fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
             if fault and not _can_be_read(path):
-                # A lock or a cloud file that is not downloaded says nothing about the front matter.
+                # A lock or a cloud file that is not downloaded says nothing about the front matter. It may
+                # also be a file the user marked private, so the agent is never told to open it itself.
                 notice += (f'{name} exists, but the file could not be read just now (another program, such as a '
-                           'sync service, may be holding it). Do not edit it; read it again shortly.\n')
+                           'sync service, may be holding it). Do not edit it. A later opening shows it if '
+                           'it may be shown; if this line comes back, tell the user to run `beyin.py sync`.\n')
             elif fault:
                 notice += f'{name} exists, but its front matter is broken: {fault}. Tell the user; then run `beyin.py sync`.\n'
     if snapshot['stale_excluded']:

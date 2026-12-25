@@ -111,6 +111,7 @@ class InstalledTest(unittest.TestCase):
         text = json.loads(output)['hookSpecificOutput']['additionalContext']
         self.assertIn('Missing/unavailable companion sources: Threads.md.', text)
         self.assertIn('Threads.md exists, but the file could not be read just now', text)
+        self.assertNotIn('read it again', text)  # it may be private: the opening cannot know
         self.assertNotIn('front matter is broken', text)
 
     def test_other_faults_point_to_doctor_and_a_hidden_file_gets_no_explanation(self):
