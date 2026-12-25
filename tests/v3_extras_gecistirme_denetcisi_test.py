@@ -66,6 +66,7 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
             input=json.dumps(olay).encode() if girdi is None else girdi, capture_output=True, cwd=self.root,
             env=inherited_env(PATH=path or str(self.bin), **(ortam or {})))
         self.assertEqual(sonuc.returncode, 0, sonuc.stderr)
+        self.hata = sonuc.stderr.decode('utf-8', 'replace')
         return sonuc.stdout.decode()
 
     def olaylar(self):
@@ -128,6 +129,11 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         self.assertEqual([o['sonuc'] for o in self.olaylar()], ['TimeoutExpired'])
         time.sleep(4)
         self.assertFalse((self.bin / 'bitti.txt').exists())
+
+    def test_yazilamayan_kayit_dosyayi_ve_sonraki_adimi_soyler(self):
+        (self.durum / 'olaylar.jsonl').mkdir(parents=True)
+        self.assertEqual(self.calistir(), '')  # karar eskisi gibi: tur bitmeye devam eder
+        self.assertIn('olaylar.jsonl bir dosya değil, klasör. Klasörü başka yere taşı.', self.hata)
 
     def test_bozuk_girdi_ve_yanlis_secenek_turu_durdurmaz(self):
         self.assertEqual(self.calistir(girdi=b'{bozuk'), '')
