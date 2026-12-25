@@ -561,9 +561,11 @@ class GroupedNumberTest(VaultTestCase):
     def test_the_year_2000_is_no_price(self):
         self.ingest('kaporta', 'Arabaya 2.000 TL kaporta masrafı.', 'knowledge/kaporta.md')
         self.ingest('aidat', 'Site aidatı 2.000 TL.', 'knowledge/aidat.md')
+        self.ingest('kart', 'Üyelik kartı 15.000 yıldız verdi.', 'knowledge/kart.md')
         self.assertEqual(self.context('2000 model araba'), [])
         self.assertEqual(self.context('site 2000 yılında mı yapıldı'), [])
         self.assertEqual(self.context('aidat 2000 miydi'), ['aidat'])
+        self.assertEqual(self.context('kartta 15000 yıldız var mı'), ['kart'])
 
     def test_coverage_needs_the_whole_number(self):
         runtime = evaluator.load_runtime()
