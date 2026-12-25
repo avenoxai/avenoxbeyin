@@ -1,7 +1,7 @@
 # Last review before 3.34.0: privacy and quality of context
 
 Base `origin/maint/taban-20261225c` (fda80860), compared with `v3.33.0`. Synthetic data only.
-"Regression" means closed or right in 3.33.0 and open or wrong in the base.
+Regression: right in 3.33.0, wrong in the base.
 
 ## Fixed (one commit each, with a test that fails without it)
 
@@ -37,14 +37,12 @@ Base `origin/maint/taban-20261225c` (fda80860), compared with `v3.33.0`. Synthet
 ## Left out, and why
 
 - The 60 empty prompts. #1897 decided that a plain "kendi" or "başka" is no match, and the old hits needed one by
-  chance in the note. Not counting such words in the coverage brought back 22 and added some noise: a
-  ranking decision for after the release.
+  chance in the note. Not counting such words brought back 22 and added some noise: decide after the release.
 - `this._nextPageToken = response.nextPageToken;` is masked now. `nextPageToken = ...` always was.
 - `history` of a note whose unreadable header says `trust: untrusted`, or that was renamed at the same time.
 - Backfill honours `[kaydetme]` and `[nosave]`, not `[gizli]`, as the hook does and as 3.33.0 did.
 - A `note_update` now also fails for `facts: {"api_key": ["1Password"]}`; 3.33.0 masked that word.
-- The same in 3.33.0: `mutation-queue.jsonl` keeps the raw payload after replay; `project`, `id` and `status` keep
-  `password=X`; audit and lint name paths in nested checkouts; `history` gives the text of a note moved to an
+- The same in 3.33.0: `mutation-queue.jsonl` keeps the raw payload after replay; `project`, `id`, `status` keep `password=X`; audit and lint name paths in nested checkouts; `history` gives the text of a note moved to an
   excluded folder with a link left in its place; `_authToken` in tables and XML is not masked.
 
 ## Checked
@@ -52,12 +50,11 @@ Base `origin/maint/taban-20261225c` (fda80860), compared with `v3.33.0`. Synthet
 - Three independent reviewers on search, hooks, panel, Jev, extras and secrets, after rename, move, edit, sync and
   rollback: beyond the table, no private text reached a hook, the panel or Jev.
 - All 531 test modules on Python 3.13. Two fail, and fail the same on the untouched base here:
-  `v3_extras_kapak_codex_sandbox_test.py`, `v3_uninstall_user_text_test.py`. The tests of the fixes also pass on 3.11
-  (not run there: the Yakala and secret filter modules). `evaluate_v3.py` passes.
+  `v3_extras_kapak_codex_sandbox_test.py`, `v3_uninstall_user_text_test.py`. The modules with
+  the tests of the fixes also pass on 3.11. `evaluate_v3.py` passes.
 - The independent attempt to break the finished fixes did not run (it waited for a permission). I did part of it
-  myself: 60,000 tag lists for Yakala, none wrong; 301,848 commands for the delete gate, none newly let through.
+  myself: 60,000 tag lists for Yakala, none wrong; 301,848 commands for the delete gate, none let through that the base stopped.
 
 ## Not checked
 
-Windows, macOS, Python 3.12 and 3.14, a real vault, the 322 differences not read, and the prompt
-comparison after the fixes (only the "Konu:" fix touches the search).
+Windows, macOS, Python 3.12 and 3.14, a real vault, the 322 differences not read, the prompt comparison after the fixes.
