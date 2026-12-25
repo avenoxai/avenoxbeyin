@@ -1,0 +1,31 @@
+Problem: after #2721 a page of an older Java site (many public offices, universities) gets a second card on every visit, because its address carries ;jsessionid=... in the path. 3.38.0 kept one card.
+Fix: canonical() leaves only ;jsessionid=... out of the comparison; every other path parameter still names its own page. The saved address stays as it is.
+Untested: a real site of this kind, real Windows and macOS.
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -956,7 +956,8 @@
+         parts = urlsplit(url.strip())  # Keep path parameters such as /urun;id=42 in the page identity.
+     except ValueError:
+         return 'gecersiz:' + url.strip()
+-    parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
++    path = re.sub(r';jsessionid=[^/;]*', '', parts.path, flags=re.I)  # differs on every visit to the same page
++    parts = parts._replace(path=_encoded(path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
+     host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
+     try:
+         port = parts.port
+--- a/tests/v3_yakala_test.py
++++ b/tests/v3_yakala_test.py
+@@ -284,6 +284,13 @@
+         self.assertIn('Mavi model', bodies[second])
+         self.assertIn('Stokta', bodies[second])
+ 
++    def test_a_session_id_in_the_path_names_no_other_page(self):
++        page = 'https://kurum.example/duyuru.do'
++        for other in (page + ';jsessionid=A1B2.node1?id=5', page + ';JSESSIONID=C3D4?id=5'):
++            self.assertEqual(yakala.canonical(other), yakala.canonical(page + '?id=5'))
++        self.assertEqual(yakala.canonical(page + ';jsessionid=A1;id=41'), yakala.canonical(page + ';id=41'))
++        self.assertNotEqual(yakala.canonical(page + ';id=41'), yakala.canonical(page + ';id=42'))
++
+     def test_canonical_merges_url_forms(self):
+         self.assertEqual(yakala.canonical('https://youtu.be/abc123?t=40'), yakala.canonical('https://www.youtube.com/watch?v=abc123&list=x'))
+         self.assertEqual(yakala.canonical('https://twitter.com/a/status/42'), yakala.canonical('https://x.com/b/status/42?s=20'))
