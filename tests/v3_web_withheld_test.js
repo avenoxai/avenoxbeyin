@@ -53,4 +53,20 @@ const show = async (view, path, answer) => {
   await show('envanter', '/api/envanter', { kategoriler: skills, gizlenen: 0 });
   assert.match(get('envanter-kategoriler').text(), /rapor-yaz/);
   assert.doesNotMatch(get('envanter-kategoriler').text(), /gösterilmiyor/);
+
+  // A receipt whose source was renamed or deleted hides its summary for that reason, not for a private source.
+  const receipt = async gizlenen => {
+    await show('makbuzlar', '/api/makbuzlar', { gun: 14, toplam: 1, makbuzlar: [{ ozet: 'YER TUTUCU', ozet_gizli: true, gizlenen }] });
+    return get('makbuz-listesi').text();
+  };
+  const moved = await receipt({ private: 0, missing: 1 });
+  assert.match(moved, /1 kaynak dosyası bulunamıyor \(taşınmış ya da silinmiş olabilir\) \| Özetin kaynağı bulunamıyor; gösterilmiyor\.$/);
+  assert.doesNotMatch(moved, /gizli|YER TUTUCU/);
+  const both = await receipt({ private: 1, missing: 2 });
+  assert.match(both, /1 gizli kaynak gösterilmiyor \| 2 kaynak dosyası bulunamıyor .* \| Özet gizli bir kaynağa bağlı; gösterilmiyor\.$/);
+  for (const gizlenen of [{ private: 1, missing: 0 }, {}]) {
+    const text = await receipt(gizlenen);
+    assert.match(text, /Özet gizli bir kaynağa bağlı; gösterilmiyor\.$/);
+    assert.doesNotMatch(text, /bulunamıyor|YER TUTUCU/);
+  }
 })().catch(error => { console.error(error); process.exit(1); });
