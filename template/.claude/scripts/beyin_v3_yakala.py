@@ -2791,6 +2791,7 @@ def via_stdlib(url, info=None):
             # Each open form: `parts` and `size` before it, whether it holds the page, whether it asks who you
             # are, and what was seen since its last button: a field that asks this, a box to write a message in.
             self.forms = []
+            self.login = False  # a password box outside every form
             self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
 
         def end_form(self, closed=True):
@@ -2830,6 +2831,8 @@ def via_stdlib(url, info=None):
                 self.forms.append(dict(start=len(self.parts), size=self.size, page=False, asks=False, field=False, message=False))
             if self.forms and tag == 'input':
                 self.form_field(dict(attrs))
+            elif tag == 'input' and (dict(attrs).get('type') or '').strip().lower() == 'password':
+                self.login = True
             if self.forms and not self.depth and any(key == 'data-sitekey' for key, _ in attrs):
                 self.forms[-1]['field'] = True  # a captcha box: reCAPTCHA, hCaptcha or Turnstile
             if self.forms and not self.depth and tag == 'textarea' and not {'readonly', 'disabled'} & dict(attrs).keys():
@@ -2900,6 +2903,8 @@ def via_stdlib(url, info=None):
     parser.feed(html)
     while parser.forms:
         parser.end_form(closed=False)
+    if web_forms and parser.login:
+        return None  # nothing says which text belongs to the login box; the user opens the page in the browser
     # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
     # of its own (code, paragraphs) keeps them apart as elsewhere.
     def gap(row):

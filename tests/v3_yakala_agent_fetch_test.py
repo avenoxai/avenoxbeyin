@@ -375,6 +375,9 @@ class TableTextTest(unittest.TestCase):
             text = yakala.via_stdlib('https://kaynak.example/sayfa')  # its form has no end tag
         self.assertIn('Duyuru metni.', text or '')
         self.assertNotIn('Gizlilik', text)
+        outside = page % (state, body) + '<div>Sayın Deneme, borcunuz 1200 TL ' + login + '</div>'
+        with patch.object(yakala, '_fetch_html', return_value=outside):
+            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # a box that no form holds
         for unseen in ('<!-- ' + login + ' -->', '<script>var box = \'<input type="password">\';</script>'):
             with patch.object(yakala, '_fetch_html', return_value=page % (state, unseen + body)):
                 self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')
