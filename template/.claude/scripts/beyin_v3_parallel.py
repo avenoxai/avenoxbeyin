@@ -16,6 +16,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import tempfile
 import time
 import re
@@ -52,6 +53,28 @@ def enabled(state):
     return read_settings(state)[0]
 
 
+def _read_only(path):
+    """True when the Windows read-only attribute is set on path; False elsewhere."""
+    try:
+        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _safe_replace(source, destination):
+    """os.replace, retried briefly only for a Windows sharing violation."""
+    attempts = 5 if os.name == 'nt' else 1
+    for attempt in range(attempts):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
+                    or _read_only(destination)):
+                raise
+            time.sleep(0.015 * (2 ** attempt))
+
+
 def save_settings(state, value):
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
@@ -63,7 +86,7 @@ def save_settings(state, value):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump({'schema': 1, 'enabled': bool(value)}, out)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
+        _safe_replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -316,7 +339,7 @@ def _write(path, value):
             json.dump(value, handle)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        _safe_replace(temporary, path)
         temporary = None
         return True
     except OSError:
