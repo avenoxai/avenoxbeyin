@@ -1448,14 +1448,21 @@ def _adjudicate_candidate(cand: dict[str, Any], state: _ArchiveState) -> None:
 
 def _deduplicate_candidates(candidates: list[dict[str, Any]], state: _ArchiveState) -> None:
     """Aynı yazar içi ve yazarlar arası yinelenen aday/olayları ayıklar."""
-    seen_same_author: dict[tuple[str, str, str, frozenset[str]], str] = {}
+    seen_same_author: dict[tuple[str, str, str, str, str, frozenset[str]], str] = {}
     for cand in sorted(candidates, key=lambda candidate: candidate["status"] != "accepted"):
         if cand["status"] == "rejected":
             continue
         event_keys = state.canonical_event_keys(cand["source_ids"])
         if not event_keys:
             continue
-        key = (cand["author"], cand["kind"], _normalize_text(cand["target"]), event_keys)
+        key = (
+            cand["author"],
+            cand["kind"],
+            _normalize_text(cand["target"]),
+            _normalize_text(cand.get("action", "")),
+            _normalize_text(cand.get("scope", "")),
+            event_keys,
+        )
         if key in seen_same_author:
             cand["status"] = "rejected"
             msg = f"Aynı araştırmacıdan yinelenen olay/aday reddedildi ({seen_same_author[key]})."
@@ -1464,15 +1471,28 @@ def _deduplicate_candidates(candidates: list[dict[str, Any]], state: _ArchiveSta
         else:
             seen_same_author[key] = cand["candidate_id"]
 
-    accepted_by_sig: dict[tuple[str, str, frozenset[str]], dict[str, Any]] = {}
+    accepted_by_sig: dict[tuple[str, str, str, str, frozenset[str]], list[dict[str, Any]]] = {}
     for cand in candidates:
         if cand["status"] != "accepted":
             continue
         event_keys = state.canonical_event_keys(cand["source_ids"])
-        sig = (cand["kind"], _normalize_text(cand["target"]), event_keys)
-        primary = accepted_by_sig.get(sig)
+        sig = (
+            cand["kind"],
+            _normalize_text(cand["target"]),
+            _normalize_text(cand.get("action", "")),
+            _normalize_text(cand.get("scope", "")),
+            event_keys,
+        )
+        bucket = accepted_by_sig.setdefault(sig, [])
+        primary = None
+        for existing in bucket:
+            merged_sources = set(existing["source_ids"]) | set(cand["source_ids"])
+            merged_counters = set(existing["counter_ids"]) | set(cand["counter_ids"])
+            if not (merged_sources & merged_counters):
+                primary = existing
+                break
         if primary is None:
-            accepted_by_sig[sig] = cand
+            bucket.append(cand)
             continue
         primary["source_ids"] = _unique_strs(primary["source_ids"] + cand["source_ids"])
         primary["counter_ids"] = _unique_strs(primary["counter_ids"] + cand["counter_ids"])
