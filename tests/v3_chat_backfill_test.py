@@ -712,8 +712,9 @@ class BackfillTest(unittest.TestCase):
     def test_a_phone_number_copied_from_a_page_or_a_signature_is_masked(self):
         calls = Transcript('e2e2e2e2-aaaa-4aaa-8aaa-0000000000e2', self.vault, '2026-09-13')
         numbers = ('0532\u00a0123\u00a045\u00a067', '0532\u202f123\u202f45\u202f67', '+90\u00a0532\u00a0123\u00a045\u00a067',
-                   '0532.123.45.67', '0212.555.1234', '+90.532.123.45.67')
-        kept = '212.123.45.67, 10.0.2.15, 05.12.2026, 4.500.000\u00a0TL, 3.37.0, 12\u00a0345\u00a0678 adet'
+                   '0532.123.45.67', '0212.555.1234', '+90.532.123.45.67',
+                   '+90 532.123.45.67', '+90532.123.45.67', '0532 123.45.67')
+        kept = '212.123.45.67, 10.212.123.45.67, 0.250.000, 10.0.2.15, 05.12.2026, 4.500.000\u00a0TL, 3.37.0, 12\u00a0345\u00a0678 adet'
         calls.user('; '.join(numbers) + '; ' + kept)
         session = h(calls.save(self.folder, self.base + 90).stem)
         self.enable()
