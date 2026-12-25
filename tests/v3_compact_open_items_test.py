@@ -432,6 +432,21 @@ class OpenItemNoiseTest(unittest.TestCase):
         for left_in_archive in ('DONE', 'PLAIN', 'fatura'):
             self.assertNotIn(left_in_archive, threads)
 
+    def test_open_boxes_below_a_finished_value_that_wraps_are_still_carried(self):
+        report, threads = self.carry('**Açık:** [x] fatura kesildi,', '  dekontu da geldi.', '- [ ] BELOW ödemeyi takip et.')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: [ ] BELOW ödemeyi takip et. (kart:', threads)
+
+    def test_a_copy_in_threads_is_found_with_tabs_and_below_a_finished_item(self):
+        for lines in (('- [ ] taslağı ara', '', '\tve gönder.'), ('- [x] fatura kesildi.', '\t- [ ] ödemeyi takip et.'),
+                      ('- [x] fatura kesildi.', '  - [ ] ödemeyi takip et.')):
+            with self.subTest(lines=lines):
+                self.write(self.last, '# Son oturum\n\n' + card(24, 18, 'a0000001') + card(23, 10, 'b0000002', '**Açık:**', *lines))
+                self.write(self.threads, THREADS.replace('**Durum:** sürüyor.\n', '**Durum:** sürüyor.\n\n' + '\n'.join(lines) + '\n'))
+                before = self.threads.read_bytes()
+                self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
+                self.assertEqual(self.threads.read_bytes(), before)
+
     def test_card_fields_after_a_blank_line_are_not_open_work(self):
         report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
                                      '* * *', '- Sonraki kartın maddesi.')
@@ -559,6 +574,11 @@ class OpenItemNoiseTest(unittest.TestCase):
         found = compact_module.decisions(text, range(len(lines)), checkpoint_cards=True)
         self.assertEqual([decision for _, decision in found],
                          ['**Karar:**\n- Postgres,\nve Redis.\n- Yedek pazar günü.'])
+
+    def test_a_dated_update_after_a_comma_is_no_part_of_the_decision(self):
+        text = '# Threads\n\n### Konu\n**Karar:**\n- Postgres,\n2026-12-11: sunucu taşındı.\n'
+        found = compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))
+        self.assertEqual([decision for _, decision in found], ['**Karar:**\n- Postgres,'])
 
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):
