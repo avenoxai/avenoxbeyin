@@ -2555,6 +2555,20 @@ def _table_text(parts):
     return '\n'.join(lines)
 
 
+# Spaces and tabs inside <pre> stand aside while the page's runs of blanks are folded.
+_KEEP = str.maketrans(' \t', '\x01\x02')
+_KEPT = str.maketrans('\x01\x02', ' \t')
+
+
+def _code_kept(fetch):
+    """Give the blanks of <pre> back once the fetched page's text is folded."""
+    def read(url):
+        text = fetch(url)
+        return text and text.translate(_KEPT)
+    return read
+
+
+@_code_kept
 def via_stdlib(url):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text."""
     from html.parser import HTMLParser
@@ -2566,12 +2580,15 @@ def via_stdlib(url):
             super().__init__()
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
             self.row_open = False
+            self.pre = 0
 
         def handle_starttag(self, tag, attrs):
             if tag in self.skip:
                 self.depth += 1
             if tag == 'title':
                 self.in_title = True
+            if tag == 'pre':
+                self.pre += 1
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
             if tag == 'tr':
@@ -2589,12 +2606,14 @@ def via_stdlib(url):
                 self.parts.append(_ROW)
             if tag == 'title':
                 self.in_title = False
+            if tag == 'pre' and self.pre:
+                self.pre -= 1
 
         def handle_data(self, data):
             if self.in_title:
                 self.title += data
             elif not self.depth:
-                self.parts.append(data)
+                self.parts.append(data.translate(_KEEP) if self.pre else data)
 
     html = _fetch_html(url, budget=FETCH_BUDGET)
     if html is None:
