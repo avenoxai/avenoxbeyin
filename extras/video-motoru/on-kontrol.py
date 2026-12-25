@@ -36,11 +36,74 @@ FFMPEG_HINT = {
 }
 
 
+def mutlak_girdi(girdi):
+    """PATH girdisi mutlak mı? Boş, göreli ve (Windows'ta) sürücüsüz girdiler bulunduğun klasör demektir."""
+    girdi = girdi.strip().strip('"')
+    return bool(girdi) and os.path.isabs(girdi) and (os.name != "nt" or bool(os.path.splitdrive(girdi)[0]))
+
+
+def cocuk_ortami():
+    """Alt süreç PATH'inden göreli girdileri çıkarır ve Windows'ta CWD aramasını kapatır."""
+    ortam = dict(os.environ)
+    if "PATH" in ortam:
+        ortam["PATH"] = os.pathsep.join(g for g in ortam["PATH"].split(os.pathsep) if mutlak_girdi(g))
+    if os.name == "nt":
+        ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return ortam
+
+
+def yoldan_bul(ad):
+    """`ad` programını PATH'ten bulur; CWD içindeki ya da göreli PATH'ten gelen kopyayı reddeder."""
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    yol_listesi = os.environ.get("PATH")
+    temiz_yol = os.pathsep.join(
+        g for g in (yol_listesi or "").split(os.pathsep)
+        if mutlak_girdi(g) and (burasi is None or os.path.normcase(os.path.realpath(g.strip().strip('"'))) != burasi)
+    ) if yol_listesi is not None else None
+    eski_nodef = os.environ.get("NoDefaultCurrentDirectoryInExePath")
+    eski_path = os.environ.get("PATH")
+    if os.name == "nt":
+        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+    if temiz_yol is not None:
+        os.environ["PATH"] = temiz_yol
+    try:
+        bulunan = shutil.which(ad)
+    finally:
+        if os.name == "nt":
+            if eski_nodef is None:
+                os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+            else:
+                os.environ["NoDefaultCurrentDirectoryInExePath"] = eski_nodef
+        if temiz_yol is not None:
+            if eski_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = eski_path
+    if not bulunan:
+        return None
+    dizin = os.path.dirname(bulunan)
+    if not dizin:
+        return None
+    try:
+        if burasi is not None and os.path.normcase(os.path.realpath(dizin)) == burasi:
+            return None
+    except (OSError, ValueError):
+        return None
+    return bulunan
+
+
 def run(command, timeout=20):
-    """Komutu çalıştır, (kod, stdout+stderr) döndür. Araç yoksa (None, '')."""
+    """Komutu çalıştır, (kod, stdout+stderr) döndür. Araç yoksa ya da zaman aşılırsa (None, '')."""
+    cwd = None
+    if command and os.path.dirname(str(command[0])):
+        command = [os.path.abspath(str(command[0])), *command[1:]]
+        cwd = os.path.dirname(command[0]) or None
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                timeout=timeout, check=False, shell=False)
+                                timeout=timeout, check=False, shell=False, cwd=cwd, env=cocuk_ortami())
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         return None, ""
     return result.returncode, (result.stdout or "") + (result.stderr or "")
@@ -86,7 +149,7 @@ def first_line(text):
 
 
 def check_node(report):
-    binary = shutil.which("node")
+    binary = yoldan_bul("node")
     if not binary:
         report.append({"name": "node", "status": "missing", "required": True,
                        "detail": f"Node.js {MIN_NODE}+ bulunamadı",
@@ -107,7 +170,7 @@ def check_node(report):
 
 
 def check_npx(report):
-    binary = shutil.which("npx")
+    binary = yoldan_bul("npx")
     if not binary:
         report.append({"name": "npx", "status": "missing", "required": True, "detail": "bulunamadı",
                        "fix": "npm ile birlikte gelir; Node.js kurulumunu tamamla."})
@@ -121,7 +184,7 @@ def check_npx(report):
 
 
 def check_ffmpeg(report):
-    binary = shutil.which("ffmpeg")
+    binary = yoldan_bul("ffmpeg")
     if not binary:
         report.append({"name": "ffmpeg", "status": "missing", "required": True, "detail": "bulunamadı",
                        "fix": FFMPEG_HINT.get(platform.system(), "ffmpeg kur")})
@@ -129,14 +192,14 @@ def check_ffmpeg(report):
         code, output = run([binary, "-version"])
         report.append({"name": "ffmpeg", "status": "ok" if code == 0 else "error", "required": True,
                        "detail": first_line(output), "fix": "" if code == 0 else "ffmpeg çalışmıyor, yeniden kur."})
-    probe = shutil.which("ffprobe")
+    probe = yoldan_bul("ffprobe")
     report.append({"name": "ffprobe", "status": "ok" if probe else "missing", "required": False,
                    "detail": "bulunamadı" if not probe else "hazır",
                    "fix": "" if probe else "ffmpeg paketiyle birlikte gelir; ayrı kurulum gerekmez."})
 
 
 def check_hyperframes(report, folder=None):
-    npx = shutil.which("npx")
+    npx = yoldan_bul("npx")
     if not npx:
         report.append({"name": "hyperframes", "status": "unknown", "required": False,
                        "detail": "npx yok, kontrol edilemedi", "fix": ""})
