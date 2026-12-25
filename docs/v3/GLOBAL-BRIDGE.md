@@ -29,7 +29,7 @@ Bilmen gerekenler:
 
 - **Yeniden kurulum öncekinin yerine geçer.** Bütün kökleri, `--event` ve `--context-chars` seçimlerini aynı komutta ver; vermediğin kök kapsamdan çıkar, vermediğin seçenek varsayılana döner.
 - **Geniş kökler reddedilir** (`Project root is too broad`): ev klasörün, onun üst klasörleri, disk ya da bağlı birim kökü ve kasayı içeren klasörler.
-- **Diğer ayarların korunur.** Değişen dosyanın önce yanına yalnız senin okuyabildiğin bir yedeği alınır: `settings.json.bak`, sonrakiler `settings.json.1.bak`. Bozuk JSON'da veya OpenCode yolunda sana ait bir dosya varsa hiçbir şey yazılmaz. Sembolik bağlantılar korunur.
+- **Diğer ayarların korunur.** Değişen dosyanın önce yanına yalnız senin okuyabildiğin bir yedeği alınır: `settings.json.bak`, sonrakiler `settings.json.1.bak`. Bozuk JSON'da veya OpenCode yolunda sana ait bir dosya varsa hiçbir şey yazılmaz. Sembolik bağlantılar korunur; OpenCode dosyalarından biri sembolik bağlantıysa kurulum durur.
 - **Her istemcide tek kasa.** Köprü başka kasaya aitse kurulum durur. Devralmak için `--replace` ekle.
 - `--print-config` çıktısını elle ekleyeceksen yalnız içindeki olay gruplarını mevcut ayarına kat, dosyanın tamamını değiştirme. Komutlar bu bilgisayarın mutlak yollarını taşır.
 - Çalışan OpenCode'u yeniden başlatman gerekmez: köklerdeki değişiklik ve kaldırma sonraki olayda geçerli olur.
@@ -45,7 +45,9 @@ Antigravity bu dosyayı her çalışma alanında yükler. Bu yüzden blok kasan�
 
 Oturum açılınca gelen not `Beyin bridge active` ile başlar. İçinde Beyin komutu, oturumun kayıt kimliği, sonucu nota ve makbuza yazma talimatı, varsa gözden geçirme tarihi gelmiş notların sayısı bulunur. Klasör kasadaki bir projeyle eşleşirse projenin adı ve o projede arama örneği de gelir.
 
-Companion notların, son oturum özetin ve not metinleri kendiliğinden gönderilmez. İstersen aynı projenin son makbuz özetini ve tarihi gelmiş görevlerini `preferences --project-context on` ile ekletebilirsin: [PREFERENCES.md](PREFERENCES.md#projeyi-tanıyan-oturum-başı).
+Companion notların, son oturum özetin ve not metinleri kendiliğinden gönderilmez. Ama ajan verilen komutla yalnız bu projede değil, bütün Beyin'de arama yapabilir. `visibility: private` notlar aramada çıkmaz; ajan yolunu biliyorsa onları da `note-read` ile okuyabilir.
+
+İstersen aynı projenin son makbuz özetini ve tarihi gelmiş görevlerini `preferences --project-context on` ile ekletebilirsin: [PREFERENCES.md](PREFERENCES.md#projeyi-tanıyan-oturum-başı).
 
 `--context-chars` bu notun üst sınırıdır: 0 ile 4000 arası, varsayılan 1500. `0` notu kapatır. Talimat kasa yolunun uzunluğuna göre yaklaşık 1.000 karakterdir; sınıra sığmazsa kesilmez, hiç gelmez.
 
@@ -58,9 +60,9 @@ Köprünün sustuğu yerler:
 
 ## Kaynaklı kayıt ve doğrulama
 
-Dosya düzenlenen bir oturum makbuz yazılmadan duracaksa köprü ajanı oturum başına bir kez durdurur ve önce `note-create`, sonra `receipt` ister. Kalıcı bir şey yoksa ajanın bunu söylemesi yeterlidir. Kurallar kasa içindekiyle aynıdır: [Stop'ta receipt hatırlatması](PREFERENCES.md#stopta-receipt-hatırlatması). İki fark vardır:
+Dosya düzenlenen bir oturum makbuz yazılmadan duracaksa köprü ajanı oturum başına bir kez durdurur ve önce `note-create`, sonra `receipt` ister (OpenCode'da bu hatırlatma yoktur). Kalıcı bir şey yoksa ajanın bunu söylemesi yeterlidir. Kurallar kasa içindekiyle aynıdır: [Stop'ta receipt hatırlatması](PREFERENCES.md#stopta-receipt-hatırlatması). İki fark vardır:
 
-- `[kaydetme]` yazmak köprüde hatırlatmayı kapatmaz, çünkü mesajın okunmaz. Tamamen kapatmak için `BEYIN_V3_NO_RECEIPT_REMINDER=1` kullan.
+- `[kaydetme]` yazmak köprüde hatırlatmayı kapatmaz, çünkü mesajın okunmaz; yalnız aşağıdaki ertelenmiş hatırlatma kuruluysa kapatır. Tamamen kapatmak için `BEYIN_V3_NO_RECEIPT_REMINDER=1` kullan.
 - Kabuk komutuyla yapılan düzenlemeler görülmez. `beyin.py` ile yazılan not ve görevler Claude Code ve Antigravity'de sayılır. Komut başka bir klasörde çalıştıysa yalnız kasanın içi, Kapı ile bağlı proje ve (Claude Code'da) kendisi Git deposu olan proje kökünün altı aynı oturuma sayılır.
 
 Ajanın gönderdiği makbuz şöyledir. `refs` kasada var olan kaynakları gösterir, `session` açılış notundaki değerdir:
@@ -104,7 +106,7 @@ Canlı denemeler: Antigravity CLI 1.2.16 ile Windows 11'de (10 Ekim 2026) ve 1.5
 
 Önce [taşıma adımlarını](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak) tamamla. Kurucu ve `--rebind-state` genel istemci ayarlarına dokunmaz; köprü eski yolu çağırmaya devam eder.
 
-1. Yeni kasa klasöründe her istemci için `bridge --install` komutunu önceki bütün `--project-root`, `--event` ve `--context-chars` seçimlerinle yinele. `CLAUDE_CONFIG_DIR` gibi özel bir ayar klasörü kullanıyorsan aynı ortamla çalıştır. Yalnız Kapı kullanıyorsan `kapi kur` yeter.
+1. Yeni kasa klasöründe her istemci için `bridge --install` komutunu önceki bütün `--project-root`, `--event` ve `--context-chars` seçimlerinle yinele. `CLAUDE_CONFIG_DIR` gibi özel bir ayar klasörü kullanıyorsan aynı ortamla çalıştır. OpenBot'ta komuta `--replace` ekle. Kapı da kuruluysa ardından `kapi kur` çalıştır, yoksa `beyin-bagla` skill'i eski yolu gösterir. Yalnız Kapı kullanıyorsan `kapi kur` yeter.
 2. Elle kurduysan yeni `--print-config` çıktısını al ve yalnız eski Beyin kancalarını değiştir. Pi kullanıyorsan `-e` yolunu yeni kasaya çevir.
 3. `python3 beyin.py doctor` çalıştır. `global_bridge_paths` içinde `status: ok` olmalı; `stale` eski yolu gösteren istemcileri listeler. `hook_paths` yalnız kasa içindeki kancalara bakar.
 4. Codex'te kancaları yeniden onayla ve yeni oturum aç.
@@ -117,7 +119,7 @@ Köprüyü kuran kasada çalıştır:
 python3 beyin.py bridge --harness claude --uninstall
 ```
 
-`codex`, `antigravity` ve `opencode` için aynıdır; `openbot` ayrıca `--project-root` ister. Yalnız Beyin'in kancaları ve `GEMINI.md` bloğu silinir. OpenCode'da iki yönetilen dosya silinir, bunların yedeği alınmaz. Sonuçta `removed_count` 0 ise bir şey kaldırılmamıştır: köprü başka kasaya ait olabilir. Kapı bağların da köprüyle çalıştığından o istemcide onlar da durur.
+`codex`, `antigravity` ve `opencode` için aynıdır; `openbot` ayrıca `--project-root` ister. Yalnız Beyin'in kancaları ve `GEMINI.md` bloğu silinir. OpenCode'da iki yönetilen dosya silinir, bunların yedeği alınmaz. Sonuçta `removed_count` 0 ise, `status` `uninstalled` dese de bir şey kaldırılmamıştır: köprü başka kasaya ait olabilir. Kapı bağların da köprüyle çalıştığından o istemcide onlar da durur; geri getirmek için `kapi kur` çalıştır.
 
 **Güncelleme:** genel ayarlar güncellemeyle değişmez. Sürüm notu köprüde değişiklik bildirirse kurulumu aynı seçeneklerle yinele.
 
