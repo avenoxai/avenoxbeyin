@@ -54,6 +54,9 @@ _COMPANION_STRUCTURAL_FILES = frozenset({
 _NON_CONTENT_NOTES = frozenset({'knowledge/index.md', 'knowledge/log.md'})
 _CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan|Kapal[ıi])')
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
+# A Markdown divider or a whole-line HTML comment is layout or an example, never a thread.
+_THEMATIC_BREAK = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*')
+_COMMENT_BLOCK = re.compile(r'(?ms)^[ \t]*<!--(?:(?!-->).)*-->[ \t]*$')
 _POINTER_LINE = re.compile(r'^(?:Ar[şs]iv(?:lenen metin)?|Archive(?:d text)?):', re.IGNORECASE)
 _ISO_DAY_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
 # The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
@@ -213,6 +216,7 @@ def _read_visible_companion_text(path: Path | None, vault: Path, allowed) -> str
 
 def _split_closed_section_entries(lines: list[str]) -> list[str]:
     """Split lines under a closed-threads heading into discrete thread entries."""
+    lines = _COMMENT_BLOCK.sub('', '\n'.join(lines)).split('\n')
     entries = []
     current_h3 = None
     has_h3 = any(re.match(r'^###[ \t]+\S', line) for line in lines)
@@ -245,7 +249,8 @@ def _split_bullet_entries(lines: list[str]) -> list[str]:
                 entries.append('\n'.join(current))
                 current = None
             continue
-        if stripped.casefold() in _PLACEHOLDER_ENTRIES or _POINTER_LINE.match(stripped):
+        if (stripped.casefold() in _PLACEHOLDER_ENTRIES or _POINTER_LINE.match(stripped)
+                or _THEMATIC_BREAK.fullmatch(line)):
             if current is not None:
                 entries.append('\n'.join(current))
                 current = None

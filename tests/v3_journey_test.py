@@ -326,6 +326,21 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(by_month['2026-09']['notes'], 0)
         self.assertEqual(by_month['2026-10']['closed_threads'], 1)
 
+    def test_dividers_and_comments_in_the_closed_section_are_not_threads(self):
+        _, vault, _, env = self._make_vault()
+        (vault / '🔮 850-Companion' / 'Threads.md').write_text(
+            '# Threads\n\n## Closed Threads\n\n<!-- Biten konular buraya. -->\n'
+            '<!--\n- Örnek konu\n  **Status:** Closed: 2026-09-01\n-->\n\n'
+            '- Konu bir\n  **Status:** ✅ Closed: 2026-10-14\n\n---\n\n* * *\n___\n\n'
+            '- Tarihsiz konu <!-- not -->\n',
+            encoding='utf-8',
+        )
+        res = self._run_entry(vault, ['journey', '--json'], env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        payload = json.loads(res.stdout.decode('utf-8'))
+        self.assertEqual({row['month']: row['closed_threads'] for row in payload['months']}, {'2026-10': 1})
+        self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
+
     def test_completed_task_uses_the_core_closed_words(self):
         """A task counts as completed only for a core closed word that is not a cancellation."""
         _, vault, _, env = self._make_vault()
