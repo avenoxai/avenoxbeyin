@@ -606,6 +606,23 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(config.read_bytes(), edited)
         self.assertEqual(self.version(), '3.0.0')
 
+    def test_rollback_does_not_write_a_codex_config_the_user_edited(self):
+        config = self.vault / '.codex/config.toml'
+        original = config.read_bytes().replace(b'\n', b'\r\n')
+        for edit in (b'', b'\n[mcp_servers.demo]\ncommand = "x"\n'):
+            with self.subTest(edited=bool(edit)):
+                config.write_bytes(original)
+                self.module.update(self.vault, self.state, self.package)
+                config.write_bytes(config.read_bytes() + edit)
+                config.chmod(0o600)
+                before = config.stat()
+                self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+                if edit:
+                    after = config.stat()
+                    self.assertEqual((after.st_mode, after.st_mtime_ns), (before.st_mode, before.st_mtime_ns))
+                else:
+                    self.assertEqual(config.read_bytes(), original)
+
     def test_rollback_still_refuses_an_edited_codex_config_the_update_changed(self):
         config = self.vault / '.codex/config.toml'
         # A switch in another table is not Codex's: the update adds [features], so there is something to undo.

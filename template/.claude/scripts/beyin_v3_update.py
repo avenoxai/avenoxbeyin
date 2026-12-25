@@ -1310,8 +1310,8 @@ def rollback(vault, state):
             # The update left Codex's config as it was: nothing to put back, and what the user added
             # since (an MCP server) is theirs to keep.
             if item['scope'] == 'vault' and item['name'] == '.codex/config.toml' and unchanged(
-                    decode(item['old']), decode(item['new'])):
-                restore = actual
+                    decode(item['old']), decode(item['new'])) and not unchanged(actual, decode(item['new'])):
+                continue
             if not unchanged(actual, decode(item['new']), restore):
                 try:
                     if item['scope'] == 'vault' and routers.get(item['name']) is not None:
