@@ -54,6 +54,22 @@ Başarısız iş kuyrukta kalır ve yeniden denenir. `--drain-queue` kuyruğu he
 `BEYIN_V3_NO_SPAWN=1` arka plan sürecini kapatır, eşitlenmiş bağlam yine okunur. Windows'ta kurulu
 komut yalnız yerleşik `powershell.exe` kullanır; PowerShell 7 gerekmez.
 
+### Cursor
+
+Güvendiğin kasa klasörünü aç. `Settings > Agents > Third-Party Imports` altında
+`Include Third-Party Plugins, Skills, and Other Configs` açıksa Cursor, Beyin'in kurduğu
+`.claude/settings.local.json` dosyasını okur. Aynı komutları `.cursor/hooks.json` içine
+kopyalarsan iki kez çalışabilir. [Cursor ayarları](https://cursor.com/docs/reference/third-party-hooks) (23 Kasım 2026).
+Komutların çalışıp çalışmadığını [Customize > Hooks](https://grok.com/product/build/changelog) bölümünde görebilirsin (16 Aralık 2026).
+
+Ajan bir dosyayı değiştirip iş kaydı yazmadan bitirirse Beyin'in hatırlatması yeni bir mesaj
+başlatabilir. Bu oturumda iş kaydı istemiyorsan ilk mesajına `[kaydetme]` ekle.
+
+[Altı olayı](https://cursor.com/docs/agent/hooks) (9 Aralık 2026) kurulu komutlara göndererek denedik.
+Aranan not komutun yanıtında yer aldı. Cursor'un bu yanıtı modele ilettiğini doğrulamadık.
+Not gelmezse ajana “Beyin'de Turnusol fenerini ara” gibi bir istek yaz veya kasa klasöründe
+`python3 beyin.py context "Turnusol feneri"` çalıştır. Windows'ta `python3` yerine `py -3` yaz.
+
 ### Antigravity
 
 Dört olay kurulur: `SessionStart`, `PreInvocation`, `PostToolUse`, `Stop`. Bağlam

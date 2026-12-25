@@ -30,6 +30,10 @@ try:
 except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
+# Cursor desktop imports .claude/settings.local.json. Keep the Claude response format.
+# https://cursor.com/docs/reference/third-party-hooks (2026-11-23), https://cursor.com/docs/agent/hooks (2026-12-09)
+CURSOR_EVENTS = {"sessionStart": "SessionStart", "beforeSubmitPrompt": "UserPromptSubmit",
+                 "postToolUse": "PostToolUse", "stop": "Stop", "preCompact": "PreCompact", "sessionEnd": "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
 SEARCH_RESERVE = 2.5  # seconds of HOOK_BUDGET the sync wait leaves for retrieval (#1534)
@@ -2351,6 +2355,14 @@ def main(*, grant_origin=None, gate=None):
         else:
             payload = json.loads((sys.stdin.read(1_000_000) if raw_stdin is None else raw_stdin).lstrip("\ufeff").strip() or "{}")
         event = payload.get("hook_event_name", args.event)
+        if (args.harness == "claude" and payload.get("cursor_version") and payload.get("conversation_id")
+                and event in CURSOR_EVENTS):
+            event = CURSOR_EVENTS[event]
+            payload["session_id"] = payload["conversation_id"]  # stable across turns, unlike generation_id
+            payload.pop("transcript_path", None)  # the transcript readers expect Claude Code records
+            if event == "Stop":
+                # A Claude block auto-submits a follow-up in Cursor. Never restart a canceled or failed turn.
+                payload["stop_hook_active"] = payload.get("status") != "completed" or bool(payload.get("loop_count"))
         if args.harness == "hermes":
             # Hermes plugin hooks: pre_llm_call (first turn -> SessionStart, later ->
             # UserPromptSubmit), on_session_finalize -> SessionEnd. The plugin sends

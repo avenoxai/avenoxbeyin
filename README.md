@@ -134,6 +134,7 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 | --- | --- |
 | **Claude Code** | Vault klasöründe yeni oturum aç. |
 | **Codex** | Yeni hook tanımlarını `/hooks` ile incele; yeni oturum aç. |
+| **Cursor masaüstü** | Kasa klasörünü aç. Cursor, Claude ayarlarını kullanabilir. Notların sohbete otomatik geldiği henüz doğrulanmadı. [Ayarı kontrol et](docs/v3/PLATFORM-TESTS.md#cursor) |
 | **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-V3.md) |
 | **Kiro** | Hook'ları incele; yeni oturum aç. [Rehber](docs/v3/KIRO.md) |
 | **Hermes Agent** | Profilde `beyin-v3` eklentisini etkinleştir. Normal CLI/TUI için paketle gelen dizin uyarlamasını kur. [Rehber](docs/v3/HERMES.md) |
