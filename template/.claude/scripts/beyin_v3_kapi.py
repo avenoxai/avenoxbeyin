@@ -706,6 +706,11 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     for existing in links:
         if _same_place(existing['root'], root) and _same_identity(root, existing, identity):
             return {'status': 'already', 'root': root, 'project': existing['project']}
+    # A worktree the grant already serves is that project: a second grant would split its memory.
+    served, _ = match(root, links)
+    main = _worktree_main(root) if served else None
+    if main and _same_place(main, served['root']):
+        return {'status': 'already', 'root': served['root'], 'project': served['project']}
     for other in links:
         if _same_place(other['root'], root):
             continue

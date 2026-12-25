@@ -179,6 +179,13 @@ class ResolverTest(Base):
         inner = git_init(self.root / 'ağaçlar' / 'bir' / 'vendor')
         self.assertIsNone(kapi.match(inner, links)[0])
 
+    def test_linking_a_served_worktree_does_not_mint_a_second_project(self):
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        for folder in (self.worktree(self.root / 'ağaç'), self.worktree(self.app / '.claude' / 'worktrees' / 'iki')):
+            result = kapi.link(self.vault, self.state, folder / 'src', confirm=lambda text: self.fail('pencere açılmamalı'))
+            self.assertEqual((result['status'], result['project']), ('already', self.app.name))
+        self.assertEqual(len(kapi.read_links(self.state)), 1)
+
     def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
         shown = []
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: shown.append(text) or 'yes')
