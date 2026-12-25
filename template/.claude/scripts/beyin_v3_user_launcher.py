@@ -288,7 +288,7 @@ def uninstall_bound(vault):
     _, config = directories()
     if config.is_file() and not config.is_symlink():
         try:
-            data = json.loads(config.read_text(encoding='utf-8'))
+            data = json.loads(config.read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):
             return
         if isinstance(data, dict) and data.get('vault') == str(vault):
@@ -315,7 +315,7 @@ def manage_locked(vault, opt, directory, config, report):
     if config.is_symlink():
         raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
     exists = config.is_file()
-    data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
+    data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
     if exists and (not isinstance(data, dict) or data.get('vault') != str(vault)):
         raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(config))
     if opt.action == 'status':
@@ -383,7 +383,7 @@ def entry(vault, argv):
         if argv[:1] == ['launcher']:
             return manage(vault, argv[1:])
         _, config = directories()
-        data = json.loads(config.read_text(encoding='utf-8'))
+        data = json.loads(config.read_text(encoding='utf-8-sig'))
         if data['vault'] != str(vault):
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
