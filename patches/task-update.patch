@@ -1,0 +1,69 @@
+Problem: task-update writes the header of a hand-written task again as JSON and deletes its # comments without a word. Until 3.35.0 a task without a revision was refused and kept them; af7f2ad6 opened that path.
+Fix: a header with # comments is refused, unchanged, and the message says to move them into the text below the header.
+Untested: Windows and macOS. A task that has a revision and comments was updated before and lost them; it is refused now too.
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -501,6 +501,24 @@
+         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+     normalized, warnings, conflict = _normalized_privacy(metadata)
+     return normalized, body, warnings, conflict
++
++
++def _header_comments(text):
++    """True when a note's YAML header holds a # comment, which render() cannot write back."""
++    lines = text.splitlines()
++    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), 0)
++    if not lines or lines[0].lstrip('\ufeff').strip() != '---' or ''.join(lines[1:end]).lstrip().startswith('{'):
++        return False
++    for line in map(str.strip, lines[1:end]):
++        if line.startswith('#'):
++            return True
++        value = line.partition(':')[2].strip()
++        if line.startswith('- ') or value.startswith(('[', '{')):
++            continue  # a comment is refused there, so a # is text
++        quoted = re.match(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value)
++        if re.search(r'\s#', value[quoted.end():] if quoted else value):
++            return True
++    return False
+ 
+ 
+ def parse(text):
+@@ -2326,6 +2344,9 @@
+             revision = metadata.get('revision', 1)
+             if metadata.get('id', record['id']) != id or type(revision) is not int or revision > expected_revision:
+                 raise RevisionConflict('source revision conflict')
++            if _header_comments(text):
++                raise ValueError('the header of this task has # comments and an update would delete them; '
++                                 'move them into the text below the header, run sync and try again')
+             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
+             # Evidence is judged when it is linked: every ref when this update closes a strict task
+             # (or opts a closed one in), only added refs on a strict task that was already done.
+--- a/tests/v3_sync_test.py
++++ b/tests/v3_sync_test.py
+@@ -629,6 +629,26 @@
+                 with self.assertRaises(self.module.RevisionConflict):
+                     self.engine.update_task(record['id'], 2, {'status': 'done'})
+                 self.assertEqual(self.engine.update_task(record['id'], 3, {'status': 'done'})['revision'], 4)
++
++    def test_task_update_never_deletes_the_comments_of_a_hand_written_header(self):
++        path = self.vault / 'tasks' / 'elle.md'
++        path.parent.mkdir(exist_ok=True)
++        for line, kept in (('# önce teklifi bitir', True), ('owner: ben  # Ayşe cuma arayacak', True),
++                           ("owner: 'ben'  # yarın", True), ('owner: "ben # sen"', False), ('owner: C#', False),
++                           ('tags: ["a # b", c]', False), ('tags:\n  - "a # b"', False)):
++            with self.subTest(line=line):
++                path.write_text('---\nid: elle\nkind: task\nstatus: active\n' + line + '\n---\nGövde\n',
++                                encoding='utf-8', newline='\n')
++                self.engine.sync()
++                with self.engine.store._connect() as db:
++                    record = json.loads(db.execute("SELECT payload FROM records WHERE id='elle'").fetchone()[0])
++                before = path.read_bytes()
++                if kept:
++                    with self.assertRaisesRegex(ValueError, 'comments'):
++                        self.engine.update_task('elle', record['revision'], {'status': 'waiting'})
++                    self.assertEqual(path.read_bytes(), before)
++                else:
++                    self.assertEqual(self.engine.update_task('elle', record['revision'], {'status': 'waiting'})['status'], 'waiting')
+ 
+     def test_unsupported_metadata_reports_degraded_not_succeeded(self):
+         source = self.vault / 'unsupported.md'

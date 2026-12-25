@@ -1,0 +1,67 @@
+Problem: when this month's archive itself holds git conflict markers, compaction still moves cards into it and removes them from the live file; keeping one side of the merge then drops them from the notes.
+Fix: nothing moves into such an archive until the merge is resolved. A merge example quoted in archived text does not count.
+Untested: Windows and macOS.
+--- a/template/.claude/scripts/beyin_v3_compact.py
++++ b/template/.claude/scripts/beyin_v3_compact.py
+@@ -1297,6 +1297,23 @@
+     return effective_visibility(metadata) == 'private'
+ 
+ 
++def _archive_in_conflict(text):
++    """True when a merge stopped in this archive: two computers' records stand between git's markers.
++
++    A merge example quoted in moved text holds no record, so it does not count."""
++    inside = record = False
++    for line in text.splitlines():
++        if line.startswith('<<<<<<<'):
++            inside, record = True, False
++        elif inside and line.startswith(RECORD_START):
++            record = True
++        elif inside and line.startswith('>>>>>>>'):
++            if record:
++                return True
++            inside = False
++    return False
++
++
+ def _archive_text(vault, relative):
+     path = vault / relative
+     _inside(path, vault)
+@@ -1645,6 +1662,10 @@
+         except UnicodeDecodeError:
+             files[name] = dict(report, status='needs_attention', reason='existing archive is not UTF-8; nothing moved')
+             continue
++        if existing and _archive_in_conflict(existing):
++            files[name] = dict(report, status='needs_attention',
++                               reason='unresolved git conflict markers in the archive; nothing moved, resolve the merge first')
++            continue
+         newline = result['newline'] if result else '\r\n' if '\r\n' in text else '\n'
+         utc_now = now.astimezone(timezone.utc) if now.tzinfo else now
+         heading = '## ' + utc_now.strftime('%Y-%m-%d %H:%M UTC') + ', ' + name + ', '
+--- a/tests/v3_compact_archive_guard_test.py
++++ b/tests/v3_compact_archive_guard_test.py
+@@ -588,6 +588,24 @@
+         self.assertEqual(self.threads.read_bytes(), text.encode('utf-8'))
+         self.assertFalse((self.directory / 'Arşiv' / 'Threads-2026-09.md').exists())
+ 
++    def test_nothing_moves_into_an_archive_that_is_in_conflict(self):
++        self.write(self.last, cards())
++        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
++        archive = self.archive.read_text(encoding='utf-8')
++        start = archive.index('## ', archive.index('---', 4))
++        conflicted = (archive[:start] + '<<<<<<< HEAD\n' + archive[start:] + '=======\n' +
++                      archive[start:].replace('b0000002', 'e0000005') + '>>>>>>> b\n')
++        self.write(self.archive, conflicted)
++        live = cards().replace('PRIVATE_MOVED', 'LATER')
++        self.write(self.last, live)
++        report = self.compact()['files']['Last-Session.md']
++        self.assertEqual(report['status'], 'needs_attention', report)
++        self.assertIn('conflict markers in the archive', report['reason'])
++        self.assertEqual(self.last.read_bytes(), live.encode('utf-8'))
++        self.assertEqual(self.archive.read_bytes(), conflicted.encode('utf-8'))
++        self.write(self.archive, archive)  # resolved
++        self.assertEqual(self.compact()['files']['Last-Session.md']['status'], 'compacted')
++
+     def test_a_lone_separator_line_does_not_stop_the_move(self):
+         self.write(self.threads, THREADS + ('### 2026-09-01 eski\n' + FILLER * 20 + '\n') * 8 + 'Başlık\n=======\n')
+         self.assertEqual(self.compact()['files']['Threads.md']['status'], 'compacted')
