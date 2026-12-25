@@ -33,11 +33,9 @@ ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
-IPUCU = re.compile(r'\b(?:rm|shred|dd|git|find|fd|fdfind|systemctl|crontab|remove-item|remove-itemproperty|clear-content)\b|::\s*delete\b|[$`]', re.IGNORECASE)
-PS_SILME_DOTNET = re.compile(r'\[\s*(?:system\s*\.\s*)?io\s*\.\s*(?:file|directory)\s*\]\s*::\s*delete\s*(?:\(|$)', re.IGNORECASE)
-PS_SILME_ANAHTAR = {'-recurse', '-force', '-r', '-fo', '-confirm'}
+IPUCU = re.compile(r'\b(?:rm|shred|dd|git|find|fd|fdfind|systemctl|crontab|remove-item)\b|[$`]', re.IGNORECASE)
+PS_SILME_ANAHTAR = {'-recurse', '-force', '-r', '-fo', '-confirm'}  # değer almaz
 PS_SILME_YOL = {'-path', '-literalpath'}
-PS_WHATIF_KAPALI = re.compile(r'^-whatif:(?:\$false|0)$', re.IGNORECASE)
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
@@ -245,8 +243,6 @@ def yaziyi_denetle(yazi, d):
     """Çalıştırılabilecek bir yazı: içinde SQL ya da silen bir kabuk komutu var mı."""
     if SQL.search(yazi):
         raise Durdu('veritabanı silme')
-    if PS_SILME_DOTNET.search(yazi):
-        raise Durdu('PowerShell ile silme')
     if IPUCU.search(yazi):
         alt = d.kopya()
         alt.yaratilan = set(d.yaratilan)  # yazının içindeki '>' dosya yaratmaz
@@ -366,8 +362,6 @@ def komutu_denetle(sozler, d, giris):
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
-    if PS_SILME_DOTNET.search(' '.join(s.yazi for s in sozler)):
-        raise Durdu('PowerShell ile silme')
     if re.fullmatch(r'python[\d.]*', ad):
         _, kalan = ayir(args, {'-W', '-X'})
         if args and args[0].yazi == '-m':
@@ -528,35 +522,15 @@ def shred(args, d, giris):
     raise Durdu('kalıcı silme')
 
 
-DD_GUVENLI_DEV = {'/dev/null', '/dev/zero', '/dev/stdout', '/dev/stderr', '/dev/tty'}
-
-
 def dd(args, d, giris):
-    """dd of=<hedef>: /dev/* cihazları ve /tmp dışı üzerine yazmalar durdurulur."""
-    if any(s.yazi in ('--help', '--version') for s in args):
-        return
-    for s in args:
-        if s.yazi.lower().startswith('of='):
-            hedef = s.yazi[3:]
-            if not hedef:
-                continue
-            temiz_hedef = posixpath.normpath(hedef.replace('\\', '/'))
-            if temiz_hedef in DD_GUVENLI_DEV:
-                continue
-            if temiz_hedef.startswith('/dev/'):
-                raise Durdu('dd ile disk/cihaz yazma')
-            if not silinebilir(hedef, d):
-                raise Durdu('dd ile üzerine yazma')
-
-
-def _ps_whatif_acik(args):
-    kucuk = [s.yazi.lower() for s in args]
-    return '-whatif' in kucuk and not any(PS_WHATIF_KAPALI.match(a) for a in kucuk)
+    """Diske ya da başka bir cihaza yazan dd; imaj dosyası yaratmak ve /dev/null serbesttir."""
+    if any(re.match(r'of=/dev/(?!(?:null|zero|full|stdout|stderr|tty)$|(?:fd|shm|pts)/)', s.yazi) for s in args):
+        raise Durdu('dd ile disk/cihaz yazma')
 
 
 def ps_silme(args, d, giris):
-    """Remove-Item / ri / Clear-Content: -WhatIf yoksa ve hedef /tmp dışındaysa durdurur."""
-    if _ps_whatif_acik(args):
+    """powershell -Command "Remove-Item ...": -WhatIf denemedir, /tmp serbesttir."""
+    if any(s.yazi.lower() == '-whatif' for s in args):
         return
     hedefler, i = [], 0
     while i < len(args):
@@ -578,13 +552,6 @@ def ps_silme(args, d, giris):
         i += 1
     if not hedefler or not all(silinebilir(h, d) for h in hedefler):
         raise Durdu('PowerShell ile silme')
-
-
-def ps_silme_ozellik(args, d, giris):
-    """Remove-ItemProperty: -WhatIf yoksa durdurur."""
-    if _ps_whatif_acik(args):
-        return
-    raise Durdu('PowerShell Remove-ItemProperty')
 
 
 def find(args, d, giris):
@@ -775,7 +742,7 @@ def cp(args, d, giris):
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
 KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
-            'remove-item': ps_silme, 'ri': ps_silme, 'clear-content': ps_silme, 'remove-itemproperty': ps_silme_ozellik,
+            'remove-item': ps_silme,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,

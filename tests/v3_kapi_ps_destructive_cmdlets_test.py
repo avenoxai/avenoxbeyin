@@ -1,4 +1,4 @@
-"""Tests for PowerShell destructive cmdlets and .NET delete calls in extras/silme-kapisi/kapi.py."""
+"""Tests for PowerShell Remove-Item calls in extras/silme-kapisi/kapi.py."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -15,35 +15,26 @@ CWD = '/home/user/kasa-ornek'
 
 
 class PsDestructiveCmdletsTest(unittest.TestCase):
-    def test_blocks_dotnet_static_delete_calls(self):
+    def test_blocks_remove_item(self):
         for cmd in (
-            "[System.IO.File]::Delete('/home/user/kasa-ornek/not.md')",
-            "[IO.File]::Delete('/home/user/kasa-ornek/not.md')",
-            "[System.IO.Directory]::Delete('/home/user/kasa-ornek/klasor', $true)",
-            "[IO.Directory]::Delete('/home/user/kasa-ornek/klasor', $true)",
-            "pwsh -Command \"[System.IO.File]::Delete('/home/user/kasa-ornek/not.md')\"",
-            "powershell -c \"[io.directory]::delete('/home/user/kasa-ornek/dir', $true)\"",
+            "Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor",
+            'powershell -NoProfile -Command "Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor"',
+            "powershell.exe -Command \"remove-item 'C:/Users/ornek/not.md'\"",
+            'pwsh -c "Get-ChildItem eski | Remove-Item"',
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(kapi.neden(cmd, CWD), f'expected block for: {cmd}')
 
-    def test_blocks_remove_item_property_and_remove_item(self):
-        for cmd in (
-            "Remove-ItemProperty -Path 'HKCU:\\Software\\Test' -Name Val",
-            "Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor",
-            'ri -r -fo /home/user/kasa-ornek/klasor',
-            'Clear-Content /home/user/kasa-ornek/not.md',
-            'powershell -NoProfile -Command "Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor"',
-            'pwsh -c "Remove-ItemProperty -Path HKCU:\\Software\\A -Name B"',
-        ):
+    def test_other_cmdlets_and_the_ruby_docs_command_pass(self):
+        for cmd in ('ri Array', 'powershell -Command "Clear-Content gunluk.txt"',
+                    'powershell -Command "Get-ChildItem | Select-Object Name"', 'grep -rn Remove-Item .'):
             with self.subTest(cmd=cmd):
-                self.assertIsNotNone(kapi.neden(cmd, CWD), f'expected block for: {cmd}')
+                self.assertIsNone(kapi.neden(cmd, CWD), f'unexpected block for: {cmd}')
 
     def test_allows_whatif_and_tmp_and_benign_echo(self):
         for cmd in (
             'Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor -WhatIf',
             'Remove-Item /tmp/gecici.txt',
-            'Remove-ItemProperty -Path HKCU:\\Software\\A -Name B -WhatIf',
             'echo "ri is not a delete here"',
         ):
             with self.subTest(cmd=cmd):

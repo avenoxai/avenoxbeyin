@@ -27,6 +27,7 @@ class InplaceDownloadWriteTest(unittest.TestCase):
         komutlar = [
             f"sed -i 's/a/b/' {self.kasa}/app.py",
             f"sed -i'' -e 's/a/b/' {self.kasa}/app.py",
+            f"sed -i '' 's/a/b/' {self.kasa}/app.py",
             f"sed --in-place=.bak 's/a/b/' {self.kasa}/app.py",
             f"dd if=/dev/zero of={self.kasa}/app.py count=1",
             f"curl -o {self.kasa}/app.py https://example.com/a.py",
@@ -45,6 +46,7 @@ class InplaceDownloadWriteTest(unittest.TestCase):
     def test_not_dosyasi_ve_kasa_disi_ve_serbest_izinli(self):
         komutlar = [
             f"sed -i 's/a/b/' {self.kasa}/not.md",
+            f"sed -i '' 's/eski.py/yeni.py/' {self.kasa}/not.md",  # macOS: ifade dosya adı sanılmaz
             f"sed 's/a/b/' {self.kasa}/app.py",  # -i yok, stdout'a yazar
             f"dd if=/dev/zero of={self.dis}/app.py count=1",
             f"curl -o {self.kasa}/not.md https://example.com/a.md",

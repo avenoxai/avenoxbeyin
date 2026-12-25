@@ -240,9 +240,7 @@ def kasada_kod(yol, kasa, serbest=()):
 
 
 def yazma_hedefleri(ad, argumanlar):
-    if ad == 'tee':
-        return [a for a in argumanlar if not a.startswith('-')]
-    if ad == 'touch':
+    if ad in ('tee', 'touch'):
         return [a for a in argumanlar if not a.startswith('-')]
     if ad == 'dd':
         return [a[3:] for a in argumanlar if a.startswith('of=') and a[3:]]
@@ -258,7 +256,7 @@ def yazma_hedefleri(ad, argumanlar):
             elif a in ('-e', '-f', '--expression', '--file'):
                 ifadeler += 1
                 i += 1
-            elif not a.startswith('-'):
+            elif a and not a.startswith('-'):  # macOS'ta sed -i '' ifade dosya
                 hedefler.append(a)
             i += 1
         if not yerinde:

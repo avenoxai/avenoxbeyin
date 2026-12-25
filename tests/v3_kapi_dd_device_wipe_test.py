@@ -27,13 +27,10 @@ class DdDeviceWipeTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(kapi.neden(cmd, CWD), f'expected block for: {cmd}')
 
-    def test_blocks_dd_overwriting_regular_file_outside_tmp(self):
-        for cmd in (
-            'dd if=/dev/zero of=important.db bs=1 count=1',
-            'dd if=/dev/zero of=/home/user/kasa-ornek/disk.img bs=1M',
-        ):
+    def test_allows_creating_an_image_file(self):
+        for cmd in ('dd if=/dev/zero of=disk.img bs=1M count=10', 'dd if=/dev/zero of=/dev/shm/deneme bs=1M count=1'):
             with self.subTest(cmd=cmd):
-                self.assertIsNotNone(kapi.neden(cmd, CWD), f'expected block for: {cmd}')
+                self.assertIsNone(kapi.neden(cmd, CWD), f'unexpected block for: {cmd}')
 
     def test_allows_dd_to_safe_dev_targets_and_tmp(self):
         for cmd in (

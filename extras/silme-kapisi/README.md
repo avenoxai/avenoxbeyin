@@ -17,7 +17,8 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 
 - `rm`, `find -delete`, `find -exec rm`, `fd -x rm`, `shred`; `sudo`, `xargs`, `timeout`, `ssh ev`, `docker exec`, `docker-compose exec` ile gelenler dahil
 - `git reset --hard`, `clean -f`, zorla push (`--mirror` dahil), uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `checkout -- / . / -f`, `switch -f`, `restore`, `stash drop/clear`, `git rm`; `--dry-run` serbesttir
-- `systemctl stop/disable/mask`, `crontab -r`
+- `systemctl stop/disable/mask`, `crontab -r`, diske yazan `dd` (`of=/dev/sda`)
+- Bash içinden `powershell -Command "Remove-Item ..."`; `-WhatIf` serbesttir
 - `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`
 
 Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argümanlara bakar. `$(...)`, ters tırnak ve tırnaksız
@@ -74,7 +75,8 @@ Hangi programın nasıl denetlendiği `kapi.py` içindeki `KOMUTLAR` tablosundad
 - Kullanıcının sözünü aramak yerine yalnız onay kartı çıksın isterseniz Claude Code'un `permissions.ask` listesi yeter.
 - Alıntı, cümlenin gerçekten yazıldığını kanıtlar; hedefin o cümlenin kapsamına girdiğini kanıtlamaz. "başla"
   gibi genel bir söz de kapıyı açar. "yedekleri silme" yazan bir mesajdan alınan `yedekleri` sözü de açar.
-- Yalnız `Bash` aracı ve POSIX kabuk sözdizimi. PowerShell komutları denetlenmez.
+- Yalnız `Bash` aracı ve POSIX kabuk sözdizimi. PowerShell aracı denetlenmez; Bash içinden çağrılan `powershell`'de yalnız
+  `Remove-Item` (ve `rm`) tanınır, `del`, `ri`, `Clear-Content` ve `[IO.File]::Delete` görülmez.
 - Komut metnine bakar: izin listesinde olmayan bir programa yazı olarak verilen `rm` de durdurulabilir (`awk '/git clean -f/'`).
   Heredoc ile dosyaya yazılıp sonra çalıştırılan betiğin içini görmez.
 - `if`/`case` dallarını sırayla okur; dallar arasındaki değişken ve `cd` farkını izlemez.
