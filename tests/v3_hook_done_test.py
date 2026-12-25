@@ -68,6 +68,20 @@ class HookDoneLedgerTest(unittest.TestCase):
         self.assertEqual(row, (key, "claude", "SessionStart"))
         self.assertNotIn("private-session", str(row))
 
+    def test_a_new_event_never_waits_for_the_index_and_a_named_one_is_queued_once(self):
+        with closing(sqlite3.connect(self.store.database, timeout=0, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")  # a long sync holds the index like this
+            key = hook.enqueue_event(self.vault, self.state, {"hook_event_name": "Stop", "session_id": "s"}, "claude")
+            self.assertTrue((self.state / "hook-queue" / (key + ".json")).is_file())
+            db.execute("ROLLBACK")
+        named = {"hook_event_name": "Stop", "session_id": "s", "event_id": "ayni"}
+        key, path = self.marker("ayni")
+        self.assertEqual(hook.enqueue_event(self.vault, self.state, named, "claude"), key)
+        self.assertEqual(ledger.prune(self.store), 1)
+        self.assertFalse(path.exists())
+        self.assertEqual(hook.enqueue_event(self.vault, self.state, named, "claude"), key)
+        self.assertFalse((self.state / "hook-queue" / (key + ".json")).exists())
+
     def test_recent_files_remain_and_empty_scan_is_throttled(self):
         key, recent = self.marker("recent", old=False)
         self.assertEqual(ledger.prune(self.store), 0)

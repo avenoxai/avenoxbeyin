@@ -127,7 +127,7 @@ def _local_cli(text, platform=os.name, which=None):
     """Name the vault CLI in an agent-facing message by a command this machine can run.
 
     Windows ships no real ``python3``: the name opens the Microsoft Store alias unless some
-    other install shadows it. Use the ``py`` launcher there when it is on PATH.
+    other install shadows it. Use the ``py`` launcher there when it is on PATH, else ``python``.
     """
     if platform == 'nt' and which is None:
         from shutil import which
@@ -1119,13 +1119,15 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, gra
     elif isinstance(payload.get('prompt'), str) and payload['prompt'].strip():
         # Hermes and OpenCode deliver the first user prompt as SessionStart; keep only the fact, never the text.
         metadata['prompted'] = True
-    identity = str(payload.get("event_id") or uuid.uuid4().hex)
+    event_id = payload.get("event_id")
+    identity = str(event_id or uuid.uuid4().hex)
     key = hashlib.sha256(identity.encode()).hexdigest()
     path = state / "hook-queue" / (key + ".json")
-    if not path.exists() and not (state / "hook-done" / (key + ".json")).exists():
+    if event_id:  # only an id the client gave can come twice; a new one never waits for the index
         from beyin_v3_hook_done import acknowledged
-        if not acknowledged(state, key):
-            atomic(path, dict(metadata, at=time.time() if at is None else at))
+        if path.exists() or (state / "hook-done" / (key + ".json")).exists() or acknowledged(state, key):
+            return key
+    atomic(path, dict(metadata, at=time.time() if at is None else at))
     return key
 
 
