@@ -1266,7 +1266,9 @@ _O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro s
 # içindeki, üzerindeki, şu andaki only point at another word. Peeled, they would meet the "için", "üzerinde"
 # and "işte" of any note, so these keep their own stem, as before the -ki rule.
 _POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
-                          "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste").split())
+                          "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste "
+                          "sirada basta sonda altta ustte onde arkada ortada yanda karsida karsisinda tarafta tarafinda "
+                          "oncesinde sonrasinda icerisinde iceride disarida ileride yakinda uzakta suanda").split())
 
 
 def _attaches(stem, gate):
