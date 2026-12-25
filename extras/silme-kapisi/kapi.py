@@ -556,8 +556,30 @@ def crontab(args, d, giris):
         raise Durdu('crontab -r')
 
 
+def _git_config_denetle(deger, d):
+    """git -c key=value içindeki çalıştırılabilir komut değerlerini denetler."""
+    anahtar, esit, icerik = deger.partition('=')
+    if not esit or not icerik:
+        return
+    anahtar = anahtar.strip().lower()
+    if anahtar.startswith('alias.') and icerik.lstrip().startswith('!'):
+        yaziyi_denetle(icerik.lstrip()[1:], d)
+    elif anahtar in {'core.sshcommand', 'core.editor', 'core.pager', 'core.fsmonitor',
+                     'core.askpass', 'sequence.editor', 'diff.external'} or anahtar.endswith('.textconv'):
+        try:
+            metni_calistir(icerik, d.kopya())
+        except (Cozulemedi, RecursionError):
+            if KABA.search(icerik) or SQL.search(icerik):
+                raise Durdu('çözülemeyen komut') from None
+
+
 def git(args, d, giris):
-    args = ayir(args, GIT_DEGERLI)[1]
+    secenekler, args = ayir(args, GIT_DEGERLI)
+    for i, s in enumerate(secenekler):
+        if s.yazi == '-c' and i + 1 < len(secenekler):
+            _git_config_denetle(secenekler[i + 1].yazi, d)
+        elif s.yazi.startswith('-c') and len(s.yazi) > 2:
+            _git_config_denetle(s.yazi[2:], d)
     if not args:
         return
     alt, kalan = args[0].yazi, args[1:]
@@ -587,6 +609,8 @@ def git(args, d, giris):
             islem = 'uzak dalı silme'
     elif alt == 'branch' and ('D' in kisa or zorla and ('d' in kisa or '--delete' in uzun)):
         islem = 'git branch -D'
+    elif alt == 'worktree' and adlar[:1] == ['remove'] and zorla:
+        islem = 'git worktree remove --force'
     elif alt == 'checkout':
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
