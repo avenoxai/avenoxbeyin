@@ -1739,6 +1739,14 @@ def _link_topic(query, terms=frozenset()):
 _ATTACHED_CASE = re.compile(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
 
 
+_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+
+
+def drop_name_endings(folded):
+    """A folded prompt without the case ending of "Mustafa'nın": "nin" would match any other name's."""
+    return _LONG_NAME_CASE.sub(" ", folded)
+
+
 def _explicit_query_tokens(query):
     """Do not count an attached case ending as a second word, even for min_shared.
 
@@ -1829,8 +1837,11 @@ def query_term_coverage(query, records):
                 pieces.append(stem)
         covered.update(_tokens(' '.join(pieces)))
 
+    folded = _fold(query or '')
+    endings = _tokens(folded) - _tokens(drop_name_endings(folded))
+
     def is_term(stem):
-        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS and _strict_terms({stem})
+        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS | endings and _strict_terms({stem})
 
     # Repeated host/path words on unrelated links must not satisfy a topical question.
     prose, _ = _link_topic(query or '')

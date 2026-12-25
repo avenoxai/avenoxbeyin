@@ -79,6 +79,12 @@ except ImportError:  # The same for a core that searches the blank form.
     def blank_person_form(record):
         return False
 
+try:
+    from beyin_v3 import drop_name_endings
+except ImportError:  # The same for a core that reads the ending of Mustafa'nın as a word.
+    def drop_name_endings(folded):
+        return folded
+
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
 # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
@@ -154,7 +160,8 @@ _STRICT_PARTICLE_SURFACES = frozenset((
 
 def _particle_stripped_tokens(query):
     """_tokens(query) without the particle surfaces (removed before stemming; punctuation is kept)."""
-    return _tokens(re.sub(r"[a-z0-9]+", lambda m: " " if m.group() in _STRICT_PARTICLE_SURFACES else m.group(), _fold(query)))
+    return _tokens(re.sub(r"[a-z0-9]+", lambda m: " " if m.group() in _STRICT_PARTICLE_SURFACES else m.group(),
+                          drop_name_endings(_fold(query))))
 
 
 # Hyphenated identifiers (D-68, ADR-0007, CVE-2026-109619): the letters (one character is enough) and
