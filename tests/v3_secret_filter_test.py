@@ -1489,6 +1489,14 @@ class SecretFilterTest(unittest.TestCase):
                 content = (self.vault / f'notes/{name}.md').read_text(encoding='utf-8')
                 self.assertEqual([word for word in words if word not in content], [])
 
+    def test_a_numbered_phrase_in_a_note_header_is_masked_in_any_order(self):
+        save(self.vault, {'secret_filter': True})
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        rows = [{'no': no + 1, 'kelime': words[no]} for half in range(6) for no in (half, half + 6)]
+        self.engine.note_create('notes/kart.md', 'Gövde.', metadata={'kart': rows})
+        content = (self.vault / 'notes/kart.md').read_text(encoding='utf-8')
+        self.assertEqual([word for word in words if f'"{word}"' in content], [])
+
     def test_a_receipt_an_earlier_release_stored_can_be_sent_again(self):
         self.engine.note_create('notes/el.md', 'Gövde.')
         summary = 'npm ayarı //registry.npmjs.org/:_authToken=Zq7Xw9Kt2Lm4Pq8R yapıldı'
