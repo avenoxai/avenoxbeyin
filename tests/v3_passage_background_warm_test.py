@@ -1,12 +1,13 @@
 """The sync worker finishes the passage cache in the background when prompts have none (#1534).
 
-A large vault without a usable passages.json (first install, new computer, or an update that
+A large vault without a usable passages.sqlite3 (first install, new computer, or an update that
 changed the cache format) lost its first prompts: each spent its budget on one build step and
 then ran out of time in the whole-note fallback.
 """
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_hook as hook  # noqa: E402
 import beyin_v3_passage as passage  # noqa: E402
+import beyin_v3_passage_store as index_store  # noqa: E402
 from beyin_v3_sync import SyncEngine  # noqa: E402
 
 NOTES = 6
@@ -39,7 +41,7 @@ class BackgroundWarmTest(unittest.TestCase):
         for number in range(NOTES):
             self.note(number)
         SyncEngine(self.vault, self.state).sync()
-        self.cache = self.state / passage.CACHE_NAME
+        self.cache = self.state / index_store.NAME
         small = patch.object(hook, 'WARM_SMALL', NOTES - 1)  # these few notes stand for a large vault
         small.start()
         self.addCleanup(small.stop)
@@ -54,7 +56,7 @@ class BackgroundWarmTest(unittest.TestCase):
     def complete(self):
         """A prompt finds every passage and rewrites nothing."""
         with patch.object(passage, '_passages', side_effect=AssertionError('rebuilt')), \
-                patch.object(passage, '_write_cache', side_effect=AssertionError('rewritten')):
+                patch.object(index_store, 'save', side_effect=AssertionError('rewritten')):
             store = runtime.MemoryStore(self.state, self.vault, read_only=True)
             return passage.context_for(store, 'claude', 'quartz observatory calibration')['records']
 
@@ -79,13 +81,13 @@ class BackgroundWarmTest(unittest.TestCase):
     def test_real_worker_completes_a_missing_cache_and_a_previous_format(self):
         for number in range(150):  # the real process has the real limit
             (self.vault / f'notes/more{number}.md').write_text(f'# Garden {number}\n\nTomato bed {number}.\n', encoding='utf-8')
-        for old in (None, {'version': passage.CACHE_VERSION - 1, 'params': passage._PARAMS, 'records': {}}):
-            if old is None:
+        for old in (False, True):
+            if not old:
                 self.assertFalse(self.cache.exists())
             else:
                 # What an update finds: the previous release's cache and its own record of building it.
-                self.cache.write_text(json.dumps(old, separators=(',', ':')), encoding='utf-8')
-                hook.atomic(self.state / hook.WARM_LOG, dict(self.log(), format=[old['version'], old['params']]))
+                index_store._create(self.cache, 'another format', 1)
+                hook.atomic(self.state / hook.WARM_LOG, dict(self.log(), format=[passage.CACHE_VERSION - 1, passage._PARAMS]))
             env = inherited_env(PYTHONDONTWRITEBYTECODE='1')
             env.pop('BEYIN_V3_NO_SPAWN', None)
             done = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault),
@@ -189,51 +191,31 @@ class BackgroundWarmTest(unittest.TestCase):
             return store.context_for('claude', 'quartz observatory calibration', strict=True,
                                      deadline=time.monotonic() + 60)
 
-    def test_a_deleted_or_hidden_note_leaves_the_cache_within_a_day(self):
-        words = ('deletedword', 'Deletedheading', 'hiddenword', 'Hiddenheading', 'oldword')
-        for name, front, text in (('gone', '', '## Deletedheading\n\ndeletedword'), ('hide', '', '## Hiddenheading\n\nhiddenword'),
-                                  ('edit', '', 'oldword')):
-            (self.vault / f'notes/{name}.md').write_text(f'{front}# Quartz {name}\n\n{text} observatory.\n', encoding='utf-8')
+    def test_the_next_prompt_takes_a_deleted_or_hidden_note_out_of_the_file(self):
+        words = (b'deletedword', b'Deletedheading', b'hiddenword', b'Hiddenheading', b'oldword')
+        for name, text in (('gone', '## Deletedheading\n\ndeletedword'), ('hide', '## Hiddenheading\n\nhiddenword'),
+                           ('edit', 'oldword')):
+            (self.vault / f'notes/{name}.md').write_text(f'# Quartz {name}\n\n{text} observatory.\n', encoding='utf-8')
         SyncEngine(self.vault, self.state).sync()
-        hook.warm_passages(self.vault, self.state)
-        self.assertTrue(all(word in self.cache.read_text(encoding='utf-8') for word in words))
+        self.prompt()
+        saved = self.cache.read_bytes()
+        self.assertEqual([word for word in words if word not in saved], [])
         (self.vault / 'notes/gone.md').unlink()
         (self.vault / 'notes/hide.md').write_text('---\nvisibility: private\n---\n# Quartz\n\nhiddenword\n', encoding='utf-8')
         (self.vault / 'notes/edit.md').write_text('# Quartz edit\n\nnewword observatory.\n', encoding='utf-8')
         SyncEngine(self.vault, self.state).sync()
-        self.prompt()  # three changes are too few for a prompt to rewrite the file
-        self.assertFalse(hook.passage_warm_due(self.state))
-        with self.later(hook.WARM_CLEAN_SECONDS + 60):
-            self.assertEqual(len(self.worker()), 1)
-            hook.warm_passages(self.vault, self.state)
-            self.assertFalse(hook.passage_warm_due(self.state))  # once a day, also for a ready cache
-        saved = self.cache.read_text(encoding='utf-8')
+        self.prompt()
+        saved = self.cache.read_bytes()
         self.assertEqual([word for word in words if word in saved], [])
-        blob = json.loads(saved)
-        self.assertEqual((len(blob['records']), blob['counted']), (NOTES + 1, '1' * (NOTES + 1)))
-        full = passage._frequencies({'records': {}}, blob['records'], blob['records'])
-        self.assertEqual((blob['block_df'], blob['source_df']), full[:2])
+        self.assertEqual(len(index_store.read(self.state, passage._FORMAT)[0].docs), NOTES + 1)
         self.assertTrue(self.complete())
 
-    def test_a_cache_that_prompts_built_starts_no_process_and_is_cleaned_after_a_day(self):
-        # A new vault, or one updated from a release that kept no record: nothing is missing, nothing to clean yet.
+    def test_a_cache_that_prompts_built_starts_no_process(self):
+        # A new vault, or one updated from a release that kept no record: nothing is missing.
         # On Windows the needless process kept the folders of short tests open.
-        (self.vault / 'notes/gone.md').write_text('# Quartz\n\ndeletedword\n', encoding='utf-8')
-        SyncEngine(self.vault, self.state).sync()
         self.prompt()
         self.assertTrue(passage.cache_current(self.state))
         self.assertEqual(self.worker(), [])
-        (self.vault / 'notes/gone.md').unlink()
-        SyncEngine(self.vault, self.state).sync()
-        with self.later(hook.WARM_CLEAN_SECONDS - 60):
-            self.assertEqual(self.worker(), [])
-        with self.later(hook.WARM_CLEAN_SECONDS + 60):
-            self.assertEqual(len(self.worker()), 1)
-            hook.warm_passages(self.vault, self.state)
-            self.assertEqual(self.worker(), [])
-        self.assertNotIn('deletedword', self.cache.read_text(encoding='utf-8'))
-
-    def test_the_first_note_of_the_time_delays_no_other_reason(self):
         for reason in (lambda: hook.record_timeout(self.state), self.cache.unlink):
             for name in (hook.WARM_LOG, hook.TIMEOUT_LOG):
                 (self.state / name).unlink(missing_ok=True)
@@ -242,12 +224,45 @@ class BackgroundWarmTest(unittest.TestCase):
             time.sleep(0.01)
             reason()
             self.assertTrue(hook.passage_warm_due(self.state))
-        # 3.32.0 kept a record of its own runs, which never took a word out.
+
+    def test_a_run_a_day_takes_out_what_no_prompt_did(self):
+        note = self.vault / 'notes/gone.md'
+        note.write_text('# Quartz\n\ndeletedword\n', encoding='utf-8')
+        SyncEngine(self.vault, self.state).sync()
         self.prompt()
-        saved = dict(self.log(), at=time.time() - hook.WARM_CLEAN_SECONDS - 60, wait=hook.WARM_RETRY_SECONDS, saved=True)
-        del saved['bytes']
-        hook.atomic(self.state / hook.WARM_LOG, saved)
-        self.assertTrue(hook.passage_warm_due(self.state))
+        self.assertEqual(self.worker(), [])  # nothing is missing: the first day begins now
+        for _day in range(2):
+            note.unlink(missing_ok=True)
+            SyncEngine(self.vault, self.state).sync()
+            with self.later(hook.WARM_CLEAN_SECONDS - 60):
+                self.assertEqual(self.worker(), [])
+            with self.later(hook.WARM_CLEAN_SECONDS + 60):
+                self.assertEqual(len(self.worker()), 1)
+                hook.warm_passages(self.vault, self.state)
+                self.assertEqual(self.worker(), [])
+            self.assertNotIn(b'deletedword', self.cache.read_bytes())
+            hook.atomic(self.state / hook.WARM_LOG, dict(self.log(), at=time.time()))
+
+    def test_a_run_that_did_not_finish_is_tried_again(self):
+        index_store._create(self.cache, passage._FORMAT, 0)
+        hook.record_timeout(self.state)
+        with patch.object(passage, 'warm', return_value={'status': 'pending'}):
+            hook.warm_passages(self.vault, self.state)
+        self.assertTrue(passage.cache_current(self.state))
+        self.assertFalse(hook.passage_warm_due(self.state))
+        with self.later(hook.WARM_RETRY_SECONDS + 60):
+            self.assertTrue(hook.passage_warm_due(self.state))
+            hook.warm_passages(self.vault, self.state)
+            self.assertFalse(hook.passage_warm_due(self.state))
+        self.assertTrue(self.complete())
+
+    def test_a_large_import_does_not_wait_for_a_timeout(self):
+        hook.warm_passages(self.vault, self.state)
+        for grown, due in ((hook.WARM_GROWTH, False), (hook.WARM_GROWTH + NOTES + 1, True)):
+            hook.atomic(self.state / 'hook-health.json', {'sync': {'indexed': grown}})
+            self.assertEqual(hook.passage_warm_due(self.state), due)
+        hook.warm_passages(self.vault, self.state)
+        self.assertFalse(hook.passage_warm_due(self.state))
 
     def test_the_passages_command_takes_a_deleted_note_out_at_once(self):
         (self.vault / 'notes/gone.md').write_text('# Quartz\n\ndeletedword\n', encoding='utf-8')
@@ -258,20 +273,20 @@ class BackgroundWarmTest(unittest.TestCase):
         (self.vault / 'notes/gone.md').unlink()
         SyncEngine(self.vault, self.state).sync()
         self.assertEqual(passage.warm(store)['status'], 'complete')
-        saved = self.cache.read_text(encoding='utf-8')
-        self.assertNotIn('deletedword', saved)
-        self.assertIn('projectword', saved)
-        with patch.object(passage, '_write_cache', side_effect=AssertionError('rewritten')):
+        saved = self.cache.read_bytes()
+        self.assertNotIn(b'deletedword', saved)
+        self.assertIn(b'projectword', saved)
+        with patch.object(index_store, 'save', side_effect=AssertionError('rewritten')):
             passage.warm(store)  # nothing left to take out
 
     def test_a_lost_cache_that_a_prompt_began_again_is_finished_after_five_minutes(self):
-        for number in range(NOTES, 40):
-            self.note(number)
+        for number in range(NOTES, 40):  # words of their own, so that the size says how much is there
+            self.note(number, ' '.join(f'kelime{number}x{word}' for word in range(200)) + '\n\n')
         SyncEngine(self.vault, self.state).sync()
         hook.warm_passages(self.vault, self.state)
         self.cache.unlink()
         self.prompt(seconds=-1.0)
-        self.assertEqual(len(json.loads(self.cache.read_text(encoding='utf-8'))['records']), 1)
+        self.assertEqual(len(index_store.read(self.state, passage._FORMAT)[0].docs), 1)
         self.assertTrue(passage.cache_current(self.state))
         hook.record_timeout(self.state)
         self.assertFalse(hook.passage_warm_due(self.state))
@@ -281,38 +296,44 @@ class BackgroundWarmTest(unittest.TestCase):
             self.assertFalse(hook.passage_warm_due(self.state))
         self.assertTrue(self.complete())
 
-    def refusing(self, times):
-        """os.replace of the cache refused `times` times, as while a prompt or Defender has it open."""
-        original, left = os.replace, [times]
+    def busy(self):
+        """Another process is writing the index."""
+        db = sqlite3.connect(self.cache, isolation_level=None, check_same_thread=False)
+        self.addCleanup(db.close)
+        db.execute('BEGIN IMMEDIATE')
+        return db
 
-        def replace(source, target):
-            if Path(target).name == passage.CACHE_NAME and left[0]:
-                left[0] -= 1
-                raise PermissionError('open elsewhere')
-            return original(source, target)
-        return patch.object(passage.os, 'replace', replace)
-
-    def test_a_cache_held_open_for_a_moment_is_still_saved(self):
-        with self.refusing(2):
-            hook.warm_passages(self.vault, self.state)
+    def test_an_index_held_for_a_moment_is_still_saved(self):
+        hook.warm_passages(self.vault, self.state)
+        self.note(0, '---\ntitle: changed\n---\n')
+        SyncEngine(self.vault, self.state).sync()
+        db = self.busy()
+        release = threading.Timer(0.2, db.rollback)
+        release.start()
+        self.addCleanup(release.join)
+        self.assertEqual(passage.warm(runtime.MemoryStore(self.state, self.vault))['status'], 'complete')
         self.assertTrue(self.complete())
-        self.assertTrue(self.log()['saved'])
 
-    def test_a_prompt_does_not_wait_for_a_held_cache(self):
+    def test_a_prompt_does_not_wait_for_a_held_index(self):
+        hook.warm_passages(self.vault, self.state)
+        self.note(0, '---\ntitle: changed\n---\n')
+        SyncEngine(self.vault, self.state).sync()
+        self.busy()
         store = runtime.MemoryStore(self.state, self.vault, read_only=True)
-        with self.refusing(99), patch.object(passage.time, 'sleep', side_effect=AssertionError('waited')):
+        with patch.object(index_store, 'WAIT', 30.0):
+            started = time.monotonic()
             found = store.context_for('claude', 'quartz observatory calibration', strict=True,
                                       deadline=time.monotonic() + 60)
+        self.assertLess(time.monotonic() - started, 15)
         self.assertTrue(found['records'])
-        self.assertFalse(self.cache.exists())
 
-    def test_a_cache_refused_every_time_waits_an_hour_not_a_day(self):
-        with self.refusing(99), patch.object(passage, 'REPLACE_WAITS', (0, 0)):
+    def test_an_index_refused_every_time_waits_an_hour_not_a_day(self):
+        with patch.object(index_store.os, 'open', side_effect=PermissionError('refused')):
             hook.warm_passages(self.vault, self.state)
+        self.assertFalse(self.log()['saved'])
         self.assertFalse(hook.passage_warm_due(self.state))
         with self.later(hook.WARM_RETRY_SECONDS + 60):
             self.assertTrue(hook.passage_warm_due(self.state))
-        self.assertEqual(list(self.state.glob('.passages-*')), [])
 
     def test_a_killed_run_is_tried_again_after_five_minutes(self):
         with patch.object(passage, 'warm', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -321,22 +342,12 @@ class BackgroundWarmTest(unittest.TestCase):
         with self.later(301):
             self.assertTrue(hook.passage_warm_due(self.state))
 
-    def test_an_oversized_cache_is_not_rebuilt_forever(self):
-        for step in (passage.WARM_STEP_SECONDS, -1.0):  # finished in memory, or stuck between steps
-            with patch.object(passage, 'CACHE_MAX_BYTES', 200), patch.object(passage, 'WARM_STEP_SECONDS', step):
-                result = passage.warm(runtime.MemoryStore(self.state, self.vault))
-                self.assertEqual((result['status'], result['oversized']), ('pending', True))
-        with patch.object(passage, 'CACHE_MAX_BYTES', 200):
-            hook.warm_passages(self.vault, self.state)
-            self.assertFalse(self.cache.exists())
-            hook.record_timeout(self.state)
-            hook.atomic(self.state / 'hook-health.json', {'sync': {'indexed': 9999}})  # growing cannot help it
-            self.assertFalse(hook.passage_warm_due(self.state))
-            with self.later(hook.WARM_RETRY_SECONDS + 60):
-                self.assertFalse(hook.passage_warm_due(self.state))
-        # The next format gets its own attempt at once, and a clock set back cannot block for years.
-        with patch.object(passage, 'CACHE_VERSION', passage.CACHE_VERSION + 1):
+    def test_the_next_format_gets_its_own_attempt_and_a_clock_set_back_does_not_block(self):
+        hook.warm_passages(self.vault, self.state)
+        self.assertFalse(hook.passage_warm_due(self.state))
+        with patch.object(passage, 'CACHE_VERSION', passage.CACHE_VERSION + 1), patch.object(passage, '_FORMAT', 'next'):
             self.assertTrue(hook.passage_warm_due(self.state))
+        self.cache.unlink()
         with self.later(-30 * 86400):
             self.assertTrue(hook.passage_warm_due(self.state))
 
@@ -395,9 +406,9 @@ class BackgroundWarmTest(unittest.TestCase):
         self.note(91, '---\nvisibility: private\n---\nprivateonlyword\n')
         SyncEngine(self.vault, self.state).sync()
         hook.warm_passages(self.vault, self.state)
-        saved = self.cache.read_text(encoding='utf-8')
-        self.assertEqual(len(json.loads(saved)['records']), NOTES)
-        self.assertNotIn('onlyword', saved)
+        snapshot, _status = index_store.read(self.state, passage._FORMAT)
+        self.assertEqual(len(snapshot.docs), NOTES)
+        self.assertNotIn(b'onlyword', self.cache.read_bytes())
         self.assertNotIn('quartz', (self.state / hook.WARM_LOG).read_text(encoding='utf-8').lower())
 
 

@@ -38,7 +38,7 @@ class ReplacedHooksWarmTest(unittest.TestCase):
         for number in range(12):
             (self.vault / f'Dolgu-{number}.md').write_text(f'# Dolgu {number}\nAyrı bir konu {number}.\n',
                                                          encoding='utf-8')
-        self.cache = self.state / 'passages.json'
+        self.cache = self.state / 'passages.sqlite3'
 
     def sync(self, *args):
         result = subprocess.run([sys.executable, 'beyin.py', 'sync', '--json', *args], cwd=self.vault,

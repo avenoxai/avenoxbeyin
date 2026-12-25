@@ -4027,8 +4027,7 @@ def main(argv=None, return_result=False, outside_check=True):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
             if getattr(args, "passages", False):
-                # Only on request: on a large vault this reads every source again and may
-                # rewrite a cache of up to 128 MiB. Plain sync stays as fast as before.
+                # Only on request: on a large vault this reads every source again. Plain sync stays as fast as before.
                 _ensure_scripts_path()
                 from beyin_v3_passage import warm
                 try:

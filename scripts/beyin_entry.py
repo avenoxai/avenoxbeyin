@@ -363,6 +363,15 @@ def sync_copy_lines(result):
     return lines
 
 
+def search_index_left_line(result):
+    """What a rollback says about a search index it could neither delete nor empty."""
+    if not result.get('search_index_left'):
+        return ''
+    return ('\nArama dizini silinemedi, baska bir program onu acik tutuyor. Icinde notlarinin kelimeleri var ve bu surum'
+            ' onu temizlemez. Acik istemcileri kapatip bu dosyayi elle sil: ' +
+            ', '.join(plain_text(name) for name in result['search_index_left']))
+
+
 def passage_cache_lines(passages):
     """The sync --passages line: whether prompt-context jobs now find a complete cache."""
     status = passages.get('status')
@@ -370,7 +379,8 @@ def passage_cache_lines(passages):
         return ['Pasaj önbelleği hazır: ' + str(passages.get('records', 0)) + ' kayıt, ' +
                 str(passages.get('seconds', 0)) + ' sn.']
     if status == 'pending':
-        return ['Pasaj önbelleği tamamlanamadı: durum klasörüne yazılamıyor ya da önbellek sınırı aşıldı.']
+        return ['Pasaj önbelleği tamamlanamadı: durum klasörüne yazılamıyor, başka bir süreç onu kullanıyor ya da bir güncelleme '
+                'yarım kalmış. Biraz sonra yeniden dene.']
     return ['Pasaj önbelleği kurulamadı: ' + plain_text(str(passages.get('error', status))) + '.']
 
 
@@ -2288,8 +2298,10 @@ def human_result(result, command, installed_version=None):
             message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
                         ', '.join(plain_text(name) for name in result['kept_conflicts']) +
                         '. Islem kaydi state klasorunde saklandi: ' + plain_text(str(result.get('abandoned_journal', ''))))
+        message += search_index_left_line(result)
     elif status == 'recovered':
-        message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
+        message = ('Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?')) +
+                   search_index_left_line(result))
     elif command == 'context':
         records = result.get('records', [])
         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
