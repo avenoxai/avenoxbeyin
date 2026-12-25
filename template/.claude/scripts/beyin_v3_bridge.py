@@ -476,10 +476,7 @@ def _powershell_literal(value):
     return "'" + str(value).translate(_PS_ESCAPE) + "'"
 
 
-# The fail-open guard of a global hook command (shell_command); hook_arguments strips it again.
-# POSIX: `test -f <script> && exec <argv> ; exit 0` (this shape also holds in csh-family shells).
-_POWERSHELL_GUARD = 'if (-not (Test-Path -LiteralPath {} -PathType Leaf)) {{ exit 0 }}; '
-# The hooks of the vault itself (install_v3.commands) ask .NET, without loading a module for Test-Path.
+# Older bridges and the vault hooks repeat the script path before the argument list.
 _POWERSHELL_GUARD_RE = _pattern(r"if \(-not (?:\(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)"
                                 r"|\[IO\.File\]::Exists\('(?:[^']|'')*'\))\) \{ exit 0 \}; ")
 
@@ -500,8 +497,14 @@ def shell_command(argv):
         raise ValueError('Unsupported command path')
     if os.name != 'nt':
         return f'test -f {shlex.quote(str(argv[1]))} && exec {shlex.join(map(str, argv))} ; exit 0'
-    script = (_POWERSHELL_GUARD.format(_powershell_literal(argv[1])) + '& '
-              + ' '.join(_powershell_literal(v) for v in argv) + '; exit $LASTEXITCODE')
+    # Test-Path can load Microsoft.PowerShell.Management on every event. Keep it for
+    # ConstrainedLanguage, which disallows File.Exists. Single-quoted values are still
+    # exactly argv, in order, even for a previous release reading the command on rollback.
+    python, file, *args = map(_powershell_literal, argv)
+    script = (f'$py={python}; $file={file}; '
+              '$exists = if ("FullLanguage" -eq $ExecutionContext.SessionState.LanguageMode) '
+              '{ [IO.File]::Exists($file) } else { Test-Path -LiteralPath $file -PathType Leaf }; '
+              'if (-not $exists) { exit 0 }; & $py $file ' + ' '.join(args) + '; exit $LASTEXITCODE')
     encoded = base64.b64encode(script.encode('utf-16le')).decode()
     system = Path(os.environ.get('SYSTEMROOT') or os.environ.get('WINDIR') or r'C:\Windows')
     launcher = str(system / 'System32/WindowsPowerShell/v1.0/powershell.exe').replace('\\', '/')

@@ -204,16 +204,40 @@ class HookAfterRenameTest(Case):
         posix, windows = installer.commands(argv, guard=True)
         script = base64.b64decode(windows.split(' -EncodedCommand ')[1]).decode('utf-16le')
         name = bridge._powershell_literal(argv[1])
-        own, bridges = f'if (-not [IO.File]::Exists({name})) {{ exit 0 }}; ', bridge._POWERSHELL_GUARD.format(name)
+        own = f'if (-not [IO.File]::Exists({name})) {{ exit 0 }}; '
         self.assertTrue(script.startswith(own + '& '), script)
-        if os.name == 'nt':  # only the guard differs: this one loads no module before every message
-            other = base64.b64decode(bridge.shell_command(argv).split(' -EncodedCommand ')[1]).decode('utf-16le')
-            self.assertEqual(script, other.replace(bridges, own))
+        if os.name == 'nt':  # same launcher and arguments, different missing-file checks
+            other = bridge.shell_command(argv)
+            self.assertEqual(windows.split(' -EncodedCommand ')[0], other.split(' -EncodedCommand ')[0])
+            self.assertEqual(bridge.hook_arguments(other), bridge.hook_arguments(windows))
         else:
             self.assertEqual(posix, bridge.shell_command(argv))
         self.assertEqual(bridge.hook_arguments(posix), [str(value).replace('\\', '/') if os.name == 'nt' else str(value)
                                                         for value in argv])
         self.assertEqual(bridge.hook_arguments(windows), [str(value) for value in argv])
+
+    def test_windows_bridge_runs_without_the_management_module_in_full_language(self):
+        bridge = load(SCRIPTS / 'beyin_v3_bridge.py', 'windows_bridge')
+        path = self.old / "Çağrı'nın [iş] klasörü" / 'beyin_v3_bridge.py'
+        argv = [sys.executable, str(path), '--vault', str(self.old), '--state', str(self.state)]
+        with mock.patch.object(bridge, 'os') as windows:
+            windows.name, windows.environ = 'nt', os.environ
+            command = bridge.shell_command(argv)
+        launcher, encoded = command.split(' -EncodedCommand ')
+        script = base64.b64decode(encoded).decode('utf-16le')
+        self.assertEqual(bridge.hook_arguments(command), argv)
+        self.assertIn('[IO.File]::Exists(', script)
+        self.assertEqual(script.count(path.name), 1)  # check and launch the very same path
+        if os.name != 'nt':
+            return
+        path.parent.mkdir()
+        path.write_text('import json, sys\nprint(json.dumps(sys.argv))\nsys.exit(7)\n', encoding='utf-8')
+        for setup in ('function Test-Path { exit 91 }; ',
+                      '$ExecutionContext.SessionState.LanguageMode = "ConstrainedLanguage"; '):
+            code = base64.b64encode((setup + script).encode('utf-16le')).decode()
+            done = subprocess.run(launcher + ' -EncodedCommand ' + code, capture_output=True, env=self.env, timeout=120)
+            self.assertEqual(done.returncode, 7, done.stderr)
+            self.assertEqual(json.loads(done.stdout), argv[1:])
 
     def test_an_older_registration_is_recognised_replaced_and_rolled_back(self):
         installer = load(INSTALLER, 'ilk_installer_old_form')
