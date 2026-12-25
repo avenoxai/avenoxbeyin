@@ -408,7 +408,8 @@ _PRIVATE_VALUE = _pattern(r'(?:private|gizli|untrusted|confidential|secret|sensi
 
 
 # One of these anywhere in a short value: `çok gizli`, `#gizli-not`, `Bu not gizli.`
-_PRIVATE_WORD = _pattern(r'\b(?:private|gizli(?:dir)?|mahrem|sir|sakli|hidden|confidential|secret|hassas|untrusted|guvensiz|guvenilmez)\b')
+_PRIVATE_WORD = _pattern(r'\b(?:private|gizli(?:dir)?|mahrem|sir|sakli|hidden|confidential|secret|hassas|untrusted|guvensiz|guvenilmez'
+                         r'|ozeldir|(?:yalniz|sadece) ben|only me|kimseyle|restricted)\b')
 
 
 def _names_private(items):
@@ -477,7 +478,7 @@ def _unclear_mark(key, value, fresh, block=()):
     items = value if isinstance(value, dict) or _ACCESS_NAME.search(folded) else [
         item for item in (value if isinstance(value, list) else [value]) if _plain(item).strip(' #') not in _CATEGORY]
     if any(_says_private('', line) or _names_private(line) or (named := _NAMED_LINE.fullmatch(line)) and _says_private(named[1], named[2] or '')
-           for line in block):
+           for line in block) or _unread_privacy_wish({key: value}):
         return True
     if name in ('tags', 'tag'):
         return _says_private('', items) or _names_private(items)
@@ -501,10 +502,10 @@ def _unclear_mark(key, value, fresh, block=()):
 def _unclear_lines(metadata, properties):
     """(line number, whether only `visibility: private` settles it) of each property that may hide the
     note without being a gate. Asked of spaced names, and of a whole header with a newly read form."""
-    changed = any(fresh for _, _, fresh, _, _ in properties)
     # A header with a decomposed letter in any name, nested ones included, was refused before it was read at all.
     decomposed = any(_MARK.search(name) for key, value in metadata.items()
                      for name in (key, *(value if isinstance(value, dict) else ())))
+    changed = decomposed or any(fresh for _, _, fresh, _, _ in properties)
     for key, spaced, fresh, block, number in properties:
         value = metadata[key]
         if (spaced and _says_private(key, value) or

@@ -118,6 +118,16 @@ class SpacedPropertyTest(unittest.TestCase):
                 self.assert_kept_out(unicodedata.normalize('NFD', f'---\ntitle: Bir\n{row}\n---\n') + 'Gövde.\n')
         self.assertEqual(len(parse(unicodedata.normalize('NFD', '---\ngörev: ev\nbaşlık: çok gizli\n---\n'))[0]), 2)
 
+    def test_a_value_that_speaks_of_privacy_keeps_a_newly_readable_note_out(self):
+        for row in ('isPrivate: true', 'herkese açık: yalnız ben', 'kişisel: sadece ben', 'paylaşım: kimseyle',
+                    'özel not: restricted', 'not: bu not özeldir'):
+            for beside in ('tags: #ev', 'up: [[Ana]]', 'id: 2024', 'Fiyat (TL): 3'):
+                with self.subTest(row=row, beside=beside):
+                    self.assert_kept_out(f'---\n{row}\n{beside}\n---\nGövde.\n')
+        for row in ('durum: çok gizli', 'not: Bu not gizli.', 'tags: gizli-not', 'sınıf: mahrem', 'durum: 🔒', 'isPrivate: true'):
+            with self.subTest(decomposed=row):
+                self.assert_kept_out(unicodedata.normalize('NFD', f'---\ngörev: a\n{row}\n---\n') + 'Gövde.\n')
+
     def test_the_same_name_composed_and_decomposed_is_one_repeated_field(self):
         decomposed = unicodedata.normalize('NFD', 'görev: 2')
         for rows in (['görev: 1', 'a: b', decomposed], [decomposed, 'a: b', 'görev: 1']):
