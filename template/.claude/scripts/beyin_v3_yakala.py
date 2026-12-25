@@ -773,7 +773,7 @@ def kind_of(url=None, files=(), app=None):
         return 'dosya'
     if not url:
         return 'mail' if app and re.search(r'mail|outlook|spark|thunderbird', app, re.I) else 'metin'
-    host = (urlparse(url).hostname or '').lower().removeprefix('www.').removeprefix('m.')
+    host = (urlparse(url).hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
     path = urlparse(url).path.lower()
     if host in ('youtube.com', 'youtu.be', 'music.youtube.com'):
         return 'youtube'
@@ -2833,6 +2833,8 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         _safe_source_url(url)  # Cards can also be edited, clipped or synced.
         if kind == 'youtube' and kind_of(url) != 'youtube':
             kind = kind_of(url)  # an edited field never hands another site to yt-dlp's generic extractor
+        if kind_of(url) == 'mail':
+            kind = 'mail'  # a card from a release that did not know this mail host is not fetched either
     clipped, legacy = _clipper_text(vault, card, _clipper_section(body))
     if clipped is _CLIPPER_PRESERVED:
         if kind != 'youtube':

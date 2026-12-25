@@ -232,6 +232,19 @@ class CardCompatibilityTest(unittest.TestCase):
         self.assertEqual(engine.store.retrieve('sentetik biyopsi konusu')['records'], [])
         self.assertTrue(engine.store.retrieve('sentetik biyopsi konusu', audience='private')['records'])
 
+    def test_a_waiting_mail_card_from_an_older_release_is_not_fetched(self):
+        with patch.object(y, 'kind_of', return_value='makale'):  # the card says so in `kaynak_turu`
+            saved = y.capture(self.vault, url='https://outlook.office365.com/mail/inbox/id/A')
+        with patch.object(y, '_safe_network_url', side_effect=AssertionError('ag')):
+            text, _, note = y.extract(self.vault, y.find_card(self.vault, saved['id']), {})
+        self.assertIsNone(text)
+        self.assertIn('Mail', note)
+
+    def test_a_trailing_dot_in_the_host_does_not_make_mail_an_ordinary_page(self):
+        for host in ('mail.google.com.', 'OUTLOOK.office365.com.', 'mail.yandex.com.tr.'):
+            self.assertEqual(y.kind_of('https://' + host + '/mail/#inbox/A'), 'mail', host)
+        self.assertEqual(y.kind_of('https://mail.google.com.example.org/'), 'makale')
+
     def test_a_mail_card_from_an_older_release_turns_private_when_captured_again(self):
         address = 'https://outlook.office365.com/mail/inbox/id/A'
         with patch.object(y, 'kind_of', return_value='makale'):  # an older release did not know the host
