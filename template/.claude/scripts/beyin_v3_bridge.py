@@ -1840,7 +1840,7 @@ def _main(argv=None):
                 result = uninstall_bridge(args.harness, vault=args.vault, roots=args.project_root)
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0
-            target_state = args.state
+            target_state = args.state.expanduser() if args.state else None
             vault_dir = args.vault.expanduser().resolve() if args.vault else None
             if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
@@ -1886,7 +1886,7 @@ def _main(argv=None):
         if not vault.is_dir() or not 0 <= args.context_chars <= 4000:
             raise ValueError('Invalid vault or context budget')
         if args.state:
-            state = args.state
+            state = args.state.expanduser()
         else:
             # A file that does not parse names itself (#587); the exception type is kept.
             try:
