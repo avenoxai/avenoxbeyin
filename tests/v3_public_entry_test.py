@@ -28,7 +28,7 @@ class PublicEntryTest(unittest.TestCase):
     def test_entrypoint_describes_auto_context_passage_excerpt_not_first_600_chars(self):
         text = (ROOT / 'beyin.md').read_text(encoding='utf-8')
         self.assertNotIn('ilk 600 karakteri', text)
-        self.assertIn('sorguya gore notun herhangi bir bolumunden secilen', text)
+        self.assertIn('sorguya göre notun herhangi bir bölümünden seçilen', text)
 
 
 if __name__ == '__main__':

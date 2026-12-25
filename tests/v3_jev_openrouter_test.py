@@ -852,9 +852,9 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((status['provider'], status['key_variable'], status['calibration']), ('openrouter', 'OPENROUTER_API_KEY', 'measured'))
         entry = load_entry()
         human = entry.human_result(status, 'jev')
-        self.assertIn('Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' + MEASURED + ')', human)
+        self.assertIn('Sağlayıcı: openrouter (OpenRouter Decisions API, alpha; model ' + MEASURED + ')', human)
         self.assertIn('Anahtar (OPENROUTER_API_KEY): var', human)
-        self.assertIn('yalniz olculen model (' + MEASURED + ')', human)
+        self.assertIn('yalnız ölçülen model (' + MEASURED + ')', human)
         self.assertTrue(human.isascii())
         doctor = entry.human_result({'status': 'never_seen', 'jev': status}, 'doctor')
         self.assertIn('Akıllı bağlam desteği (Jev): açık, sağlayıcı: openrouter (otomatik bağlam: kapalı)', doctor)
@@ -865,7 +865,7 @@ class CommandTest(unittest.TestCase):
         self.assertIn('OPENROUTER_API_KEY yok: cagrilar yerel sonuca duser.', entry.human_result(missing, 'jev'))
         alias = self.ok('on', '--model', '~typesafe/jev-latest', OPENROUTER_API_KEY=OR_KEY)
         self.assertEqual(alias['calibration'], 'checked_per_answer')
-        self.assertIn('baska bir surume gecebilir', entry.human_result(alias, 'jev'))
+        self.assertIn('başka bir sürüme geçebilir', entry.human_result(alias, 'jev'))
 
     def test_typesafe_human_status_is_unchanged(self):
         entry = load_entry()

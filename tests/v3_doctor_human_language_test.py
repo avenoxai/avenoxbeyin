@@ -510,7 +510,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         # UPDATE.md's prefix reads the same on a console that cannot print Turkish letters.
         self.assertEqual(self.entry.turkish_to_ascii('State konumu (bilgi): '), 'State konumu (bilgi): ')
         self.assertIn('`Son bilgi damitmasi: ...`', (ROOT / 'docs/v3/PREFERENCES.md').read_text(encoding='utf-8'))
-        self.assertIn('golge (yalniz)', self.entry.human_result(dict(laya, features={}), 'jev'))
+        self.assertIn('gölge (yalnız)', self.entry.human_result(dict(laya, features={}), 'jev'))
         self.assertIn('`jev status` insan çıktısında `golge (yalniz)`', (ROOT / 'docs/v3/JEV.md').read_text(encoding='utf-8'))
 
     def test_queue_line_names_the_step_for_each_waiting_record(self):

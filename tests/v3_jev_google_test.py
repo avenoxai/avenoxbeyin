@@ -470,8 +470,8 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((pinned['google']['model'], pinned['calibration']), (V1, 'measured'))
         entry = load_module('v3_jev_google_entry', ENTRY)
         human = entry.human_result(pinned, 'jev')
-        self.assertIn('Saglayici: google (Gemini Decisions API, v1beta; model ' + V1 + ')', human)
-        self.assertIn('esikler ' + V1 + ' uzerinde olculdu', human)
+        self.assertIn('Sağlayıcı: google (Gemini Decisions API, v1beta; model ' + V1 + ')', human)
+        self.assertIn('eşikler ' + V1 + ' üzerinde ölçüldü', human)
         self.assertTrue(human.isascii())
 
     def test_an_unmeasured_model_is_saved_but_named_and_a_foreign_model_is_refused(self):
@@ -480,7 +480,7 @@ class CommandTest(unittest.TestCase):
                          ('jev_thresholds_unverified_for_google', False))
         self.assertIn(V1 + ', ' + V2, unmeasured['calibration_notice'])
         human = load_module('v3_jev_google_entry', ENTRY).human_result(unmeasured, 'jev')
-        self.assertIn('Google modeli ' + UNMEASURED + ' olculmedi', human)
+        self.assertIn('Google modeli ' + UNMEASURED + ' ölçülmedi', human)
         foreign = self.cli('on', '--provider', 'google', '--model', 'gemini-2.5-pro', GEMINI_API_KEY=GEMINI_KEY)
         self.assertEqual(foreign.returncode, 2)
         laya_name = self.cli('on', '--provider', 'google', '--model', 'multilingual', GEMINI_API_KEY=GEMINI_KEY)

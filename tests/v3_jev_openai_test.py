@@ -579,8 +579,8 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((on['mode'], on['openai']['model'], on['auto_context_applied']), ('on', LUNA, False))
         self.assertIn('even with jev on', on['calibration_notice'])
         human = load_module('v3_jev_openai_entry', ENTRY).human_result(on, 'jev')
-        self.assertIn('Saglayici: openai (OpenAI Decisions API; model ' + LUNA + ')', human)
-        self.assertIn('OpenAI modeli ' + LUNA + ' olculmedi', human)
+        self.assertIn('Sağlayıcı: openai (OpenAI Decisions API; model ' + LUNA + ')', human)
+        self.assertIn('OpenAI modeli ' + LUNA + ' ölçülmedi', human)
         self.assertTrue(human.isascii())
 
     def test_a_snapshot_is_accepted_and_a_foreign_model_is_refused(self):

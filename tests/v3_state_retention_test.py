@@ -645,7 +645,7 @@ class StateRetentionTest(unittest.TestCase):
                                    'database_bytes_before': 219 * 1048576, 'database_bytes_after': 34 * 1048576},
                                   'state-compact')
         self.assertIn('219.0 MB -> 34.0 MB', text)
-        self.assertIn('Vault dosyalarina dokunulmadi.', text)
+        self.assertIn('Vault dosyalarına dokunulmadı.', text)
         plan = entry.human_result({'status': 'planned', 'events_prunable': 7, 'event_bytes_prunable': 1048576,
                                    'stale_temp_files': 2}, 'state-compact')
         self.assertIn('Hicbir sey degismedi', plan)

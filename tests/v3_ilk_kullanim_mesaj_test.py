@@ -465,13 +465,13 @@ class UpdateMessageTest(unittest.TestCase):
             {'id': 'privacy-remote-flags', 'text': 'Büyük harfle yazılmış işaretleri kontrol et.'}]}
         lines = entry.human_result(result, 'update').splitlines()
         self.assertEqual(lines[1], 'Gizlilik duzeltmesi: Büyük harfle yazılmış işaretleri kontrol et.')
-        self.assertEqual(lines[2], 'Bu surumde neler degisti: ' + self.NOTES)
-        self.assertEqual(lines[3:], ['Guncelleme sonrasi adimlar:', '  - Yakala dinleyicisini yenile. (beyin.py yakala kur)'])
+        self.assertEqual(lines[2], 'Bu sürümde neler değişti: ' + self.NOTES)
+        self.assertEqual(lines[3:], ['Güncelleme sonrası adımlar:', '  - Yakala dinleyicisini yenile. (beyin.py yakala kur)'])
 
     def test_the_available_message_has_the_link_and_a_command_that_runs(self):
         text = entry.human_result({'status': 'available', 'current_version': '3.33.0', 'version': '3.34.0'}, 'update')
         self.assertIn(self.NOTES, text)
-        self.assertIn('Guncellemek icin: ' + PY + ' beyin.py update', text)
+        self.assertIn('Güncellemek için: ' + PY + ' beyin.py update', text)
         self.assertNotIn(' python beyin.py', text)
 
     def test_a_rebound_vault_is_not_called_an_update_to_the_same_version(self):
@@ -635,7 +635,7 @@ class RollbackMessageTest(InstalledCase):
     def test_a_removal_that_took_kapi_along_says_so(self):
         text = entry.human_result({'status': 'uninstalled', 'kapi': {
             'hooks': ['claude'], 'skills': 1, 'links': [], 'kept': ['/h/.codex/hooks.json']}}, 'rollback')
-        self.assertIn('Kapi da istemcilerden kaldirildi.', text)
+        self.assertIn('Kapı da istemcilerden kaldırıldı.', text)
         self.assertIn('/h/.codex/hooks.json', text)
 
     def test_json_mode_keeps_stderr_empty(self):

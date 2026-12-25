@@ -156,7 +156,7 @@ class CommandLineTokenTest(Base):
         _, stop = self.start_cli('--token-file', str(folder / 'ingest-token'))
         stop()
         err = (self.root / 'server.err').read_text(encoding='utf-8')
-        self.assertIn(f"Yeni ingest token'i olusturuldu: {folder / 'ingest-token'}", err)
+        self.assertIn(f"Yeni ingest token'i oluşturuldu: {folder / 'ingest-token'}", err)
 
     def test_new_token_notice_survives_a_file_name_that_is_not_utf8(self):
         # Linux hands such a name to Python with lone surrogates. macOS and Windows refuse or
@@ -283,7 +283,7 @@ class CommandLineTokenTest(Base):
                 output = proc.stdout + proc.stderr
                 self.assertEqual(proc.returncode, 2, output)
                 self.assertNotIn('Traceback', output)
-                self.assertIn('token dosyasi', output)
+                self.assertIn('token dosyası', output)
                 self.assertEqual(list(folder.iterdir()), [])
                 self.assertEqual(self.inbox_files(), [])
 

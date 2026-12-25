@@ -68,7 +68,7 @@ class RecentReceiptsTest(unittest.TestCase):
         self.assertFalse(any(ch in text for ch in '\x1b\x07‮'))
         self.assertIn('ilk / ?[2J', text)
         self.assertIn('Şirket', text)
-        self.assertIn('ozel kaynak baglantisi gizlendi', text)
+        self.assertIn('özel kaynak bağlantısı gizlendi', text)
 
     def test_cli_withholds_private_and_missing_sources(self):
         with tempfile.TemporaryDirectory() as temp:

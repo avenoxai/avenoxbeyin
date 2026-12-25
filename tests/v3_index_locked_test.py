@@ -117,7 +117,7 @@ class IndexLockedTest(unittest.TestCase):
                     result, code, errors = self.run_cli(*args)
                     self.assertLocked(result, code)
                     self.assertEqual(errors, '')
-                    self.assertIn('baska bir islem', human_result(result, args[0]))
+                    self.assertIn('başka bir işlem', human_result(result, args[0]))
 
     def test_no_wait_never_reports_stale_data_and_can_retry(self):
         self.index()
@@ -216,12 +216,12 @@ class IndexLockedTest(unittest.TestCase):
                 with self.subTest(mode=mode, args=args), self.locked(mode), self.opened_once():
                     result, code, errors = self.run_cli(*args)
                     self.assertEqual((result, code, errors), ({'status': 'busy', 'vacuum': 'skipped'}, 0, ''))
-                    self.assertIn('hicbir sey degismedi', human_result(result, 'state-compact'))
+                    self.assertIn('hiçbir şey değişmedi', human_result(result, 'state-compact'))
         self.assertEqual(self.run_cli('state-compact')[0]['status'], 'compacted')
         # A lock that arrives while it works: the counts stay, and the reason is not "VACUUM: skipped".
         text = human_result({'status': 'busy', 'vacuum': 'skipped', 'events_removed': 3}, 'state-compact')
         self.assertIn('Silinen eski olay kaydi: 3', text)
-        self.assertIn('Indeks su an kullaniliyor', text)
+        self.assertIn('İndeks şu an kullanılıyor', text)
 
     def test_every_command_that_opens_the_index_says_who_holds_it(self):
         self.index()

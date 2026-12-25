@@ -194,7 +194,7 @@ class InstalledProjectScopeOptionsTest(ProjectScopeFixture, unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(done.stderr, b'')
                 lines = done.stdout.decode('utf-8').splitlines()
-                self.assertEqual(lines, ['Klasor proje kapsamina eklendi: ' + FOLDER + ' -> ' + PROJECT,
+                self.assertEqual(lines, ['Klasör proje kapsamına eklendi: ' + FOLDER + ' -> ' + PROJECT,
                                          '  shared_unscoped: ' + expected])
                 saved = json.loads(self.scope_file.read_text(encoding='utf-8'))
                 self.assertIs(saved['shared_unscoped'], expected == 'acik')

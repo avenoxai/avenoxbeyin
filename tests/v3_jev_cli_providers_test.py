@@ -172,14 +172,14 @@ class ProviderCommandTest(unittest.TestCase):
         self.assertTrue(saved['key_present'])
         self.assertEqual(saved[provider]['model'], 'org/model-v2')
         human = load_script('beyin_entry').human_result(saved, 'jev')
-        for part in (provider, key, base, 'org/model-v2', 'olculmedi'):
+        for part in (provider, key, base, 'org/model-v2', 'ölçülmedi'):
             self.assertIn(part, human)
         before = (self.state / 'jev.json').read_bytes()
         self.cli('shadow', '--provider', provider, '--base-url', 'https://user@example.invalid/v1', code=1)
         secret = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
         refused = self.cli('shadow', '--provider', provider, '--base-url', base + '/' + secret, code=1)
         self.assertNotIn(secret.encode(), refused.stdout + refused.stderr)
-        self.assertIn('ortam degiskenine', json.loads(refused.stderr)['hint'])
+        self.assertIn('ortam değişkenine', json.loads(refused.stderr)['hint'])
         self.assertEqual((self.state / 'jev.json').read_bytes(), before)
 
 

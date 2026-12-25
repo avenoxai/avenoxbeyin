@@ -224,12 +224,12 @@ class StateCompactTextTest(unittest.TestCase):
         entry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(entry)
         done = {'status': 'compacted', 'vacuum': 'done', 'database_bytes_before': 0, 'database_bytes_after': 0}
-        self.assertIn('Vault dosyalarina dokunulmadi.', entry.human_result(dict(done), 'state-compact'))
-        self.assertIn('Vault dosyalarina dokunulmadi.',
+        self.assertIn('Vault dosyalarına dokunulmadı.', entry.human_result(dict(done), 'state-compact'))
+        self.assertIn('Vault dosyalarına dokunulmadı.',
                       entry.human_result(dict(done, vault_temp_files_removed=0), 'state-compact'))
         text = entry.human_result(dict(done, vault_temp_files_removed=2), 'state-compact')
         self.assertIn('gecici kopya silindi: 2', text)
-        self.assertNotIn('Vault dosyalarina dokunulmadi.', text)
+        self.assertNotIn('Vault dosyalarına dokunulmadı.', text)
         plan = entry.human_result({'status': 'planned', 'stale_vault_temp_files': 3}, 'state-compact')
         self.assertIn('yarim kalmis yazim kopyasi: 3', plan)
         self.assertNotIn('yarim kalmis', entry.human_result({'status': 'planned'}, 'state-compact'))

@@ -409,7 +409,7 @@ class ProjectScopesTest(unittest.TestCase):
         spec.loader.exec_module(entry)
         listed = entry.human_result(report, 'project-scope', '3.12.0')
         self.assertIn('../Dışarı: project scope folder must be vault-relative (atlandi)', listed)
-        self.assertIn('shared_unscoped: kapali (atlanan girdiler duzeltilene kadar)', listed)
+        self.assertIn('shared_unscoped: kapalı (atlanan girdiler düzeltilene kadar)', listed)
         doctor = entry.human_result({'status': 'needs_attention', 'project_scopes': report}, 'doctor', '3.12.0')
         line = next(line for line in doctor.splitlines() if line.startswith('Proje kapsamları'))
         self.assertNotIn('geçersiz: hata', line)

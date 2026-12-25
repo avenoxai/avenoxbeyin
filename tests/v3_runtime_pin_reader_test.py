@@ -130,7 +130,7 @@ class RuntimePinReaderTest(unittest.TestCase):
                 result = subprocess.run([sys.executable, 'beyin.py', '--json', *command], cwd=self.vault,
                                         env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=600)
                 self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-3000:])
-                self.assertNotIn('Kurulum ayari okunamadi', result.stdout + result.stderr)
+                self.assertNotIn('Kurulum ayarı okunamadı', result.stdout + result.stderr)
                 if command[0] == 'doctor':
                     location = json.loads(result.stdout)['state_location']
                     self.assertEqual(location['pin_status'], 'present')
@@ -179,7 +179,7 @@ class RuntimePinReaderTest(unittest.TestCase):
                 # python3.11 cannot decode it: the named-file error. A newer decoder reads a list,
                 # which is no state path, so the local default is used and the command succeeds.
                 if result.returncode:
-                    self.assertIn('Kurulum ayari okunamadi: .beyin-runtime.json', output)
+                    self.assertIn('Kurulum ayarı okunamadı: .beyin-runtime.json', output)
 
     @unittest.skipUnless(POSIX_FIFO, 'named pipes at a vault path exist only on POSIX')
     def test_python_readers_do_not_block_on_a_pipe(self):

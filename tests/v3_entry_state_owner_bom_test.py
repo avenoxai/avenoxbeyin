@@ -43,7 +43,7 @@ class EntryStateOwnerBomTest(unittest.TestCase):
             (state / 'update-journal.json').write_bytes(
                 b'\xef\xbb\xbf' + json.dumps({'vault': str(other)}).encode('utf-8')
             )
-            with self.assertRaisesRegex(ValueError, 'baska bir kasaya ait'):
+            with self.assertRaisesRegex(ValueError, 'başka bir kasaya ait'):
                 entry._refuse_other_vaults_state(_BrokenCli(), vault, state)
 
     def test_refuses_other_vault_when_last_update_has_utf8_bom(self):
@@ -59,7 +59,7 @@ class EntryStateOwnerBomTest(unittest.TestCase):
             (state / 'last-update.json').write_bytes(
                 b'\xef\xbb\xbf' + json.dumps({'vault': str(other)}).encode('utf-8')
             )
-            with self.assertRaisesRegex(ValueError, 'baska bir kasaya ait'):
+            with self.assertRaisesRegex(ValueError, 'başka bir kasaya ait'):
                 entry._refuse_other_vaults_state(_UnreadableStoreCli(), vault, state)
 
 

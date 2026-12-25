@@ -185,7 +185,7 @@ class HookReconcileTest(unittest.TestCase):
         from beyin_entry import human_result
         text = human_result(self.cli("hook-reconcile"), "hook-reconcile")
         self.assertIn(".claude/settings.local.json", text)
-        self.assertNotIn("zaten guncel", text)
+        self.assertNotIn("zaten güncel", text)
 
     def test_reconcile_leaves_a_client_that_never_ran_here_alone(self):
         self.install()
@@ -333,7 +333,7 @@ class HookReconcileTest(unittest.TestCase):
         )
         rec_output = rec_res.stdout + rec_res.stderr
         self.assertEqual(rec_res.returncode, 0, rec_res.stderr)
-        self.assertIn("Hook mutabakati tamamlandi", rec_output)
+        self.assertIn("Hook mutabakatı tamamlandı", rec_output)
         self.assertIn(".claude/settings.local.json", rec_output)
         self.assertIn(".bak", rec_output)
 
@@ -788,8 +788,8 @@ class HookReconcileTest(unittest.TestCase):
         self.assertEqual((again['status'], again['kept_state_pin']), ('pin_kept', result['kept_state_pin']))
         self.assertIn('--force', again['message'])
         text = self.reconcile('--state', here, 'hook-reconcile', '--human')
-        self.assertIn('hala baska bir isletim sistemini gosteriyor', text)
-        self.assertNotIn('zaten guncel', text)
+        self.assertIn('hala başka bir işletim sistemini gösteriyor', text)
+        self.assertNotIn('zaten güncel', text)
         self.assertIn(theirs, text)
         self.assertIn('--force', text)
         self.assertEqual(runtime.read_bytes(), before)

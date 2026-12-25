@@ -135,9 +135,9 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertLess(both.index('Codex: /hooks'), both.index('Kiro: Agent Hooks'))
         # An updater from before the file list names no client rather than a wrong one.
         older = entry.human_result(updated, 'update')
-        self.assertIn('kullandigin istemcide guven incelemesini', older)
+        self.assertIn('kullandığın istemcide güven incelemesini', older)
         self.assertNotIn('Codex', older)
-        self.assertNotIn('Hook tanimi', entry.human_result(dict(updated, trust_review_required=False), 'update'))
+        self.assertNotIn('Hook tanımı', entry.human_result(dict(updated, trust_review_required=False), 'update'))
 
     def test_human_moc_and_lint_say_what_happened(self):
         with ScratchDirectory(prefix='v3-entry-') as t:
@@ -440,7 +440,7 @@ class CrossPlatformPinTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 stderr = done.stderr.decode('utf-8')
                 self.assertEqual(stderr.count('\n'), 1, stderr)
-                self.assertIn('mutlak bir yol degil', stderr)
+                self.assertIn('mutlak bir yol değil', stderr)
                 self.assertIn('install_v3.py', stderr)
                 self.assertNotIn(b'mutlak bir yol degil', done.stdout)
                 if '--human' not in argv:
@@ -753,7 +753,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         direct = self.run_entry('doctor', '--human')
         self.assertEqual(direct.returncode, 0, direct.stderr)
         expected = direct.stdout.decode('utf-8')
-        self.assertNotIn('Islem sonucu:', expected)
+        self.assertNotIn('İşlem sonucu:', expected)
         self.assertIn('Beyin 3.0.0', expected)
 
         for args in (
@@ -767,7 +767,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 text = res.stdout.decode('utf-8')
                 self.assertEqual(text, expected)
-                self.assertNotIn('Islem sonucu:', text)
+                self.assertNotIn('İşlem sonucu:', text)
 
     def test_vault_and_state_before_triage_produces_full_human_report(self):
         direct = self.run_entry('triage', '--human')
@@ -784,7 +784,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 text = res.stdout.decode('utf-8')
                 self.assertIn('=== Ikinci Beyin Sindirim ve Durum Raporu (Triage) ===', text)
-                self.assertNotIn('Islem sonucu:', text)
+                self.assertNotIn('İşlem sonucu:', text)
                 self.assertEqual(text, direct_text)
 
     def test_vault_before_note_commands_preserves_json_contract(self):
@@ -939,7 +939,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
             with self.subTest(command=command):
                 result = run_python(copy / 'beyin.py', ['--vault', str(copy), '--json', *command], copy, self.env)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn('baska bir kasaya ait', json.loads(result.stderr)['message'])
+                self.assertIn('başka bir kasaya ait', json.loads(result.stderr)['message'])
                 self.assertEqual(snapshot(state), before)
 
     def test_ownership_is_read_before_any_lock_and_from_a_pending_update(self):
@@ -955,7 +955,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                 with self.subTest(state=state.name, command=command):
                     result = self.run_entry('--state', str(state), '--json', *command)
                     self.assertEqual(result.returncode, 1, result.stdout)
-                    self.assertIn('baska bir kasaya ait', json.loads(result.stderr)['message'])
+                    self.assertIn('başka bir kasaya ait', json.loads(result.stderr)['message'])
                     self.assertEqual(snapshot(state), before)
 
     def test_own_state_is_recognized_without_the_engine(self):

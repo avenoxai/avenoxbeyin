@@ -67,7 +67,7 @@ class TogetherTest(unittest.TestCase):
         plan = self.beyin('update', '--plan', '--package', package, '--rebind-state', '--human')
         self.assertIn(f'Kayıtlar bu klasöre bağlanacak: {old} -> {self.vault}', plan)
         done = self.beyin('update', '--package', package, '--rebind-state', '--human')
-        self.assertIn(f'Kayitlar bu klasore baglandi: {old} -> {self.vault}', done)
+        self.assertIn(f'Kayıtlar bu klasöre bağlandı: {old} -> {self.vault}', done)
         self.assertIn('kahve.md', self.beyin('context', 'kahve', '--human'))
         back = self.beyin('rollback', '--human', code=1)  # that backup would lead back to the old folder
         self.assertIn(old.as_posix(), back.replace('\\', '/'))

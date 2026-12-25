@@ -505,7 +505,7 @@ class RemotePolicyCliTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('v3_remote_policy_entry', ROOT / 'scripts/beyin_entry.py')
             entry = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(entry)
-            self.assertIn('(.beyin-remote.json) gecersiz', entry.human_result(status, 'jev'))
+            self.assertIn('(.beyin-remote.json) geçersiz', entry.human_result(status, 'jev'))
 
     def test_human_status_counts_missing_folders(self):
         spec = importlib.util.spec_from_file_location('v3_remote_policy_entry', ROOT / 'scripts/beyin_entry.py')

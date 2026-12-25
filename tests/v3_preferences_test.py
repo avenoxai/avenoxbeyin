@@ -101,9 +101,9 @@ class PreferencesTest(unittest.TestCase):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
         for layout, expected in (('flat', 'daily/YYYY-MM-DD.md'), ('v3', 'daily/v3/YYYY-MM-DD.md'),
-                                 ('off', 'receipt gorunumleri kapali')):
+                                 ('off', 'receipt görünümleri kapalı')):
             result = self.cli('preferences', '--daily-layout', layout)
-            self.assertIn('Daily duzeni: ' + layout + ' (' + expected + ')',
+            self.assertIn('Daily düzeni: ' + layout + ' (' + expected + ')',
                           beyin_entry.human_result(result, 'preferences'))
 
     def test_invalid_settings_do_not_replace_user_preferences(self):
