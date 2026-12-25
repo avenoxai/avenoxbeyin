@@ -1,0 +1,79 @@
+Problem: #2761 keeps a second reader for presence files with a `heartbeat` field; Beyin never wrote such files, only one old test did.
+Fix: one reader, the one of beyin_v3_parallel; the old test writes the real format. About 12 lines fewer.
+Untested: two real computers with a synced vault.
+
+--- a/template/.claude/scripts/beyin_v3_triage.py
++++ b/template/.claude/scripts/beyin_v3_triage.py
+@@ -997,7 +997,6 @@
+     # Presence check for active sessions across devices (aligned with beyin_v3_parallel)
+     presence_dir = vault / '.presence'
+     if presence_dir.is_dir() and not presence_dir.is_symlink():
+-        import math
+         from beyin_v3_parallel import ACTIVE_SECONDS, _load_presence, _state_key
+         active = 0
+         now_ts = time.time() if now is None else now
+@@ -1007,24 +1006,10 @@
+                 if not _is_safe_file(p_file):
+                     continue
+                 pdata = _load_presence(p_file)
+-                if pdata is not None:
+-                    if p_file.name != pdata['session'] + '.json':
+-                        continue
+-                    if current_state_key is not None and pdata.get('state') == current_state_key:
+-                        continue
+-                    if -60 <= now_ts - pdata['last_at'] <= ACTIVE_SECONDS:
+-                        active += 1
+-                    continue
+-                # Legacy synthetic presence files carrying an explicit numeric heartbeat only.
+-                try:
+-                    raw = p_file.read_text(encoding='utf-8')
+-                    data = json.loads(raw) if len(raw) <= 8192 else None
+-                    heartbeat = data.get('heartbeat') if isinstance(data, dict) else None
+-                    if (type(heartbeat) in (int, float) and math.isfinite(heartbeat)
+-                            and -60 <= now_ts - heartbeat <= ACTIVE_SECONDS):
+-                        active += 1
+-                except Exception:
+-                    pass
++                if (pdata is not None and p_file.name == pdata['session'] + '.json'
++                        and (current_state_key is None or pdata['state'] != current_state_key)
++                        and -60 <= now_ts - pdata['last_at'] <= ACTIVE_SECONDS):
++                    active += 1
+         except OSError:
+             pass
+         info['active_presence'] = active
+--- a/tests/v3_triage_test.py
++++ b/tests/v3_triage_test.py
+@@ -882,7 +882,9 @@
+         # Presence file
+         presence_dir = self.vault / '.presence'
+         presence_dir.mkdir(parents=True)
+-        (presence_dir / 'agent-1.json').write_text(json.dumps({'heartbeat': self.now - 300}), encoding='utf-8')
++        (presence_dir / ('a' * 24 + '.json')).write_text(json.dumps(
++            {'schema': 1, 'session': 'a' * 24, 'harness': 'codex', 'last_at': self.now - 300, 'state': 'b' * 32}),
++            encoding='utf-8')
+ 
+         report = triage_module.scan_companion(self.vault, now=self.now)
+         self.assertEqual(report['rules_count'], 4)
+--- a/tests/v3_triage_presence_contract_test.py
++++ b/tests/v3_triage_presence_contract_test.py
+@@ -70,20 +70,9 @@
+         )
+         # No timestamp field at all: must NOT fall back to fresh mtime
+         (pdir / 'empty-marker.json').write_text('{}', encoding='utf-8')
+-        # Future legacy heartbeat
+-        (pdir / 'future-legacy.json').write_text(json.dumps({'heartbeat': self.now + 3600}), encoding='utf-8')
+ 
+         report = triage.scan_companion(self.vault, self.state_local, now=self.now)
+         self.assertEqual(report['active_presence'], 0)
+ 
+-    def test_legacy_heartbeat_remains_supported(self):
+-        pdir = self.vault / '.presence'
+-        pdir.mkdir(exist_ok=True)
+-        (pdir / 'agent-1.json').write_text(json.dumps({'heartbeat': self.now - 300}), encoding='utf-8')
+-        (pdir / 'agent-stale.json').write_text(json.dumps({'heartbeat': self.now - 7200}), encoding='utf-8')
+-        report = triage.scan_companion(self.vault, self.state_local, now=self.now)
+-        self.assertEqual(report['active_presence'], 1)
+-
+-
+ if __name__ == '__main__':
+     unittest.main()
