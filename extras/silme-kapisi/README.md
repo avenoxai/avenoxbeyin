@@ -18,7 +18,7 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 - `rm`, `find -delete`, `find -exec rm`, `fd -x rm`, `shred`; `sudo`, `xargs`, `timeout`, `ssh ev`, `docker exec`, `docker-compose exec` ile gelenler dahil
 - `git reset --hard`, `clean -f`, zorla push (`--mirror` dahil), uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `checkout -- / . / -f`, `switch -f`, `restore`, `stash drop/clear`, `git rm`; `--dry-run` serbesttir
 - `systemctl stop/disable/mask`, `crontab -r`
-- `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`
+- `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`; `psql`, `mysql`, `mariadb` ve `duckdb` ile, ifadenin başındaysa `TABLE` yazılmamış `TRUNCATE` da
 
 Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argümanlara bakar. `$(...)`, ters tırnak ve tırnaksız
 heredoc içindeki komutlar ayrıca denetlenir.
