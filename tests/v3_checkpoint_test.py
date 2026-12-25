@@ -252,6 +252,19 @@ class CheckpointTest(unittest.TestCase):
                 self.assertEqual(saved.count(f"### {heading}\n"), 1)
                 self.assertIn("- ilk adım\n- ikinci adım\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
 
+    def test_a_block_indented_less_than_its_list_item_hides_no_topic(self):
+        path = self.comp / "Threads.md"
+        text = ("# Threads\n\n### Kurulum\n1. ```sh\n  pip install x\n  ```\n\n### Tez\n- ```sh\nmake tez\n```\n\n"
+                "### Bütçe\nbekliyor\n")
+        for heading in ("Kurulum", "Tez", "Bütçe"):
+            with self.subTest(heading):
+                path.write_text(text, encoding="utf-8")
+                run_checkpoint(self.sync, self.vault, self.state, {
+                    "threads": [{"heading": heading, "next_step": "yeni adım"}]}, session="s")
+                saved = path.read_text(encoding="utf-8")
+                self.assertEqual(saved.count(f"### {heading}\n"), 1)
+                self.assertIn("- yeni adım\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
+
     def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
         from beyin_v3_parallel import touch
         path = self.comp / "Last-Session.md"

@@ -213,11 +213,12 @@ def _line_headings(content, level):
 
 def _left_open(text):
     """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
-    opened, in_item = None, item_line_fence()
-    for line in text.splitlines():
+    opened, lines = None, text.splitlines()
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
         mark = FENCE.match(line)
         if not opened:
-            opened = None if in_item(line) else mark
+            opened = None if in_item(index) else mark
         elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
             opened = None
     return opened[0] if opened else ""

@@ -1536,15 +1536,18 @@ FENCE = re.compile(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 ITEM_LINE_FENCE = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(`{3,}(?=[^`\n]*$)|~{3,})')
 
 
-def item_line_fence():
-    """A test for one line after another: is it part of a code block that opens on the line of its list item?
+def item_line_fence(lines):
+    """A test for one index of lines after another: is it part of a code block that opens on the line of its list item?
 
     FENCE knows only the closing line of such a block, and would read it as the opening of a block over
     everything below. The block ends with its list item at the latest. Ask only outside other blocks."""
-    fence, column = '', 0
+    fence, column, end = '', 0, -1
 
-    def inside(line):
-        nonlocal fence, column
+    def inside(index):
+        nonlocal fence, column, end
+        line = lines[index] if index else lines[index].removeprefix('\ufeff')
+        if index <= end:
+            return True
         if not fence and '```' not in line and '~~~' not in line:
             return False
         if fence:
@@ -1553,7 +1556,18 @@ def item_line_fence():
                 if text.startswith(fence) and not text.strip(fence[0]) and indent < column + 4:
                     fence = ''
                 return True
+            # Code left of its item's text: the block still ends at its own closing line, if one
+            # comes before the next heading or list item.
+            for last in range(index, len(lines)):
+                text = lines[last].strip()
+                if text.startswith(fence) and not text.strip(fence[0]):
+                    end = last
+                    break
+                if re.match(r' {0,3}#{1,6} ', lines[last]) or RULE.match(text) or FENCE.match(lines[last]):
+                    break
             fence = ''
+            if index <= end:
+                return True
         if opened := ITEM_LINE_FENCE.match(line):
             fence, column = opened[2], len(opened[1].expandtabs(4))
         return bool(opened)
@@ -2125,10 +2139,11 @@ def headings(text, level, *, lf_only=False):
 
     A BOM at the start of the file is not part of the first line: its heading offset
     points just after the BOM (#1412)."""
-    found, fence, offset, in_item = [], None, 0, item_line_fence()
+    found, fence, offset = [], None, 0
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
         if not offset and line.startswith('\ufeff'):
             line, offset = line[1:], 1
         match = FENCE.match(line)
@@ -2136,7 +2151,7 @@ def headings(text, level, *, lf_only=False):
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
-        elif in_item(line):
+        elif in_item(index):
             pass
         elif match:
             fence = match[1]
@@ -2285,17 +2300,18 @@ def thread_view(text, budget, brief=False):
 
 def thread_prose(text, *, lf_only=False):
     """Overview input without fenced examples; full topic cards keep their source text."""
-    lines, fence, in_item = [], None, item_line_fence()
+    lines, fence = [], None
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
-    for line in lines_in:
+    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    in_item = item_line_fence(lines_in)
+    for index, line in enumerate(lines_in):
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
                     and not line[match.end():].strip()):
                 fence = None
                 lines.append('\n')
-        elif in_item(line):
+        elif in_item(index):
             lines.append('\n')
         elif match:
             fence = match[1]
