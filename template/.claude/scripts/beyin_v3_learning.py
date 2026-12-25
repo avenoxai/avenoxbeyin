@@ -755,7 +755,11 @@ def open_candidates_summary(state: Path, *, max_bytes: int = 512 * 1024,
             if all(_source_key(ref) in hidden for ref in refs):
                 return None
         return None, None
-    return count, datetime.fromtimestamp(oldest, timezone.utc).date().isoformat() if oldest is not None else None
+    if oldest is None:
+        return count, None
+    # A person reads it: the local day, as in daily/v3 (#149).
+    from beyin_v3_projections import _local_zone, receipt_day
+    return count, receipt_day(datetime.fromtimestamp(oldest, timezone.utc).isoformat(), _local_zone())
 
 
 def has_candidates(state: Path, session: str | None = None, scope: str | None = None,
