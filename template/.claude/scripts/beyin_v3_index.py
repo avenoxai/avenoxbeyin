@@ -191,14 +191,26 @@ def check_root(value, vault=None):
     return names
 
 
+def _is_redirected(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+
+
 def _read_config(path, parser_fn, vault=None):
+    if _is_redirected(path.parent):
+        return [], 'must be a regular file, not a link or a directory', True
     try:
         status = os.lstat(path)
     except FileNotFoundError:
         return [], None, False
     except OSError as exc:
         return [], 'unreadable: ' + type(exc).__name__, True
-    if not stat.S_ISREG(status.st_mode):
+    if not stat.S_ISREG(status.st_mode) or getattr(status, 'st_reparse_tag', 0):
         return [], 'must be a regular file, not a link or a directory', True
     if status.st_size > MAX_CONFIG_BYTES:
         return [], f'larger than {MAX_CONFIG_BYTES} bytes', True
@@ -238,8 +250,11 @@ def _last_applied_rows(state):
 
     Read-only, one connection and best effort: a missing or busy database gives empty sets."""
     empty = frozenset(), frozenset()
-    database = Path(state) / 'memory.sqlite3'
-    if not database.is_file() or database.is_symlink():
+    state_path = Path(state)
+    if _is_redirected(state_path):
+        return empty
+    database = state_path / 'memory.sqlite3'
+    if _is_redirected(database) or not database.is_file():
         return empty
     import sqlite3
     rows = 'index_excluded_dirs', 'index_root_excluded_dirs'
@@ -403,6 +418,8 @@ def plan(state, vault, add=(), remove=(), root_add=(), root_remove=()):
 
 def _write_json(state, filename, document):
     state = Path(state)
+    if _is_redirected(state) or _is_redirected(state / filename):
+        raise ValueError(filename + ' state path must not be a symlink or junction')
     state.mkdir(parents=True, exist_ok=True)
     # One prefix for both files: the temp sweep (beyin_v3_retention) knows this name in every release.
     fd, temporary = tempfile.mkstemp(prefix='.index-', dir=state)
@@ -473,6 +490,12 @@ def sensitive_folders(vault, names=()):
         for entry in entries:
             name = entry.name
             if name.startswith('.') or not entry.is_dir(follow_symlinks=False) or dir_key(name) in keys:
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
                 continue
             if sensitive_excluded(name):
                 skipped.append(name)
