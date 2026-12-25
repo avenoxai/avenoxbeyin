@@ -1,0 +1,34 @@
+Problem: with #2143 a locked companion file that the user marked private gets "read it again shortly", so the agent is told to open a file the opening withholds.
+Fix: the line no longer asks the agent to read it; a later opening shows it if it may, and "beyin.py sync" names a lasting cause.
+Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), a real Windows lock.
+
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index 5f4b1f6..c636163 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -2767,9 +2767,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+             path = target / name if target is not None else None
+             fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
+             if fault and not _can_be_read(path):
+-                # A lock or a cloud file that is not downloaded says nothing about the front matter.
++                # A lock or a cloud file that is not downloaded says nothing about the front matter. It may
++                # also be a file the user marked private, so the agent is never told to open it itself.
+                 notice += (f'{name} exists, but the file could not be read just now (another program, such as a '
+-                           'sync service, may be holding it). Do not edit it; read it again shortly.\n')
++                           'sync service, may be holding it). Do not edit it. A later opening shows it if '
++                           'it may be shown; if this line comes back, tell the user to run `beyin.py sync`.\n')
+             elif fault:
+                 notice += f'{name} exists, but its front matter is broken: {fault}. Tell the user; then run `beyin.py sync`.\n'
+     if snapshot['stale_excluded']:
+diff --git a/tests/v3_repeated_front_matter_test.py b/tests/v3_repeated_front_matter_test.py
+index 5da5d70..1f5edd6 100644
+--- a/tests/v3_repeated_front_matter_test.py
++++ b/tests/v3_repeated_front_matter_test.py
+@@ -111,6 +111,7 @@ class InstalledTest(unittest.TestCase):
+         text = json.loads(output)['hookSpecificOutput']['additionalContext']
+         self.assertIn('Missing/unavailable companion sources: Threads.md.', text)
+         self.assertIn('Threads.md exists, but the file could not be read just now', text)
++        self.assertNotIn('read it again', text)  # it may be private: the opening cannot know
+         self.assertNotIn('front matter is broken', text)
+ 
+     def test_other_faults_point_to_doctor_and_a_hidden_file_gets_no_explanation(self):

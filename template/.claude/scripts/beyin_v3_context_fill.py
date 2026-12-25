@@ -368,6 +368,11 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
         if not config["enabled"]:
             return None
 
+        # [kaydetme] holds for the whole session; this reminder asks for a card and a receipt.
+        from beyin_v3_hook import reminder_opt_out
+        if reminder_opt_out(Path(state_dir) / 'receipt-reminders', hashlib.sha256(session_id.encode()).hexdigest()):
+            return None
+
         # Check for [kaydetme] opt-out in prompt (same as receipt_reminder)
         prompt = payload.get("prompt") or ""
         if _has_optout_text(prompt) or (prompt and _has_optout_text(str(prompt))):

@@ -55,6 +55,7 @@ class DoctorHookRegistrationTest(unittest.TestCase):
         self.assertEqual([(row['client'], row['file'], row['part'], row['reason']) for row in report[KEY]],
                          [('claude', CLAUDE, 'hooks/claude', 'deleted'), ('codex', CODEX, 'hooks/codex', 'removed'),
                           ('antigravity', AGENTS, 'harnesses/antigravity', 'removed')])
+        self.assertEqual(report['katman']['degisen_yonetilen'], [])  # one deleted file is one problem, not two
         human = self.run_beyin('doctor', '--human')
         self.assertIn('Claude Code kanca (hook) kaydı silinmiş: ' + CLAUDE + ' yok;', human)
         self.assertIn('Codex kanca (hook) kaydı silinmiş: ' + CODEX + ' içinde Beyin kaydı yok;', human)

@@ -296,7 +296,8 @@ eder ama `knowledge/` altında not yazılmamışsa aynı tek seferlik bilgi hat�
 gelir. Yalnız okuyan oturum, `stop_hook_active` taşıyan ikinci Stop, manual profil,
 `no_memory: true` ve `BEYIN_V3_NO_RECEIPT_REMINDER=1` engellenmez. Başka projede
 aynı ham oturum kimliği bu işareti göremez. Varsayılan kurulumda `UserPromptSubmit`
-alınmadığı için `[kaydetme]` istem işareti köprüde okunmaz. Checkpoint yalnız olayın
+alınmadığı için `[kaydetme]` istem işareti köprüde okunmaz; Antigravity'de kullanıcının
+mesajı `PreInvocation` ile geldiği için okunur. Checkpoint yalnız olayın
 görüldüğünü gösterir; iş sonucu veya görev tamamlanması değildir.
 `doctor --json` içindeki `receipt-gaps.json.checkpoints` alanında proje etiketi
 ve `project_id` bulunur. Prompt olayları checkpoint yazmadığı için her turun eksiksiz

@@ -190,7 +190,9 @@ class VaultRebindTest(unittest.TestCase):
         self.assertIn('recover', json.loads(refused.stderr)['message'])
         self.state.rmdir()
         os.rename(state, self.state)
-        self.assertEqual(self.ok(beyin, '--state', self.state, '--json', 'rollback')['status'], 'rolled_back')
+        cancelled = self.ok(beyin, '--state', self.state, '--json', 'rollback')
+        self.assertEqual(cancelled['status'], 'rolled_back')
+        self.assertNotIn('memory_left_in', cancelled)
         self.assertEqual(pinned(), str(self.state))
         self.assertEqual(self.ok(beyin, '--json', 'sync')['status'], 'succeeded')
         # Finished: with the command the refusal names, whichever folder the vault names at that moment.
@@ -210,7 +212,13 @@ class VaultRebindTest(unittest.TestCase):
         stopped('after')
         beyin.write_bytes(beyin.read_bytes() + b'# user edit\n')
         self.assertEqual(self.run_python(beyin, '--json', 'recover').returncode, 1)
-        self.assertEqual(self.ok(beyin, '--json', 'rollback')['status'], 'rolled_back')
+        result = self.ok(beyin, '--json', 'rollback')
+        self.assertEqual((result['status'], result['memory_left_in']), ('rolled_back', str(state)))
+        # The folder it names is the way back to the memory.
+        beyin.write_bytes((ROOT / 'scripts/beyin_entry.py').read_bytes())
+        self.ok(INSTALLER, '--vault', self.old, '--state', result['memory_left_in'])
+        self.assertEqual(self.ok(beyin, '--json', 'sync')['status'], 'succeeded')
+        self.assertEqual(counts(state / 'memory.sqlite3')[0], self.before[0])
 
     def test_rebind_keeps_the_session_goals(self):
         self.ok(CLI, '--vault', self.old, '--state', self.state, 'preferences', '--session-goal', 'on')

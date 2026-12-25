@@ -470,6 +470,48 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(code, 1)
         self.assertIn("requires --level computers", err)
 
+    def test_missing_upstream_command_runs_for_a_tracked_and_for_an_unpushed_branch(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        for branch, expected in (("main", "git branch --set-upstream-to=origin/main"),
+                                 ("is-makinesi", "git push -u origin is-makinesi")):
+            with self.subTest(branch=branch):
+                git(vault, "checkout", "-q", "-B", branch)
+                if branch == "main":
+                    git(vault, "branch", "--unset-upstream")
+                code, _, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 1)
+                self.assertIn("run: " + expected, err)
+                planned = devices.plan(vault, state, {"level": "computers"})["manual_steps"]
+                step = next(line for line in planned if line.startswith("Track your remote branch: " + expected))
+                self.assertEqual("private" in step, "push" in expected)  # only a push uploads the notes
+                needs = devices.detect(vault, state)["levels"]["computers"]["needs"]
+                self.assertTrue(any(("set an upstream tracking branch: " + expected) in need for need in needs))
+                git(vault, *expected.split()[1:])
+                code, _, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 0, err)
+
+    def test_missing_upstream_never_chooses_between_remotes_for_a_push(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+
+        def command():
+            return devices.detect(vault, state)["computers"]["upstream_command"]
+        git(vault, "checkout", "-q", "-b", "yeni")
+        git(vault, "remote", "add", "ozel", str(self.tmp / "ozel.git"))
+        self.assertEqual(command(), "git push -u <remote> yeni")
+        git(vault, "config", "branch.yeni.remote", "ozel")
+        self.assertEqual(command(), "git push -u ozel yeni")
+        git(vault, "checkout", "-q", "main")
+        git(vault, "branch", "--unset-upstream")
+        self.assertEqual(command(), "git push -u <remote> main")  # origin has it, but may be the public one
+        git(vault, "checkout", "-q", "-b", "günlük")
+        self.assertEqual(command(), "git push -u <remote> günlük")
+        git(vault, "checkout", "-q", "-b", "a;b")
+        self.assertEqual(command(), "git push -u <remote> 'a;b'")
+        git(vault, "checkout", "-q", "--detach")
+        self.assertEqual(command(), "git checkout <branch>")
+
     def test_git_uses_the_selected_vault_even_when_called_from_another_git_process(self):
         _, (vault, _), (other, _) = self.setup_bare_pair()
         with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"),
@@ -489,6 +531,29 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertTrue(json.loads(out)["pushed"])
         self.assertEqual(git(bare, "rev-parse", "main"), git(vault, "rev-parse", "HEAD"))
         self.assertEqual(git(bare, "branch", "--list", "workstation"), "")
+
+    def test_an_open_merge_is_finished_with_commit_not_rebase_continue(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        for vault, text in ((vault_a, "from A\n"), (vault_b, "from B\n")):
+            (vault / "shared.md").write_text(text, encoding="utf-8")
+            git(vault, "commit", "-qam", text.strip())
+        git(vault_a, "push", "-q")
+        git(vault_b, "fetch", "-q")
+        with self.assertRaisesRegex(AssertionError, "git merge"):
+            git(vault_b, "merge", "-q", "@{u}")
+
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertEqual(code, 2, err)
+        steps = " ".join(json.loads(out)["recovery_steps"])
+        self.assertNotIn("rebase --continue", steps)
+        self.assertIn("git commit --no-edit", steps)
+
+        (vault_b / "shared.md").write_text("from A and B\n", encoding="utf-8")
+        git(vault_b, "add", "shared.md")
+        git(vault_b, "commit", "-q", "--no-edit")
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertEqual(code, 0, err + out)
 
     def test_sync_once_refuses_dirty_worktree_without_mutating_files(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()
@@ -606,6 +671,72 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         code, out_a2, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
         self.assertEqual(code, 0, err)
         self.assertIn("choice A + B", (vault_a / "Threads.md").read_text(encoding="utf-8"))
+
+    def test_a_rebase_git_never_started_is_not_reported_as_a_conflict(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
+        git(vault_a, "commit", "-qam", "A")
+        git(vault_a, "push", "-q")
+        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
+        git(vault_b, "add", "local.md")
+        git(vault_b, "commit", "-q", "-m", "B")
+        (vault_b / ".git" / "index.lock").write_bytes(b"")
+
+        code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('"conflict"', out)
+        self.assertIn("git rebase did not start", out + err)
+        self.assertIn("index.lock", out + err)
+
+    def test_a_rebase_that_stopped_halfway_warns_against_a_commit(self):
+        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
+        git(vault_a, "commit", "-qam", "A")
+        git(vault_a, "push", "-q")
+        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
+        git(vault_b, "add", "local.md")
+        git(vault_b, "commit", "-q", "-m", "B")
+        real = devices._git
+
+        def held(vault, *args, **kwargs):
+            if args[0] != 'rebase':
+                return real(vault, *args, **kwargs)
+            # What git leaves when another program holds one of the files it replaces.
+            (vault_b / "local.md").unlink()
+            (vault_b / "shared.md").write_text("from A\n", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 1, '', "error: unable to unlink old 'zz.md': Permission denied\n")
+
+        with mock.patch.object(devices, '_git', side_effect=held), self.assertRaisesRegex(
+                devices.DevicesError, 'Do not commit.*Copy any note.*git reset --hard.*unable to unlink'):
+            devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)
+        self.assertEqual(devices._read_last_sync(state_b)['status'], 'rebase_failed')
+        git(vault_b, "reset", "-q", "--hard")
+        self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "from B\n")
+        self.assertTrue(devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)['rebased'])
+
+    def test_a_note_edited_during_the_fetch_is_never_told_to_be_reset(self):
+        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
+        git(vault_a, "commit", "-qam", "A")
+        git(vault_a, "push", "-q")
+        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
+        git(vault_b, "add", "local.md")
+        git(vault_b, "commit", "-q", "-m", "B")
+        real = devices._git
+
+        def edited(vault, *args, **kwargs):
+            if args[0] == 'rebase':
+                (vault_b / "local.md").write_text("just written\n", encoding="utf-8")
+            return real(vault, *args, **kwargs)
+
+        with mock.patch.object(devices, '_git', side_effect=edited), self.assertRaisesRegex(
+                devices.DevicesError, 'did not start: error: cannot rebase') as caught:
+            devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)
+        self.assertNotIn('reset', str(caught.exception))
+        self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "just written\n")
 
     def test_sync_once_reports_busy_when_lock_is_held(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()

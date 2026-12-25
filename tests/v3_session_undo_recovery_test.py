@@ -108,6 +108,15 @@ class SessionUndoRecoveryTest(unittest.TestCase):
         self.assertEqual((second['status'], sorted(second['restored'])), ('committed', notes))
         self.assertTrue(all((self.vault / s).read_bytes().rstrip().endswith(b'original body') for s in notes))
 
+    def test_an_empty_plan_id_is_refused_instead_of_previewing(self):
+        self.create('notes/a.md', 'original', 'seed')
+        self.edit('notes/a.md', 'original', 'changed', 'blank')
+        code, refused = self.cli('session-undo', '--session', 'blank', '--apply', '')
+        self.assertEqual(code, 1, refused)
+        self.assertIn('--apply cannot be empty', refused['message'])
+        self.assertTrue((self.vault / 'notes/a.md').read_bytes().rstrip().endswith(b'changed'))
+        self.assertFalse(self.ok('session-undo', '--session', 'blank')['applied'])
+
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes need POSIX')
     def test_a_named_pipe_journal_blocks_without_hanging_plan_or_apply(self):
         self.create('notes/a.md', 'original', 'seed')

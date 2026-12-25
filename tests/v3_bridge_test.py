@@ -1581,6 +1581,27 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('--harness antigravity', reminder['reason'])
         self.assertEqual(self.agy_run(stop_command, stop), {'decision': 'stop'})
 
+    def test_antigravity_kaydetme_closes_the_receipt_reminder(self):
+        config = self.agy_config()
+        run = {name: config[name][0]['command'] for name in ('SessionStart', 'PreInvocation', 'Stop')}
+        edit = config['PostToolUse'][0]['hooks'][0]['command']
+        tool = {'name': 'write_file', 'args': {'Path': str(self.project / 'app.py')}}
+        for name, native, prompts, decision in (('open', False, ['[kaydetme] fix'], 'stop'),
+                                                ('native', True, ['[kaydetme] fix'], 'stop'),
+                                                ('later', True, ['fix', '[nosave] go on'], 'stop'),
+                                                ('plain', True, ['fix', 'go on'], 'continue')):
+            with self.subTest(name=name):
+                base = dict(conversationId='agy-optout-' + name, workspacePaths=[str(self.project)])
+                if native:
+                    self.agy_run(run['SessionStart'], dict(base, hookEventName='SessionStart', lastUserInput=prompts[0]))
+                for number, prompt in enumerate(prompts):
+                    answer = self.agy_run(run['PreInvocation'], dict(base, hookEventName='PreInvocation', invocationNum=0,
+                                                                     lastUserInput=prompt))
+                    self.assertEqual('injectSteps' in answer, not native and number == 0)
+                self.agy_run(edit, dict(base, hookEventName='PostToolUse', error='', toolCall=tool))
+                stop = dict(base, hookEventName='Stop', fullyIdle=True, lastUserInput=prompts[-1])
+                self.assertEqual(self.agy_run(run['Stop'], stop)['decision'], decision)
+
     def test_antigravity_abnormal_stop_respects_termination_reason_and_error(self):
         # Abnormal/terminal Stop reasons and non-empty errors must stop immediately without
         # queuing, spawning a worker, or clearing the external-project .edited marker.

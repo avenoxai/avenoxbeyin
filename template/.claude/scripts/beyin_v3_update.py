@@ -1310,7 +1310,7 @@ def _set_aside(state, pending):
     return target.name
 
 
-def _rolled_back(vault, kept, aside, left=()):
+def _rolled_back(vault, state, kept, aside, left=()):
     stamped = (vault / '.beyin-version').exists()
     result = {'status': 'rolled_back' if stamped else 'uninstalled', 'version': current_version(vault) if stamped else None}
     if kept:
@@ -1318,6 +1318,13 @@ def _rolled_back(vault, kept, aside, left=()):
         result.update(kept_conflicts=sorted(kept), abandoned_journal=aside)
     if left:
         result['search_index_left'] = left
+    try:
+        pinned = Path(json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8'))['state'])
+        if pinned != state and not os.path.lexists(pinned / 'v3-install.json'):
+            # A cancelled move: the vault names the folder its memory has already left.
+            result['memory_left_in'] = str(state)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     return result
 
 
@@ -1414,7 +1421,7 @@ def rollback(vault, state):
             if resumed is not original:
                 original = resumed
                 atomic(pending, jbytes(original))
-            return _rolled_back(vault, kept, aside, _apply(vault, state, original))
+            return _rolled_back(vault, state, kept, aside, _apply(vault, state, original))
         # Cancelling a stopped install is a way back to what was there; a finished move is not undone:
         # the old .beyin-runtime.json would start an empty memory in the folder the state left.
         moved = None if from_pending else _moved_from(original['operations'], vault, state)
@@ -1535,7 +1542,7 @@ def rollback(vault, state):
         atomic(pending, jbytes(journal))
         left = _apply(vault, state, journal)
         _forget(state / 'release-cache.json')
-        return _rolled_back(vault, kept, aside, left)
+        return _rolled_back(vault, state, kept, aside, left)
 
 
 def _same_backup(state, journal):

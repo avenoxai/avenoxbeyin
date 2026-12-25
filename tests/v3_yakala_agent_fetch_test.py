@@ -12,8 +12,10 @@ No request leaves the machine: names come from a stub resolver and the only list
 127.0.0.1. Run from the repository root:
 python -m unittest discover -s tests -p v3_yakala_agent_fetch_test.py -v
 """
+from email.message import Message
 from pathlib import Path
 import base64
+import io
 import socket
 import sys
 import threading
@@ -344,6 +346,31 @@ class TableTextTest(unittest.TestCase):
         with patch.object(yakala, '_fetch_html', return_value=self.PAGE):
             self.assertEqual(self.rows(yakala.via_stdlib('https://kaynak.example/sayfa')), self.ROWS)
 
+    def test_an_aspnet_page_wrapped_in_one_form_is_still_read(self):
+        state = '<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="x" />'
+        body = '<div><p>' + 'Duyuru metni. ' * 30 + '</p></div><script>var gizli = 1;</script>'
+        page = '<html><title>T</title><body><form method="post" id="aspnetForm">%s%s</form></body></html>'
+        with patch.object(yakala, '_fetch_html', return_value=page % (state, body)):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertIn('Duyuru metni.', text or '')
+        self.assertNotIn('gizli', text)
+        with patch.object(yakala, '_fetch_html', return_value=page % ('', body)):
+            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # another form stays out
+        extra = '<select><option>Adana</option></select><textarea>yaz</textarea>'
+        with patch.object(yakala, '_fetch_html', return_value=page % (state, body + extra)):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertIn('Duyuru metni.', text)
+        for word in ('Adana', 'yaz'):
+            self.assertNotIn(word, text)
+        with patch.object(yakala, '_fetch_html', return_value=page % (state, '<select>' + body)):
+            self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')
+        login = '<label>Parola</label><input id="p" type="password" />'
+        with patch.object(yakala, '_fetch_html', return_value=page % (state, login + body)):
+            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # a login page is no article
+        for unseen in ('<!-- ' + login + ' -->', '<script>var box = \'<input type="password">\';</script>'):
+            with patch.object(yakala, '_fetch_html', return_value=page % (state, unseen + body)):
+                self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')
+
     def test_cells_and_rows_stay_apart_for_the_agent_bridge(self):
         fetched = {'url': 'https://kaynak.example/sayfa', 'body': self.PAGE.encode('utf-8'), 'bytes': len(self.PAGE),
                    'sha256': '0' * 64, 'content_type': 'text/html; charset=utf-8'}
@@ -420,6 +447,30 @@ class SourceCharsetTest(unittest.TestCase):
                    'sha256': '0' * 64, 'content_type': content_type}
         with patch.object(yakala, '_agent_public_get', return_value=fetched):
             return yakala._agent_fetch_source(fetched['url'])['text']
+
+    def test_an_unknown_header_charset_does_not_lose_the_page_in_the_plain_http_fallback(self):
+        line = 'Uzun makale metni: çay, ışık. ' * 15
+        for charset, encoding in (('utf8mb4', 'utf-8'), ('utf8_general_ci', 'utf-8'), ('none', 'utf-8'),
+                                  ('windows-1254', 'cp1254'), ('UTF-8', 'utf-8')):
+            headers = Message()
+            headers['Content-Type'] = 'text/html; charset=' + charset
+            response = io.BytesIO(('<title>T</title><p>' + line + '</p>').encode(encoding))
+            response.headers = headers
+            with self.subTest(charset=charset), patch.object(yakala, '_safe_network_url'), \
+                    patch.object(yakala, '_public_opener') as opener:
+                opener.return_value.open.return_value = response
+                self.assertIn(line.strip(), yakala.via_stdlib('https://kaynak.example/sayfa') or '')
+
+    def test_an_unknown_header_charset_still_leaves_the_page_its_own_meta(self):
+        page = '<meta charset="windows-1254"><p>çay, ışık</p>'.encode('cp1254')
+        for named in (None, '', 'none', 'utf8mb4', 'turkish'):
+            with self.subTest(named=named):
+                self.assertEqual(yakala._page_charset(named, page), 'cp1254')
+        self.assertEqual(yakala._page_charset('utf-8', page), 'utf-8')  # a real name still wins
+        fetched = {'url': 'https://kaynak.example/', 'body': page, 'bytes': len(page), 'sha256': '0' * 64,
+                   'content_type': 'text/html; charset=none'}
+        with patch.object(yakala, '_agent_public_get', return_value=fetched):  # the agent bridge reads the same page
+            self.assertIn('çay, ışık', yakala._agent_fetch_source(fetched['url'])['text'])
 
     def test_a_codec_that_is_not_a_web_text_encoding_falls_back_to_utf8(self):
         for charset, body in (('punycode', b'abc-def'), ('utf-7', b'+AGEAYgBj-'), ('unicode_escape', b'\\u0041'),

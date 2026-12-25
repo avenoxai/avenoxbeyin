@@ -241,6 +241,22 @@ class ReceiptCliTest(unittest.TestCase):
         saved = self.saved('explicit-session')
         self.assertEqual((saved['harness'], saved['session']), ('codex', 'manual'))
 
+    def test_json_payload_without_a_required_field_or_object_says_so(self):
+        good = {'event_id': 'alan', 'summary': 'Öğrenilen: yok', 'refs': ['notes/ilk.md']}
+        cases = [({k: v for k, v in good.items() if k != name}, 'event id and summary required')
+                 for name in ('event_id', 'summary')]
+        cases += [(value, 'receipt payload must be a JSON object') for value in (['alan'], 'alan', 5)]
+        for harness in ((), ('--harness', 'codex')):
+            for payload, message in cases:
+                with self.subTest(payload=payload, harness=harness):
+                    before = snapshot(self.vault)
+                    result = self.cli(*harness, '--file', '-', payload=payload)
+                    self.assertEqual(result.returncode, 1, result.stdout.decode('utf-8'))
+                    self.assertEqual(json.loads(result.stderr.decode('utf-8')),
+                                     {'error': 'ValueError', 'message': message})
+                    self.assertEqual(snapshot(self.vault), before)
+        self.submit('--file', '-', payload=good)
+
     def test_missing_event_id_exits_two(self):
         self.assert_parse_error(['--summary', 'Summary', '--ref', 'notes/ilk.md'],
                                 '--event-id is required in flag mode')

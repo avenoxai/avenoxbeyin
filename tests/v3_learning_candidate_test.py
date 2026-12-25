@@ -497,6 +497,27 @@ class InstalledLearnCommandTest(unittest.TestCase):
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
         self.assertEqual([c['candidate'] for c in json.loads(listed.stdout)['candidates']], ['Kurulu kasada aday'])
 
+    def test_conflicting_learn_actions_are_refused_and_change_nothing(self):
+        from v3_package_helpers import install, isolated_env, run_python
+        tmp = tempfile.TemporaryDirectory(prefix='learn-conflict-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        vault, state = root / 'vault', root / 'state'
+        vault.mkdir()
+        env = isolated_env(root / 'home')
+        result = install(vault, state, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        staged = run_python(vault / 'beyin.py', ['learn', '--candidate', 'Açık kalan aday'], vault, env)
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        ledger = (state / 'learning-state.jsonl').read_bytes()
+        for arguments in (['--list', '--resolve', 'discarded'], ['--candidate', 'Yeni ders', '--resolve', 'distilled'],
+                          ['--candidate', 'Yeni ders', '--list']):
+            with self.subTest(arguments=arguments):
+                refused = run_python(vault / 'beyin.py', ['learn', *arguments], vault, env)
+                self.assertEqual(refused.returncode, 2, refused.stdout)
+                self.assertIn(b'use only one of --candidate, --list and --resolve', refused.stderr)
+                self.assertEqual((state / 'learning-state.jsonl').read_bytes(), ledger)
+
     def test_scoped_list_shows_exactly_the_candidates_the_resolver_selects(self):
         from v3_package_helpers import install, isolated_env, run_python
         tmp = tempfile.TemporaryDirectory(prefix='learn-session-scope-')

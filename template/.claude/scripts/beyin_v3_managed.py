@@ -83,6 +83,8 @@ def within(path, root):
 AGENTS_IMPORT = _pattern(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
 SKILL_ROOTS = (".agents", ".claude", ".kiro")
+# The files among USER_REGION_FILES that carry Beyin's hook registration.
+HOOK_DECLARATIONS = (".claude/settings.local.json", ".codex/hooks.json", ".agents/hooks.json")
 
 # Files whose managed part is a region inside user content: the planner rebuilds them from the
 # file on disk, so a reinstall or update records text the user added there as installed content.
@@ -234,9 +236,21 @@ def _file_change(vault, name, item, excluded):
 def changed_files(vault, files, excluded):
     """Compare against this machine's install record without staging a release."""
     changes = []
+    try:
+        from beyin_v3_parts import unmanaged_hooks
+        own_hooks = unmanaged_hooks(vault)
+    except Exception:  # an interrupted update: the other managed files are still compared
+        own_hooks = set(HOOK_DECLARATIONS)
     for name, item in sorted(files.items()):
+        deleted_hooks = False
         if name in USER_REGION_FILES and name not in ("AGENTS.md", "CLAUDE.md"):
-            continue
+            # The user's own lines live here, so an edit is theirs. A missing hook file is not:
+            # that client no longer starts Beyin at all.
+            deleted_hooks = (name in HOOK_DECLARATIONS and name not in own_hooks
+                             and not os.path.lexists(vault / name)
+                             and not (name == ".agents/hooks.json" and "harnesses/antigravity" in excluded))
+            if not deleted_hooks:
+                continue
         if is_component_excluded(name, excluded):
             continue
         try:
@@ -257,6 +271,16 @@ def changed_files(vault, files, excluded):
         except (OSError, RuntimeError, ValueError, KeyError, TypeError):
             row = {"reason": "unreadable"}
         if row:
+            if deleted_hooks:
+                # Both switches travel with the vault to every computer that opens it.
+                part = "hooks/codex" if name == ".codex/hooks.json" else "hooks/claude"
+                choice = ("beyin.py preferences --exclude-component harnesses/antigravity komutunu çalıştırın."
+                          if name == ".agents/hooks.json" else
+                          f'.beyin-parts.json içindeki "parts" bölümünde "{part}": "off" yazsın; dosya yoksa '
+                          f'içine şunu yazın: {{"parts": {{"{part}": "off"}}}}')
+                row["hint"] = ("Bu istemcide Beyin kancası çalışmaz. Geri getirmek için resmi paketin kurucusunu "
+                               "(scripts/install_v3.py) aynı --vault ve --state ile çalıştırın. Bu istemciyi hiçbir "
+                               "bilgisayarınızda kullanmıyorsanız " + choice)
             changes.append({"path": name, **row})
     return changes
 

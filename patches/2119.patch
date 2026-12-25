@@ -1,0 +1,60 @@
+Problem: doctor (#2119) tells someone who removed a client on purpose only to reinstall, so the notice never ends (measured: rm -r .codex).
+Fix: the hint also names the existing off switch for that client (in .beyin-parts.json, or the preferences command for Antigravity) and says it holds on every computer; no new setting.
+Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), Windows and macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_managed.py b/template/.claude/scripts/beyin_v3_managed.py
+index 6ebf06f..2b18db5 100644
+--- a/template/.claude/scripts/beyin_v3_managed.py
++++ b/template/.claude/scripts/beyin_v3_managed.py
+@@ -268,8 +268,15 @@ def changed_files(vault, files, excluded):
+             row = {"reason": "unreadable"}
+         if row:
+             if deleted_hooks:
++                # Both switches travel with the vault to every computer that opens it.
++                part = "hooks/codex" if name == ".codex/hooks.json" else "hooks/claude"
++                choice = ("beyin.py preferences --exclude-component harnesses/antigravity komutunu çalıştırın."
++                          if name == ".agents/hooks.json" else
++                          f'.beyin-parts.json içindeki "parts" bölümünde "{part}": "off" yazsın; dosya yoksa '
++                          f'içine şunu yazın: {{"parts": {{"{part}": "off"}}}}')
+                 row["hint"] = ("Bu istemcide Beyin kancası çalışmaz. Geri getirmek için resmi paketin kurucusunu "
+-                               "(scripts/install_v3.py) aynı --vault ve --state ile çalıştırın.")
++                               "(scripts/install_v3.py) aynı --vault ve --state ile çalıştırın. Bu istemciyi hiçbir "
++                               "bilgisayarınızda kullanmıyorsanız " + choice)
+             changes.append({"path": name, **row})
+     return changes
+ 
+diff --git a/tests/v3_doctor_unreadable_notes_test.py b/tests/v3_doctor_unreadable_notes_test.py
+index 0154daf..b9dde9b 100644
+--- a/tests/v3_doctor_unreadable_notes_test.py
++++ b/tests/v3_doctor_unreadable_notes_test.py
+@@ -3,6 +3,7 @@ import importlib.util
+ import json
+ import os
+ from pathlib import Path
++import re
+ import subprocess
+ import sys
+ import tempfile
+@@ -286,6 +287,22 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
+         self.assertTrue(hooks.is_file())
+         self.assertEqual(self.beyin_json('doctor')['katman']['degisen_yonetilen'], [])
+ 
++    def test_the_switch_named_for_a_deleted_hook_file_ends_the_report(self):
++        names = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json')
++        for name in names:
++            (self.vault / name).unlink()
++        rows = {row['path']: row['hint'] for row in self.beyin_json('doctor')['katman']['degisen_yonetilen']}
++        self.assertEqual(sorted(rows), sorted(names))
++        # Two of them share one file: the first is written as shown, the second added to its "parts".
++        parts = json.loads(re.search(r'şunu yazın: (\{.*\})$', rows[names[0]])[1])
++        part, value = re.search(r'bölümünde "(\S+)": "(\w+)" yazsın', rows[names[1]]).groups()
++        parts['parts'][part] = value
++        (self.vault / '.beyin-parts.json').write_text(json.dumps(parts), encoding='utf-8')
++        command = re.search(r'beyin\.py (preferences \S+ \S+) komutunu', rows[names[2]])[1]
++        done = run_python(self.vault / 'beyin.py', command.split(), self.vault, self.env)
++        self.assertEqual(done.returncode, 0, done.stderr)
++        self.assertEqual(self.beyin_json('doctor')['katman']['degisen_yonetilen'], [])
++
+     def test_hook_file_of_a_part_the_user_switched_off_is_not_reported_as_deleted(self):
+         (self.vault / '.beyin-parts.json').write_text(json.dumps({'parts': {'hooks/codex': 'replaced'}}), encoding='utf-8')
+         (self.vault / '.codex/hooks.json').unlink()
