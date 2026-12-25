@@ -217,18 +217,22 @@ def kasada_kod(yol, kasa, serbest=()):
 
 def yazma_hedefleri(ad, argumanlar):
     if ad == 'tee':
+        if '--' in argumanlar:
+            son = argumanlar.index('--')
+            return [a for a in argumanlar[:son] if not a.startswith('-')] + argumanlar[son + 1:]
         return [a for a in argumanlar if not a.startswith('-')]
     if ad in YAZAN:
         kucuk = [a.lower() for a in argumanlar]
-        if '-whatif' in kucuk:
+        if any(a == '-whatif' or a.startswith('-whatif:') and a[8:] not in ('$false', 'false', '0') for a in kucuk):
             return []
         i, hedef = 0, None
         while i < len(argumanlar):
-            if kucuk[i] in PS_YOL:
-                hedef = ''.join(argumanlar[i + 1:i + 2])
+            ad_opt, ayrac, _ = kucuk[i].partition(':')
+            if ad_opt in PS_YOL:
+                hedef = argumanlar[i][len(ad_opt) + 1:] if ayrac else ''.join(argumanlar[i + 1:i + 2])
                 break
             if kucuk[i].startswith('-'):
-                i += kucuk[i] not in PS_ANAHTAR
+                i += not ayrac and ad_opt not in PS_ANAHTAR
             elif hedef is None:
                 hedef = argumanlar[i]
             i += 1
