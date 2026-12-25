@@ -1456,6 +1456,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         if not limit or chars <= limit:
             files[name] = dict(report, status='within_limit' if limit else 'limit_off')
             continue
+        from beyin_v3_sync import _has_conflict_markers
+        if _has_conflict_markers(text):
+            # Moving part of a conflicted file would carry the markers into the private archive: the
+            # live file looks resolved, neither side stays live, and editing the archive record
+            # breaks its checksum.
+            files[name] = dict(report, status='needs_attention',
+                               reason='unresolved git conflict markers; nothing moved, resolve the merge first')
+            continue
         if sessions_unknown and name == 'Last-Session.md':
             # A running session's card must not move on a guess (#759).
             files[name] = dict(report, status='needs_attention',

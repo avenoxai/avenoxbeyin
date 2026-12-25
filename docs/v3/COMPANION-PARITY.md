@@ -332,7 +332,9 @@ Düzeltme dört parçadır:
   ayrıştırması belirsiz bir yapı varsa bağlantı da olduğu gibi kalır. Arşiv `visibility: private` işaretlidir;
   otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Var olan bir arşivin ön
   bilgisi artık `visibility: private` değilse komut ona hiçbir şey eklemez ve hiçbir şey taşımaz
-  (`needs_attention`); arşivi yeniden gizli işaretleyip tekrar çalıştır. Canlı dosyada
+  (`needs_attention`); arşivi yeniden gizli işaretleyip tekrar çalıştır. Sınırı aşan canlı dosyada
+  çözülmemiş Git çakışma işaretleri (`<<<<<<<`, `=======`, `>>>>>>>`) varsa da hiçbir şey taşınmaz
+  (`needs_attention`); önce çakışmayı çöz. Canlı dosyada
   arşiv yolunu gösteren tek bir satır kalır. Frontmatter, kod blokları, CRLF satır sonları
   ve tarihsiz yapı korunur. Taşınacak tarihli kayıt yoksa ya da taşımadan sonra dosya
   hala sınırı aşıyorsa komut dosyanın kalan tam metnini aynı aylık arşive yedekler
