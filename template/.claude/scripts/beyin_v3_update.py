@@ -810,7 +810,8 @@ def _apply(vault, state, journal, migration=None):
                 if (path.read_bytes() if path.exists() else None) != before:
                     # rollback can still cancel this journal: it leaves the changed file as it is.
                     raise ValueError('update conflict: managed target changed ' + operation['name'] +
-                                     ('' if journal['direction'] == 'uninstall' else
+                                     ('; to finish the stopped uninstall, run install_v3.py --uninstall again'
+                                      if journal['direction'] == 'uninstall' else
                                       '; to cancel the stopped operation and keep this file, run beyin.py rollback'))
             unchanged()
             # Windows refuses to replace or delete a read-only file (WinError 5); POSIX does not.
@@ -1010,8 +1011,10 @@ def _resume(vault, state, path):
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
     journal = _read_journal(path)
     if not _this_vault(journal.get('vault'), vault):
+        stopped, command = (('uninstall', 'install_v3.py --uninstall') if journal.get('direction') == 'uninstall' else
+                            ('update', 'beyin.py recover'))
         raise ValueError('journal belongs to another vault: ' + str(journal.get('vault')) + '. If this vault was moved from '
-                         'there while an update was unfinished, move it back, run beyin.py recover, then move it again')
+                         f'there while an {stopped} was unfinished, move it back, run {command}, then move it again')
     resumed = _without_moved_hooks(vault, state, journal)
     if resumed is not journal:
         journal = resumed

@@ -514,45 +514,49 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual(result['status'], 'uninstalled')
         self.assertEqual(result['restored'], len(files))
 
-    def test_a_stopped_uninstall_follows_what_the_user_changed_meanwhile(self):
+    def stop_uninstall(self, stop_after):
+        """Stop an uninstall after the file `stop_after` is done; None stops it before the first one."""
         import importlib.util
-        for stop_after in ('AGENTS.md', '.claude/settings.local.json', None):  # None: before the first file
+        spec = importlib.util.spec_from_file_location('v3_uninstall_stop', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        load = importlib.util.module_from_spec
+
+        def with_stop(spec):
+            module = load(spec)
+            if spec.name == 'beyin_uninstall_transaction':
+                run = spec.loader.exec_module
+
+                def execute(target):
+                    run(target)
+                    apply = target._apply
+
+                    def stopped(vault, state, journal, migration=None):
+                        names = [row['name'] for row in journal['operations']]
+
+                        def hook(stage, index):
+                            if stop_after and names[index] == stop_after:
+                                raise OSError('stopped')
+                        if stop_after is None:
+                            raise OSError('stopped')
+                        target.transaction_hook = hook
+                        return apply(vault, state, journal, migration)
+                    target._apply = stopped
+                spec.loader.exec_module = execute
+            return module
+        with patch.object(importlib.util, 'module_from_spec', with_stop), \
+                patch.dict(os.environ, self.env), self.assertRaisesRegex(OSError, 'stopped'):
+            installer.install(self.vault, self.state, uninstall=True)
+
+    def test_a_stopped_uninstall_follows_what_the_user_changed_meanwhile(self):
+        # None: before the first file. v3-install.json, the record, goes after every file of the vault.
+        for stop_after in ('AGENTS.md', '.claude/settings.local.json', None, 'v3-install.json'):
             with self.subTest(stop_after=stop_after):
                 self.fresh()
                 self.seed('CLAUDE.md', CLAUDE)
                 self.seed('.claude/settings.local.json', '{"model": "opus"}\n')
                 self.install()
-                spec = importlib.util.spec_from_file_location('v3_uninstall_stop', ROOT / 'scripts/install_v3.py')
-                installer = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(installer)
-                names = []
-                load = importlib.util.module_from_spec
-
-                def with_stop(spec):
-                    module = load(spec)
-                    if spec.name == 'beyin_uninstall_transaction':
-                        run = spec.loader.exec_module
-
-                        def execute(target):
-                            run(target)
-                            apply = target._apply
-
-                            def stopped(vault, state, journal, migration=None):
-                                names[:] = [row['name'] for row in journal['operations']]
-
-                                def hook(stage, index):
-                                    if stop_after and names[index] == stop_after:
-                                        raise OSError('stopped')
-                                if stop_after is None:
-                                    raise OSError('stopped')
-                                target.transaction_hook = hook
-                                return apply(vault, state, journal, migration)
-                            target._apply = stopped
-                        spec.loader.exec_module = execute
-                    return module
-                with patch.object(importlib.util, 'module_from_spec', with_stop), \
-                        patch.dict(os.environ, self.env), self.assertRaisesRegex(OSError, 'stopped'):
-                    installer.install(self.vault, self.state, uninstall=True)
+                self.stop_uninstall(stop_after)
                 settings = json.loads(self.path('.claude/settings.local.json').read_text(encoding='utf-8'))
                 settings['kendi'] = True
                 self.path('.claude/settings.local.json').write_text(json.dumps(settings), encoding='utf-8')
@@ -567,6 +571,17 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                 self.assertFalse(self.path('AGENTS.md').exists())
                 self.assertFalse(self.path('beyin.py').exists())
                 self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_a_codex_config_edited_after_a_stopped_uninstall_does_not_block_it(self):
+        self.seed('.codex/config.toml', '[features]\nhooks = false\n')
+        self.install()
+        self.stop_uninstall('.codex/config.toml')
+        with open(self.path('.codex/config.toml'), 'a', encoding='utf-8', newline='') as stream:
+            stream.write('# benim notum\n')
+        self.install('--uninstall', '--restore-changed')
+        self.assertEqual(self.path('.codex/config.toml').read_text(encoding='utf-8'), '[features]\nhooks = false\n# benim notum\n')
+        self.assertFalse(self.path('beyin.py').exists())
+        self.assertFalse((self.state / 'update-journal.json').exists())
 
     @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
     def test_install_after_a_stopped_uninstall_installs(self):

@@ -1651,14 +1651,16 @@ class Corpus(Permissions):
             return set()
         return {row[0] for row in self.db.execute("SELECT id FROM remote_terms")}
 
-    def chunks(self):
+    def chunks(self, remote=False):
+        session = self.remote_session() if remote else None
         for doc in self.db.execute("SELECT * FROM docs ORDER BY locator"):
-            lines = self._source_now(doc)
+            lines = self._live_remote(doc, session) if remote else self._source_now(doc)
             if lines is None:
                 continue
             for row in self.db.execute("SELECT * FROM fragments WHERE doc_id=? ORDER BY start,offset",
                                        (doc["id"],)):
-                yield self._chunk(doc, row, lines)
+                chunk = self._chunk(doc, row, lines)
+                yield self._safe_chunk(chunk, lines, session) if remote else chunk
 
     def open_text(self):
         """Passage text as a prompt could show it now, by ID. The local E5 worker gets nothing else."""

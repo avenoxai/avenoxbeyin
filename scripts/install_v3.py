@@ -1181,7 +1181,19 @@ def follow_edits(updater, vault, state, journal, inactive, restore_changed):
     try:
         manifest = json.loads((state / "v3-install.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return  # the record goes after every other file
+        # The record goes after every other file: whatever differs now is the user's, written since.
+        changed = False
+        for operation in journal["operations"]:
+            path = vault / operation["name"]
+            if operation["scope"] != "vault" or not updater._contained(vault, path):
+                continue
+            current = encode(path.read_bytes() if path.exists() else None)
+            if current not in (operation["old"], operation["new"]):
+                operation.update(old=current, new=current)
+                changed = True
+        if changed:
+            updater.atomic(state / "update-journal.json", jbytes(journal))
+        return
     previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
     records = {**(manifest.get("retained_hooks") or {}), **manifest["files"]}
     copies, planned = {}, False
@@ -1206,6 +1218,9 @@ def follow_edits(updater, vault, state, journal, inactive, restore_changed):
         else:
             if not may_uninstall(name, item, current, previous, user_owned, manifest, vault, inactive, restore_changed):
                 copies[name] = current
+                if name == ".codex/config.toml":
+                    operation.update(old=encode(current), new=encode(current))  # the switch Beyin set is gone
+                    continue
             content = (switched_off_content if off else uninstalled_content)(name, item, current, previous, user_owned, vault)
         operation.update(old=encode(current), new=encode(content))
         if content is not None:
